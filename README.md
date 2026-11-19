@@ -56,3 +56,8 @@ one terminal and start the staged core in a second terminal with
 by the peer. The peer waits up to ten seconds for a connection, checks the
 request's wire bytes, sends the response, and exits. Omit the variable for
 the self-contained task test.
+
+To build, stage, and verify the two-process exchange in one command, run
+`bash examples/check_cfs_stcp.sh /path/to/core-cpu1 /path/to/sample_app.dir/flags.make`.
+Use matching files from the same native cFS build. The command prints its
+temporary directory and retains both process logs there for inspection.
