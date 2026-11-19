@@ -2,6 +2,7 @@
 
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
+    connection::DeadlineStream,
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
@@ -11,12 +12,6 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(4);
-
-/// Applies bounded host socket waits to a probe connection.
-fn configure(socket: &TcpStream) -> io::Result<()> {
-    socket.set_read_timeout(Some(TIMEOUT))?;
-    socket.set_write_timeout(Some(TIMEOUT))
-}
 
 /// Opens the two contacts, sends a fresh bundle, and checks the forwarded ADU.
 pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
@@ -38,26 +33,35 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     receiver.set_nonblocking(false)?;
-    configure(&receiver)?;
     let sink = SessionInit {
         keepalive_seconds: 0,
         segment_mru: 32,
         transfer_mru: 17000,
         node_id: "ipn:30.0".into(),
     };
-    if handshake(&mut receiver, false, &sink)?.node_id != "ipn:20.0" {
+    if handshake(
+        &mut DeadlineStream::new(&mut receiver, TIMEOUT)?,
+        false,
+        &sink,
+    )?
+    .node_id
+        != "ipn:20.0"
+    {
         return Err("unexpected outbound relay identity".into());
     }
 
     let mut sender = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, base + 2).into(), TIMEOUT)?;
-    configure(&sender)?;
     let source = SessionInit {
         node_id: "ipn:10.0".into(),
         keepalive_seconds: sink.keepalive_seconds,
         segment_mru: sink.segment_mru,
         transfer_mru: sink.transfer_mru,
     };
-    let relay = handshake(&mut sender, true, &source)?;
+    let relay = handshake(
+        &mut DeadlineStream::new(&mut sender, TIMEOUT)?,
+        true,
+        &source,
+    )?;
     if relay.node_id != "ipn:20.0" {
         return Err("unexpected inbound relay identity".into());
     }
@@ -76,9 +80,19 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         lifetime_ms: 60_000,
         payload: payload.as_bytes(),
     };
-    send_bundle(&mut sender, &relay, 1, 32, &bundle.encode_with_block_crcs())?;
+    send_bundle(
+        &mut DeadlineStream::new(&mut sender, TIMEOUT)?,
+        &relay,
+        1,
+        32,
+        &bundle.encode_with_block_crcs(),
+    )?;
     println!("Legacy relay acknowledged the segmented inbound transfer");
-    let (_, wire) = receive_bundle(&mut receiver, &sink, 17000)?;
+    let (_, wire) = receive_bundle(
+        &mut DeadlineStream::new(&mut receiver, TIMEOUT)?,
+        &sink,
+        17000,
+    )?;
     let received = Bundle::decode(&wire)?;
     if received != bundle {
         return Err("forwarded endpoint, timestamp, or payload mismatch".into());

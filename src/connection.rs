@@ -52,16 +52,16 @@ impl StcpConnection {
     /// Runs one frame operation and releases the socket on error.
     fn transfer<T>(
         &mut self,
-        operation: impl FnOnce(&mut FrameIo<'_>, usize) -> io::Result<T>,
+        operation: impl FnOnce(&mut DeadlineStream<'_>, usize) -> io::Result<T>,
     ) -> io::Result<T> {
         let stream = self
             .stream
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "STCP session closed"))?;
-        let deadline = Instant::now().checked_add(self.timeout).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "frame deadline overflow")
-        })?;
-        let result = operation(&mut FrameIo { stream, deadline }, self.max_len);
+        let result = operation(
+            &mut DeadlineStream::new(stream, self.timeout)?,
+            self.max_len,
+        );
         if result.is_err() {
             self.stream.take();
         }
@@ -69,20 +69,37 @@ impl StcpConnection {
     }
 }
 
-/// Applies one monotonic deadline to all socket operations for a frame.
-struct FrameIo<'a> {
+/// Applies one monotonic deadline to a sequence of reads and writes on a
+/// blocking TCP socket. Socket timeouts are updated before each operation.
+/// Create a fresh wrapper for each handshake or transfer.
+pub struct DeadlineStream<'a> {
     stream: &'a mut TcpStream,
     deadline: Instant,
 }
 
-impl FrameIo<'_> {
+impl<'a> DeadlineStream<'a> {
+    /// Borrows the socket for a single I/O budget. The caller configures it
+    /// in blocking mode and decides whether to retain it after an error.
+    pub fn new(stream: &'a mut TcpStream, timeout: Duration) -> io::Result<Self> {
+        if timeout.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "deadline must be positive",
+            ));
+        }
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "socket deadline overflow")
+        })?;
+        Ok(Self { stream, deadline })
+    }
+
     /// Computes the remaining budget before issuing another socket operation.
     fn remaining(&self) -> io::Result<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "STCP frame timed out",
+                "socket deadline expired",
             ))
         } else {
             Ok(remaining)
@@ -100,7 +117,7 @@ impl FrameIo<'_> {
     }
 }
 
-impl Read for FrameIo<'_> {
+impl Read for DeadlineStream<'_> {
     /// Reads using the remaining frame budget.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.stream.set_read_timeout(Some(self.remaining()?))?;
@@ -108,7 +125,7 @@ impl Read for FrameIo<'_> {
     }
 }
 
-impl Write for FrameIo<'_> {
+impl Write for DeadlineStream<'_> {
     /// Writes using the remaining frame budget.
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.stream.set_write_timeout(Some(self.remaining()?))?;

@@ -54,3 +54,30 @@ fn stalled_partial_frame_times_out_and_closes() {
     );
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
+
+#[test]
+fn socket_io_budget_does_not_reset_after_progress() {
+    use bpsec_bplib_rust::connection::DeadlineStream;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.write_all(b"AB").unwrap();
+
+    let mut operation = DeadlineStream::new(&mut stream, Duration::from_millis(100)).unwrap();
+    let mut byte = [0];
+    operation.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [b'A']);
+    std::thread::sleep(Duration::from_millis(110));
+    assert_eq!(
+        operation.read_exact(&mut byte).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+
+    // The second byte was queued throughout, and a new operation can read it.
+    DeadlineStream::new(&mut stream, Duration::from_secs(2))
+        .unwrap()
+        .read_exact(&mut byte)
+        .unwrap();
+    assert_eq!(byte, [b'B']);
+}

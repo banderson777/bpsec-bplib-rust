@@ -118,3 +118,7 @@ Append the native `core-cpu1` executable and its matching
 contacts on a native cFE application task. The harness starts a separate
 legacy cFE process for BPNode and checks the Rust application's success
 marker and Executive Services exit status. Both cFE logs are retained.
+
+The relay probe uses a separate monotonic deadline for each TCPCLv4 handshake
+and complete transfer. Receiving or acknowledging a segment consumes the same
+budget as the rest of that transfer.
