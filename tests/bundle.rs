@@ -52,3 +52,19 @@ fn reply_fixture_reverses_endpoints_and_has_its_own_sequence() {
     assert_eq!(reply.sequence, request.sequence + 1);
     assert_eq!(reply.payload, request.payload);
 }
+
+#[test]
+fn validates_legacy_lab_bundle_with_extensions() {
+    let wire = include_bytes!("fixtures/legacy-bpnode-data.cbor");
+    assert!(Bundle::decode(wire).is_err());
+    let bundle = Bundle::decode_legacy_lab(wire).unwrap();
+    assert_eq!(bundle.source, Ipn(10, 1));
+    assert_eq!(bundle.destination, Ipn(50, 1));
+    assert!(bundle.payload.ends_with(b"legacy application payload\n"));
+    let mut changed = *wire;
+    changed[42] ^= 1;
+    assert_eq!(
+        Bundle::decode_legacy_lab(&changed),
+        Err("invalid extension CRC-16")
+    );
+}

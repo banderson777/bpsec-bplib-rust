@@ -122,3 +122,13 @@ marker and Executive Services exit status. Both cFE logs are retained.
 The relay probe uses a separate monotonic deadline for each TCPCLv4 handshake
 and complete transfer. Receiving or acknowledging a segment consumes the same
 budget as the rest of that transfer.
+
+Run the legacy application endpoint checks with
+`bash examples/check_bpnode_endpoints.sh LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE`.
+The harness queues a unique ADU through legacy node 1, verifies its exact
+bytes and endpoints in Rust, protects that bundle with the legacy C BSL
+bridge, and sends it from Rust to legacy node 5. It compares the file
+published by node 5 with the original input. The isolated source fixture
+uses the lab's existing plaintext test mode. Rust runs as a host peer for
+this endpoint check. The legacy sink retains its normal BPSec validation.
+The separate relay harness covers the Rust cFE task.

@@ -1,4 +1,4 @@
-//! BPv7 codec for the two-block IPN test profile with optional block CRC-16.
+//! BPv7 codecs for the two-block IPN profile and legacy lab payload inspection.
 
 /// A two-component IPN endpoint identifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,14 +64,30 @@ impl<'a> Bundle<'a> {
 
     /// Decodes exactly one supported bundle, borrowing the payload bytes.
     /// Returns an error on truncation, trailing input or unsupported fields.
-    pub fn decode(mut wire: &'a [u8]) -> Result<Self, &'static str> {
+    pub fn decode(wire: &'a [u8]) -> Result<Self, &'static str> {
+        Self::decode_profile(wire, false)
+    }
+
+    /// Inspects a legacy lab bundle with CRC-16 blocks and optional extensions.
+    /// Validates block CRCs and numbering. Extension contents are opaque and are
+    /// not interpreted for routing, custody, or BPSec.
+    pub fn decode_legacy_lab(wire: &'a [u8]) -> Result<Self, &'static str> {
+        Self::decode_profile(wire, true)
+    }
+
+    /// Parses the common primary fields and the selected canonical block profile.
+    fn decode_profile(mut wire: &'a [u8], legacy: bool) -> Result<Self, &'static str> {
         expect(&mut wire, &[0x9f])?;
         let primary = wire;
-        let with_crc = wire.starts_with(&[0x89, 7, 0, 1]);
-        if with_crc {
-            expect(&mut wire, &[0x89, 7, 0, 1])?;
-        } else {
-            expect(&mut wire, &[0x88, 7, 0, 0])?;
+        let with_crc = wire.starts_with(&[0x89]);
+        expect(&mut wire, &[if with_crc { 0x89 } else { 0x88 }, 7])?;
+        let flags = decode_uint(&mut wire, 0)?;
+        if flags != 0 && !(legacy && flags == 4) {
+            return Err("unsupported primary flags");
+        }
+        expect(&mut wire, &[u8::from(with_crc)])?;
+        if legacy && !with_crc {
+            return Err("legacy lab primary block requires CRC-16");
         }
         let destination = decode_ipn(&mut wire)?;
         let source = decode_ipn(&mut wire)?;
@@ -86,8 +102,33 @@ impl<'a> Bundle<'a> {
             let expected = crc16(checked.iter().copied().chain([0, 0]));
             expect(&mut wire, &expected.to_be_bytes()).map_err(|_| "invalid primary CRC-16")?;
         }
+        if legacy {
+            let mut numbers = std::collections::HashSet::new();
+            while wire.starts_with(&[0x86]) && !wire.starts_with(&[0x86, 1]) {
+                let block = wire;
+                expect(&mut wire, &[0x86])?;
+                let kind = decode_uint(&mut wire, 0)?;
+                let number = decode_uint(&mut wire, 0)?;
+                if kind <= 1 || number <= 1 || !numbers.insert(number) {
+                    return Err("invalid extension block type or number");
+                }
+                decode_uint(&mut wire, 0)?;
+                expect(&mut wire, &[1])?;
+                let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
+                    .map_err(|_| "extension length does not fit this platform")?;
+                wire = wire.get(length..).ok_or("truncated extension payload")?;
+                expect(&mut wire, &[0x42])?;
+                let checked = &block[..block.len() - wire.len()];
+                let expected = crc16(checked.iter().copied().chain([0, 0]));
+                expect(&mut wire, &expected.to_be_bytes())
+                    .map_err(|_| "invalid extension CRC-16")?;
+            }
+        }
         let payload_block = wire;
         let payload_crc = wire.starts_with(&[0x86, 1, 1, 0, 1]);
+        if legacy && !payload_crc {
+            return Err("legacy lab payload block requires CRC-16");
+        }
         if payload_crc {
             expect(&mut wire, &[0x86, 1, 1, 0, 1])?;
         } else {
