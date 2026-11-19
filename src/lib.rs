@@ -1,5 +1,6 @@
 //! Transport primitives for the Rust DTN integration.
 
+pub mod bpsec;
 pub mod bundle;
 pub mod connection;
 pub mod tcpcl;

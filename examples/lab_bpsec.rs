@@ -1,0 +1,23 @@
+//! Apply the Rust lab BCB profile to one staged fixture.
+
+use bpsec_bplib_rust::bpsec::{protect, unprotect};
+use std::fs;
+
+/// Reads a lab key and bundle, then writes output only after successful processing.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [mode, key_path, input, output] = args.as_slice() else {
+        return Err("usage: lab_bpsec protect|unprotect KEY INPUT OUTPUT".into());
+    };
+    let key: [u8; 32] = fs::read(key_path)?
+        .try_into()
+        .map_err(|_| "expected a 32-byte key")?;
+    let data = fs::read(input)?;
+    let result = match mode.to_str() {
+        Some("protect") => protect(&key, &data)?,
+        Some("unprotect") => unprotect(&key, &data)?,
+        _ => return Err("expected protect or unprotect".into()),
+    };
+    fs::write(output, result)?;
+    Ok(())
+}

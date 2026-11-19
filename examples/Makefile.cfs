@@ -12,4 +12,4 @@ cfs_stcp_app:
 	$(CARGO) build --locked --example cfs_stcp_app --target-dir "$(RUST_TARGET_DIR)"
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
 		-o "$(RUST_TARGET_DIR)/rust_stcp_app.so" examples/cfs_stcp_app.c \
-		"$(RUST_TARGET_DIR)/debug/examples/libcfs_stcp_app.a" -lpthread -ldl -lm
+		"$(RUST_TARGET_DIR)/debug/examples/libcfs_stcp_app.a" -lpthread -ldl -lm -lssl -lcrypto

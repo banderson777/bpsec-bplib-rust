@@ -159,7 +159,7 @@ impl<'a> Bundle<'a> {
 }
 
 /// Consumes a fixed wire marker.
-fn expect(wire: &mut &[u8], marker: &[u8]) -> Result<(), &'static str> {
+pub(crate) fn expect(wire: &mut &[u8], marker: &[u8]) -> Result<(), &'static str> {
     *wire = wire
         .strip_prefix(marker)
         .ok_or("unsupported or truncated bundle field")?;
@@ -173,7 +173,7 @@ fn decode_ipn(wire: &mut &[u8]) -> Result<Ipn, &'static str> {
 }
 
 /// Encodes a CBOR unsigned argument using its shortest representation.
-fn encode_uint(out: &mut Vec<u8>, kind: u8, value: u64) {
+pub(crate) fn encode_uint(out: &mut Vec<u8>, kind: u8, value: u64) {
     if value < 24 {
         out.push(kind | value as u8);
         return;
@@ -192,7 +192,7 @@ fn encode_uint(out: &mut Vec<u8>, kind: u8, value: u64) {
 }
 
 /// Reads a definite CBOR unsigned argument without allocating.
-fn decode_uint(wire: &mut &[u8], kind: u8) -> Result<u64, &'static str> {
+pub(crate) fn decode_uint(wire: &mut &[u8], kind: u8) -> Result<u64, &'static str> {
     let (&first, rest) = wire.split_first().ok_or("truncated CBOR argument")?;
     if first & 0xe0 != kind {
         return Err("unexpected CBOR major type");
@@ -214,7 +214,7 @@ fn decode_uint(wire: &mut &[u8], kind: u8) -> Result<u64, &'static str> {
 }
 
 /// Computes the reflected CRC-16/X-25 used by the primary-block profile.
-fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
+pub(crate) fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
     let mut crc = u16::MAX;
     for byte in bytes {
         crc ^= u16::from(byte);

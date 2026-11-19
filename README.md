@@ -125,10 +125,32 @@ budget as the rest of that transfer.
 
 Run the legacy application endpoint checks with
 `bash examples/check_bpnode_endpoints.sh LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE`.
-The harness queues a unique ADU through legacy node 1, verifies its exact
-bytes and endpoints in Rust, then generates a distinct ADU and bundle in Rust
-for node 5. The legacy C BSL bridge protects the Rust-generated bundle. The
-harness compares the file published by node 5 with the distinct Rust input. The isolated source fixture
-uses the lab's existing plaintext test mode. Rust runs as a host peer for
-this endpoint check. The legacy sink retains its normal BPSec validation.
-The separate relay harness covers the Rust cFE task.
+The harness queues a unique ADU through legacy node 1. Rust verifies and
+decrypts the protected bundle and checks its endpoints and exact ADU bytes.
+It then generates a distinct bundle in Rust and applies BPSec with the Rust
+codec. Legacy node 5 authenticates it and publishes the expected payload.
+Two separate Rust sender processes also protect the same bundle with the
+same key and the harness checks that their IVs differ. Rust runs as a host
+peer for this endpoint check. The separate relay harness covers the cFE task.
+
+The Rust BPSec implementation uses the OpenSSL AES-256-GCM and random number
+APIs. It supports the lab BCB profile with one payload target, a shared key,
+scope 7 and CRC-16 primary and payload blocks. Session fixtures and unit
+tests cover rejection of wrong keys, missing BCBs, and modified ciphertext.
+A restart test samples distinct random IVs. It does not establish a
+persistent nonce counter or a production key rotation policy.
+
+Run a protected five-node mission with a Rust cFE source and four legacy
+BPNode processes using:
+
+```sh
+bash examples/check_bpsec_five_node.sh LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS
+```
+
+Use the native core and matching compiler flags from the same cFS build.
+The source sends the staged data and EOF ADUs, and the harness requires
+the sink's completion marker and an exact output match. Append `wrong-key`
+to require a legacy sink authentication failure and zero published output.
+The harness retains logs and ephemeral test keys in its private temporary
+directory. The Rust source has no durable custody or restart recovery in
+this test. Relays and sink still use the legacy runtime.

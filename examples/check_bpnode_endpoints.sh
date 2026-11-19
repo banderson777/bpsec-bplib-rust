@@ -13,22 +13,20 @@ if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); th
     exit 2
 fi
 cd -- "$(dirname -- "$0")/.."
-repo=$PWD
 stage=$(mktemp -d "${TMPDIR:-/tmp}/bpnode-endpoints.XXXXXX")
 printf 'Evidence directory: %s\n' "$stage"
 run="$stage/run"
-cargo build --locked --example tcpcl_legacy_source --example tcpcl_probe --example legacy_sink_bundle --target-dir "$stage/target"
+cargo build --locked --example tcpcl_legacy_source --example tcpcl_probe --example legacy_sink_bundle --example lab_bpsec --target-dir "$stage/target"
 mkdir "$stage/segments"
 printf 'Legacy application payload %s\n' "$(basename "$stage")" >"$stage/segments/segment-000000.ts"
 python3 "$legacy/demo/five_node.py" prepare --build-dir "$build" --run-dir "$run" --segment-dir "$stage/segments"
 
-# Source plaintext mode is confined to this isolated fixture run.
-BPNODE_DEMO_OMIT_BCB=1 timeout --kill-after=2s 20s python3 "$legacy/demo/five_node.py" node \
+timeout --kill-after=2s 20s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$run" --node 1 --port-base "$base" >"$stage/node1.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 "$stage/target/debug/examples/tcpcl_legacy_source" "$((base + 2))" \
-    "$run/node1/input/00000000.adu" "$stage/plain.cbor" | tee "$stage/source.log"
+    "$run/node1/input/00000000.adu" "$stage/legacy-protected.cbor" "$run/node1/video.key" | tee "$stage/source.log"
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 
@@ -37,8 +35,27 @@ printf 'Rust application payload %s\n' "$(basename "$stage")" >"$stage/rust-payl
     "$stage/rust-payload.ts" "$stage/rust-plain.cbor"
 
 export LD_LIBRARY_PATH="$build/integration:$legacy/BSL/build/default/src:$legacy/BSL/testroot/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
-(cd "$stage" && python3 "$repo/examples/protect_legacy_bundle.py" \
-    "$build/integration/libbplib_bsl_security.so" "$run/node5/video.key" rust-plain.cbor protected.cbor) >"$stage/protection.log" 2>&1
+"$stage/target/debug/examples/lab_bpsec" protect "$run/node5/video.key" \
+    "$stage/rust-plain.cbor" "$stage/protected.cbor"
+"$stage/target/debug/examples/lab_bpsec" protect "$run/node5/video.key" \
+    "$stage/rust-plain.cbor" "$stage/restarted-protected.cbor"
+python3 - "$stage/protected.cbor" "$stage/restarted-protected.cbor" <<'PY_CHECK_IV'
+from pathlib import Path
+import sys
+
+# The isolated fixture contains one BCB and uses the lab's fixed ASB profile.
+marker = bytes.fromhex("810102018202820a008382014c")
+ivs = []
+for path in sys.argv[1:]:
+    wire = Path(path).read_bytes()
+    if wire.count(marker) != 1:
+        raise SystemExit("expected one lab BCB IV field")
+    offset = wire.index(marker) + len(marker)
+    ivs.append(wire[offset:offset + 12])
+if len(ivs[0]) != 12 or len(ivs[1]) != 12 or ivs[0] == ivs[1]:
+    raise SystemExit("sender processes did not produce distinct 96-bit IVs")
+print("Separate Rust sender processes used distinct IVs with the same key")
+PY_CHECK_IV
 timeout --kill-after=2s 20s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$run" --node 5 --port-base "$base" >"$stage/node5.log" 2>&1 &
 pid=$!

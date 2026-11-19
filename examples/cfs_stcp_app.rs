@@ -6,6 +6,9 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
+#[path = "support/five_node.rs"]
+mod five_node;
+
 #[path = "support/relay.rs"]
 mod relay;
 
@@ -22,6 +25,11 @@ pub extern "C" fn RustStcp_AppStep() -> i32 {
 
 /// Selects the live relay check when the staged cFE run provides a port base.
 fn check_task() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(run) = std::env::var_os("RUST_BPSEC_SOURCE_DIR") {
+        let run = std::path::PathBuf::from(run);
+        let port = std::env::var("RUST_BPSEC_RELAY_PORT")?.parse()?;
+        return five_node::send_run(&run.join("input"), &run.join("video.key"), port);
+    }
     if let Some(base) = std::env::var_os("RUST_TCPCL_RELAY_PORT_BASE") {
         return relay::verify(base.to_str().ok_or("invalid relay port base")?.parse()?);
     }

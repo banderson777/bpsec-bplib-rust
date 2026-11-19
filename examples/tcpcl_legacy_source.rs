@@ -1,5 +1,6 @@
 //! Verify an ADU queued by the legacy BPNode source reaches a Rust socket.
 
+use bpsec_bplib_rust::bpsec::unprotect;
 use bpsec_bplib_rust::bundle::{Bundle, Ipn};
 
 use bpsec_bplib_rust::connection::DeadlineStream;
@@ -15,13 +16,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let port: u16 = args
         .next()
-        .ok_or("usage: tcpcl_legacy_source PORT EXPECTED_ADU OUTPUT")?
+        .ok_or("usage: tcpcl_legacy_source PORT EXPECTED_ADU OUTPUT [KEY]")?
         .parse()?;
     let expected_adu = std::fs::read(args.next().ok_or("expected ADU path")?)?;
-    let output = args
-        .next()
-        .filter(|_| args.next().is_none())
-        .ok_or("expected capture path")?;
+    let output = args.next().ok_or("expected capture path")?;
+    let key_path = args.next();
+    if args.next().is_some() {
+        return Err("unexpected argument".into());
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     listener.set_nonblocking(true)?;
     let timeout = Duration::from_secs(8);
@@ -57,7 +59,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &local,
         17000,
     )?;
-    let bundle = Bundle::decode_legacy_lab(&wire)?;
+    let plain = if let Some(key_path) = key_path {
+        let key: [u8; 32] = std::fs::read(key_path)?
+            .try_into()
+            .map_err(|_| "expected a 32-byte key")?;
+        unprotect(&key, &wire)?
+    } else {
+        wire.clone()
+    };
+    let bundle = Bundle::decode_legacy_lab(&plain)?;
     if bundle.source != Ipn(10, 1)
         || bundle.destination != Ipn(50, 1)
         || bundle.payload != expected_adu

@@ -14,7 +14,11 @@ void RustStcp_AppMain(void)
     {
         if (RustStcp_AppStep() == 0)
         {
-            if (getenv("RUST_TCPCL_RELAY_PORT_BASE") != NULL)
+            if (getenv("RUST_BPSEC_SOURCE_DIR") != NULL)
+            {
+                CFE_ES_WriteToSysLog("RUST_STCP_APP: protected source completed on cFE application task\n");
+            }
+            else if (getenv("RUST_TCPCL_RELAY_PORT_BASE") != NULL)
             {
                 CFE_ES_WriteToSysLog("RUST_STCP_APP: TCPCLv4 relay check passed on cFE application task\n");
             }
