@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,8 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink ]]; then
-    printf 'Expected baseline, wrong-key, or restart-sink\n' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source ]]; then
+    printf 'Expected baseline, wrong-key, restart-sink, or restart-source\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -52,8 +52,21 @@ for node in 5 4 3 2; do
     pids+=("$!")
 done
 
+# Wait for the downstream route before injecting a non-custodial source fixture.
+for node in 4 3 2; do
+    for ((attempt = 0; attempt < 100; attempt++)); do
+        grep -Fq "DEMO node=$node contact=1 started" "$stage/node$node.log" && break
+        sleep 0.05
+    done
+    grep -F "DEMO node=$node contact=1 started" "$stage/node$node.log"
+done
+
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
-if [[ "$mode" == restart-sink ]]; then
+if [[ "$mode" == restart-source ]]; then
+    python3 -c 'import time; print(time.time_ns() // 1_000_000 - 946_684_800_000)' >"$stage/source-creation-ms"
+    source_env+=(RUST_BPSEC_CREATION_FILE="$stage/source-creation-ms")
+fi
+if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
     source_env+=(RUST_BPSEC_SOURCE_GATE="$stage/release-source")
 fi
 (cd "$stage/source" && env "${source_env[@]}" timeout --kill-after=2s 24s ./core-cpu1) \
@@ -62,7 +75,7 @@ source_pid=$!
 sink_pid=${pids[0]}
 pids+=("$source_pid")
 
-if [[ "$mode" == restart-sink ]]; then
+if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
     receipt_dir="$stage/run/node5/receipts"
     for ((attempt = 0; attempt < 160; attempt++)); do
         compgen -G "$receipt_dir/*.adu" >/dev/null && break
@@ -71,6 +84,22 @@ if [[ "$mode" == restart-sink ]]; then
     receipts=("$receipt_dir/"*.adu)
     [[ ${#receipts[@]} == 1 && -f "${receipts[0]}" && ! -e "$stage/run/node5/output/complete" ]]
     sha256sum -- "${receipts[0]}" >"$stage/restart-checkpoint.sha256"
+fi
+if [[ "$mode" == restart-source ]]; then
+    kill "$source_pid"
+    wait "$source_pid" || true
+    [[ ! -e "$stage/run/node5/output/complete" ]]
+    mv -- "$stage/source.log" "$stage/source-before-restart.log"
+    touch "$stage/release-source"
+    # Use an independent cFE runtime directory for the new process instance.
+    mkdir "$stage/restarted-source"
+    cp -- "$stage/source/core-cpu1" "$stage/restarted-source/"
+    cp -r -- "$stage/source/cf" "$stage/restarted-source/"
+    (cd "$stage/restarted-source" && env "${source_env[@]}" timeout --kill-after=2s 20s ./core-cpu1) \
+        >"$stage/source.log" 2>&1 &
+    source_pid=$!
+    pids[-1]=$source_pid
+elif [[ "$mode" == restart-sink ]]; then
     kill "$sink_pid"
     wait "$sink_pid" || true
     timeout --kill-after=2s 35s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
@@ -116,4 +145,8 @@ cmp "$stage/segments/segment-000000.ts" "$stage/run/node5/output/ground-000000.t
 if [[ "$mode" == restart-sink ]]; then
     grep -F 'DEMO complete:' "$stage/node5-restart.log"
     printf 'Legacy sink completed after restarting with a persisted receipt\n'
+fi
+if [[ "$mode" == restart-source ]]; then
+    sha256sum --check "$stage/restart-checkpoint.sha256"
+    printf 'Restarted Rust source replayed the staged ADUs and completed delivery\n'
 fi

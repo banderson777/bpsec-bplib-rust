@@ -160,3 +160,11 @@ until the legacy sink has persisted a receipt. The harness restarts the sink,
 waits for both ends of its contact to reconnect, verifies the receipt's
 SHA-256 hash, and releases EOF. The run passes only when the restarted sink
 reports completion and its published bytes match the input.
+
+Append `restart-source` to terminate the Rust cFE source after the sink
+persists its first receipt, then start a fresh source process and replay
+the staged ADUs. The harness stores the lab creation timestamp ahead of
+the first process so replay uses the same bundle identities. Each protection
+call generates a fresh IV. The check requires byte-identical sink output,
+completion, and an unchanged hash for the first receipt. The source replays
+staged input and does not keep a durable custody queue.

@@ -58,10 +58,16 @@ pub fn send_run(
         return Err("unexpected first relay identity".into());
     }
 
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .checked_sub(Duration::from_secs(946_684_800))
-        .ok_or("host time precedes DTN epoch")?;
+    let creation_time_ms = if let Some(path) = std::env::var_os("RUST_BPSEC_CREATION_FILE") {
+        fs::read_to_string(path)?.trim().parse()?
+    } else {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .checked_sub(Duration::from_secs(946_684_800))
+            .ok_or("host time precedes DTN epoch")?
+            .as_millis()
+            .try_into()?
+    };
     let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
     for (sequence, entry) in entries.iter().enumerate() {
         let data = fs::read(entry.path())?;
@@ -69,7 +75,7 @@ pub fn send_run(
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
             report_to: Ipn(10, 0),
-            creation_time_ms: timestamp.as_millis().try_into()?,
+            creation_time_ms,
             sequence: sequence as u64,
             lifetime_ms: 3_600_000,
             payload: &data,
