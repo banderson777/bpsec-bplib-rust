@@ -37,6 +37,7 @@ cp -- "$core" "$stage/core-cpu1"
 cp -- "$target/rust_stcp_app.so" "$stage/cf/"
 cp -- examples/cfs_stcp_app.scr "$stage/cf/cfe_es_startup.scr"
 
+: >"$stage/peer.log"
 "${peer[@]}" >"$stage/peer.log" 2>&1 &
 peer_pid=$!
 # Reap the peer on an early failure as well as on success.
