@@ -48,3 +48,11 @@ into `cf/` and `examples/cfs_stcp_app.scr` installed as `cf/cfe_es_startup.scr`.
 After starting the core, check for the Rust work-step marker and
 `Exit Application RUST_STCP_APP Success`. This test exchanges two STCP frames over loopback TCP
 on a real cFE application task.
+
+To exercise a separate process, build it in advance with
+`cargo build --locked --example cfs_stcp_peer`. Run the resulting peer in
+one terminal and start the staged core in a second terminal with
+`RUST_STCP_PEER=127.0.0.1:PORT ./core-cpu1`, using the address printed
+by the peer. The peer waits up to ten seconds for a connection, checks the
+request's wire bytes, sends the response, and exits. Omit the variable for
+the self-contained task test.

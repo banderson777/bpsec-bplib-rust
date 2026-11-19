@@ -2,7 +2,7 @@
 
 use bpsec_bplib_rust::connection::StcpConnection;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
 /// Verifies an STCP exchange on the cFE task and returns zero on success.
@@ -20,13 +20,27 @@ pub extern "C" fn RustStcp_AppStep() -> i32 {
 /// The raw peer verifies the legacy wire bytes independently of the codec.
 fn check_connection() -> io::Result<()> {
     let timeout = Duration::from_secs(2);
+    if let Some(address) = std::env::var_os("RUST_STCP_PEER") {
+        let address: SocketAddr = address
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .filter(SocketAddr::is_ipv4)
+            .filter(|addr| addr.ip().is_loopback())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a loopback IPv4 peer address",
+                )
+            })?;
+        return exchange(TcpStream::connect_timeout(&address, timeout)?, timeout);
+    }
+
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let socket = TcpStream::connect_timeout(&listener.local_addr()?, timeout)?;
     let (mut peer, _) = listener.accept()?;
     peer.set_read_timeout(Some(timeout))?;
     peer.set_write_timeout(Some(timeout))?;
     let mut session = StcpConnection::new(socket, 3, timeout)?;
-
     session.send(b"DTN")?;
     let mut wire = [0; 7];
     peer.read_exact(&mut wire)?;
@@ -37,6 +51,18 @@ fn check_connection() -> io::Result<()> {
         ));
     }
     peer.write_all(b"\0\0\0\x03ACK")?;
+    verify_response(&mut session)
+}
+
+/// Sends the smoke request and verifies the peer response before returning.
+fn exchange(socket: TcpStream, timeout: Duration) -> io::Result<()> {
+    let mut session = StcpConnection::new(socket, 3, timeout)?;
+    session.send(b"DTN")?;
+    verify_response(&mut session)
+}
+
+/// Checks the exact payload returned by either test peer.
+fn verify_response(session: &mut StcpConnection) -> io::Result<()> {
     if session.receive()? != b"ACK" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
