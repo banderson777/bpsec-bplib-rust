@@ -80,3 +80,8 @@ The legacy peer returns a distinct BPv7 reply with swapped source and
 destination, a report-to endpoint matching the reply source, and sequence 41.
 The standalone Rust peer returns a matching wire fixture. The cFE application
 checks the decoded reply fields and payload.
+
+The TCPCLv4 startup module exchanges contact headers and session parameters
+for the legacy BPNode mission's plain-TCP loopback profile. The caller supplies
+a stream with timeouts. Bundle segments, acknowledgements, and session lifetime
+handling remain separate from this handshake.

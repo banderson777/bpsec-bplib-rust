@@ -1,0 +1,96 @@
+//! TCPCLv4 startup for the legacy BPNode lab's loopback profile.
+
+use std::io::{self, Read, Write};
+
+const CONTACT: [u8; 6] = *b"dtn!\x04\0";
+
+/// Limits and identity advertised during session initialization.
+#[derive(Debug, Eq, PartialEq)]
+pub struct SessionInit {
+    pub keepalive_seconds: u16,
+    pub segment_mru: u64,
+    pub transfer_mru: u64,
+    pub node_id: String,
+}
+
+/// Exchanges contact headers and session parameters and returns the peer's
+/// advertisement. The caller supplies a bounded stream and discards it on error.
+/// This lab profile uses plain TCP and empty session extension lists.
+pub fn handshake(
+    stream: &mut (impl Read + Write),
+    active: bool,
+    local: &SessionInit,
+) -> io::Result<SessionInit> {
+    let id = local.node_id.as_bytes();
+    let length = u16::try_from(id.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    if local.segment_mru == 0 || local.transfer_mru == 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut init = [0; 21];
+    init[0] = 7;
+    init[1..3].copy_from_slice(&local.keepalive_seconds.to_be_bytes());
+    init[3..11].copy_from_slice(&local.segment_mru.to_be_bytes());
+    init[11..19].copy_from_slice(&local.transfer_mru.to_be_bytes());
+    init[19..].copy_from_slice(&length.to_be_bytes());
+    let send_init = |stream: &mut dyn Write| -> io::Result<()> {
+        stream.write_all(&init)?;
+        stream.write_all(id)?;
+        stream.write_all(&[0; 4])?;
+        stream.flush()
+    };
+    if active {
+        stream.write_all(&CONTACT)?;
+        stream.flush()?;
+    }
+    let mut header = [0; 6];
+    stream.read_exact(&mut header)?;
+    if header != CONTACT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported TCPCLv4 contact header",
+        ));
+    }
+    if active {
+        send_init(stream)?;
+    } else {
+        stream.write_all(&CONTACT)?;
+        stream.flush()?;
+    }
+    let peer = read_init(stream)?;
+    if !active {
+        send_init(stream)?;
+    }
+    Ok(peer)
+}
+
+/// Reads one session advertisement, rejecting unsupported extensions.
+fn read_init(stream: &mut impl Read) -> io::Result<SessionInit> {
+    let mut fixed = [0; 21];
+    stream.read_exact(&mut fixed)?;
+    let segment_mru = u64::from_be_bytes(fixed[3..11].try_into().unwrap());
+    let transfer_mru = u64::from_be_bytes(fixed[11..19].try_into().unwrap());
+    if fixed[0] != 7 || segment_mru == 0 || transfer_mru == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid session init",
+        ));
+    }
+    let mut node = vec![0; usize::from(u16::from_be_bytes([fixed[19], fixed[20]]))];
+    stream.read_exact(&mut node)?;
+    let mut extensions = [0; 4];
+    stream.read_exact(&mut extensions)?;
+    if extensions != [0; 4] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported session extensions",
+        ));
+    }
+    let node_id = String::from_utf8(node)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(SessionInit {
+        keepalive_seconds: u16::from_be_bytes([fixed[1], fixed[2]]),
+        segment_mru,
+        transfer_mru,
+        node_id,
+    })
+}
