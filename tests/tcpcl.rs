@@ -79,3 +79,63 @@ fn single_segment_checks_ack_id_and_length() {
         });
     }
 }
+
+#[test]
+fn receives_and_acknowledges_only_a_complete_bounded_segment() {
+    use bpsec_bplib_rust::tcpcl::{receive_single_segment, send_single_segment};
+    use std::io::Write;
+    use std::net::Shutdown;
+
+    let limits = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 8,
+        transfer_mru: 8,
+        node_id: String::new(),
+    };
+    let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+    for socket in [&sender, &receiver] {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+    }
+    std::thread::scope(|scope| {
+        let sending = scope.spawn(|| send_single_segment(&mut sender, &limits, 17, b"bundle"));
+        assert_eq!(
+            receive_single_segment(&mut receiver, &limits, 8).unwrap(),
+            (17, b"bundle".to_vec())
+        );
+        sending.join().unwrap().unwrap();
+    });
+
+    // Announce three bytes but supply only one. The receiver must never ACK it.
+    sender
+        .write_all(b"\x01\x03\0\0\0\0\0\0\0\x09\0\0\0\0\0\0\0\0\0\0\0\x03B")
+        .unwrap();
+    sender.shutdown(Shutdown::Write).unwrap();
+    assert_eq!(
+        receive_single_segment(&mut receiver, &limits, 8)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    drop(receiver);
+    let mut ack = [0];
+    assert_eq!(std::io::Read::read(&mut sender, &mut ack).unwrap(), 0);
+
+    let (mut oversized, mut receiver) = UnixStream::pair().unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    oversized
+        .write_all(b"\x01\x03\0\0\0\0\0\0\0\x09\0\0\0\0\0\0\0\0\0\0\0\x09")
+        .unwrap();
+    assert_eq!(
+        receive_single_segment(&mut receiver, &limits, 8)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+}

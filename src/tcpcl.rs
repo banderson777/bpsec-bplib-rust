@@ -140,3 +140,54 @@ pub fn send_single_segment(
     }
     Ok(())
 }
+
+/// Receives one complete segment and acknowledges its transfer ID and byte count.
+///
+/// The caller sets socket timeouts and a local allocation limit, and owns
+/// application validation of the returned bundle. Discard the session on error.
+pub fn receive_single_segment(
+    stream: &mut (impl Read + Write),
+    local: &SessionInit,
+    max_bundle_bytes: usize,
+) -> io::Result<(u64, Vec<u8>)> {
+    let mut prefix = [0; 2];
+    stream.read_exact(&mut prefix)?;
+    if prefix != [1, 3] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected complete transfer segment",
+        ));
+    }
+    let mut fields = [0; 12];
+    stream.read_exact(&mut fields)?;
+    let id = u64::from_be_bytes(fields[..8].try_into().unwrap());
+    if fields[8..] != [0; 4] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported transfer extensions",
+        ));
+    }
+    let mut length_bytes = [0; 8];
+    stream.read_exact(&mut length_bytes)?;
+    let wire_length = u64::from_be_bytes(length_bytes);
+    let length = usize::try_from(wire_length)
+        .ok()
+        .filter(|length| *length != 0 && *length <= max_bundle_bytes)
+        .filter(|_| wire_length <= local.segment_mru.min(local.transfer_mru))
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "segment exceeds local limits")
+        })?;
+
+    let mut bundle = Vec::new();
+    bundle.try_reserve_exact(length).map_err(io::Error::other)?;
+    bundle.resize(length, 0);
+    stream.read_exact(&mut bundle)?;
+
+    let mut ack = [0; 18];
+    ack[..2].copy_from_slice(&[2, 3]);
+    ack[2..10].copy_from_slice(&fields[..8]);
+    ack[10..].copy_from_slice(&length_bytes);
+    stream.write_all(&ack)?;
+    stream.flush()?;
+    Ok((id, bundle))
+}

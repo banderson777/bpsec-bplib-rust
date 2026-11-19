@@ -96,3 +96,8 @@ Append `tests/fixtures/bpv7-block-crc16.cbor` to the probe command to send
 one complete TCPCLv4 segment and check the peer's transfer ID and cumulative
 length acknowledgement. The acknowledgement verifies transport receipt.
 Application delivery is a separate check.
+
+The TCPCLv4 module can also receive one complete segment and acknowledge its
+transfer ID and length. It checks both the advertised limits and a separate
+allocation limit before reading the payload. Application validation starts
+after transport acknowledgement. Multi-segment transfers remain open.
