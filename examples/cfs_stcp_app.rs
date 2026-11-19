@@ -60,7 +60,7 @@ fn exchange(socket: TcpStream, timeout: Duration) -> io::Result<()> {
     let fixture = include_bytes!("../tests/fixtures/rfc9173-exA113.cbor");
     let expected = Bundle::decode(fixture).map_err(io::Error::other)?;
     let mut session = StcpConnection::new(socket, 1024, timeout)?;
-    session.send(&expected.encode())?;
+    session.send(&expected.encode_with_primary_crc())?;
     let response = session.receive()?;
     let received = Bundle::decode(&response).map_err(io::Error::other)?;
     if received != expected || received.destination != Ipn(1, 2) || received.source != Ipn(2, 1) {

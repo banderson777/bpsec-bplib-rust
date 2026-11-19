@@ -1,6 +1,4 @@
-//! Minimal BPv7 codec for the unprotected, two-block IPN test profile.
-//! This profile is for interoperability fixtures where integrity is provided
-//! outside the bundle. It does not process extension blocks or block CRCs.
+//! BPv7 codec for the two-block IPN test profile with optional primary CRC-16.
 
 /// A two-component IPN endpoint identifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,7 +19,17 @@ pub struct Bundle<'a> {
 impl<'a> Bundle<'a> {
     /// Encodes a primary block and payload block using definite-length fields.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![0x9f, 0x88, 7, 0, 0];
+        self.encode_profile(false)
+    }
+
+    /// Encodes the two-block bundle with a CRC-16 on the primary block.
+    pub fn encode_with_primary_crc(&self) -> Vec<u8> {
+        self.encode_profile(true)
+    }
+
+    /// Writes the common fields and inserts a primary CRC when requested.
+    fn encode_profile(&self, with_crc: bool) -> Vec<u8> {
+        let mut out = vec![0x9f, 0x88 + u8::from(with_crc), 7, 0, u8::from(with_crc)];
         for Ipn(node, service) in [self.destination, self.source, self.report_to] {
             out.extend([0x82, 2, 0x82]);
             encode_uint(&mut out, 0, node);
@@ -30,6 +38,11 @@ impl<'a> Bundle<'a> {
         out.push(0x82);
         for number in [self.creation_time_ms, self.sequence, self.lifetime_ms] {
             encode_uint(&mut out, 0, number);
+        }
+        if with_crc {
+            out.push(0x42);
+            let crc = crc16(out[1..].iter().copied().chain([0, 0]));
+            out.extend(crc.to_be_bytes());
         }
         out.extend([0x85, 1, 1, 0, 0]);
         encode_uint(&mut out, 0x40, self.payload.len() as u64);
@@ -41,7 +54,14 @@ impl<'a> Bundle<'a> {
     /// Decodes exactly one supported bundle, borrowing the payload bytes.
     /// Returns an error on truncation, trailing input or unsupported fields.
     pub fn decode(mut wire: &'a [u8]) -> Result<Self, &'static str> {
-        expect(&mut wire, &[0x9f, 0x88, 7, 0, 0])?;
+        expect(&mut wire, &[0x9f])?;
+        let primary = wire;
+        let with_crc = wire.starts_with(&[0x89, 7, 0, 1]);
+        if with_crc {
+            expect(&mut wire, &[0x89, 7, 0, 1])?;
+        } else {
+            expect(&mut wire, &[0x88, 7, 0, 0])?;
+        }
         let destination = decode_ipn(&mut wire)?;
         let source = decode_ipn(&mut wire)?;
         let report_to = decode_ipn(&mut wire)?;
@@ -49,6 +69,12 @@ impl<'a> Bundle<'a> {
         let creation_time_ms = decode_uint(&mut wire, 0)?;
         let sequence = decode_uint(&mut wire, 0)?;
         let lifetime_ms = decode_uint(&mut wire, 0)?;
+        if with_crc {
+            expect(&mut wire, &[0x42])?;
+            let checked = &primary[..primary.len() - wire.len()];
+            let expected = crc16(checked.iter().copied().chain([0, 0]));
+            expect(&mut wire, &expected.to_be_bytes()).map_err(|_| "invalid primary CRC-16")?;
+        }
         expect(&mut wire, &[0x85, 1, 1, 0, 0])?;
         let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
             .map_err(|_| "payload length does not fit this platform")?;
@@ -121,4 +147,16 @@ fn decode_uint(wire: &mut &[u8], kind: u8) -> Result<u64, &'static str> {
     let mut value = [0; 8];
     value[8 - length..].copy_from_slice(bytes);
     Ok(u64::from_be_bytes(value))
+}
+
+/// Computes the reflected CRC-16/X-25 used by the primary-block profile.
+fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
+    let mut crc = u16::MAX;
+    for byte in bytes {
+        crc ^= u16::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x8408 * (crc & 1));
+        }
+    }
+    !crc
 }

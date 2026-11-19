@@ -27,7 +27,7 @@ fn main() -> io::Result<()> {
     peer.set_nonblocking(false)?;
     peer.set_read_timeout(Some(Duration::from_secs(2)))?;
     peer.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let fixture = include_bytes!("../tests/fixtures/rfc9173-exA113.cbor");
+    let fixture = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
     let mut length = [0; 4];
     peer.read_exact(&mut length)?;
     if u32::from_be_bytes(length) as usize != fixture.len() {
@@ -36,7 +36,7 @@ fn main() -> io::Result<()> {
             "unexpected frame length",
         ));
     }
-    let mut request = [0; include_bytes!("../tests/fixtures/rfc9173-exA113.cbor").len()];
+    let mut request = [0; include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor").len()];
     peer.read_exact(&mut request)?;
     if &request != fixture {
         return Err(io::Error::new(

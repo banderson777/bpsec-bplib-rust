@@ -17,3 +17,14 @@ fn matches_rfc9173_unprotected_bundle_before_security_is_added() {
     }
     assert!(Bundle::decode(&[wire.as_slice(), &[0]].concat()).is_err());
 }
+
+#[test]
+fn primary_crc_matches_fixture_and_rejects_changed_primary_block() {
+    let profile = include_bytes!("fixtures/bpv7-primary-crc16.cbor");
+    let original = Bundle::decode(include_bytes!("fixtures/rfc9173-exA113.cbor")).unwrap();
+    assert_eq!(original.encode_with_primary_crc(), *profile);
+    assert_eq!(Bundle::decode(profile).unwrap(), original);
+    let mut changed = *profile;
+    changed[9] ^= 1;
+    assert_eq!(Bundle::decode(&changed), Err("invalid primary CRC-16"));
+}

@@ -20,14 +20,19 @@ printf 'Smoke test directory: %s\n' "$stage"
 target="$stage/target"
 make -f examples/Makefile.cfs CFE_FLAGS="$flags" RUST_TARGET_DIR="$target"
 if [[ -n "$legacy" ]]; then
-    includes=(-I"$legacy/integration")
-    for path in inc cla/inc ci/{eid,qm,mem,crc,time,rbt,em}/inc bpa/ct/inc aa/arp/inc; do
-        includes+=(-I"$legacy/bplib/$path")
+    bplib="$legacy/bplib"
+    qcbor="$legacy/BSL/deps/QCBOR"
+    includes=(-I"$legacy/integration" -I"$qcbor/inc")
+    for path in inc cla/inc ci/{eid,qm,mem,crc,time,rbt,em,cbor,pl}/inc \
+        ci/{cbor,crc}/src version/inc aa/{arp,nc,as,fwp}/inc bpa/{ct,pi,ebp,pdb,bi,stor}/inc; do
+        includes+=(-I"$bplib/$path")
     done
-    "${CC:-cc}" -std=gnu99 -Wall -Wextra -pthread "${includes[@]}" \
-        examples/legacy_stcp_peer.c "$legacy/integration/bplib_tcp_cla.c" \
-        -o "$target/legacy_stcp_peer"
-    peer=("$target/legacy_stcp_peer" tests/fixtures/rfc9173-exA113.cbor)
+    "${CC:-cc}" -std=gnu99 -Wall -Wextra -pthread -ffunction-sections -fdata-sections \
+        "${includes[@]}" examples/legacy_stcp_peer.c "$legacy/integration/bplib_tcp_cla.c" \
+        "$bplib"/ci/cbor/src/bplib_cbor_{decode_bundle,decode_primary,decode_canonical,decode_types,crc}.c \
+        "$bplib"/ci/{crc/src/bplib_crc,eid/src/bplib_eid}.c \
+        "$qcbor"/src/{qcbor_decode,UsefulBuf,ieee754}.c -Wl,--gc-sections -lm -o "$target/legacy_stcp_peer"
+    peer=("$target/legacy_stcp_peer" tests/fixtures/bpv7-primary-crc16.cbor)
 else
     cargo build --locked --example cfs_stcp_peer --target-dir "$target"
     peer=("$target/debug/examples/cfs_stcp_peer")

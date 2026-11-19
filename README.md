@@ -62,16 +62,15 @@ To build, stage, and verify the two-process exchange in one command, run
 Use matching files from the same native cFS build. The command prints its
 temporary directory and retains both process logs there for inspection.
 
-The separate-peer smoke test exchanges the BPv7 reference vector from
-[RFC 9173 Appendix A.1.1.3](https://www.rfc-editor.org/rfc/rfc9173.html#appendix-A.1.1.3),
-also shipped in the legacy BSL decoder corpus. This vector is the intermediate
-bundle before security is added. The peer checks the raw bytes and native cFE
-checks the decoded fields. The Rust codec currently supports this limited
-two-block IPN profile. Live legacy BPNode interoperability and BPSec remain open.
+The separate-peer smoke test exchanges a BPv7 bundle derived from
+[RFC 9173 Appendix A.1.1.3](https://www.rfc-editor.org/rfc/rfc9173.html#appendix-A.1.1.3).
+The original vector captures an intermediate bundle before protection is
+added. The smoke test adds a primary-block CRC-16 for compatibility with
+the legacy decoder. Unit tests retain both vectors.
 
-Pass the legacy integration checkout as a third argument to
-`examples/check_cfs_stcp.sh` to compile and run the original C STCP adapter
-as the peer. The C peer compares the received bundle with the reference
-fixture and returns it using the adapter. This checks cross-language
-transport and the Rust decoder. The C peer performs fixture comparison;
-live legacy BPNode delivery and C-side BPv7 decoding remain open.
+Pass a recursive clone of the legacy integration repository as a third
+argument to `examples/check_cfs_stcp.sh` to build the original C STCP
+adapter and BPLib/QCBOR decoder as the peer. Both decoders verify the
+endpoints and payload. The C fixture provides a bounded node config and
+rejects extension storage allocations. Live legacy BPNode delivery and
+BPSec remain open.
