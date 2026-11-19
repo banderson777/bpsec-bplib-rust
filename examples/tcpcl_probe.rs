@@ -1,6 +1,6 @@
 //! Open one TCPCLv4 session to a loopback BPNode contact.
 
-use bpsec_bplib_rust::tcpcl::{handshake, SessionInit};
+use bpsec_bplib_rust::tcpcl::{handshake, send_single_segment, SessionInit};
 use std::{
     env, io,
     net::{SocketAddr, TcpStream},
@@ -13,17 +13,18 @@ fn main() -> io::Result<()> {
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: tcpcl_probe LOOPBACK:PORT EXPECTED_NODE_ID",
+            "usage: tcpcl_probe LOOPBACK:PORT EXPECTED_NODE_ID [BUNDLE_FILE]",
         )
     };
     let address: SocketAddr = args
         .next()
         .and_then(|arg| arg.parse().ok())
         .ok_or_else(usage)?;
-    let expected = args
-        .next()
-        .filter(|_| args.next().is_none())
-        .ok_or_else(usage)?;
+    let expected = args.next().ok_or_else(usage)?;
+    let bundle = args.next();
+    if args.next().is_some() {
+        return Err(usage());
+    }
     if !address.ip().is_loopback() {
         return Err(usage());
     }
@@ -51,5 +52,20 @@ fn main() -> io::Result<()> {
         "TCPCLv4 established with {} (segment MRU {}, transfer MRU {})",
         peer.node_id, peer.segment_mru, peer.transfer_mru
     );
+    if let Some(path) = bundle {
+        use std::io::Read;
+        let file = std::fs::File::open(path)?;
+        let limit = peer.segment_mru.min(peer.transfer_mru).min(65536);
+        let mut bundle = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bundle)?;
+        if bundle.len() as u64 > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "bundle exceeds probe limit",
+            ));
+        }
+        send_single_segment(&mut socket, &peer, 1, &bundle)?;
+        println!("TCPCLv4 transfer 1 acknowledged ({} bytes)", bundle.len());
+    }
     Ok(())
 }

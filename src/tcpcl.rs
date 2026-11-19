@@ -94,3 +94,49 @@ fn read_init(stream: &mut impl Read) -> io::Result<SessionInit> {
         node_id,
     })
 }
+
+/// Sends one nonempty bundle in a complete segment and verifies its cumulative ACK.
+///
+/// This lab operation assumes the peer sends the transfer ACK as its next message.
+/// The caller assigns an unused transfer ID, configures socket timeouts, and
+/// discards the session after any framing or I/O error.
+pub fn send_single_segment(
+    stream: &mut (impl Read + Write),
+    peer: &SessionInit,
+    transfer_id: u64,
+    bundle: &[u8],
+) -> io::Result<()> {
+    let length = u64::try_from(bundle.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    if length == 0 || length > peer.segment_mru.min(peer.transfer_mru) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bundle exceeds single-segment limits",
+        ));
+    }
+
+    let mut header = [0; 22];
+    header[..2].copy_from_slice(&[1, 3]);
+    header[2..10].copy_from_slice(&transfer_id.to_be_bytes());
+    header[14..].copy_from_slice(&length.to_be_bytes());
+    stream.write_all(&header)?;
+    stream.write_all(bundle)?;
+    stream.flush()?;
+
+    let mut prefix = [0; 2];
+    stream.read_exact(&mut prefix)?;
+    if prefix != [2, 3] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected complete transfer ACK",
+        ));
+    }
+    let mut acknowledged = [0; 16];
+    stream.read_exact(&mut acknowledged)?;
+    if acknowledged[..8] != transfer_id.to_be_bytes() || acknowledged[8..] != length.to_be_bytes() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "transfer ACK ID or length mismatch",
+        ));
+    }
+    Ok(())
+}

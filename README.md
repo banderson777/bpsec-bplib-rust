@@ -91,3 +91,8 @@ start node 2 with the legacy five-node lab commands. Then run
 `cargo run --locked --example tcpcl_probe -- 127.0.0.1:4602 ipn:20.0`.
 For a custom port base, use that base plus two. The probe verifies the peer's
 node ID, prints its advertised limits, and closes the socket.
+
+Append `tests/fixtures/bpv7-block-crc16.cbor` to the probe command to send
+one complete TCPCLv4 segment and check the peer's transfer ID and cumulative
+length acknowledgement. The acknowledgement verifies transport receipt.
+Application delivery is a separate check.
