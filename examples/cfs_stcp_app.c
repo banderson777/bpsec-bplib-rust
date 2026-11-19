@@ -13,7 +13,7 @@ void RustStcp_AppMain(void)
     {
         if (RustStcp_AppStep() == 0)
         {
-            CFE_ES_WriteToSysLog("RUST_STCP_APP: Rust work step passed on cFE application task\n");
+            CFE_ES_WriteToSysLog("RUST_STCP_APP: STCP loopback exchange passed on cFE application task\n");
             RunStatus = CFE_ES_RunStatus_APP_EXIT;
         }
         else

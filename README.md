@@ -46,5 +46,5 @@ whose C entry point calls Executive Services using the mission headers.
 Use a fresh staging directory as above, with `target/rust_stcp_app.so` copied
 into `cf/` and `examples/cfs_stcp_app.scr` installed as `cf/cfe_es_startup.scr`.
 After starting the core, check for the Rust work-step marker and
-`Exit Application RUST_STCP_APP Success`. This test executes one framing check
+`Exit Application RUST_STCP_APP Success`. This test exchanges two STCP frames over loopback TCP
 on a real cFE application task.
