@@ -29,9 +29,9 @@ if [[ -n "$legacy" ]]; then
     done
     "${CC:-cc}" -std=gnu99 -Wall -Wextra -pthread -ffunction-sections -fdata-sections \
         "${includes[@]}" examples/legacy_stcp_peer.c "$legacy/integration/bplib_tcp_cla.c" \
-        "$bplib"/ci/cbor/src/bplib_cbor_{decode_bundle,decode_primary,decode_canonical,decode_types,crc}.c \
-        "$bplib"/ci/{crc/src/bplib_crc,eid/src/bplib_eid}.c \
-        "$qcbor"/src/{qcbor_decode,UsefulBuf,ieee754}.c -Wl,--gc-sections -lm -o "$target/legacy_stcp_peer"
+        "$bplib"/ci/cbor/src/bplib_cbor_{decode_bundle,decode_primary,decode_canonical,decode_types,crc,encode_bundle,encode_primary,encode_payload,encode_extension,encode_types}.c \
+        "$bplib"/ci/{crc/src/bplib_crc,eid/src/bplib_eid,mem/src/bplib_mem}.c \
+        "$qcbor"/src/{qcbor_decode,qcbor_encode,UsefulBuf,ieee754}.c -Wl,--gc-sections -Wl,--wrap=BPLib_MEM_BlockAlloc -lm -o "$target/legacy_stcp_peer"
     peer=("$target/legacy_stcp_peer" tests/fixtures/bpv7-primary-crc16.cbor)
 else
     cargo build --locked --example cfs_stcp_peer --target-dir "$target"

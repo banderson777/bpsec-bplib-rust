@@ -70,7 +70,8 @@ the legacy decoder. Unit tests retain both vectors.
 
 Pass a recursive clone of the legacy integration repository as a third
 argument to `examples/check_cfs_stcp.sh` to build the original C STCP
-adapter and BPLib/QCBOR decoder as the peer. Both decoders verify the
-endpoints and payload. The C fixture provides a bounded node config and
+adapter and BPLib/QCBOR codec as the peer. Both decoders verify the
+endpoints and payload. The legacy encoder rebuilds both blocks and
+computes a fresh primary CRC-16 for the response. The C fixture provides a bounded node config and
 rejects extension storage allocations. Live legacy BPNode delivery and
 BPSec remain open.
