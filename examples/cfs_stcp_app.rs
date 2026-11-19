@@ -6,15 +6,27 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
+#[path = "support/relay.rs"]
+mod relay;
+
 /// Verifies an STCP exchange on the cFE task and returns zero on success.
 /// Catches Rust panics before control returns to Executive Services.
 #[no_mangle]
 pub extern "C" fn RustStcp_AppStep() -> i32 {
-    if matches!(std::panic::catch_unwind(check_connection), Ok(Ok(()))) {
+    if matches!(std::panic::catch_unwind(check_task), Ok(Ok(()))) {
         0
     } else {
         -1
     }
+}
+
+/// Selects the live relay check when the staged cFE run provides a port base.
+fn check_task() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(base) = std::env::var_os("RUST_TCPCL_RELAY_PORT_BASE") {
+        return relay::verify(base.to_str().ok_or("invalid relay port base")?.parse()?);
+    }
+    check_connection()?;
+    Ok(())
 }
 
 /// Exchanges one frame in each direction with a raw TCP peer on loopback.

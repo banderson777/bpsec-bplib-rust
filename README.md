@@ -110,3 +110,9 @@ contact, and compares the bundle delivered on its outbound contact with the
 original endpoints, timestamp, and payload. The Rust contacts run in one
 host process. The command retains the probe and relay logs in a temporary
 directory. This covers one relay hop with an unprotected single segment.
+
+Append the native `core-cpu1` executable and its matching
+`sample_app.dir/flags.make` to the relay check command to run both Rust
+contacts on a native cFE application task. The harness starts a separate
+legacy cFE process for BPNode and checks the Rust application's success
+marker and Executive Services exit status. Both cFE logs are retained.

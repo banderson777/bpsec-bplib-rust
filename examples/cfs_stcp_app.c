@@ -1,6 +1,7 @@
 /* cFE owns the application lifecycle. Keep task exit on the C side of the ABI. */
 #include "cfe.h"
 #include <stdint.h>
+#include <stdlib.h>
 
 extern int32_t RustStcp_AppStep(void);
 
@@ -13,7 +14,14 @@ void RustStcp_AppMain(void)
     {
         if (RustStcp_AppStep() == 0)
         {
-            CFE_ES_WriteToSysLog("RUST_STCP_APP: STCP loopback exchange passed on cFE application task\n");
+            if (getenv("RUST_TCPCL_RELAY_PORT_BASE") != NULL)
+            {
+                CFE_ES_WriteToSysLog("RUST_STCP_APP: TCPCLv4 relay check passed on cFE application task\n");
+            }
+            else
+            {
+                CFE_ES_WriteToSysLog("RUST_STCP_APP: STCP loopback exchange passed on cFE application task\n");
+            }
             RunStatus = CFE_ES_RunStatus_APP_EXIT;
         }
         else
