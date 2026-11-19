@@ -68,3 +68,10 @@ also shipped in the legacy BSL decoder corpus. This vector is the intermediate
 bundle before security is added. The peer checks the raw bytes and native cFE
 checks the decoded fields. The Rust codec currently supports this limited
 two-block IPN profile. Live legacy BPNode interoperability and BPSec remain open.
+
+Pass the legacy integration checkout as a third argument to
+`examples/check_cfs_stcp.sh` to compile and run the original C STCP adapter
+as the peer. The C peer compares the received bundle with the reference
+fixture and returns it using the adapter. This checks cross-language
+transport and the Rust decoder. The C peer performs fixture comparison;
+live legacy BPNode delivery and C-side BPv7 decoding remain open.
