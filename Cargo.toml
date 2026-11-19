@@ -3,3 +3,7 @@ name = "bpsec-bplib-rust"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+
+[[example]]
+name = "cfs_stcp_smoke"
+crate-type = ["cdylib"]
