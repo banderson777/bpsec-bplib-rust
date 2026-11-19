@@ -85,3 +85,9 @@ The TCPCLv4 startup module exchanges contact headers and session parameters
 for the legacy BPNode mission's plain-TCP loopback profile. The caller supplies
 a stream with timeouts. Bundle segments, acknowledgements, and session lifetime
 handling remain separate from this handshake.
+
+To verify session startup against a running legacy BPNode relay, prepare and
+start node 2 with the legacy five-node lab commands. Then run
+`cargo run --locked --example tcpcl_probe -- 127.0.0.1:4602 ipn:20.0`.
+For a custom port base, use that base plus two. The probe verifies the peer's
+node ID, prints its advertised limits, and closes the socket.
