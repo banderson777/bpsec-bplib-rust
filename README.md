@@ -19,7 +19,7 @@ second runtime target once it implements and validates those services.
 `StcpConnection` sends and receives bounded frames on an owned TCP socket. It
 closes the session after a receive or socket-write error so the caller can
 reconnect on a clean frame boundary. The loopback test checks bytes directly
-against the legacy wire framing. Socket timeouts apply per blocking operation.
+against the legacy wire framing. A monotonic timeout applies to each complete frame, including its header and payload.
 
 ## Native cFE loader smoke test
 

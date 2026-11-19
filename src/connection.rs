@@ -1,19 +1,20 @@
 //! Owns the TCP stream used by one STCP session.
 
 use crate::{read_stcp_frame, write_stcp_frame};
-use std::io;
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A blocking STCP connection with a configured frame limit.
 pub struct StcpConnection {
     stream: Option<TcpStream>,
     max_len: usize,
+    timeout: Duration,
 }
 
 impl StcpConnection {
     /// Takes ownership of a connected socket and configures its read and write
-    /// timeouts. These are socket I/O timeouts, applied per blocking operation.
+    /// deadline for each complete frame transfer.
     pub fn new(stream: TcpStream, max_len: usize, timeout: Duration) -> io::Result<Self> {
         if max_len == 0 || timeout.is_zero() {
             return Err(io::Error::new(
@@ -22,18 +23,17 @@ impl StcpConnection {
             ));
         }
         stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(timeout))?;
         Ok(Self {
             stream: Some(stream),
             max_len,
+            timeout,
         })
     }
 
     /// Reads one frame. A framing or I/O error closes the session because
     /// bytes may already have been consumed from the stream.
     pub fn receive(&mut self) -> io::Result<Vec<u8>> {
-        self.transfer(read_stcp_frame)
+        self.transfer(|stream, max_len| read_stcp_frame(stream, max_len))
     }
 
     /// Sends one frame. Invalid local frame lengths leave the connection usable.
@@ -52,16 +52,71 @@ impl StcpConnection {
     /// Runs one frame operation and releases the socket on error.
     fn transfer<T>(
         &mut self,
-        operation: impl FnOnce(&mut TcpStream, usize) -> io::Result<T>,
+        operation: impl FnOnce(&mut FrameIo<'_>, usize) -> io::Result<T>,
     ) -> io::Result<T> {
         let stream = self
             .stream
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "STCP session closed"))?;
-        let result = operation(stream, self.max_len);
+        let deadline = Instant::now().checked_add(self.timeout).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "frame deadline overflow")
+        })?;
+        let result = operation(&mut FrameIo { stream, deadline }, self.max_len);
         if result.is_err() {
             self.stream.take();
         }
         result
+    }
+}
+
+/// Applies one monotonic deadline to all socket operations for a frame.
+struct FrameIo<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl FrameIo<'_> {
+    /// Computes the remaining budget before issuing another socket operation.
+    fn remaining(&self) -> io::Result<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "STCP frame timed out",
+            ))
+        } else {
+            Ok(remaining)
+        }
+    }
+
+    /// Normalizes platform-specific blocking socket timeout errors.
+    fn normalize(result: io::Result<usize>) -> io::Result<usize> {
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                Err(io::Error::new(io::ErrorKind::TimedOut, error))
+            }
+            result => result,
+        }
+    }
+}
+
+impl Read for FrameIo<'_> {
+    /// Reads using the remaining frame budget.
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        Self::normalize(self.stream.read(buffer))
+    }
+}
+
+impl Write for FrameIo<'_> {
+    /// Writes using the remaining frame budget.
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        Self::normalize(self.stream.write(buffer))
+    }
+
+    /// Flushes the underlying unbuffered TCP stream.
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
     }
 }
