@@ -126,9 +126,9 @@ budget as the rest of that transfer.
 Run the legacy application endpoint checks with
 `bash examples/check_bpnode_endpoints.sh LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE`.
 The harness queues a unique ADU through legacy node 1, verifies its exact
-bytes and endpoints in Rust, protects that bundle with the legacy C BSL
-bridge, and sends it from Rust to legacy node 5. It compares the file
-published by node 5 with the original input. The isolated source fixture
+bytes and endpoints in Rust, then generates a distinct ADU and bundle in Rust
+for node 5. The legacy C BSL bridge protects the Rust-generated bundle. The
+harness compares the file published by node 5 with the distinct Rust input. The isolated source fixture
 uses the lab's existing plaintext test mode. Rust runs as a host peer for
 this endpoint check. The legacy sink retains its normal BPSec validation.
 The separate relay harness covers the Rust cFE task.

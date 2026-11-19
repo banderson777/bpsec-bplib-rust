@@ -17,7 +17,7 @@ repo=$PWD
 stage=$(mktemp -d "${TMPDIR:-/tmp}/bpnode-endpoints.XXXXXX")
 printf 'Evidence directory: %s\n' "$stage"
 run="$stage/run"
-cargo build --locked --example tcpcl_legacy_source --example tcpcl_probe --target-dir "$stage/target"
+cargo build --locked --example tcpcl_legacy_source --example tcpcl_probe --example legacy_sink_bundle --target-dir "$stage/target"
 mkdir "$stage/segments"
 printf 'Legacy application payload %s\n' "$(basename "$stage")" >"$stage/segments/segment-000000.ts"
 python3 "$legacy/demo/five_node.py" prepare --build-dir "$build" --run-dir "$run" --segment-dir "$stage/segments"
@@ -32,9 +32,13 @@ trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 
+printf 'Rust application payload %s\n' "$(basename "$stage")" >"$stage/rust-payload.ts"
+"$stage/target/debug/examples/legacy_sink_bundle" "$run/node5/session" \
+    "$stage/rust-payload.ts" "$stage/rust-plain.cbor"
+
 export LD_LIBRARY_PATH="$build/integration:$legacy/BSL/build/default/src:$legacy/BSL/testroot/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 (cd "$stage" && python3 "$repo/examples/protect_legacy_bundle.py" \
-    "$build/integration/libbplib_bsl_security.so" "$run/node5/video.key" plain.cbor protected.cbor) >"$stage/protection.log" 2>&1
+    "$build/integration/libbplib_bsl_security.so" "$run/node5/video.key" rust-plain.cbor protected.cbor) >"$stage/protection.log" 2>&1
 timeout --kill-after=2s 20s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$run" --node 5 --port-base "$base" >"$stage/node5.log" 2>&1 &
 pid=$!
@@ -51,5 +55,5 @@ for ((attempt = 0; attempt < 50; attempt++)); do
     [[ -f "$run/node5/output/ground-000000.ts" ]] && break
     sleep 0.1
 done
-cmp "$stage/segments/segment-000000.ts" "$run/node5/output/ground-000000.ts"
-printf 'Legacy BPNode sink published the exact application payload\n'
+cmp "$stage/rust-payload.ts" "$run/node5/output/ground-000000.ts"
+printf 'Legacy BPNode sink published the exact Rust-generated application payload\n'
