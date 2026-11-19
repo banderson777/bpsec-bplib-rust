@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,9 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key ]]; then
-    printf 'Expected baseline or wrong-key
-' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink ]]; then
+    printf 'Expected baseline, wrong-key, or restart-sink\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -53,9 +52,50 @@ for node in 5 4 3 2; do
     pids+=("$!")
 done
 
+source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
+if [[ "$mode" == restart-sink ]]; then
+    source_env+=(RUST_BPSEC_SOURCE_GATE="$stage/release-source")
+fi
+(cd "$stage/source" && env "${source_env[@]}" timeout --kill-after=2s 24s ./core-cpu1) \
+    >"$stage/source.log" 2>&1 &
+source_pid=$!
+sink_pid=${pids[0]}
+pids+=("$source_pid")
+
+if [[ "$mode" == restart-sink ]]; then
+    receipt_dir="$stage/run/node5/receipts"
+    for ((attempt = 0; attempt < 160; attempt++)); do
+        compgen -G "$receipt_dir/*.adu" >/dev/null && break
+        sleep 0.05
+    done
+    receipts=("$receipt_dir/"*.adu)
+    [[ ${#receipts[@]} == 1 && -f "${receipts[0]}" && ! -e "$stage/run/node5/output/complete" ]]
+    sha256sum -- "${receipts[0]}" >"$stage/restart-checkpoint.sha256"
+    kill "$sink_pid"
+    wait "$sink_pid" || true
+    timeout --kill-after=2s 35s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
+        --node 5 --port-base "$base" >"$stage/node5-restart.log" 2>&1 &
+    pids[0]=$!
+    for ((attempt = 0; attempt < 120; attempt++)); do
+        grep -Fq 'DEMO node=5 contact=0 started' "$stage/node5-restart.log" && break
+        sleep 0.05
+    done
+    grep -F 'DEMO node=5 contact=0 started' "$stage/node5-restart.log"
+    # The sink can finish its handshake before the upstream relay publishes
+    # its own contact state. Keep EOF gated until both sides are ready.
+    for ((attempt = 0; attempt < 120; attempt++)); do
+        count=$(grep -Fc 'DEMO node=4 contact=1 started' "$stage/node4.log" || true)
+        (( count >= 2 )) && break
+        sleep 0.05
+    done
+    (( count >= 2 ))
+    sha256sum --check "$stage/restart-checkpoint.sha256"
+    [[ ! -e "$stage/run/node5/output/complete" ]]
+    touch "$stage/release-source"
+fi
+
 status=0
-(cd "$stage/source" && RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))" \
-    timeout --kill-after=2s 18s ./core-cpu1) >"$stage/source.log" 2>&1 || status=$?
+wait "$source_pid" || status=$?
 [[ "$status" == 0 || "$status" == 124 ]]
 grep -F 'protected source completed on cFE application task' "$stage/source.log"
 grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/source.log"
@@ -73,3 +113,7 @@ if [[ "$mode" == wrong-key ]]; then
 fi
 python3 "$legacy/demo/five_node.py" verify --run-dir "$stage/run" --timeout 8
 cmp "$stage/segments/segment-000000.ts" "$stage/run/node5/output/ground-000000.ts"
+if [[ "$mode" == restart-sink ]]; then
+    grep -F 'DEMO complete:' "$stage/node5-restart.log"
+    printf 'Legacy sink completed after restarting with a persisted receipt\n'
+fi

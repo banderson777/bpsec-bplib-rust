@@ -154,3 +154,9 @@ to require a legacy sink authentication failure and zero published output.
 The harness retains logs and ephemeral test keys in its private temporary
 directory. The Rust source has no durable custody or restart recovery in
 this test. Relays and sink still use the legacy runtime.
+
+Append `restart-sink` to pause the Rust source after the first ADU and wait
+until the legacy sink has persisted a receipt. The harness restarts the sink,
+waits for both ends of its contact to reconnect, verifies the receipt's
+SHA-256 hash, and releases EOF. The run passes only when the restarted sink
+reports completion and its published bytes match the input.

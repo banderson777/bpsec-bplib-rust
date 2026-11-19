@@ -62,6 +62,7 @@ pub fn send_run(
         .duration_since(UNIX_EPOCH)?
         .checked_sub(Duration::from_secs(946_684_800))
         .ok_or("host time precedes DTN epoch")?;
+    let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
     for (sequence, entry) in entries.iter().enumerate() {
         let data = fs::read(entry.path())?;
         let bundle = Bundle {
@@ -81,7 +82,27 @@ pub fn send_run(
             4096,
             &protected,
         )?;
+        if sequence == 0 {
+            if let Some(path) = &gate {
+                wait_for_release(Path::new(path))?;
+            }
+        }
     }
     println!("Rust cFE source sent {} protected ADUs", entries.len());
+    Ok(())
+}
+
+/// Waits for the isolated mission harness to release the remaining ADUs.
+fn wait_for_release(path: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !path.try_exists()? {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "source gate timed out",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     Ok(())
 }
