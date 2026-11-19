@@ -65,13 +65,13 @@ temporary directory and retains both process logs there for inspection.
 The separate-peer smoke test exchanges a BPv7 bundle derived from
 [RFC 9173 Appendix A.1.1.3](https://www.rfc-editor.org/rfc/rfc9173.html#appendix-A.1.1.3).
 The original vector captures an intermediate bundle before protection is
-added. The smoke test adds a primary-block CRC-16 for compatibility with
-the legacy decoder. Unit tests retain both vectors.
+added. The smoke test adds CRC-16 checksums to both blocks for validation by both codecs. Unit
+tests cover the original, primary-only, and both-block vectors.
 
 Pass a recursive clone of the legacy integration repository as a third
 argument to `examples/check_cfs_stcp.sh` to build the original C STCP
 adapter and BPLib/QCBOR codec as the peer. Both decoders verify the
 endpoints and payload. The legacy encoder rebuilds both blocks and
-computes a fresh primary CRC-16 for the response. The C fixture provides a bounded node config and
+computes fresh CRC-16 values for the response. The C fixture provides a bounded node config and
 rejects extension storage allocations. Live legacy BPNode delivery and
 BPSec remain open.

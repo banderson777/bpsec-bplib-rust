@@ -1,4 +1,4 @@
-//! BPv7 codec for the two-block IPN test profile with optional primary CRC-16.
+//! BPv7 codec for the two-block IPN test profile with optional block CRC-16.
 
 /// A two-component IPN endpoint identifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,16 +19,21 @@ pub struct Bundle<'a> {
 impl<'a> Bundle<'a> {
     /// Encodes a primary block and payload block using definite-length fields.
     pub fn encode(&self) -> Vec<u8> {
-        self.encode_profile(false)
+        self.encode_profile(false, false)
     }
 
     /// Encodes the two-block bundle with a CRC-16 on the primary block.
     pub fn encode_with_primary_crc(&self) -> Vec<u8> {
-        self.encode_profile(true)
+        self.encode_profile(true, false)
     }
 
-    /// Writes the common fields and inserts a primary CRC when requested.
-    fn encode_profile(&self, with_crc: bool) -> Vec<u8> {
+    /// Encodes the bundle with a CRC-16 on both blocks.
+    pub fn encode_with_block_crcs(&self) -> Vec<u8> {
+        self.encode_profile(true, true)
+    }
+
+    /// Writes the common fields and inserts CRCs for the selected blocks.
+    fn encode_profile(&self, with_crc: bool, payload_crc: bool) -> Vec<u8> {
         let mut out = vec![0x9f, 0x88 + u8::from(with_crc), 7, 0, u8::from(with_crc)];
         for Ipn(node, service) in [self.destination, self.source, self.report_to] {
             out.extend([0x82, 2, 0x82]);
@@ -44,9 +49,15 @@ impl<'a> Bundle<'a> {
             let crc = crc16(out[1..].iter().copied().chain([0, 0]));
             out.extend(crc.to_be_bytes());
         }
-        out.extend([0x85, 1, 1, 0, 0]);
+        let payload_start = out.len();
+        out.extend([0x85 + u8::from(payload_crc), 1, 1, 0, u8::from(payload_crc)]);
         encode_uint(&mut out, 0x40, self.payload.len() as u64);
         out.extend(self.payload);
+        if payload_crc {
+            out.push(0x42);
+            let crc = crc16(out[payload_start..].iter().copied().chain([0, 0]));
+            out.extend(crc.to_be_bytes());
+        }
         out.push(0xff);
         out
     }
@@ -75,10 +86,22 @@ impl<'a> Bundle<'a> {
             let expected = crc16(checked.iter().copied().chain([0, 0]));
             expect(&mut wire, &expected.to_be_bytes()).map_err(|_| "invalid primary CRC-16")?;
         }
-        expect(&mut wire, &[0x85, 1, 1, 0, 0])?;
+        let payload_block = wire;
+        let payload_crc = wire.starts_with(&[0x86, 1, 1, 0, 1]);
+        if payload_crc {
+            expect(&mut wire, &[0x86, 1, 1, 0, 1])?;
+        } else {
+            expect(&mut wire, &[0x85, 1, 1, 0, 0])?;
+        }
         let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
             .map_err(|_| "payload length does not fit this platform")?;
-        let (payload, trailer) = wire.split_at_checked(length).ok_or("truncated payload")?;
+        let (payload, mut trailer) = wire.split_at_checked(length).ok_or("truncated payload")?;
+        if payload_crc {
+            expect(&mut trailer, &[0x42])?;
+            let checked = &payload_block[..payload_block.len() - trailer.len()];
+            let expected = crc16(checked.iter().copied().chain([0, 0]));
+            expect(&mut trailer, &expected.to_be_bytes()).map_err(|_| "invalid payload CRC-16")?;
+        }
         if trailer != [0xff] {
             return Err("invalid bundle terminator or trailing bytes");
         }

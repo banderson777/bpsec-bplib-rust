@@ -28,3 +28,16 @@ fn primary_crc_matches_fixture_and_rejects_changed_primary_block() {
     changed[9] ^= 1;
     assert_eq!(Bundle::decode(&changed), Err("invalid primary CRC-16"));
 }
+
+#[test]
+fn payload_crc_matches_fixture_and_rejects_corruption() {
+    let fixture = include_bytes!("fixtures/bpv7-block-crc16.cbor");
+    let bundle = Bundle::decode(fixture).unwrap();
+    assert_eq!(bundle.encode_with_block_crcs(), *fixture);
+    let mut corrupt = *fixture;
+    corrupt[fixture.len() - 5] ^= 1;
+    assert_eq!(Bundle::decode(&corrupt), Err("invalid payload CRC-16"));
+    for length in 0..fixture.len() {
+        assert!(Bundle::decode(&fixture[..length]).is_err());
+    }
+}
