@@ -191,44 +191,89 @@ pub fn receive_single_segment(
     local: &SessionInit,
     max_bundle_bytes: usize,
 ) -> io::Result<(u64, Vec<u8>)> {
-    let mut prefix = [0; 2];
-    stream.read_exact(&mut prefix)?;
-    if prefix != [1, 3] {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected complete transfer segment",
-        ));
-    }
-    let mut fields = [0; 12];
-    stream.read_exact(&mut fields)?;
-    let id = u64::from_be_bytes(fields[..8].try_into().unwrap());
-    if fields[8..] != [0; 4] {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported transfer extensions",
-        ));
-    }
-    let mut length_bytes = [0; 8];
-    stream.read_exact(&mut length_bytes)?;
-    let wire_length = u64::from_be_bytes(length_bytes);
-    let length = usize::try_from(wire_length)
-        .ok()
-        .filter(|length| *length != 0 && *length <= max_bundle_bytes)
-        .filter(|_| wire_length <= local.segment_mru.min(local.transfer_mru))
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "segment exceeds local limits")
-        })?;
+    receive_segments(stream, local, max_bundle_bytes, true)
+}
 
+/// Reassembles one bounded, non-interleaved TCPCLv4 bundle transfer.
+/// Acknowledges each complete segment with the cumulative byte count.
+/// The caller configures socket timeouts and discards the session on error.
+pub fn receive_bundle(
+    stream: &mut (impl Read + Write),
+    local: &SessionInit,
+    max_bundle_bytes: usize,
+) -> io::Result<(u64, Vec<u8>)> {
+    receive_segments(stream, local, max_bundle_bytes, false)
+}
+
+/// Validates segment order and size before appending data and acknowledging it.
+fn receive_segments(
+    stream: &mut (impl Read + Write),
+    local: &SessionInit,
+    max_bundle_bytes: usize,
+    single_only: bool,
+) -> io::Result<(u64, Vec<u8>)> {
     let mut bundle = Vec::new();
-    bundle.try_reserve_exact(length).map_err(io::Error::other)?;
-    bundle.resize(length, 0);
-    stream.read_exact(&mut bundle)?;
+    let mut transfer_id = None;
+    loop {
+        let mut prefix = [0; 2];
+        stream.read_exact(&mut prefix)?;
+        let flags = prefix[1];
+        let first = transfer_id.is_none();
+        if prefix[0] != 1
+            || flags & !3 != 0
+            || (flags & 2 != 0) != first
+            || (single_only && flags != 3)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid transfer segment order",
+            ));
+        }
+        let mut id_bytes = [0; 8];
+        stream.read_exact(&mut id_bytes)?;
+        let id = u64::from_be_bytes(id_bytes);
+        if transfer_id.is_some_and(|current| current != id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "interleaved transfer ID",
+            ));
+        }
+        if first {
+            let mut extensions = [0; 4];
+            stream.read_exact(&mut extensions)?;
+            if extensions != [0; 4] {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsupported transfer extensions",
+                ));
+            }
+            transfer_id = Some(id);
+        }
+        let mut length_bytes = [0; 8];
+        stream.read_exact(&mut length_bytes)?;
+        let wire_length = u64::from_be_bytes(length_bytes);
+        let remaining = local.transfer_mru.saturating_sub(bundle.len() as u64);
+        let length = usize::try_from(wire_length)
+            .ok()
+            .filter(|length| *length != 0 && *length <= max_bundle_bytes - bundle.len())
+            .filter(|_| wire_length <= local.segment_mru.min(remaining))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "segment exceeds local limits")
+            })?;
 
-    let mut ack = [0; 18];
-    ack[..2].copy_from_slice(&[2, 3]);
-    ack[2..10].copy_from_slice(&fields[..8]);
-    ack[10..].copy_from_slice(&length_bytes);
-    stream.write_all(&ack)?;
-    stream.flush()?;
-    Ok((id, bundle))
+        let offset = bundle.len();
+        bundle.try_reserve_exact(length).map_err(io::Error::other)?;
+        bundle.resize(offset + length, 0);
+        stream.read_exact(&mut bundle[offset..])?;
+
+        let mut ack = [0; 18];
+        ack[..2].copy_from_slice(&[2, flags]);
+        ack[2..10].copy_from_slice(&id_bytes);
+        ack[10..].copy_from_slice(&(bundle.len() as u64).to_be_bytes());
+        stream.write_all(&ack)?;
+        stream.flush()?;
+        if flags & 1 != 0 {
+            return Ok((id, bundle));
+        }
+    }
 }

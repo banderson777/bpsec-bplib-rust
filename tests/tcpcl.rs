@@ -189,3 +189,40 @@ fn segmented_sender_checks_cumulative_acknowledgements() {
         send_bundle(&mut sender, &limits, 17, 3, b"abcde").unwrap();
     });
 }
+
+#[test]
+fn reassembles_multiple_segments_and_enforces_the_cumulative_limit() {
+    use bpsec_bplib_rust::tcpcl::{receive_bundle, send_bundle};
+    let limits = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 3,
+        transfer_mru: 8,
+        node_id: String::new(),
+    };
+    for cap in [8, 4] {
+        let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+        for socket in [&sender, &receiver] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+        }
+        std::thread::scope(|scope| {
+            let sending = scope.spawn(|| send_bundle(&mut sender, &limits, 11, 3, b"12345678"));
+            let received = receive_bundle(&mut receiver, &limits, cap);
+            drop(receiver);
+            if cap == 8 {
+                assert_eq!(received.unwrap(), (11, b"12345678".to_vec()));
+                sending.join().unwrap().unwrap();
+            } else {
+                assert_eq!(
+                    received.unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidData
+                );
+                assert!(sending.join().unwrap().is_err());
+            }
+        });
+    }
+}

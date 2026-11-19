@@ -2,7 +2,7 @@
 
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
-    tcpcl::{handshake, receive_single_segment, send_bundle, SessionInit},
+    tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
     io,
@@ -41,7 +41,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     configure(&receiver)?;
     let sink = SessionInit {
         keepalive_seconds: 0,
-        segment_mru: 4096,
+        segment_mru: 32,
         transfer_mru: 17000,
         node_id: "ipn:30.0".into(),
     };
@@ -53,7 +53,9 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     configure(&sender)?;
     let source = SessionInit {
         node_id: "ipn:10.0".into(),
-        ..sink
+        keepalive_seconds: sink.keepalive_seconds,
+        segment_mru: sink.segment_mru,
+        transfer_mru: sink.transfer_mru,
     };
     let relay = handshake(&mut sender, true, &source)?;
     if relay.node_id != "ipn:20.0" {
@@ -76,7 +78,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     };
     send_bundle(&mut sender, &relay, 1, 32, &bundle.encode_with_block_crcs())?;
     println!("Legacy relay acknowledged the segmented inbound transfer");
-    let (_, wire) = receive_single_segment(&mut receiver, &source, 17000)?;
+    let (_, wire) = receive_bundle(&mut receiver, &sink, 17000)?;
     let received = Bundle::decode(&wire)?;
     if received != bundle {
         return Err("forwarded endpoint, timestamp, or payload mismatch".into());
