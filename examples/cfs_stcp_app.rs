@@ -1,5 +1,6 @@
 //! Rust work step called by the native cFE application shim.
 
+use bpsec_bplib_rust::bundle::{Bundle, Ipn};
 use bpsec_bplib_rust::connection::StcpConnection;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -56,9 +57,19 @@ fn check_connection() -> io::Result<()> {
 
 /// Sends the smoke request and verifies the peer response before returning.
 fn exchange(socket: TcpStream, timeout: Duration) -> io::Result<()> {
-    let mut session = StcpConnection::new(socket, 3, timeout)?;
-    session.send(b"DTN")?;
-    verify_response(&mut session)
+    let fixture = include_bytes!("../tests/fixtures/rfc9173-exA113.cbor");
+    let expected = Bundle::decode(fixture).map_err(io::Error::other)?;
+    let mut session = StcpConnection::new(socket, 1024, timeout)?;
+    session.send(&expected.encode())?;
+    let response = session.receive()?;
+    let received = Bundle::decode(&response).map_err(io::Error::other)?;
+    if received != expected || received.destination != Ipn(1, 2) || received.source != Ipn(2, 1) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected BPv7 bundle",
+        ));
+    }
+    Ok(())
 }
 
 /// Checks the exact payload returned by either test peer.

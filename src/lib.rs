@@ -1,5 +1,6 @@
 //! Transport primitives for the Rust DTN integration.
 
+pub mod bundle;
 pub mod connection;
 
 use std::io::{self, Read, Write};

@@ -61,3 +61,10 @@ To build, stage, and verify the two-process exchange in one command, run
 `bash examples/check_cfs_stcp.sh /path/to/core-cpu1 /path/to/sample_app.dir/flags.make`.
 Use matching files from the same native cFS build. The command prints its
 temporary directory and retains both process logs there for inspection.
+
+The separate-peer smoke test exchanges the BPv7 reference vector from
+[RFC 9173 Appendix A.1.1.3](https://www.rfc-editor.org/rfc/rfc9173.html#appendix-A.1.1.3),
+also shipped in the legacy BSL decoder corpus. This vector is the intermediate
+bundle before security is added. The peer checks the raw bytes and native cFE
+checks the decoded fields. The Rust codec currently supports this limited
+two-block IPN profile. Live legacy BPNode interoperability and BPSec remain open.

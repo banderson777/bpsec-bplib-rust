@@ -27,15 +27,25 @@ fn main() -> io::Result<()> {
     peer.set_nonblocking(false)?;
     peer.set_read_timeout(Some(Duration::from_secs(2)))?;
     peer.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut request = [0; 7];
-    peer.read_exact(&mut request)?;
-    if &request != b"\0\0\0\x03DTN" {
+    let fixture = include_bytes!("../tests/fixtures/rfc9173-exA113.cbor");
+    let mut length = [0; 4];
+    peer.read_exact(&mut length)?;
+    if u32::from_be_bytes(length) as usize != fixture.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "unexpected request bytes",
+            "unexpected frame length",
         ));
     }
-    peer.write_all(b"\0\0\0\x03ACK")?;
+    let mut request = [0; include_bytes!("../tests/fixtures/rfc9173-exA113.cbor").len()];
+    peer.read_exact(&mut request)?;
+    if &request != fixture {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected bundle bytes",
+        ));
+    }
+    peer.write_all(&length)?;
+    peer.write_all(fixture)?;
     println!("STCP peer verified request and sent response");
     Ok(())
 }
