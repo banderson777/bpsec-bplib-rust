@@ -34,3 +34,17 @@ the cFE `OPERATIONAL` state. Stop the isolated instance after verification.
 This probe is a cFE startup library. It verifies native loading and the Rust
 framing codec. The BPNode application lifecycle and five-node transfers remain
 separate milestones.
+
+## Native cFE application task smoke test
+
+After building native cFS with the Unix Makefiles generator, run
+`make -f examples/Makefile.cfs CFE_FLAGS=/path/to/sample_app.dir/flags.make`
+from this repository. Use the flags generated for the same native CPU build as
+the executable. The make target links the Rust work step into a cFE module
+whose C entry point calls Executive Services using the mission headers.
+
+Use a fresh staging directory as above, with `target/rust_stcp_app.so` copied
+into `cf/` and `examples/cfs_stcp_app.scr` installed as `cf/cfe_es_startup.scr`.
+After starting the core, check for the Rust work-step marker and
+`Exit Application RUST_STCP_APP Success`. This test executes one framing check
+on a real cFE application task.

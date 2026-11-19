@@ -7,3 +7,7 @@ license = "Apache-2.0"
 [[example]]
 name = "cfs_stcp_smoke"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "cfs_stcp_app"
+crate-type = ["staticlib"]

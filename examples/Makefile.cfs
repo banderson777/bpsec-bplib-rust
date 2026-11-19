@@ -1,0 +1,15 @@
+# Build the cFE app module against flags from a native cFS Unix Makefiles build.
+CARGO ?= cargo
+RUST_TARGET_DIR ?= target
+
+ifndef CFE_FLAGS
+$(error Set CFE_FLAGS to the generated sample_app.dir/flags.make)
+endif
+include $(CFE_FLAGS)
+
+.PHONY: cfs_stcp_app
+cfs_stcp_app:
+	$(CARGO) build --locked --example cfs_stcp_app --target-dir "$(RUST_TARGET_DIR)"
+	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
+		-o "$(RUST_TARGET_DIR)/rust_stcp_app.so" examples/cfs_stcp_app.c \
+		"$(RUST_TARGET_DIR)/debug/examples/libcfs_stcp_app.a" -lpthread -ldl -lm
