@@ -114,29 +114,70 @@ pub fn send_single_segment(
         ));
     }
 
-    let mut header = [0; 22];
-    header[..2].copy_from_slice(&[1, 3]);
-    header[2..10].copy_from_slice(&transfer_id.to_be_bytes());
-    header[14..].copy_from_slice(&length.to_be_bytes());
-    stream.write_all(&header)?;
-    stream.write_all(bundle)?;
-    stream.flush()?;
+    send_segments(stream, transfer_id, bundle, bundle.len())
+}
 
-    let mut prefix = [0; 2];
-    stream.read_exact(&mut prefix)?;
-    if prefix != [2, 3] {
+/// Sends a bundle in ordered segments, validating each cumulative ACK.
+/// The caller selects a nonzero segment cap at or below its desired local limit.
+/// This operation expects only ACK messages until the transfer completes.
+pub fn send_bundle(
+    stream: &mut (impl Read + Write),
+    peer: &SessionInit,
+    transfer_id: u64,
+    segment_cap: usize,
+    bundle: &[u8],
+) -> io::Result<()> {
+    let length = u64::try_from(bundle.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let peer_cap = usize::try_from(peer.segment_mru).unwrap_or(usize::MAX);
+    let cap = segment_cap.min(peer_cap);
+    if cap == 0 || length == 0 || length > peer.transfer_mru {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected complete transfer ACK",
+            io::ErrorKind::InvalidInput,
+            "invalid segmented transfer limits",
         ));
     }
-    let mut acknowledged = [0; 16];
-    stream.read_exact(&mut acknowledged)?;
-    if acknowledged[..8] != transfer_id.to_be_bytes() || acknowledged[8..] != length.to_be_bytes() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "transfer ACK ID or length mismatch",
-        ));
+    send_segments(stream, transfer_id, bundle, cap)
+}
+
+/// Writes segment headers and checks acknowledgements in transfer order.
+fn send_segments(
+    stream: &mut (impl Read + Write),
+    transfer_id: u64,
+    bundle: &[u8],
+    cap: usize,
+) -> io::Result<()> {
+    let id = transfer_id.to_be_bytes();
+    let mut sent = 0;
+    for segment in bundle.chunks(cap) {
+        let first = sent == 0;
+        sent += segment.len();
+        let flags = (u8::from(first) << 1) | u8::from(sent == bundle.len());
+        let mut header = [0; 22];
+        header[..2].copy_from_slice(&[1, flags]);
+        header[2..10].copy_from_slice(&id);
+        let length_offset = if first { 14 } else { 10 };
+        header[length_offset..length_offset + 8]
+            .copy_from_slice(&(segment.len() as u64).to_be_bytes());
+        stream.write_all(&header[..length_offset + 8])?;
+        stream.write_all(segment)?;
+        stream.flush()?;
+
+        let mut prefix = [0; 2];
+        stream.read_exact(&mut prefix)?;
+        if prefix != [2, flags] {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected segment ACK flags",
+            ));
+        }
+        let mut acknowledged = [0; 16];
+        stream.read_exact(&mut acknowledged)?;
+        if acknowledged[..8] != id || acknowledged[8..] != (sent as u64).to_be_bytes() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "transfer ACK ID or length mismatch",
+            ));
+        }
     }
     Ok(())
 }

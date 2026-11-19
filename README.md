@@ -100,7 +100,7 @@ Application delivery is a separate check.
 The TCPCLv4 module can also receive one complete segment and acknowledge its
 transfer ID and length. It checks both the advertised limits and a separate
 allocation limit before reading the payload. Application validation starts
-after transport acknowledgement. Multi-segment transfers remain open.
+after transport acknowledgement. Receiving multi-segment transfers remains open.
 
 Verify live legacy relay forwarding with
 `bash examples/check_bpnode_relay.sh LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE`.
@@ -109,7 +109,9 @@ base. The check starts legacy node 2, injects a fresh bundle at its inbound
 contact, and compares the bundle delivered on its outbound contact with the
 original endpoints, timestamp, and payload. The Rust contacts run in one
 host process. The command retains the probe and relay logs in a temporary
-directory. This covers one relay hop with an unprotected single segment.
+directory. This covers one unprotected relay hop. The Rust sender uses 32-byte segments
+and validates each cumulative acknowledgement. The relay forwards the
+reassembled bundle in a single outbound segment.
 
 Append the native `core-cpu1` executable and its matching
 `sample_app.dir/flags.make` to the relay check command to run both Rust

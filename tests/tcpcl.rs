@@ -139,3 +139,53 @@ fn receives_and_acknowledges_only_a_complete_bounded_segment() {
         std::io::ErrorKind::InvalidData
     );
 }
+
+#[test]
+fn segmented_sender_checks_cumulative_acknowledgements() {
+    use bpsec_bplib_rust::tcpcl::send_bundle;
+    use std::io::{Read, Write};
+    let (mut sender, mut peer) = UnixStream::pair().unwrap();
+    for socket in [&sender, &peer] {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+    }
+    let limits = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 2,
+        transfer_mru: 5,
+        node_id: String::new(),
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for (index, (flags, bytes, cumulative)) in [
+                (2, &b"ab"[..], 2_u64),
+                (0, &b"cd"[..], 4),
+                (1, &b"e"[..], 5),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let length_at = if index == 0 { 14 } else { 10 };
+                let mut header = [0; 22];
+                peer.read_exact(&mut header[..length_at + 8]).unwrap();
+                assert_eq!(header[..2], [1, flags]);
+                assert_eq!(header[2..10], 17_u64.to_be_bytes());
+                assert_eq!(
+                    header[length_at..length_at + 8],
+                    (bytes.len() as u64).to_be_bytes()
+                );
+                let mut data = [0; 2];
+                peer.read_exact(&mut data[..bytes.len()]).unwrap();
+                assert_eq!(&data[..bytes.len()], bytes);
+                peer.write_all(&[2, flags]).unwrap();
+                peer.write_all(&17_u64.to_be_bytes()).unwrap();
+                peer.write_all(&cumulative.to_be_bytes()).unwrap();
+            }
+        });
+        send_bundle(&mut sender, &limits, 17, 3, b"abcde").unwrap();
+    });
+}

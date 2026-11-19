@@ -2,7 +2,7 @@
 
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
-    tcpcl::{handshake, receive_single_segment, send_single_segment, SessionInit},
+    tcpcl::{handshake, receive_single_segment, send_bundle, SessionInit},
 };
 use std::{
     io,
@@ -74,8 +74,8 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         lifetime_ms: 60_000,
         payload: payload.as_bytes(),
     };
-    send_single_segment(&mut sender, &relay, 1, &bundle.encode_with_block_crcs())?;
-    println!("Legacy relay acknowledged the inbound transfer");
+    send_bundle(&mut sender, &relay, 1, 32, &bundle.encode_with_block_crcs())?;
+    println!("Legacy relay acknowledged the segmented inbound transfer");
     let (_, wire) = receive_single_segment(&mut receiver, &source, 17000)?;
     let received = Bundle::decode(&wire)?;
     if received != bundle {
