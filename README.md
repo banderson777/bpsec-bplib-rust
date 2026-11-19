@@ -15,3 +15,8 @@ the mission startup and lifecycle integration and use cFS services at the
 application boundary. The separately maintained
 [cFS Rust rewrite](https://github.com/banderson777/cfs-rust) will provide a
 second runtime target once it implements and validates those services.
+
+`StcpConnection` sends and receives bounded frames on an owned TCP socket. It
+closes the session after a receive or socket-write error so the caller can
+reconnect on a clean frame boundary. The loopback test checks bytes directly
+against the legacy wire framing. Socket timeouts apply per blocking operation.

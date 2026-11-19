@@ -1,5 +1,7 @@
 //! Transport primitives for the Rust DTN integration.
 
+pub mod connection;
+
 use std::io::{self, Read, Write};
 
 /// Reads a four-byte big-endian STCP length followed by an encoded bundle.
