@@ -63,7 +63,14 @@ fn exchange(socket: TcpStream, timeout: Duration) -> io::Result<()> {
     session.send(&expected.encode_with_block_crcs())?;
     let response = session.receive()?;
     let received = Bundle::decode(&response).map_err(io::Error::other)?;
-    if received != expected || received.destination != Ipn(1, 2) || received.source != Ipn(2, 1) {
+    if received.destination != Ipn(2, 1)
+        || received.source != Ipn(1, 2)
+        || received.report_to != received.source
+        || received.sequence != 41
+        || received.creation_time_ms != expected.creation_time_ms
+        || received.lifetime_ms != expected.lifetime_ms
+        || received.payload != expected.payload
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected BPv7 bundle",

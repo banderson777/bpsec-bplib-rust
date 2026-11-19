@@ -75,3 +75,8 @@ endpoints and payload. The legacy encoder rebuilds both blocks and
 computes fresh CRC-16 values for the response. The C fixture provides a bounded node config and
 rejects extension storage allocations. Live legacy BPNode delivery and
 BPSec remain open.
+
+The legacy peer returns a distinct BPv7 reply with swapped source and
+destination, a report-to endpoint matching the reply source, and sequence 41.
+The standalone Rust peer returns a matching wire fixture. The cFE application
+checks the decoded reply fields and payload.

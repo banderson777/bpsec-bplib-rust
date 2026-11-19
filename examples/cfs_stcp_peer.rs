@@ -44,8 +44,9 @@ fn main() -> io::Result<()> {
             "unexpected bundle bytes",
         ));
     }
-    peer.write_all(&length)?;
-    peer.write_all(fixture)?;
+    let response = include_bytes!("../tests/fixtures/bpv7-reply-crc16.cbor");
+    peer.write_all(&(response.len() as u32).to_be_bytes())?;
+    peer.write_all(response)?;
     println!("STCP peer verified request and sent response");
     Ok(())
 }

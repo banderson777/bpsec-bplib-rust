@@ -55,6 +55,11 @@ static bool encode_reply(BPLib_Bundle_t *bundle, const unsigned char *wire, size
         return false;
     memcpy(block.user_data.BigData, wire, length);
     block.used_len = length;
+    BPLib_EID_t request_source = bundle->blocks.PrimaryBlock.SrcEID;
+    bundle->blocks.PrimaryBlock.SrcEID = bundle->blocks.PrimaryBlock.DestEID;
+    bundle->blocks.PrimaryBlock.DestEID = request_source;
+    bundle->blocks.PrimaryBlock.ReportToEID = bundle->blocks.PrimaryBlock.SrcEID;
+    bundle->blocks.PrimaryBlock.Timestamp.SequenceNumber = 41;
     bundle->blob = &block;
     bundle->blocks.PrimaryBlock.RequiresEncode = true;
     bundle->blocks.PayloadHeader.RequiresEncode = true;
