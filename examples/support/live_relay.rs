@@ -1,7 +1,10 @@
 //! Native cFE task for a finite keyless relay test.
 
 use bpsec_bplib_rust::{
-    bpsec::{prepare_forwarding, requested_deletion_report, HOP_LIMIT_EXCEEDED, LIFETIME_EXPIRED},
+    bpsec::{
+        prepare_forwarding, requested_deletion_report, validate_reception, BLOCK_UNSUPPORTED,
+        HOP_LIMIT_EXCEEDED, LIFETIME_EXPIRED,
+    },
     bundle::{Bundle, Ipn},
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
@@ -241,12 +244,22 @@ fn run_contacts(
         )?;
         forward(store, record, &mut downstream, &local, &peer, report_policy)?;
     }
-    for index in next_sequence..count as u64 {
+    let mut next_index = next_sequence;
+    for _ in next_sequence..count as u64 {
         let (_, wire) = receive_bundle(
             &mut DeadlineStream::new(&mut upstream, WAIT)?,
             &local,
             17000,
         )?;
+        if let Err(error) = validate_reception(&wire) {
+            writeln!(
+                io::stdout(),
+                "Rust relay discarded malformed reception: {error}"
+            )?;
+            continue;
+        }
+        let index = next_index;
+        next_index += 1;
         // The finite run receives one ordered upstream stream. Persist this
         // hop's assigned custody ID and ordinal along with the forwarded wire.
         let record = store
@@ -385,7 +398,8 @@ fn retire_unforwardable(
     let reason = match error {
         LIFETIME_EXPIRED => DeletionReason::LifetimeExpired,
         HOP_LIMIT_EXCEEDED => DeletionReason::HopLimitExceeded,
-        _ => return Err(error.into()),
+        BLOCK_UNSUPPORTED => DeletionReason::BlockUnsupported,
+        _ => DeletionReason::BlockUnintelligible,
     };
     let index = record.downstream.sequence_number;
     let report = if let Some(policy) = report_policy {
@@ -403,6 +417,9 @@ fn retire_unforwardable(
             io::stdout(),
             "Rust relay deleted sequence {index}: hop limit exceeded"
         )?,
+        DeletionReason::BlockUnsupported | DeletionReason::BlockUnintelligible => {
+            writeln!(io::stdout(), "Rust relay deleted sequence {index}: {error}")?
+        }
     }
     Ok(())
 }
@@ -626,7 +643,7 @@ mod tests {
                         &store,
                         &incoming,
                         downstream_address,
-                        2,
+                        if attempt == 0 { 3 } else { 2 },
                         None,
                         Some(&allowed_policy),
                         &routes,
@@ -641,8 +658,12 @@ mod tests {
                 let mut source = DeadlineStream::new(&mut source_socket, WAIT).unwrap();
                 let source_relay = handshake(&mut source, true, &upstream).unwrap();
                 if !restarting {
-                    send_bundle(&mut source, &source_relay, 1, 4096, &stale_wire).unwrap();
-                    send_bundle(&mut source, &source_relay, 2, 4096, &wire).unwrap();
+                    let mut corrupt = wire.clone();
+                    let last_crc_byte = corrupt.len() - 2;
+                    corrupt[last_crc_byte] ^= 1;
+                    send_bundle(&mut source, &source_relay, 1, 4096, &corrupt).unwrap();
+                    send_bundle(&mut source, &source_relay, 2, 4096, &stale_wire).unwrap();
+                    send_bundle(&mut source, &source_relay, 3, 4096, &wire).unwrap();
                     let (ccs_id, ccs) = receive_bundle(&mut source, &upstream, 17000).unwrap();
                     assert_eq!(ccs_id, 2);
                     let signals = decode_ccs_bundle(&ccs, NODE, Ipn(20, 0)).unwrap();

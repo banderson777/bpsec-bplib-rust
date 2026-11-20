@@ -350,3 +350,17 @@ hop limit. The native relay retires it before accepting custody and sends
 an authorized deletion report with reason 9 through legacy BPNode 4.
 The relay uses the same durable deletion records for both hop-limit and
 lifetime decisions.
+
+Use `reception-report` to exercise the bounded reception policy. The probe
+sends a corrupted bundle, a CRC-valid bundle with an unsupported extension
+that requests deletion, and a valid protected bundle. The relay withholds
+custody acceptance for both rejected bundles. The unsupported-block case
+can generate an authorized reason-11 deletion report. CRC-invalid frames
+are dropped before staging, so they leave no durable custody ordinal or
+report.
+
+For CRC-16 extensions in this profile, an unsupported block is retained
+unless its flags request removal or bundle deletion. Deletion takes
+precedence. Removal is limited to the supported payload-only BCB profile.
+The separate reception report requested by an unsupported block's status
+flag is outside the implemented policy.

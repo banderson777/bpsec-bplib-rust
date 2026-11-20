@@ -109,17 +109,11 @@ fn unprotect_profile(
     legacy_crc: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let layout = parse(wire)?;
-    let (number, mut asb) = layout.security.ok_or("missing BCB")?;
+    let (number, asb) = layout.security.ok_or("missing BCB")?;
     if layout.payload_crc != legacy_crc {
         return Err("encrypted payload CRC does not match the selected profile");
     }
-    expect(&mut asb, PREFIX)?;
-    let (iv, rest) = asb.split_at_checked(12).ok_or("truncated BCB IV")?;
-    asb = rest;
-    expect(&mut asb, PARAMETERS)?;
-    if asb.len() != 16 {
-        return Err("invalid BCB tag length");
-    }
+    let (iv, asb) = decode_lab_asb(asb)?;
     let plaintext = decrypt_aead(
         Cipher::aes_256_gcm(),
         key,
@@ -133,6 +127,27 @@ fn unprotect_profile(
     append_payload(&mut out, &plaintext, true);
     verify_plain(&out)?;
     Ok(out)
+}
+
+/// Validates ASB syntax and the lab's single payload target without its key.
+fn decode_lab_asb(mut asb: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
+    expect(&mut asb, PREFIX)?;
+    let (iv, rest) = asb.split_at_checked(12).ok_or("truncated BCB IV")?;
+    asb = rest;
+    expect(&mut asb, PARAMETERS)?;
+    if asb.len() != 16 {
+        return Err("invalid BCB tag length");
+    }
+    Ok((iv, asb))
+}
+
+/// Checks a received protected custodial bundle before staging.
+/// Authentication of the encrypted payload is performed at the endpoint.
+pub fn validate_reception(wire: &[u8]) -> Result<(), &'static str> {
+    let layout = parse(wire)?;
+    layout.custody.ok_or("missing custody block")?;
+    decode_lab_asb(layout.security.ok_or("missing BCB")?.1)?;
+    Ok(())
 }
 
 /// Replaces the hop-local custody block of a protected bundle without a key.
@@ -172,6 +187,9 @@ pub const LIFETIME_EXPIRED: &str = "bundle lifetime expired";
 
 /// Forwarding error returned when the next hop would exceed the hop limit.
 pub const HOP_LIMIT_EXCEEDED: &str = "bundle hop limit exceeded";
+
+/// An unsupported extension block explicitly requires bundle deletion.
+pub const BLOCK_UNSUPPORTED: &str = "unsupported block requests bundle deletion";
 
 /// Checks bundle lifetime and updates mutable blocks immediately before egress.
 /// `now_dtn_ms` is milliseconds since the DTN epoch. A zero creation timestamp
@@ -246,6 +264,7 @@ fn rewrite_forwarding(
     let mut seen = [false; 3];
     let mut updated_age = None;
     let mut hop_limit_exceeded = false;
+    let mut delete_unsupported = false;
     for block in layout.extensions {
         let mut fields = &block[1..];
         let kind = decode_uint(&mut fields, 0)?;
@@ -253,7 +272,23 @@ fn rewrite_forwarding(
             6 => 0,
             7 => 1,
             10 => 2,
-            _ => continue,
+            13 => continue,
+            _ => {
+                decode_uint(&mut fields, 0)?; // Block number.
+                let flags = decode_uint(&mut fields, 0)?;
+                delete_unsupported |= flags & 4 != 0;
+                if flags & 16 != 0 {
+                    if let Some((_, asb)) = layout.security {
+                        // This implementation can only prove safe removal for
+                        // the supported payload-only ASB.
+                        decode_lab_asb(asb)?;
+                    }
+                    let start = block.as_ptr() as usize - wire.as_ptr() as usize;
+                    out.extend(&wire[offset..start]);
+                    offset = start + block.len();
+                }
+                continue;
+            }
         };
         if std::mem::replace(&mut seen[slot], true) {
             return Err("duplicate mutable forwarding block");
@@ -261,15 +296,14 @@ fn rewrite_forwarding(
         let start = block.as_ptr() as usize - wire.as_ptr() as usize;
         out.extend(&wire[offset..start]);
         offset = start + block.len();
-        if kind == 6 {
-            continue;
-        }
         let number = decode_uint(&mut fields, 0)?;
         let flags = decode_uint(&mut fields, 0)?;
         expect(&mut fields, &[1])?;
         let mut data = bytes(&mut fields)?;
         let mut updated = Vec::new();
-        if kind == 7 {
+        if kind == 6 {
+            decode_ipn(&mut data)?;
+        } else if kind == 7 {
             let age = decode_uint(&mut data, 0)?
                 .checked_add(residence_ms)
                 .ok_or("bundle age overflow")?;
@@ -290,7 +324,12 @@ fn rewrite_forwarding(
         if !data.is_empty() {
             return Err("trailing forwarding block data");
         }
-        append_crc_block(&mut out, kind, number, flags, &updated);
+        if kind != 6 {
+            append_crc_block(&mut out, kind, number, flags, &updated);
+        }
+    }
+    if delete_unsupported {
+        return Err(BLOCK_UNSUPPORTED);
     }
     if let Some(now) = now_dtn_ms {
         let age = if layout.subject.creation_time_ms == 0 {
@@ -540,6 +579,37 @@ mod rfc9173_tests {
 #[cfg(test)]
 mod forwarding_tests {
     use super::*;
+
+    /// Checks unsupported-block precedence and authentication after removal.
+    #[test]
+    fn applies_unsupported_block_flags_without_changing_the_bcb_target() {
+        let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
+        let key = [7; 32];
+        let protected = protect(&key, plain).unwrap();
+        let layout = parse(&protected).unwrap();
+        let start = layout.extensions[0].as_ptr() as usize - protected.as_ptr() as usize;
+        let expected = Bundle::decode_legacy_lab(plain).unwrap();
+        for flags in [0, 16, 4, 20] {
+            let mut extension = Vec::new();
+            append_crc_block(&mut extension, 192, 20, flags, &[0xf6]);
+            let mut wire = protected.clone();
+            wire.splice(start..start, extension.iter().copied());
+            if flags & 4 != 0 {
+                assert_eq!(update_forwarding_blocks(&wire, 0), Err(BLOCK_UNSUPPORTED));
+            } else {
+                let forwarded = update_forwarding_blocks(&wire, 0).unwrap();
+                assert_eq!(
+                    parse(&forwarded)
+                        .unwrap()
+                        .extensions
+                        .contains(&extension.as_slice()),
+                    flags & 16 == 0
+                );
+                let recovered = unprotect(&key, &forwarded).unwrap();
+                assert_eq!(Bundle::decode_legacy_lab(&recovered).unwrap(), expected);
+            }
+        }
+    }
 
     #[test]
     fn mutable_blocks_update_without_invalidating_bcb() {

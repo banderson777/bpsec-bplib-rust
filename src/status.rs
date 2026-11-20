@@ -26,8 +26,12 @@ pub struct DeletionSubject {
 pub enum DeletionReason {
     /// The bundle age exceeded its lifetime.
     LifetimeExpired = 1,
+    /// A structurally malformed block prevented reception.
+    BlockUnintelligible = 8,
     /// Forwarding would exceed the bundle's hop limit.
     HopLimitExceeded = 9,
+    /// A block that cannot be processed requested bundle deletion.
+    BlockUnsupported = 11,
 }
 
 /// Encodes a type-1 administrative bundle with reason "Lifetime expired".

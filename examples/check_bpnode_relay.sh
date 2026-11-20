@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run one legacy BPNode relay between two Rust TCPCLv4 contacts.
 set -euo pipefail
-if [[ $# != 3 && $# != 5 && ( $# != 6 || ( $6 != expiration-report && $6 != ingress-expiration-report && $6 != hop-limit-report ) ) ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report|ingress-expiration-report|hop-limit-report]]\n' "$0" >&2
+if [[ $# != 3 && $# != 5 && ( $# != 6 || ( $6 != expiration-report && $6 != ingress-expiration-report && $6 != hop-limit-report && $6 != reception-report ) ) ]]; then
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report|ingress-expiration-report|hop-limit-report|reception-report]]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -30,11 +30,16 @@ if [[ $# == 6 ]]; then
     cargo build --locked --example native_expiration_report --target-dir "$stage/target"
     probe="$stage/target/debug/examples/native_expiration_report"
     terminal_log='Rust relay expired sequence 0'
-    if [[ $6 == ingress-expiration-report || $6 == hop-limit-report ]]; then
+    relay_count=1
+    if [[ $6 == ingress-expiration-report || $6 == hop-limit-report || $6 == reception-report ]]; then
         probe_mode=verify-ingress
         if [[ $6 == hop-limit-report ]]; then
             probe_mode=verify-hop-limit
             terminal_log='Rust relay deleted sequence 0: hop limit exceeded'
+        elif [[ $6 == reception-report ]]; then
+            probe_mode=verify-reception
+            terminal_log='Rust relay deleted sequence 0: unsupported block requests bundle deletion'
+            relay_count=3
         fi
         legacy_node=4
         allowlist=50
@@ -55,7 +60,7 @@ if [[ $# == 6 ]]; then
     trap cleanup EXIT
     timeout --kill-after=2s 35s "$probe" "$probe_mode" "$port" >"$stage/probe.log" 2>&1 &
     pids+=("$!")
-    (cd "$stage/rust-cfe" && exec env RUST_BPSEC_PORT_BASE="$port" RUST_BPSEC_RELAY_COUNT=1 \
+    (cd "$stage/rust-cfe" && exec env RUST_BPSEC_PORT_BASE="$port" RUST_BPSEC_RELAY_COUNT="$relay_count" \
         RUST_BPSEC_RELAY_STORE="$stage/relay-store" RUST_BPSEC_DELETION_REPORTS=1 \
         RUST_BPSEC_REPORT_TO_ALLOWLIST="$allowlist" RUST_BPSEC_REPORT_SOURCE_ALLOWLIST=ipn:10.1 \
         RUST_BPSEC_REPORT_ROUTES="$route" \
@@ -74,6 +79,10 @@ if [[ $# == 6 ]]; then
         sleep 0.05
     done
     grep -F "$terminal_log" "$stage/rust-relay.log"
+    if [[ $6 == reception-report ]]; then
+        grep -F 'Rust relay discarded malformed reception: invalid block CRC-16' "$stage/rust-relay.log"
+        grep -F 'Rust relay closed custody for sequence 1' "$stage/rust-relay.log"
+    fi
     grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log"
     test "$(wc -c < "$stage/relay-store/20-0-1-0.expired")" -eq 68
     test ! -e "$stage/relay-store/20-0-1-0.pending"
