@@ -16,7 +16,7 @@ fn decodes_accepted_and_refused_ranges_without_expanding_gaps() {
             CustodySignal {
                 sequence_id: 7,
                 accepted: false,
-                ranges: vec![21..=22]
+                ranges: std::iter::once(21..=22).collect()
             },
         ]
     );
