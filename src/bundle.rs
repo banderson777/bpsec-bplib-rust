@@ -171,19 +171,8 @@ impl<'a> Bundle<'a> {
         extension: &[u8],
         flags: u64,
     ) -> Vec<u8> {
-        let mut out = vec![0x9f, 0x88 + u8::from(primary_crc != Crc::None), 7];
-        encode_uint(&mut out, 0, flags);
-        out.push(primary_crc as u8);
-        for Ipn(node, service) in [self.destination, self.source, self.report_to] {
-            out.extend([0x82, 2, 0x82]);
-            encode_uint(&mut out, 0, node);
-            encode_uint(&mut out, 0, service);
-        }
-        out.push(0x82);
-        for number in [self.creation_time_ms, self.sequence, self.lifetime_ms] {
-            encode_uint(&mut out, 0, number);
-        }
-        primary_crc.append(&mut out, 1);
+        let mut out = vec![0x9f];
+        self.append_primary(&mut out, primary_crc, flags);
         out.extend(extension);
         let payload_start = out.len();
         out.extend([
@@ -198,6 +187,24 @@ impl<'a> Bundle<'a> {
         payload_crc.append(&mut out, payload_start);
         out.push(0xff);
         out
+    }
+
+    /// Appends the deterministic primary block representation.
+    pub(crate) fn append_primary(&self, out: &mut Vec<u8>, primary_crc: Crc, flags: u64) {
+        let start = out.len();
+        out.extend([0x88 + u8::from(primary_crc != Crc::None), 7]);
+        encode_uint(out, 0, flags);
+        out.push(primary_crc as u8);
+        for Ipn(node, service) in [self.destination, self.source, self.report_to] {
+            out.extend([0x82, 2, 0x82]);
+            encode_uint(out, 0, node);
+            encode_uint(out, 0, service);
+        }
+        out.push(0x82);
+        for number in [self.creation_time_ms, self.sequence, self.lifetime_ms] {
+            encode_uint(out, 0, number);
+        }
+        primary_crc.append(out, start);
     }
 
     /// Decodes exactly one supported bundle, borrowing the payload bytes.

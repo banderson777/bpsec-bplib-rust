@@ -5,8 +5,27 @@ use openssl::{hash::MessageDigest, memcmp, pkey::PKey, sign::Signer};
 
 const LIMIT: usize = 17_000;
 const HEADER: &[u8] = &[0x85, 11, 2, 0, 0];
-const PARAMETERS: &[u8] = &[0x82, 0x82, 1, 7, 0x82, 3, 0];
+const PARAMETERS: &[u8] = &[0x82, 0x82, 1, 7, 0x82, 3];
 const RESULT: &[u8] = &[0x81, 0x81, 0x82, 1, 0x58, 64];
+
+/// Selects the optional headers that HMAC binds to the payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IntegrityScope(u8);
+
+impl IntegrityScope {
+    /// Authenticates only the payload's canonical byte string.
+    pub const PAYLOAD_ONLY: Self = Self(0);
+    /// Includes the primary block, payload header, and BIB header.
+    pub const FULL: Self = Self(7);
+
+    /// Accepts RFC 9173 bits 0–2 for primary, payload header, and BIB header.
+    pub fn from_bits(bits: u8) -> Result<Self, &'static str> {
+        if bits > 7 {
+            return Err("unsupported BIB integrity scope bits");
+        }
+        Ok(Self(bits))
+    }
+}
 
 /// Adds a type-11 BIB for plaintext payload block 1 with HMAC-SHA-512.
 ///
@@ -19,9 +38,20 @@ pub fn add_payload_bib(
     key: &[u8],
     security_source: Ipn,
 ) -> Result<Vec<u8>, &'static str> {
-    let (primary, payload) = split_primary(wire)?;
+    add_payload_bib_with_scope(wire, key, security_source, IntegrityScope::PAYLOAD_ONLY)
+}
+
+/// Adds a single-payload HMAC-SHA-512 BIB using the selected integrity scope.
+/// The primary block must be deterministically encoded when bound by the MAC.
+pub fn add_payload_bib_with_scope(
+    wire: &[u8],
+    key: &[u8],
+    security_source: Ipn,
+    scope: IntegrityScope,
+) -> Result<Vec<u8>, &'static str> {
+    let (primary, payload, crc) = split_primary(wire)?;
     let bundle = Bundle::decode(wire)?;
-    if primary[1] != 0x89 || bundle.creation_time_ms == 0 {
+    if crc == Crc::None || bundle.creation_time_ms == 0 {
         return Err("BIB creation requires a primary CRC and nonzero creation time");
     }
     if security_source.0 == 0 {
@@ -31,8 +61,9 @@ pub fn add_payload_bib(
     encode_uint(&mut asb, 0, security_source.0);
     encode_uint(&mut asb, 0, security_source.1);
     asb.extend(PARAMETERS);
+    asb.push(scope.0);
     asb.extend(RESULT);
-    asb.extend(payload_mac(key, bundle.payload)?);
+    asb.extend(scoped_mac(key, &bundle, primary, crc, scope)?);
 
     let mut signed = Vec::new();
     signed.extend(primary);
@@ -53,7 +84,18 @@ pub fn verify_payload_bib(
     key: &[u8],
     expected_source: Ipn,
 ) -> Result<Vec<u8>, &'static str> {
-    let (primary, mut rest) = split_primary(wire)?;
+    verify_payload_bib_with_scope(wire, key, expected_source, IntegrityScope::PAYLOAD_ONLY)
+}
+
+/// Verifies a BIB against the caller's required scope and source before
+/// returning the original bundle with the integrity block removed.
+pub fn verify_payload_bib_with_scope(
+    wire: &[u8],
+    key: &[u8],
+    expected_source: Ipn,
+    required_scope: IntegrityScope,
+) -> Result<Vec<u8>, &'static str> {
+    let (primary, mut rest, crc) = split_primary(wire)?;
     expect(&mut rest, HEADER)?;
     let length = usize::try_from(decode_uint(&mut rest, 0x40)?)
         .map_err(|_| "BIB length exceeds platform limit")?;
@@ -63,6 +105,9 @@ pub fn verify_payload_bib(
         return Err("unexpected BIB security source");
     }
     expect(&mut asb, PARAMETERS)?;
+    if decode_uint(&mut asb, 0)? != u64::from(required_scope.0) {
+        return Err("BIB integrity scope does not match policy");
+    }
     expect(&mut asb, RESULT)?;
     if asb.len() != 64 {
         return Err("invalid BIB MAC length");
@@ -71,7 +116,7 @@ pub fn verify_payload_bib(
     plain.extend(primary);
     plain.extend(payload);
     let bundle = Bundle::decode(&plain)?;
-    let mac = payload_mac(key, bundle.payload)?;
+    let mac = scoped_mac(key, &bundle, primary, crc, required_scope)?;
     if !memcmp::eq(&mac, asb) {
         return Err("BIB payload authentication failed");
     }
@@ -79,7 +124,7 @@ pub fn verify_payload_bib(
 }
 
 /// Locates and validates the bounded primary block while preserving its bytes.
-fn split_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
+fn split_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
     if wire.len() > LIMIT {
         return Err("BIB bundle exceeds lab limit");
     }
@@ -97,24 +142,52 @@ fn split_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
         decode_uint(&mut wire, 0)?;
     }
     crc.check(start, &mut wire)?;
-    Ok((&frame[..frame.len() - wire.len()], wire))
+    Ok((&frame[..frame.len() - wire.len()], wire, crc))
 }
 
-/// Computes HMAC over the scope byte and canonical CBOR payload byte string.
-fn payload_mac(key: &[u8], payload: &[u8]) -> Result<Vec<u8>, &'static str> {
+/// Builds the RFC 9173 IPPT prefix in primary, payload, and BIB header order.
+fn ippt_prefix(scope: IntegrityScope, primary: &[u8], bib_header: &[u8], len: usize) -> Vec<u8> {
+    let mut prefix = vec![scope.0];
+    if scope.0 & 1 != 0 {
+        prefix.extend(primary);
+    }
+    if scope.0 & 2 != 0 {
+        prefix.extend([1, 1, 0]);
+    }
+    if scope.0 & 4 != 0 {
+        prefix.extend(bib_header);
+    }
+    encode_uint(&mut prefix, 0x40, len as u64);
+    prefix
+}
+
+/// Computes HMAC over the selected canonical fields and payload bytes.
+fn scoped_mac(
+    key: &[u8],
+    bundle: &Bundle<'_>,
+    primary: &[u8],
+    crc: Crc,
+    scope: IntegrityScope,
+) -> Result<Vec<u8>, &'static str> {
+    if scope.0 & 1 != 0 {
+        let mut canonical = Vec::new();
+        bundle.append_primary(&mut canonical, crc, 0);
+        if canonical != primary[1..] {
+            return Err("BIB requires deterministic primary encoding");
+        }
+    }
     if key.len() < 16 {
         return Err("BIB lab keys must be at least 16 bytes");
     }
     let key = PKey::hmac(key).map_err(|_| "BIB key initialization failed")?;
     let mut signer =
         Signer::new(MessageDigest::sha512(), &key).map_err(|_| "BIB HMAC initialization failed")?;
-    let mut header = vec![0];
-    encode_uint(&mut header, 0x40, payload.len() as u64);
+    let header = ippt_prefix(scope, &primary[1..], &HEADER[1..4], bundle.payload.len());
     signer
         .update(&header)
         .map_err(|_| "BIB HMAC update failed")?;
     signer
-        .update(payload)
+        .update(bundle.payload)
         .map_err(|_| "BIB HMAC update failed")?;
     signer
         .sign_to_vec()
@@ -157,6 +230,71 @@ mod tests {
         );
     }
 
+    /// Checks the canonical full-scope input against the RFC Appendix A.4 BIB.
+    #[test]
+    fn full_scope_ippt_matches_rfc9173() {
+        let primary = hex("88070000820282010282028202018202820201820018281a000f4240");
+        let payload = hex("526561647920746f2067656e657261746520612033322d62797465207061796c6f6164");
+        let mut actual = ippt_prefix(IntegrityScope::FULL, &primary, &[11, 3, 0], payload.len());
+        actual.extend(payload);
+        assert_eq!(
+            actual,
+            hex(concat!(
+                "0788070000820282010282028202018202820201820018281a000f4240010100",
+                "0b03005823526561647920746f2067656e657261746520612033322d62797465",
+                "207061796c6f6164",
+            ))
+        );
+    }
+
+    /// Exercises every defined mask and rejects a primary change under full scope.
+    #[test]
+    fn binds_primary_and_enforces_the_configured_scope() {
+        let mut subject = Bundle {
+            source: Ipn(10, 0),
+            destination: Ipn(50, 1),
+            report_to: Ipn(10, 0),
+            creation_time_ms: 300,
+            sequence: 1,
+            lifetime_ms: 60_000,
+            payload: b"integrity scope fixture",
+        };
+        let key = [9; 64];
+        let plain = subject.encode_with_block_crcs();
+        for bits in 0..=7 {
+            let scope = IntegrityScope::from_bits(bits).unwrap();
+            let signed = add_payload_bib_with_scope(&plain, &key, subject.source, scope).unwrap();
+            assert_eq!(
+                verify_payload_bib_with_scope(&signed, &key, subject.source, scope).unwrap(),
+                plain
+            );
+        }
+        assert!(IntegrityScope::from_bits(8).is_err());
+        let signed =
+            add_payload_bib_with_scope(&plain, &key, subject.source, IntegrityScope::FULL).unwrap();
+        let signed_payload = split_primary(&signed).unwrap().1;
+        subject.destination = Ipn(51, 1);
+        let changed_primary = subject.encode_with_block_crcs();
+        let (primary, _, _) = split_primary(&changed_primary).unwrap();
+        let mut modified = primary.to_vec();
+        modified.extend(signed_payload);
+        assert_eq!(
+            verify_payload_bib_with_scope(&modified, &key, subject.source, IntegrityScope::FULL),
+            Err("BIB payload authentication failed")
+        );
+
+        let unsigned_scope = add_payload_bib(&plain, &key, subject.source).unwrap();
+        assert_eq!(
+            verify_payload_bib_with_scope(
+                &unsigned_scope,
+                &key,
+                subject.source,
+                IntegrityScope::FULL
+            ),
+            Err("BIB integrity scope does not match policy")
+        );
+    }
+
     /// Verifies that signing preserves a checksummed bundle and that
     /// recomputing a CRC after changing plaintext does not satisfy the BIB.
     #[test]
@@ -187,8 +325,8 @@ mod tests {
         );
         subject.payload = b"modified";
         let altered = subject.encode_with_crc32c();
-        let (_, old_payload) = split_primary(&plain).unwrap();
-        let (_, new_payload) = split_primary(&altered).unwrap();
+        let (_, old_payload, _) = split_primary(&plain).unwrap();
+        let (_, new_payload, _) = split_primary(&altered).unwrap();
         let mut changed = signed;
         changed.truncate(changed.len() - old_payload.len());
         changed.extend(new_payload);

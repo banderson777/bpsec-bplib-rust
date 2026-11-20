@@ -374,11 +374,14 @@ type, and the RFC 9173 profile still emits a CRC-free encrypted target.
 The `reception-report` native probe uses CRC-32C for its valid protected
 bundle and CRC-16 for its rejected fixtures.
 
-The `bib` module adds and verifies a payload BIB for two-block IPN bundles.
-It supports BIB-HMAC-SHA2 context 1 with HMAC-SHA-512, one plaintext payload
-target, and integrity scope zero. The caller selects the expected security
-source and supplies its dedicated key. Scope zero authenticates the payload
-bytes alone. The tests verify the published RFC 9173 Appendix A.1 bundle
-and reject a modified payload even when its CRC has been recomputed.
-Native cFE policy, other integrity scopes and targets, and shared BIB/BCB
-target processing remain open.
+The `bib` module adds and verifies a payload BIB for two-block IPN bundles
+using BIB-HMAC-SHA2 context 1 with HMAC-SHA-512. The original APIs use
+scope zero and authenticate only the payload. Use
+`add_payload_bib_with_scope` and `verify_payload_bib_with_scope` with
+`IntegrityScope::FULL` to include the primary block, payload header,
+and BIB header. The verifier requires the scope and security source set by the
+caller, which supplies a key dedicated to that source. Tests verify the
+RFC 9173 Appendix A.1 bundle, match the canonical full-scope input in
+Appendix A.4, and reject payload or covered primary changes even when the
+associated CRC is recomputed. Native cFE policy, other targets, and shared
+BIB/BCB target processing remain open.
