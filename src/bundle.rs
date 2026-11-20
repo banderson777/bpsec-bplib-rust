@@ -20,6 +20,76 @@ pub struct Bundle<'a> {
     pub payload: &'a [u8],
 }
 
+/// BPv7 CRC types understood by the lab codecs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum Crc {
+    None = 0,
+    X25 = 1,
+    Crc32c = 2,
+}
+
+impl Crc {
+    /// Reads the CRC type and checks whether the block array has its CRC field.
+    pub(crate) fn decode(wire: &mut &[u8], has_crc: bool) -> Result<Self, &'static str> {
+        match (decode_uint(wire, 0)?, has_crc) {
+            (0, false) => Ok(Self::None),
+            (1, true) => Ok(Self::X25),
+            (2, true) => Ok(Self::Crc32c),
+            _ => Err("invalid or unsupported block CRC type"),
+        }
+    }
+
+    /// Writes the CRC byte string using a zeroed checksum field.
+    pub(crate) fn append(self, out: &mut Vec<u8>, start: usize) {
+        match self {
+            Self::None => (),
+            Self::X25 => {
+                out.push(0x42);
+                let value = crc16(out[start..].iter().copied().chain([0; 2]));
+                out.extend(value.to_be_bytes());
+            }
+            Self::Crc32c => {
+                out.push(0x44);
+                let value = crc32c(out[start..].iter().copied().chain([0; 4]));
+                out.extend(value.to_be_bytes());
+            }
+        }
+    }
+
+    /// Validates an attached CRC and consumes the checksum on success.
+    pub(crate) fn check(self, block: &[u8], wire: &mut &[u8]) -> Result<(), &'static str> {
+        match self {
+            Self::None => Ok(()),
+            Self::X25 => {
+                expect(wire, &[0x42])?;
+                let header = &block[..block.len() - wire.len()];
+                let value = crc16(header.iter().copied().chain([0; 2]));
+                expect(wire, &value.to_be_bytes()).map_err(|_| "invalid block CRC-16")
+            }
+            Self::Crc32c => {
+                expect(wire, &[0x44])?;
+                let header = &block[..block.len() - wire.len()];
+                let value = crc32c(header.iter().copied().chain([0; 4]));
+                expect(wire, &value.to_be_bytes()).map_err(|_| "invalid block CRC-32C")
+            }
+        }
+    }
+
+    /// Preserves the public decoder's CRC-16 errors for each block position.
+    fn check_with_legacy_error(
+        self,
+        block: &[u8],
+        wire: &mut &[u8],
+        crc16_error: &'static str,
+    ) -> Result<(), &'static str> {
+        self.check(block, wire).map_err(|error| match error {
+            "invalid block CRC-16" => crc16_error,
+            _ => error,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DecodeProfile {
     TwoBlock,
@@ -30,17 +100,22 @@ enum DecodeProfile {
 impl<'a> Bundle<'a> {
     /// Encodes a primary block and payload block using definite-length fields.
     pub fn encode(&self) -> Vec<u8> {
-        self.encode_profile(false, false, &[], 0)
+        self.encode_profile(Crc::None, Crc::None, &[], 0)
     }
 
     /// Encodes the two-block bundle with a CRC-16 on the primary block.
     pub fn encode_with_primary_crc(&self) -> Vec<u8> {
-        self.encode_profile(true, false, &[], 0)
+        self.encode_profile(Crc::X25, Crc::None, &[], 0)
     }
 
     /// Encodes the bundle with a CRC-16 on both blocks.
     pub fn encode_with_block_crcs(&self) -> Vec<u8> {
-        self.encode_profile(true, true, &[], 0)
+        self.encode_profile(Crc::X25, Crc::X25, &[], 0)
+    }
+
+    /// Encodes the two-block bundle with CRC-32C on both blocks.
+    pub fn encode_with_crc32c(&self) -> Vec<u8> {
+        self.encode_profile(Crc::Crc32c, Crc::Crc32c, &[], 0)
     }
 
     /// Encodes a CRC-16 bundle with a legacy custody-transfer block.
@@ -61,6 +136,12 @@ impl<'a> Bundle<'a> {
         )
     }
 
+    /// Encodes the primary, custody, and payload blocks with CRC-32C.
+    pub fn encode_with_custody_crc32c(&self, transfer: crate::custody::CustodyTransfer) -> Vec<u8> {
+        let block = transfer.encode(2, 0, Crc::Crc32c);
+        self.encode_profile(Crc::Crc32c, Crc::Crc32c, &block, 0)
+    }
+
     /// Encodes a legacy custodial bundle requesting a BPv7 deletion report.
     pub fn encode_with_deletion_request(
         &self,
@@ -73,26 +154,26 @@ impl<'a> Bundle<'a> {
 
     /// Encodes the custody extension and selected primary flags.
     fn encode_custodial(&self, transfer: crate::custody::CustodyTransfer, flags: u64) -> Vec<u8> {
-        let block = transfer.encode(2, 0);
-        self.encode_profile(true, true, &block, flags)
+        let block = transfer.encode(2, 0, Crc::X25);
+        self.encode_profile(Crc::X25, Crc::X25, &block, flags)
     }
 
     /// Encodes an administrative bundle with validated caller-supplied payload.
     pub(crate) fn encode_admin(&self) -> Vec<u8> {
-        self.encode_profile(true, true, &[], 2)
+        self.encode_profile(Crc::X25, Crc::X25, &[], 2)
     }
 
     /// Writes the common fields and inserts CRCs for the selected blocks.
     fn encode_profile(
         &self,
-        with_crc: bool,
-        payload_crc: bool,
+        primary_crc: Crc,
+        payload_crc: Crc,
         extension: &[u8],
         flags: u64,
     ) -> Vec<u8> {
-        let mut out = vec![0x9f, 0x88 + u8::from(with_crc), 7];
+        let mut out = vec![0x9f, 0x88 + u8::from(primary_crc != Crc::None), 7];
         encode_uint(&mut out, 0, flags);
-        out.push(u8::from(with_crc));
+        out.push(primary_crc as u8);
         for Ipn(node, service) in [self.destination, self.source, self.report_to] {
             out.extend([0x82, 2, 0x82]);
             encode_uint(&mut out, 0, node);
@@ -102,21 +183,19 @@ impl<'a> Bundle<'a> {
         for number in [self.creation_time_ms, self.sequence, self.lifetime_ms] {
             encode_uint(&mut out, 0, number);
         }
-        if with_crc {
-            out.push(0x42);
-            let crc = crc16(out[1..].iter().copied().chain([0, 0]));
-            out.extend(crc.to_be_bytes());
-        }
+        primary_crc.append(&mut out, 1);
         out.extend(extension);
         let payload_start = out.len();
-        out.extend([0x85 + u8::from(payload_crc), 1, 1, 0, u8::from(payload_crc)]);
+        out.extend([
+            0x85 + u8::from(payload_crc != Crc::None),
+            1,
+            1,
+            0,
+            payload_crc as u8,
+        ]);
         encode_uint(&mut out, 0x40, self.payload.len() as u64);
         out.extend(self.payload);
-        if payload_crc {
-            out.push(0x42);
-            let crc = crc16(out[payload_start..].iter().copied().chain([0, 0]));
-            out.extend(crc.to_be_bytes());
-        }
+        payload_crc.append(&mut out, payload_start);
         out.push(0xff);
         out
     }
@@ -127,14 +206,14 @@ impl<'a> Bundle<'a> {
         Self::decode_profile(wire, DecodeProfile::TwoBlock)
     }
 
-    /// Inspects a legacy lab bundle with CRC-16 blocks and optional extensions.
+    /// Inspects a legacy lab bundle with CRC-16 or CRC-32C blocks and optional extensions.
     /// Validates block CRCs and numbering. Extension contents are opaque and are
     /// not interpreted for routing, custody, or BPSec.
     pub fn decode_legacy_lab(wire: &'a [u8]) -> Result<Self, &'static str> {
         Self::decode_profile(wire, DecodeProfile::LegacyData)
     }
 
-    /// Parses a CRC-16 administrative bundle from the legacy IPN lab.
+    /// Parses a checksummed administrative bundle from the legacy IPN lab.
     pub fn decode_legacy_admin(wire: &'a [u8]) -> Result<Self, &'static str> {
         Self::decode_profile(wire, DecodeProfile::LegacyAdministrative)
     }
@@ -156,9 +235,9 @@ impl<'a> Bundle<'a> {
         if !valid_flags {
             return Err("unsupported primary flags");
         }
-        expect(&mut wire, &[u8::from(with_crc)])?;
+        let primary_crc = Crc::decode(&mut wire, with_crc)?;
         if legacy && !with_crc {
-            return Err("legacy lab primary block requires CRC-16");
+            return Err("legacy lab primary block requires a CRC");
         }
         let destination = decode_ipn(&mut wire)?;
         let source = decode_ipn(&mut wire)?;
@@ -167,12 +246,7 @@ impl<'a> Bundle<'a> {
         let creation_time_ms = decode_uint(&mut wire, 0)?;
         let sequence = decode_uint(&mut wire, 0)?;
         let lifetime_ms = decode_uint(&mut wire, 0)?;
-        if with_crc {
-            expect(&mut wire, &[0x42])?;
-            let checked = &primary[..primary.len() - wire.len()];
-            let expected = crc16(checked.iter().copied().chain([0, 0]));
-            expect(&mut wire, &expected.to_be_bytes()).map_err(|_| "invalid primary CRC-16")?;
-        }
+        primary_crc.check_with_legacy_error(primary, &mut wire, "invalid primary CRC-16")?;
         if legacy {
             let mut numbers = std::collections::HashSet::new();
             while wire.starts_with(&[0x86]) && !wire.starts_with(&[0x86, 1]) {
@@ -187,36 +261,28 @@ impl<'a> Bundle<'a> {
                 if admin && (kind != 7 || number != 2 || block_flags != 0) {
                     return Err("unsupported administrative extension");
                 }
-                expect(&mut wire, &[1])?;
+                let crc = Crc::decode(&mut wire, true)?;
                 let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
                     .map_err(|_| "extension length does not fit this platform")?;
                 wire = wire.get(length..).ok_or("truncated extension payload")?;
-                expect(&mut wire, &[0x42])?;
-                let checked = &block[..block.len() - wire.len()];
-                let expected = crc16(checked.iter().copied().chain([0, 0]));
-                expect(&mut wire, &expected.to_be_bytes())
-                    .map_err(|_| "invalid extension CRC-16")?;
+                crc.check_with_legacy_error(block, &mut wire, "invalid extension CRC-16")?;
             }
         }
         let payload_block = wire;
-        let payload_crc = wire.starts_with(&[0x86, 1, 1, 0, 1]);
-        if legacy && !payload_crc {
-            return Err("legacy lab payload block requires CRC-16");
+        let has_crc = wire.starts_with(&[0x86]);
+        if legacy && !has_crc {
+            return Err("legacy lab payload block requires a CRC");
         }
-        if payload_crc {
-            expect(&mut wire, &[0x86, 1, 1, 0, 1])?;
-        } else {
-            expect(&mut wire, &[0x85, 1, 1, 0, 0])?;
-        }
+        expect(&mut wire, &[if has_crc { 0x86 } else { 0x85 }, 1, 1, 0])?;
+        let payload_crc = Crc::decode(&mut wire, has_crc)?;
         let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
             .map_err(|_| "payload length does not fit this platform")?;
         let (payload, mut trailer) = wire.split_at_checked(length).ok_or("truncated payload")?;
-        if payload_crc {
-            expect(&mut trailer, &[0x42])?;
-            let checked = &payload_block[..payload_block.len() - trailer.len()];
-            let expected = crc16(checked.iter().copied().chain([0, 0]));
-            expect(&mut trailer, &expected.to_be_bytes()).map_err(|_| "invalid payload CRC-16")?;
-        }
+        payload_crc.check_with_legacy_error(
+            payload_block,
+            &mut trailer,
+            "invalid payload CRC-16",
+        )?;
         if trailer != [0xff] {
             return Err("invalid bundle terminator or trailing bytes");
         }
@@ -288,7 +354,7 @@ pub(crate) fn decode_uint(wire: &mut &[u8], kind: u8) -> Result<u64, &'static st
 }
 
 /// Computes the reflected CRC-16/X-25 used by the primary-block profile.
-pub(crate) fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
+fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
     let mut crc = u16::MAX;
     for byte in bytes {
         crc ^= u16::from(byte);
@@ -297,4 +363,42 @@ pub(crate) fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
         }
     }
     !crc
+}
+
+/// Computes the reflected Castagnoli CRC-32C used by BPv7.
+fn crc32c(bytes: impl IntoIterator<Item = u8>) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0x82f6_3b78 * (crc & 1));
+        }
+    }
+    !crc
+}
+
+#[cfg(test)]
+mod crc_tests {
+    use super::*;
+
+    /// Verifies the standard Castagnoli check value and detects corruption.
+    #[test]
+    fn crc32c_matches_check_value_and_bundle_round_trips() {
+        assert_eq!(crc32c(*b"123456789"), 0xe306_9283);
+        let bundle = Bundle {
+            destination: Ipn(50, 1),
+            source: Ipn(10, 1),
+            report_to: Ipn(10, 0),
+            creation_time_ms: 300,
+            sequence: 0,
+            lifetime_ms: 60_000,
+            payload: b"CRC-32C fixture",
+        };
+        let mut wire = bundle.encode_with_crc32c();
+        assert_eq!(Bundle::decode(&wire).unwrap(), bundle);
+        assert_eq!(Bundle::decode_legacy_lab(&wire).unwrap(), bundle);
+        let last_crc_byte = wire.len() - 2;
+        wire[last_crc_byte] ^= 1;
+        assert_eq!(Bundle::decode(&wire), Err("invalid block CRC-32C"));
+    }
 }

@@ -178,7 +178,7 @@ BPLib administrative payloads. It preserves compact ranges and bounds their
 span. The source verifies the signal’s enclosing bundle and matches accepted
 sequences to its persisted records in the isolated loopback lab.
 
-`decode_ccs_bundle` checks the administrative flag, CRC-16 blocks, and
+`decode_ccs_bundle` checks the administrative flag, block CRCs, and
 expected source and destination IPN addresses before parsing the signal.
 It accepts the legacy lab's optional age block. Contact trust and persistent
 sequence matching are still required before reclaiming an outbox entry.
@@ -359,8 +359,17 @@ can generate an authorized reason-11 deletion report. CRC-invalid frames
 are dropped before staging, so they leave no durable custody ordinal or
 report.
 
-For CRC-16 extensions in this profile, an unsupported block is retained
+For checksummed extensions in this profile, an unsupported block is retained
 unless its flags request removal or bundle deletion. Deletion takes
 precedence. Removal is limited to the supported payload-only BCB profile.
 The separate reception report requested by an unsupported block's status
 flag is outside the implemented policy.
+
+The bounded BPv7 codecs accept CRC-16 and CRC-32C. Use
+`Bundle::encode_with_crc32c` for two-block bundles or
+`Bundle::encode_with_custody_crc32c` to include the legacy custody block.
+The relay preserves the CRC type when replacing custody or updating
+Bundle Age and Hop Count. The legacy BCB profile preserves the payload CRC
+type, and the RFC 9173 profile still emits a CRC-free encrypted target.
+The `reception-report` native probe uses CRC-32C for its valid protected
+bundle and CRC-16 for its rejected fixtures.

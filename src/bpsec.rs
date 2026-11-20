@@ -4,7 +4,7 @@
 //! Mutable nonsecurity extension blocks are preserved as opaque wire bytes.
 
 use crate::bundle::{
-    crc16, decode_ipn, decode_uint, encode_uint, expect, Bundle, Ipn, LAB_DATA_FLAGS,
+    decode_ipn, decode_uint, encode_uint, expect, Bundle, Crc, Ipn, LAB_DATA_FLAGS,
     REPORT_DELETION, REPORT_STATUS_TIME,
 };
 use crate::custody::CustodyTransfer;
@@ -20,7 +20,7 @@ const LIMIT: usize = 17_000;
 const PREFIX: &[u8] = &[0x81, 1, 2, 1, 0x82, 2, 0x82, 10, 0, 0x83, 0x82, 1, 0x4c];
 const PARAMETERS: &[u8] = &[0x82, 2, 3, 0x82, 4, 7, 0x81, 0x81, 0x82, 1, 0x50];
 
-type CustodyLocation = (usize, usize, u64, u64, CustodyTransfer);
+type CustodyLocation = (usize, usize, u64, u64, Crc, CustodyTransfer);
 
 struct Layout<'a> {
     primary: &'a [u8],
@@ -29,7 +29,7 @@ struct Layout<'a> {
     lifetime_ms: u64,
     extensions: Vec<&'a [u8]>,
     payload: &'a [u8],
-    payload_crc: bool,
+    payload_crc: Crc,
     security: Option<(u64, &'a [u8])>,
     highest: u64,
     custody: Option<CustodyLocation>,
@@ -84,7 +84,15 @@ fn protect_profile(
     out.extend([1, 0]);
     encode_uint(&mut out, 0x40, asb.len() as u64);
     out.extend(asb);
-    append_payload(&mut out, &encrypted, legacy_crc);
+    append_payload(
+        &mut out,
+        &encrypted,
+        if legacy_crc {
+            layout.payload_crc
+        } else {
+            Crc::None
+        },
+    );
     if out.len() > LIMIT {
         return Err("protected bundle exceeds lab limit");
     }
@@ -110,7 +118,7 @@ fn unprotect_profile(
 ) -> Result<Vec<u8>, &'static str> {
     let layout = parse(wire)?;
     let (number, asb) = layout.security.ok_or("missing BCB")?;
-    if layout.payload_crc != legacy_crc {
+    if (layout.payload_crc != Crc::None) != legacy_crc {
         return Err("encrypted payload CRC does not match the selected profile");
     }
     let (iv, asb) = decode_lab_asb(asb)?;
@@ -124,7 +132,15 @@ fn unprotect_profile(
     )
     .map_err(|_| "payload authentication failed")?;
     let mut out = start_bundle(&layout);
-    append_payload(&mut out, &plaintext, true);
+    append_payload(
+        &mut out,
+        &plaintext,
+        if legacy_crc {
+            layout.payload_crc
+        } else {
+            Crc::X25
+        },
+    );
     verify_plain(&out)?;
     Ok(out)
 }
@@ -158,11 +174,12 @@ pub fn replace_custody(
     replacement: CustodyTransfer,
 ) -> Result<(CustodyTransfer, Vec<u8>), &'static str> {
     let layout = parse(wire)?;
-    let (start, end, number, flags, previous) = layout.custody.ok_or("missing custody block")?;
+    let (start, end, number, flags, crc, previous) =
+        layout.custody.ok_or("missing custody block")?;
     if layout.security.is_none() {
         return Err("missing BCB");
     }
-    let block = replacement.encode(number, flags);
+    let block = replacement.encode(number, flags, crc);
     let size = wire.len() - (end - start) + block.len();
     if size > LIMIT {
         return Err("rewritten bundle exceeds lab limit");
@@ -298,7 +315,7 @@ fn rewrite_forwarding(
         offset = start + block.len();
         let number = decode_uint(&mut fields, 0)?;
         let flags = decode_uint(&mut fields, 0)?;
-        expect(&mut fields, &[1])?;
+        let crc = Crc::decode(&mut fields, true)?;
         let mut data = bytes(&mut fields)?;
         let mut updated = Vec::new();
         if kind == 6 {
@@ -325,7 +342,7 @@ fn rewrite_forwarding(
             return Err("trailing forwarding block data");
         }
         if kind != 6 {
-            append_crc_block(&mut out, kind, number, flags, &updated);
+            append_crc_block(&mut out, kind, number, flags, crc, &updated);
         }
     }
     if delete_unsupported {
@@ -351,18 +368,16 @@ fn rewrite_forwarding(
     Ok(out)
 }
 
-/// Adds a canonical block with CRC-16 in the supported forwarding profile.
-fn append_crc_block(out: &mut Vec<u8>, kind: u64, number: u64, flags: u64, data: &[u8]) {
+/// Adds a canonical block using its existing CRC type.
+fn append_crc_block(out: &mut Vec<u8>, kind: u64, number: u64, flags: u64, crc: Crc, data: &[u8]) {
     let start = out.len();
     out.push(0x86);
-    for value in [kind, number, flags, 1] {
+    for value in [kind, number, flags, crc as u64] {
         encode_uint(out, 0, value);
     }
     encode_uint(out, 0x40, data.len() as u64);
     out.extend(data);
-    out.push(0x42);
-    let crc = crc16(out[start..].iter().copied().chain([0, 0]));
-    out.extend(crc.to_be_bytes());
+    crc.append(out, start);
 }
 
 /// Checks the accepted endpoint policy without exposing plaintext to callers.
@@ -394,17 +409,13 @@ fn start_bundle(layout: &Layout<'_>) -> Vec<u8> {
     wire
 }
 
-/// Writes a CRC-16 payload block and closes the bundle.
-fn append_payload(out: &mut Vec<u8>, data: &[u8], with_crc: bool) {
+/// Writes the payload block with its selected CRC type and closes the bundle.
+fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
     let start = out.len();
-    out.extend([0x85 + u8::from(with_crc), 1, 1, 0, u8::from(with_crc)]);
+    out.extend([0x85 + u8::from(crc != Crc::None), 1, 1, 0, crc as u8]);
     encode_uint(out, 0x40, data.len() as u64);
     out.extend(data);
-    if with_crc {
-        out.push(0x42);
-        let crc = crc16(out[start..].iter().copied().chain([0, 0]));
-        out.extend(crc.to_be_bytes());
-    }
+    crc.append(out, start);
     out.push(0xff);
 }
 
@@ -416,14 +427,6 @@ fn bytes<'a>(wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
         .ok_or("truncated byte string")?;
     *wire = rest;
     Ok(value)
-}
-
-/// Checks a block's trailing CRC-16 using zeroed CRC bytes.
-fn check_crc(block: &[u8], wire: &mut &[u8]) -> Result<(), &'static str> {
-    expect(wire, &[0x42])?;
-    let checked = &block[..block.len() - wire.len()];
-    let crc = crc16(checked.iter().copied().chain([0, 0]));
-    expect(wire, &crc.to_be_bytes()).map_err(|_| "invalid block CRC-16")
 }
 
 /// Locates the primary block, payload, and optional BCB in the bounded lab profile.
@@ -439,7 +442,7 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
     if primary_flags & !LAB_DATA_FLAGS != 0 {
         return Err("unsupported primary flags");
     }
-    expect(&mut wire, &[1])?;
+    let primary_crc = Crc::decode(&mut wire, true)?;
     decode_ipn(&mut wire)?;
     let source = decode_ipn(&mut wire)?;
     let report_to = decode_ipn(&mut wire)?;
@@ -453,7 +456,7 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
         sequence,
     };
     let lifetime_ms = decode_uint(&mut wire, 0)?;
-    check_crc(primary_start, &mut wire)?;
+    primary_crc.check(primary_start, &mut wire)?;
     let primary = &primary_start[..primary_start.len() - wire.len()];
 
     let mut numbers = std::collections::HashSet::new();
@@ -468,17 +471,15 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
         let kind = decode_uint(&mut wire, 0)?;
         let number = decode_uint(&mut wire, 0)?;
         let flags = decode_uint(&mut wire, 0)?;
-        let crc = decode_uint(&mut wire, 0)?;
+        let crc = Crc::decode(&mut wire, array == 0x86)?;
         if number == 0 || !numbers.insert(number) {
             return Err("invalid canonical block number");
         }
         highest = highest.max(number);
         let data = bytes(&mut wire)?;
         match (array, kind, number, flags, crc) {
-            (0x86, 1, 1, 0, 1) | (0x85, 1, 1, 0, 0) => {
-                if crc == 1 {
-                    check_crc(block, &mut wire)?;
-                }
+            (0x85 | 0x86, 1, 1, 0, _) => {
+                crc.check(block, &mut wire)?;
                 if wire != [0xff] {
                     return Err("payload must end the bundle");
                 }
@@ -489,15 +490,15 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                     lifetime_ms,
                     extensions,
                     payload: data,
-                    payload_crc: crc == 1,
+                    payload_crc: crc,
                     security,
                     highest,
                     custody,
                 });
             }
-            (0x85, 12, 2.., 1, 0) if security.is_none() => security = Some((number, data)),
-            (0x86, 2..=10 | 13.., 2.., _, 1) => {
-                check_crc(block, &mut wire)?;
+            (0x85, 12, 2.., 1, Crc::None) if security.is_none() => security = Some((number, data)),
+            (0x86, 2..=10 | 13.., 2.., _, _) => {
+                crc.check(block, &mut wire)?;
                 if kind == 13 {
                     if custody.is_some() {
                         return Err("duplicate custody block");
@@ -507,6 +508,7 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                         length - wire.len(),
                         number,
                         flags,
+                        crc,
                         CustodyTransfer::decode(data)?,
                     ));
                 }
@@ -542,7 +544,7 @@ mod tests {
         let mut changed = protected[..payload_block].to_vec();
         let mut ciphertext = layout.payload.to_vec();
         ciphertext[0] ^= 1;
-        append_payload(&mut changed, &ciphertext, true);
+        append_payload(&mut changed, &ciphertext, Crc::X25);
         assert_eq!(
             unprotect(&key, &changed),
             Err("payload authentication failed")
@@ -560,11 +562,11 @@ mod rfc9173_tests {
         let key = [7; 32];
         let standard = protect_rfc9173(&key, plain).unwrap();
         let layout = parse(&standard).unwrap();
-        assert!(!layout.payload_crc);
+        assert_eq!(layout.payload_crc, Crc::None);
         assert_eq!(unprotect_rfc9173(&key, &standard).unwrap(), plain);
         assert!(unprotect(&key, &standard).is_err());
         let legacy = protect(&key, plain).unwrap();
-        assert!(parse(&legacy).unwrap().payload_crc);
+        assert_eq!(parse(&legacy).unwrap().payload_crc, Crc::X25);
         assert!(unprotect_rfc9173(&key, &legacy).is_err());
         let mut changed = standard;
         let payload_tail = changed.len() - 2;
@@ -580,6 +582,55 @@ mod rfc9173_tests {
 mod forwarding_tests {
     use super::*;
 
+    /// Rewrites custody and Hop Count without downgrading their CRC types.
+    #[test]
+    fn crc32c_survives_custody_hop_count_and_bcb_processing() {
+        let subject = Bundle {
+            destination: Ipn(50, 1),
+            source: Ipn(10, 1),
+            report_to: Ipn(10, 0),
+            creation_time_ms: 300,
+            sequence: 0,
+            lifetime_ms: 60_000,
+            payload: b"protected CRC-32C fixture",
+        };
+        let transfer = CustodyTransfer {
+            sequence_id: 5,
+            sequence_number: 0,
+            admin: Ipn(20, 0),
+        };
+        let mut plain = subject.encode_with_custody_crc32c(transfer);
+        let start = parse(&plain).unwrap().custody.unwrap().0;
+        let mut hop = Vec::new();
+        append_crc_block(&mut hop, 10, 3, 0, Crc::Crc32c, &[0x82, 10, 0]);
+        plain.splice(start..start, hop);
+        let key = [7; 32];
+        let protected = protect(&key, &plain).unwrap();
+        let replacement = CustodyTransfer {
+            admin: Ipn(30, 0),
+            ..transfer
+        };
+        let (previous, outgoing) = replace_custody(&protected, replacement).unwrap();
+        assert_eq!(previous, transfer);
+        let forwarded = prepare_forwarding(&outgoing, 10, 300).unwrap();
+        let layout = parse(&forwarded).unwrap();
+        assert_eq!(layout.payload_crc, Crc::Crc32c);
+        assert_eq!(layout.custody.unwrap().4, Crc::Crc32c);
+        assert_eq!(layout.custody.unwrap().5, replacement);
+        assert!(layout
+            .extensions
+            .iter()
+            .any(|block| block.starts_with(&[0x86, 10, 3, 0, 2, 0x43, 0x82, 10, 1, 0x44])));
+        assert_eq!(
+            Bundle::decode_legacy_lab(&unprotect(&key, &forwarded).unwrap()).unwrap(),
+            subject,
+        );
+        let mut corrupt = forwarded;
+        let last_crc_byte = corrupt.len() - 2;
+        corrupt[last_crc_byte] ^= 1;
+        assert_eq!(validate_reception(&corrupt), Err("invalid block CRC-32C"));
+    }
+
     /// Checks unsupported-block precedence and authentication after removal.
     #[test]
     fn applies_unsupported_block_flags_without_changing_the_bcb_target() {
@@ -591,7 +642,7 @@ mod forwarding_tests {
         let expected = Bundle::decode_legacy_lab(plain).unwrap();
         for flags in [0, 16, 4, 20] {
             let mut extension = Vec::new();
-            append_crc_block(&mut extension, 192, 20, flags, &[0xf6]);
+            append_crc_block(&mut extension, 192, 20, flags, Crc::X25, &[0xf6]);
             let mut wire = protected.clone();
             wire.splice(start..start, extension.iter().copied());
             if flags & 4 != 0 {

@@ -216,7 +216,13 @@ fn verify_reception(
         lifetime_ms: 60_000,
         payload: b"valid data after rejected bundles",
     };
-    let protected = protect(&[7; 32], &valid.encode_with_custody(1, 1, UPSTREAM.admin))?;
+    let protected = protect(
+        &[7; 32],
+        &valid.encode_with_custody_crc32c(CustodyTransfer {
+            sequence_number: 1,
+            ..UPSTREAM
+        }),
+    )?;
     send_bundle(source, relay, 3, 4096, &protected)?;
     let (transfer, ccs) = receive_bundle(source, &session(20), 17000)?;
     let signals = decode_ccs_bundle(&ccs, Ipn(30, 0), UPSTREAM.admin)?;
@@ -253,7 +259,7 @@ fn verify_reception(
     if !received_data || !received_report {
         return Err("expected both the valid bundle and the unsupported-block report".into());
     }
-    println!("Valid data followed both rejected ingress transfers through native BPNode 4");
+    println!("Valid CRC-32C data followed both rejected ingress transfers through native BPNode 4");
     Ok(())
 }
 

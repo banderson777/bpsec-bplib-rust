@@ -1,6 +1,6 @@
 //! Custody transfer blocks and compressed signals for the legacy BPLib lab.
 
-use crate::bundle::{crc16, decode_uint, encode_uint, expect, Bundle, Ipn};
+use crate::bundle::{decode_uint, encode_uint, expect, Bundle, Crc, Ipn};
 use std::ops::RangeInclusive;
 
 /// Hop-local custody metadata carried by a legacy bundle.
@@ -13,7 +13,7 @@ pub struct CustodyTransfer {
 
 impl CustodyTransfer {
     /// Encodes the canonical custody block with its existing number and flags.
-    pub(crate) fn encode(self, number: u64, flags: u64) -> Vec<u8> {
+    pub(crate) fn encode(self, number: u64, flags: u64, crc: Crc) -> Vec<u8> {
         let mut data = vec![0x83];
         for value in [self.sequence_number, self.sequence_id] {
             encode_uint(&mut data, 0, value);
@@ -23,14 +23,12 @@ impl CustodyTransfer {
             encode_uint(&mut data, 0, value);
         }
         let mut block = vec![0x86, 13];
-        for value in [number, flags, 1] {
+        for value in [number, flags, crc as u64] {
             encode_uint(&mut block, 0, value);
         }
         encode_uint(&mut block, 0x40, data.len() as u64);
         block.extend(data);
-        block.push(0x42);
-        let crc = crc16(block.iter().copied().chain([0, 0]));
-        block.extend(crc.to_be_bytes());
+        crc.append(&mut block, 0);
         block
     }
 
