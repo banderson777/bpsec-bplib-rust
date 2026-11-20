@@ -24,7 +24,7 @@ the tests.
 | L4 `DTN.4.00270` status return and L5 `DTN.5.00540`, `DTN.5.00550` report creation and storage | Requested lifetime-expired reports can be enabled, encoded, and committed with the expiration record. Controlled peers verify retry and delivery across two TCPCL contacts. A combined native test generates a report during Rust cFE restart recovery and receives it at `ipn:10.0` through legacy BPNode 2. | Other status types, storage admission guarantees, and management statistics remain open. |
 | L5 `DTN.5.00197` ingress expiration | The Rust relay checks lifetime before upstream custody acceptance and again before forwarding. The controlled test verifies that an already-expired bundle receives no custody acceptance and a following valid bundle does. Expired records remain retired across restart. | The native ingress case also verifies that an expired bundle receives no custody acceptance. Broader lifetime policy remains open. |
 | L6 `DTN.6.09040` deletion-report policy and `DTN.6.09120` authorized report-to destinations | Reporting is off by default. When enabled, the subject’s deletion-report flag, exact source EID allowlist, and report-to node allowlist control generation. Static routes independently control dispatch. | Policy uses startup configuration and the source asserted by the bundle. Live MIB updates and authenticated source authorization remain unverified. |
-| L6 `DTN.6.09130` report reason and subject identity | The encoder test checks reason 1, subject source EID and creation tuple, and the optional deletion timestamp against explicit CBOR bytes. | Evidence covers the lifetime-expired report. Other deletion reasons remain open. |
+| L6 `DTN.6.09130` report reason and subject identity | The encoder test checks reason 1, subject source EID and creation tuple, and the optional deletion timestamp against explicit CBOR bytes. | Evidence covers lifetime expiration and hop-limit deletion. Other deletion reasons remain open. |
 
 ## Protocol specifications
 
@@ -45,7 +45,7 @@ the tests.
   onward report forwarding. Use the optional core and cFE flags arguments
   to run the Rust peer inside a native cFE task. Append `expiration-report`
   for native recovery and delivery, or `ingress-expiration-report` for live
-  ingress and onward delivery.
+  ingress and onward delivery. Use `hop-limit-report` for hop-limit deletion.
 
 The ingress expiration and generation allowlist changes extend the evidence
 from the baseline commit above. The native report tests and exact source-EID allowlist extend the evidence further.

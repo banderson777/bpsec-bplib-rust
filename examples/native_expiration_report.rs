@@ -6,7 +6,7 @@ use bpsec_bplib_rust::{
     connection::DeadlineStream,
     custody::CustodyTransfer,
     relay_store::RelayStore,
-    status::{encode_lifetime_expired, DeletionSubject},
+    status::{encode_deletion_report, DeletionReason, DeletionSubject},
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
@@ -30,25 +30,38 @@ const UPSTREAM: CustodyTransfer = CustodyTransfer {
 };
 
 /// Builds the protected expired fixture with the selected report destination.
-fn expired_wire(identity: DeletionSubject) -> Result<Vec<u8>, &'static str> {
+fn fixture_wire(
+    identity: DeletionSubject,
+    reason: DeletionReason,
+) -> Result<Vec<u8>, &'static str> {
     let subject = Bundle {
         source: identity.source,
         destination: Ipn(50, 1),
         report_to: identity.report_to,
         creation_time_ms: identity.creation_time_ms,
         sequence: identity.sequence,
-        lifetime_ms: 1,
+        lifetime_ms: match reason {
+            DeletionReason::LifetimeExpired => 1,
+            DeletionReason::HopLimitExceeded => u64::MAX,
+        },
         payload: b"expired native interoperability fixture",
     };
-    protect(
-        &[7; 32],
-        &subject.encode_with_deletion_request(UPSTREAM, true),
-    )
+    let mut wire = subject.encode_with_deletion_request(UPSTREAM, true);
+    if reason == DeletionReason::HopLimitExceeded {
+        // CRC-16 canonical block 3 carries [hop limit 1, hop count 1].
+        let hop_count = [0x86, 10, 3, 0, 1, 0x43, 0x82, 1, 1, 0x42, 0xed, 0x20];
+        let custody = wire
+            .windows(3)
+            .position(|bytes| bytes == [0x86, 13, 2])
+            .ok_or("fixture custody block is missing")?;
+        wire.splice(custody..custody, hop_count);
+    }
+    protect(&[7; 32], &wire)
 }
 
 /// Stages the expired record for the Rust relay to recover.
 fn seed(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let wire = expired_wire(SUBJECT)?;
+    let wire = fixture_wire(SUBJECT, DeletionReason::LifetimeExpired)?;
     RelayStore::open(directory)?.accept(
         &wire,
         CustodyTransfer {
@@ -126,13 +139,13 @@ fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         return Err("unexpected legacy BPNode identity".into());
     }
     let (_, wire) = receive_bundle(&mut stream, &local, 17000)?;
-    verify_report(&wire, SUBJECT)?;
+    verify_report(&wire, SUBJECT, DeletionReason::LifetimeExpired)?;
     println!("Rust cFE expiration report reached ipn:10.0 through native BPNode 2");
     Ok(())
 }
 
 /// Sends an expired bundle to the running Rust relay and checks both contacts.
-fn verify_ingress(base: u16) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_ingress(base: u16, reason: DeletionReason) -> Result<(), Box<dyn std::error::Error>> {
     let mut destination = accept(base + 5)?;
     let sink = session(50);
     let mut sink_stream = DeadlineStream::new(&mut destination, TIMEOUT)?;
@@ -149,27 +162,38 @@ fn verify_ingress(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         report_to: Ipn(50, 1),
         ..SUBJECT
     };
-    send_bundle(&mut source, &relay, 1, 4096, &expired_wire(subject)?)?;
+    send_bundle(
+        &mut source,
+        &relay,
+        1,
+        4096,
+        &fixture_wire(subject, reason)?,
+    )?;
 
     let (_, wire) = receive_bundle(&mut sink_stream, &sink, 17000)?;
-    verify_report(&wire, subject)?;
+    verify_report(&wire, subject, reason)?;
     if source.read(&mut [0])? != 0 {
         return Err("relay sent an unexpected message after the expired ingress transfer".into());
     }
-    println!("Rust cFE ingress expiration report reached ipn:50.1 through native BPNode 4 without a custody acceptance");
+    println!("Rust cFE ingress deletion report ({reason:?}) reached ipn:50.1 through native BPNode 4 without a custody acceptance");
     Ok(())
 }
 
 /// Compares the received status payload and bundle identity with the fixture.
-fn verify_report(wire: &[u8], subject: DeletionSubject) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_report(
+    wire: &[u8],
+    subject: DeletionSubject,
+    reason: DeletionReason,
+) -> Result<(), Box<dyn std::error::Error>> {
     let report = Bundle::decode_legacy_admin(wire)?;
-    let expected = encode_lifetime_expired(
+    let expected = encode_deletion_report(
         Ipn(30, 0),
         subject,
         report.creation_time_ms,
         1 << 63,
         60_000,
         Some(report.creation_time_ms),
+        reason,
     )?;
     if report != Bundle::decode_legacy_admin(&expected)? {
         return Err("received deletion report does not match the expired subject".into());
@@ -182,19 +206,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     match args.as_slice() {
         [_, mode, directory] if mode == "seed" => seed(Path::new(directory)),
-        [_, mode, base] if matches!(mode.as_str(), "verify" | "verify-ingress") => {
+        [_, mode, base] if matches!(mode.as_str(), "verify" | "verify-ingress" | "verify-hop-limit") => {
             let base = base.parse()?;
             if !(1024..=65530).contains(&base) {
                 return Err("expected a port base in 1024..=65530".into());
             }
-            if mode == "verify-ingress" {
-                verify_ingress(base)
-            } else {
-                verify(base)
+            match mode.as_str() {
+                "verify-ingress" => verify_ingress(base, DeletionReason::LifetimeExpired),
+                "verify-hop-limit" => verify_ingress(base, DeletionReason::HopLimitExceeded),
+                _ => verify(base),
             }
         }
         _ => Err(
-            "usage: native_expiration_report seed DIRECTORY | verify|verify-ingress PORT_BASE"
+            "usage: native_expiration_report seed DIRECTORY | verify|verify-ingress|verify-hop-limit PORT_BASE"
                 .into(),
         ),
     }

@@ -1,12 +1,12 @@
 //! Native cFE task for a finite keyless relay test.
 
 use bpsec_bplib_rust::{
-    bpsec::{prepare_forwarding, requested_expiration_report, LIFETIME_EXPIRED},
+    bpsec::{prepare_forwarding, requested_deletion_report, HOP_LIMIT_EXCEEDED, LIFETIME_EXPIRED},
     bundle::{Bundle, Ipn},
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
     relay_store::{RelayRecord, RelayStore},
-    status::DeletionReportPolicy,
+    status::{DeletionReason, DeletionReportPolicy},
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
@@ -263,13 +263,9 @@ fn run_contacts(
             return Err("unexpected upstream custodian".into());
         }
         let now = dtn_time(SystemTime::now())?;
-        match prepare_forwarding(&record.wire, 0, now) {
-            Err(LIFETIME_EXPIRED) => {
-                expire_record(store, &record, now, report_policy)?;
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-            Ok(_) => (),
+        if let Err(error) = prepare_forwarding(&record.wire, 0, now) {
+            retire_unforwardable(store, &record, now, report_policy, error)?;
+            continue;
         }
         let ccs = encode_acceptance(NODE, record.upstream, now, index)?;
         send_bundle(
@@ -357,8 +353,7 @@ fn forward(
     let now_dtn_ms = dtn_time(now)?;
     let forwarded = match prepare_forwarding(&record.wire, residence_ms, now_dtn_ms) {
         Ok(wire) => wire,
-        Err(LIFETIME_EXPIRED) => return expire_record(store, record, now_dtn_ms, report_policy),
-        Err(error) => return Err(error.into()),
+        Err(error) => return retire_unforwardable(store, record, now_dtn_ms, report_policy, error),
     };
     send_bundle(
         &mut DeadlineStream::new(downstream, WAIT)?,
@@ -379,22 +374,36 @@ fn forward(
     Ok(())
 }
 
-/// Commits expiration and any locally authorized report as one store update.
-fn expire_record(
+/// Retires a bundle after a supported terminal decision and persists its report.
+fn retire_unforwardable(
     store: &RelayStore,
     record: &RelayRecord,
     now: u64,
     report_policy: Option<&DeletionReportPolicy>,
+    error: &'static str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let reason = match error {
+        LIFETIME_EXPIRED => DeletionReason::LifetimeExpired,
+        HOP_LIMIT_EXCEEDED => DeletionReason::HopLimitExceeded,
+        _ => return Err(error.into()),
+    };
     let index = record.downstream.sequence_number;
     let report = if let Some(policy) = report_policy {
         // The high bit keeps the report creation tuple distinct from lab CCS.
-        requested_expiration_report(&record.wire, NODE, now, index | (1 << 63), policy)?
+        requested_deletion_report(&record.wire, NODE, now, index | (1 << 63), policy, reason)?
     } else {
         None
     };
     store.expire_with_report(record, report.as_deref())?;
-    writeln!(io::stdout(), "Rust relay expired sequence {index}")?;
+    match reason {
+        DeletionReason::LifetimeExpired => {
+            writeln!(io::stdout(), "Rust relay expired sequence {index}")?
+        }
+        DeletionReason::HopLimitExceeded => writeln!(
+            io::stdout(),
+            "Rust relay deleted sequence {index}: hop limit exceeded"
+        )?,
+    }
     Ok(())
 }
 
@@ -416,6 +425,7 @@ fn wait_gate(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bpsec_bplib_rust::bpsec::requested_expiration_report;
     use bpsec_bplib_rust::{
         bpsec::{protect, unprotect},
         bundle::Bundle,
@@ -564,7 +574,14 @@ mod tests {
                 },
             )
             .unwrap();
-        expire_record(&denied_store, &record, 300, Some(&denied_source)).unwrap();
+        retire_unforwardable(
+            &denied_store,
+            &record,
+            300,
+            Some(&denied_source),
+            LIFETIME_EXPIRED,
+        )
+        .unwrap();
         assert!(denied_store.pending().unwrap().is_empty());
         assert!(denied_store
             .expiration_report(stale_transfer)

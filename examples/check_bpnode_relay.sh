@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run one legacy BPNode relay between two Rust TCPCLv4 contacts.
 set -euo pipefail
-if [[ $# != 3 && $# != 5 && ( $# != 6 || ( $6 != expiration-report && $6 != ingress-expiration-report ) ) ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report|ingress-expiration-report]]\n' "$0" >&2
+if [[ $# != 3 && $# != 5 && ( $# != 6 || ( $6 != expiration-report && $6 != ingress-expiration-report && $6 != hop-limit-report ) ) ]]; then
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report|ingress-expiration-report|hop-limit-report]]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -29,8 +29,13 @@ python3 "$legacy/demo/five_node.py" prepare-stream --build-dir "$build" --run-di
 if [[ $# == 6 ]]; then
     cargo build --locked --example native_expiration_report --target-dir "$stage/target"
     probe="$stage/target/debug/examples/native_expiration_report"
-    if [[ $6 == ingress-expiration-report ]]; then
+    terminal_log='Rust relay expired sequence 0'
+    if [[ $6 == ingress-expiration-report || $6 == hop-limit-report ]]; then
         probe_mode=verify-ingress
+        if [[ $6 == hop-limit-report ]]; then
+            probe_mode=verify-hop-limit
+            terminal_log='Rust relay deleted sequence 0: hop limit exceeded'
+        fi
         legacy_node=4
         allowlist=50
         route=50=40
@@ -68,7 +73,7 @@ if [[ $# == 6 ]]; then
         grep -Fq ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log" && break
         sleep 0.05
     done
-    grep -F 'Rust relay expired sequence 0' "$stage/rust-relay.log"
+    grep -F "$terminal_log" "$stage/rust-relay.log"
     grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log"
     test "$(wc -c < "$stage/relay-store/20-0-1-0.expired")" -eq 68
     test ! -e "$stage/relay-store/20-0-1-0.pending"

@@ -344,3 +344,9 @@ already-expired protected bundle over TCPCL to a running Rust cFE relay.
 The probe checks that the relay closes the ingress contact without a custody
 acceptance and that native legacy BPNode 4 forwards the generated report to
 `ipn:50.1`.
+
+Use `hop-limit-report` to exercise a protected bundle that has reached its
+hop limit. The native relay retires it before accepting custody and sends
+an authorized deletion report with reason 9 through legacy BPNode 4.
+The relay uses the same durable deletion records for both hop-limit and
+lifetime decisions.

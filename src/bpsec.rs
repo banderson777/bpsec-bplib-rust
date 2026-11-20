@@ -8,7 +8,9 @@ use crate::bundle::{
     REPORT_DELETION, REPORT_STATUS_TIME,
 };
 use crate::custody::CustodyTransfer;
-use crate::status::{encode_lifetime_expired, DeletionReportPolicy, DeletionSubject};
+use crate::status::{
+    encode_deletion_report, DeletionReason, DeletionReportPolicy, DeletionSubject,
+};
 use openssl::{
     rand::rand_bytes,
     symm::{decrypt_aead, encrypt_aead, Cipher},
@@ -168,6 +170,9 @@ pub fn update_forwarding_blocks(wire: &[u8], residence_ms: u64) -> Result<Vec<u8
 /// Forwarding error returned when bundle age exceeds its lifetime.
 pub const LIFETIME_EXPIRED: &str = "bundle lifetime expired";
 
+/// Forwarding error returned when the next hop would exceed the hop limit.
+pub const HOP_LIMIT_EXCEEDED: &str = "bundle hop limit exceeded";
+
 /// Checks bundle lifetime and updates mutable blocks immediately before egress.
 /// `now_dtn_ms` is milliseconds since the DTN epoch. A zero creation timestamp
 /// requires a Bundle Age block. Residence time must include any restart delay.
@@ -189,6 +194,25 @@ pub fn requested_expiration_report(
     sequence: u64,
     policy: &DeletionReportPolicy,
 ) -> Result<Option<Vec<u8>>, &'static str> {
+    requested_deletion_report(
+        wire,
+        reporter,
+        now_dtn_ms,
+        sequence,
+        policy,
+        DeletionReason::LifetimeExpired,
+    )
+}
+
+/// Builds the requested deletion report if local policy permits generation.
+pub fn requested_deletion_report(
+    wire: &[u8],
+    reporter: Ipn,
+    now_dtn_ms: u64,
+    sequence: u64,
+    policy: &DeletionReportPolicy,
+    reason: DeletionReason,
+) -> Result<Option<Vec<u8>>, &'static str> {
     let layout = parse(wire)?;
     if layout.flags & REPORT_DELETION == 0
         || !policy.report_to_nodes.contains(&layout.subject.report_to.0)
@@ -198,7 +222,16 @@ pub fn requested_expiration_report(
         return Ok(None);
     }
     let time = (layout.flags & REPORT_STATUS_TIME != 0).then_some(now_dtn_ms);
-    encode_lifetime_expired(reporter, layout.subject, now_dtn_ms, sequence, 60_000, time).map(Some)
+    encode_deletion_report(
+        reporter,
+        layout.subject,
+        now_dtn_ms,
+        sequence,
+        60_000,
+        time,
+        reason,
+    )
+    .map(Some)
 }
 
 /// Rewrites supported forwarding blocks and optionally checks expiration.
@@ -212,6 +245,7 @@ fn rewrite_forwarding(
     let mut offset = 0;
     let mut seen = [false; 3];
     let mut updated_age = None;
+    let mut hop_limit_exceeded = false;
     for block in layout.extensions {
         let mut fields = &block[1..];
         let kind = decode_uint(&mut fields, 0)?;
@@ -245,12 +279,13 @@ fn rewrite_forwarding(
             expect(&mut data, &[0x82])?;
             let limit = decode_uint(&mut data, 0)?;
             let count = decode_uint(&mut data, 0)?;
-            if !(1..=255).contains(&limit) || count >= limit {
-                return Err("bundle hop limit exceeded");
+            if !(1..=255).contains(&limit) {
+                return Err("invalid bundle hop limit");
             }
+            hop_limit_exceeded = count >= limit;
             updated.push(0x82);
             encode_uint(&mut updated, 0, limit);
-            encode_uint(&mut updated, 0, count + 1);
+            encode_uint(&mut updated, 0, count.saturating_add(1));
         }
         if !data.is_empty() {
             return Err("trailing forwarding block data");
@@ -266,6 +301,9 @@ fn rewrite_forwarding(
         if age > layout.lifetime_ms {
             return Err(LIFETIME_EXPIRED);
         }
+    }
+    if hop_limit_exceeded {
+        return Err(HOP_LIMIT_EXCEEDED);
     }
     out.extend(&wire[offset..]);
     if out.len() > LIMIT {
