@@ -183,9 +183,13 @@ fn forward(
     peer: &SessionInit,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let index = record.downstream.sequence_number;
+    let staged_at = store.staged_at(record)?;
     let now = SystemTime::now();
+    // A wall-clock step or filesystem clock skew can put staging in the future.
+    // In that case there is no positive local residence time to add.
     let residence_ms = now
-        .duration_since(store.staged_at(record)?)?
+        .duration_since(staged_at)
+        .unwrap_or_default()
         .as_millis()
         .try_into()?;
     let now_dtn_ms = now
@@ -284,6 +288,23 @@ mod tests {
 
         for restarting in [false, true] {
             let store = RelayStore::open(&scratch.0).unwrap();
+            if restarting {
+                // Simulate a clock step backward between staging and recovery.
+                let pending_path = fs::read_dir(&scratch.0)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| path.extension().is_some_and(|ext| ext == "pending"))
+                    .unwrap();
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(pending_path)
+                    .unwrap()
+                    .set_times(
+                        fs::FileTimes::new()
+                            .set_modified(SystemTime::now() + Duration::from_secs(60)),
+                    )
+                    .unwrap();
+            }
             let incoming = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let outgoing = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let upstream_address = incoming.local_addr().unwrap();
@@ -309,7 +330,13 @@ mod tests {
                         && signal.ranges.iter().any(|range| range.contains(&3))));
                 }
 
-                let (id, forwarded) = receive_bundle(&mut receiver, &downstream, 17000).unwrap();
+                let (id, forwarded) = match receive_bundle(&mut receiver, &downstream, 17000) {
+                    Ok(bundle) => bundle,
+                    Err(error) => panic!(
+                        "downstream receive failed: {error}; relay: {:?}",
+                        relay.join().unwrap()
+                    ),
+                };
                 assert_eq!(id, 1);
                 let pending = store.pending().unwrap();
                 assert_eq!(pending.len(), 1);

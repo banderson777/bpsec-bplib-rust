@@ -267,7 +267,9 @@ before sending a custody signal. The relay retains the pending record. A new
 relay run reopens the queue, forwards the protected bundle without upstream
 replay, and moves the record to accepted after a matching custody signal.
 The test invokes the same Rust relay code as the cFE task using loopback TCP.
-The mixed harness separately verifies cFE execution and legacy interoperability.
+The recovery test also simulates a pending file timestamp ahead of the host
+clock. The relay uses zero local residence time for that attempt. The mixed
+harness separately verifies cFE execution and legacy interoperability.
 
 The relay restores its next downstream sequence from both pending and
 accepted records. It rejects a store with missing or duplicate ordinals
