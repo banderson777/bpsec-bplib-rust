@@ -305,9 +305,13 @@ reports for expired bundles that request one and have a usable IPN report-to
 endpoint. The relay commits the report with the expiration record before
 releasing the subject bundle bytes. Reporting is disabled by default.
 After the finite custody exchange, the relay offers queued reports for IPN
-nodes 20 and 40 over the matching TCPCL contact. A complete TCPCL
+nodes 20 and 40 over the matching TCPCL contact. Set
+`RUST_BPSEC_REPORT_ROUTES=10=20,50=40` to route reports for IPN node 10
+through node 20 and reports for node 50 through node 40. The relay preserves
+the report-to endpoint, including its service number. Each next hop must
+have a route onward to the destination. A complete TCPCL
 acknowledgment retires the stored report. If the connection fails before
 that acknowledgment, the next relay run retries the same encoded report.
 An interruption after acknowledgment and before durable retirement may
-cause duplicate delivery. Reports to other nodes remain queued until their
-lifetime expires and the relay next checks the queue.
+cause duplicate delivery. Reports with no matching route remain queued until a later run finds a route
+or their lifetime expires.

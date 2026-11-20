@@ -9,6 +9,7 @@ use bpsec_bplib_rust::{
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::Path,
@@ -18,12 +19,55 @@ use std::{
 const WAIT: Duration = Duration::from_secs(15);
 const NODE: Ipn = Ipn(30, 0);
 
+/// Static routes from report destination nodes to this relay's direct peers.
+#[derive(Default)]
+struct ReportRoutes(BTreeMap<u64, u64>);
+
+impl ReportRoutes {
+    /// Parses comma-separated destination=next-hop entries for IPN node numbers.
+    /// Local, null, and directly connected destinations require no static entry.
+    fn parse(configuration: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut routes = BTreeMap::new();
+        if !configuration.trim().is_empty() {
+            for route in configuration.split(',') {
+                let (destination, next_hop) = route
+                    .split_once('=')
+                    .ok_or("expected destination=next-hop in RUST_BPSEC_REPORT_ROUTES")?;
+                let destination = destination.trim().parse::<u64>()?;
+                let next_hop = next_hop.trim().parse::<u64>()?;
+                if matches!(destination, 0 | 20 | 30 | 40) || !matches!(next_hop, 20 | 40) {
+                    return Err(
+                        "invalid destination or next hop in RUST_BPSEC_REPORT_ROUTES".into(),
+                    );
+                }
+                if routes.insert(destination, next_hop).is_some() {
+                    return Err("duplicate destination in RUST_BPSEC_REPORT_ROUTES".into());
+                }
+            }
+        }
+        Ok(Self(routes))
+    }
+
+    /// Finds the direct contact or configured next hop for a destination node.
+    fn next_hop(&self, destination: u64) -> Option<u64> {
+        match destination {
+            20 | 40 => Some(destination),
+            _ => self.0.get(&destination).copied(),
+        }
+    }
+}
+
 /// Runs node 3 between the legacy node 2 and node 4 contacts.
 /// This finite test uses one upstream custodian and one outstanding bundle.
 pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std::error::Error>> {
     if !(1024..=65530).contains(&base) || count == 0 {
         return Err("invalid relay test configuration".into());
     }
+    let routes = match std::env::var("RUST_BPSEC_REPORT_ROUTES") {
+        Ok(value) => ReportRoutes::parse(&value)?,
+        Err(std::env::VarError::NotPresent) => ReportRoutes::default(),
+        Err(error) => return Err(error.into()),
+    };
     let store = RelayStore::open(directory)?;
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
     socket.set_reuse_address(true)?;
@@ -38,6 +82,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         count,
         gate.as_deref().map(Path::new),
         std::env::var_os("RUST_BPSEC_DELETION_REPORTS").is_some_and(|value| value == "1"),
+        &routes,
     )
 }
 
@@ -49,6 +94,7 @@ fn run_contacts(
     count: usize,
     gate: Option<&Path>,
     report_deletions: bool,
+    routes: &ReportRoutes,
 ) -> Result<(), Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
     let local = SessionInit {
@@ -193,15 +239,17 @@ fn run_contacts(
         store,
         (&mut upstream, &upstream_peer),
         (&mut downstream, &peer),
+        routes,
     )
 }
 
-/// Offers queued reports to a directly connected destination node after the
+/// Offers queued reports to a direct destination or its next hop after the
 /// finite custody exchange. A failed TCPCL transfer leaves the report queued.
 fn dispatch_expiration_reports(
     store: &RelayStore,
     upstream: (&mut TcpStream, &SessionInit),
     downstream: (&mut TcpStream, &SessionInit),
+    routes: &ReportRoutes,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for (custody, wire) in store.pending_expiration_reports()? {
         let report = Bundle::decode_legacy_admin(&wire)?;
@@ -212,9 +260,9 @@ fn dispatch_expiration_reports(
             .as_millis()
             .try_into()?;
         if now.saturating_sub(report.creation_time_ms) <= report.lifetime_ms {
-            let (socket, peer) = match report.destination.0 {
-                20 => (&mut *upstream.0, upstream.1),
-                40 => (&mut *downstream.0, downstream.1),
+            let (socket, peer) = match routes.next_hop(report.destination.0) {
+                Some(20) => (&mut *upstream.0, upstream.1),
+                Some(40) => (&mut *downstream.0, downstream.1),
                 _ => continue,
             };
             send_bundle(
@@ -333,6 +381,20 @@ mod tests {
         }
     }
 
+    /// Checks direct, static, and absent routes and rejects invalid configuration.
+    #[test]
+    fn report_routes_use_only_known_contacts() {
+        let routes = ReportRoutes::parse("10=20, 50=40").unwrap();
+        assert_eq!(routes.next_hop(20), Some(20));
+        assert_eq!(routes.next_hop(40), Some(40));
+        assert_eq!(routes.next_hop(10), Some(20));
+        assert_eq!(routes.next_hop(50), Some(40));
+        assert_eq!(routes.next_hop(60), None);
+        for invalid in ["10", "10=30", "0=20", "20=40", "10=20,10=40"] {
+            assert!(ReportRoutes::parse(invalid).is_err());
+        }
+    }
+
     /// Proves a transport ACK alone leaves custody pending and that reopening
     /// the store retries the same protected bundle without upstream replay.
     /// An older expired record is skipped and keeps its assigned ordinal.
@@ -357,7 +419,7 @@ mod tests {
         let custodian = Ipn(20, 0);
         let wire = protect(&key, &bundle.encode_with_custody(7, 3, custodian)).unwrap();
         let stale = Bundle {
-            report_to: Ipn(20, 0),
+            report_to: Ipn(10, 7),
             sequence: 1,
             lifetime_ms: 1,
             ..bundle
@@ -373,6 +435,7 @@ mod tests {
         )
         .unwrap();
         let mut saved_report = None;
+        let routes = ReportRoutes::parse("10=20").unwrap();
         let expired_record = RelayStore::open(&scratch.0)
             .unwrap()
             .accept(
@@ -413,8 +476,16 @@ mod tests {
             let downstream_address = outgoing.local_addr().unwrap();
             std::thread::scope(|scope| {
                 let relay = scope.spawn(|| {
-                    run_contacts(&store, &incoming, downstream_address, 2, None, true)
-                        .map_err(|error| error.to_string())
+                    run_contacts(
+                        &store,
+                        &incoming,
+                        downstream_address,
+                        2,
+                        None,
+                        true,
+                        &routes,
+                    )
+                    .map_err(|error| error.to_string())
                 });
                 let (mut socket, _) = outgoing.accept().unwrap();
                 let mut receiver = DeadlineStream::new(&mut socket, WAIT).unwrap();
@@ -435,6 +506,10 @@ mod tests {
                 if attempt == 2 {
                     let (id, report) = receive_bundle(&mut source, &upstream, 17000).unwrap();
                     assert_eq!(id, 1 << 63);
+                    assert_eq!(
+                        Bundle::decode_legacy_admin(&report).unwrap().destination,
+                        Ipn(10, 7)
+                    );
                     assert_eq!(saved_report.as_deref(), Some(report.as_slice()));
                     relay.join().unwrap().unwrap();
                     assert!(store.expiration_report(stale_transfer).unwrap().is_none());
