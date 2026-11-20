@@ -107,8 +107,8 @@ fn run_contacts(
     let mut assigned: Vec<_> = recovered
         .iter()
         .chain(&accepted)
-        .chain(&expired)
         .map(|record| record.downstream.sequence_number)
+        .chain(expired.iter().map(|transfer| transfer.sequence_number))
         .collect();
     assigned.sort_unstable();
     if assigned.len() > count || assigned.iter().copied().ne(0..assigned.len() as u64) {
@@ -366,10 +366,7 @@ mod tests {
                     ),
                 };
                 assert_eq!(id, 2);
-                assert_eq!(
-                    store.expired().unwrap(),
-                    std::slice::from_ref(&expired_record)
-                );
+                assert_eq!(store.expired().unwrap(), [expired_record.downstream]);
                 let pending = store.pending().unwrap();
                 assert_eq!(pending.len(), 1);
                 assert_eq!(pending[0].wire, forwarded);

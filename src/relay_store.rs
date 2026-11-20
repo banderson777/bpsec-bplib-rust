@@ -56,7 +56,7 @@ impl RelayStore {
         };
         let path = self.directory.join(record_name(upstream));
         let bytes = encode_record(&record);
-        if read_matching(&path.with_extension("expired"), &bytes)? {
+        if self.matches_expiration(&path.with_extension("expired"), &record)? {
             return Err(invalid_data("relay custody record has expired"));
         }
         if read_matching(&path.with_extension("accepted"), &bytes)? {
@@ -67,22 +67,7 @@ impl RelayStore {
             Ok(existing) if existing == bytes => (),
             Ok(_) => return Err(invalid_data("conflicting relay custody record")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-                let temporary = self
-                    .directory
-                    .join(format!(".{}-{sequence}.tmp", std::process::id()));
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temporary)?;
-                let result = (|| -> io::Result<()> {
-                    file.write_all(&bytes)?;
-                    file.sync_all()?;
-                    fs::hard_link(&temporary, &path)
-                })();
-                let removed = fs::remove_file(&temporary);
-                result?;
-                removed?;
+                self.publish(&path, &bytes, false)?;
             }
             Err(error) => return Err(error),
         }
@@ -106,44 +91,99 @@ impl RelayStore {
         }) {
             return Ok(false);
         }
-        self.finish(record, "accepted", "expired")?;
+        let pending = self.directory.join(record_name(record.upstream));
+        let accepted = pending.with_extension("accepted");
+        let expected = encode_record(record);
+        if self.matches_expiration(&pending.with_extension("expired"), record)? {
+            return Err(invalid_data("relay custody record has expired"));
+        }
+        if !read_matching(&accepted, &expected)? {
+            self.require_pending(&pending, &expected)?;
+            fs::hard_link(&pending, &accepted)?;
+        }
+        self.remove_pending(&pending)?;
         Ok(true)
     }
 
-    /// Removes an expired bundle from forwarding and preserves its assigned
-    /// ordinal and duplicate evidence across relay restarts.
+    /// Persists expiration metadata before releasing the stored bundle bytes.
     pub fn expire(&self, record: &RelayRecord) -> io::Result<()> {
-        self.finish(record, "expired", "accepted")
+        let pending = self.directory.join(record_name(record.upstream));
+        let expired = pending.with_extension("expired");
+        let expected = encode_record(record);
+        if read_matching(&pending.with_extension("accepted"), &expected)? {
+            return Err(invalid_data("relay custody record was already accepted"));
+        }
+        if !self.matches_expiration(&expired, record)? {
+            self.require_pending(&pending, &expected)?;
+            self.publish(&expired, &expiration_metadata(&expected), false)?;
+        }
+        self.remove_pending(&pending)
     }
 
-    /// Commits a terminal state before unlinking its pending name.
-    fn finish(&self, record: &RelayRecord, state: &str, other: &str) -> io::Result<()> {
-        let pending = self.directory.join(record_name(record.upstream));
-        let terminal = pending.with_extension(state);
-        let expected = encode_record(record);
-        if read_matching(&pending.with_extension(other), &expected)? {
-            return Err(invalid_data(
-                "relay record already has a different terminal state",
+    /// Writes and syncs a complete record before publishing its final name.
+    /// Replacement is reserved for migration of existing expiration records.
+    fn publish(&self, path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary = self
+            .directory
+            .join(format!(".{}-{sequence}.tmp", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let result = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            if replace {
+                fs::rename(&temporary, path)
+            } else {
+                fs::hard_link(&temporary, path)
+            }
+        })();
+        if !replace || result.is_err() {
+            let removed = fs::remove_file(&temporary);
+            result?;
+            removed?;
+        }
+        Ok(())
+    }
+
+    /// Requires the matching pending record before publishing a new terminal state.
+    fn require_pending(&self, pending: &Path, expected: &[u8]) -> io::Result<()> {
+        if !read_matching(pending, expected)? {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "relay custody record is missing",
             ));
         }
-        if !read_matching(&terminal, &expected)? {
-            if !read_matching(&pending, &expected)? {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "relay custody record is missing",
-                ));
-            }
-            fs::hard_link(&pending, &terminal)?;
-        }
-        // Persist the terminal name before unlinking the pending name.
-        File::open(&self.directory)?.sync_all()?;
-        match fs::remove_file(pending) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
-        }
-        File::open(&self.directory)?.sync_all()?;
         Ok(())
+    }
+
+    /// Syncs the terminal name before unlinking pending, then syncs the removal.
+    fn remove_pending(&self, pending: &Path) -> io::Result<()> {
+        let directory = File::open(&self.directory)?;
+        directory.sync_all()?;
+        match fs::remove_file(pending) {
+            Ok(()) => directory.sync_all(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Checks the terminal record and upgrades the old full-wire format.
+    fn matches_expiration(&self, path: &Path, record: &RelayRecord) -> io::Result<bool> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let expected = encode_record(record);
+        if bytes == expected {
+            self.publish(path, &expiration_metadata(&bytes), true)?;
+        } else if bytes != expiration_metadata(&expected) {
+            return Err(invalid_data("conflicting relay custody record"));
+        }
+        Ok(true)
     }
 
     /// Returns the staged file's modification time for a pending bundle.
@@ -163,9 +203,35 @@ impl RelayStore {
         self.load("accepted")
     }
 
-    /// Loads expired records for sequence recovery and duplicate detection.
-    pub fn expired(&self) -> io::Result<Vec<RelayRecord>> {
-        self.load("expired")
+    /// Recovers assigned downstream sequences and compacts legacy expired records.
+    pub fn expired(&self) -> io::Result<Vec<CustodyTransfer>> {
+        let mut transfers = Vec::new();
+        for entry in fs::read_dir(&self.directory)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|ext| ext != "expired") {
+                continue;
+            }
+            let bytes = fs::read(&path)?;
+            let (upstream, downstream) = if bytes.starts_with(b"RLY1") {
+                let record = decode_record(&bytes)?;
+                (record.upstream, record.downstream)
+            } else if bytes.len() == HEADER && bytes.starts_with(b"RLYE") {
+                decode_transfers(&bytes)
+            } else {
+                return Err(invalid_data("invalid expiration record header or length"));
+            };
+            let expected = PathBuf::from(record_name(upstream)).with_extension("expired");
+            if path.file_name() != expected.file_name() {
+                return Err(invalid_data("relay record filename mismatch"));
+            }
+            if bytes.starts_with(b"RLY1") {
+                self.publish(&path, &expiration_metadata(&bytes), true)?;
+            }
+            transfers.push(downstream);
+        }
+        File::open(&self.directory)?.sync_all()?;
+        transfers.sort_by_key(|transfer| transfer.sequence_number);
+        Ok(transfers)
     }
 
     /// Loads one state, validating paths and resolving interrupted cleanup.
@@ -183,11 +249,14 @@ impl RelayStore {
             if path.file_name() != expected.file_name() {
                 return Err(invalid_data("relay record filename mismatch"));
             }
-            if extension == "pending"
-                && (read_matching(&path.with_extension("accepted"), &bytes)?
-                    || read_matching(&path.with_extension("expired"), &bytes)?)
-            {
-                continue;
+            if extension == "pending" {
+                if self.matches_expiration(&path.with_extension("expired"), &record)? {
+                    self.remove_pending(&path)?;
+                    continue;
+                }
+                if read_matching(&path.with_extension("accepted"), &bytes)? {
+                    continue;
+                }
             }
             records.push(record);
         }
@@ -234,19 +303,10 @@ fn encode_record(record: &RelayRecord) -> Vec<u8> {
 
 /// Recovers a record and checks that its wire bundle matches the downstream tuple.
 fn decode_record(bytes: &[u8]) -> io::Result<RelayRecord> {
-    use crate::bundle::Ipn;
     if !(HEADER + 1..=HEADER + LIMIT).contains(&bytes.len()) || &bytes[..4] != b"RLY1" {
         return Err(invalid_data("invalid relay record header or length"));
     }
-    let transfer = |offset| {
-        let value = |index| u64::from_be_bytes(bytes[index..index + 8].try_into().unwrap());
-        CustodyTransfer {
-            sequence_id: value(offset),
-            sequence_number: value(offset + 8),
-            admin: Ipn(value(offset + 16), value(offset + 24)),
-        }
-    };
-    let (upstream, downstream) = (transfer(4), transfer(36));
+    let (upstream, downstream) = decode_transfers(bytes);
     let wire = &bytes[HEADER..];
     if replace_custody(wire, downstream).map_err(invalid_data)?.0 != downstream {
         return Err(invalid_data("relay record custody metadata mismatch"));
@@ -256,6 +316,28 @@ fn decode_record(bytes: &[u8]) -> io::Result<RelayRecord> {
         downstream,
         wire: wire.to_vec(),
     })
+}
+
+/// Encodes only the custody tuples from a validated full relay record.
+fn expiration_metadata(bytes: &[u8]) -> [u8; HEADER] {
+    let mut metadata = [0; HEADER];
+    metadata[..4].copy_from_slice(b"RLYE");
+    metadata[4..].copy_from_slice(&bytes[4..HEADER]);
+    metadata
+}
+
+/// Reads both custody tuples after the caller has validated the header length.
+fn decode_transfers(bytes: &[u8]) -> (CustodyTransfer, CustodyTransfer) {
+    use crate::bundle::Ipn;
+    let transfer = |offset| {
+        let value = |index| u64::from_be_bytes(bytes[index..index + 8].try_into().unwrap());
+        CustodyTransfer {
+            sequence_id: value(offset),
+            sequence_number: value(offset + 8),
+            admin: Ipn(value(offset + 16), value(offset + 24)),
+        }
+    };
+    (transfer(4), transfer(36))
 }
 
 /// Converts a wire or record validation error to an I/O error.

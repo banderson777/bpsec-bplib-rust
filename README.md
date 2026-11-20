@@ -296,5 +296,6 @@ residence time from the pending file's modification time, which survives a
 relay restart. Each attempt derives its outgoing bytes from the stored record.
 An expired bundle leaves the pending queue without a downstream transfer.
 The relay keeps an expired record to preserve its assigned ordinal and reject
-duplicate custody requests. The record retains the protected wire bytes.
-The lab relay has no status-report generation or archive reclamation policy.
+duplicate custody requests. Expired records contain only custody metadata.
+Recovery compacts records from earlier versions and removes pending copies
+left by interrupted cleanup. The lab relay has no deletion status reporting.

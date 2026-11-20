@@ -146,12 +146,19 @@ fn expired_terminal_record_suppresses_interrupted_pending_cleanup() {
 
     let reopened = RelayStore::open(&path).unwrap();
     assert!(reopened.pending().unwrap().is_empty());
-    assert_eq!(reopened.expired().unwrap(), std::slice::from_ref(&record));
+    assert_eq!(reopened.expired().unwrap(), [record.downstream]);
+    assert_eq!(
+        fs::metadata(pending.with_extension("expired"))
+            .unwrap()
+            .len(),
+        68
+    );
+    assert!(!pending.exists());
     assert_eq!(
         reopened.accept(&wire, DOWNSTREAM).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
     reopened.expire(&record).unwrap();
     assert!(!pending.exists());
-    assert_eq!(reopened.expired().unwrap(), [record]);
+    assert_eq!(reopened.expired().unwrap(), [record.downstream]);
 }
