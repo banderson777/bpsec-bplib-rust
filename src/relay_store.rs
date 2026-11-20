@@ -1,0 +1,161 @@
+//! Durable forwarding records for the keyless legacy-lab relay.
+
+use crate::bpsec::replace_custody;
+use crate::custody::CustodyTransfer;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const HEADER: usize = 68;
+const LIMIT: usize = 17_000;
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A durably stored forwarding decision and its protected bundle.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RelayRecord {
+    pub upstream: CustodyTransfer,
+    pub downstream: CustodyTransfer,
+    pub wire: Vec<u8>,
+}
+
+/// A private per-run directory of immutable pending custody records.
+/// Callers serialize operation and keep records until downstream acceptance.
+pub struct RelayStore {
+    directory: PathBuf,
+}
+
+impl RelayStore {
+    /// Opens or creates a queue and syncs its parent directory.
+    pub fn open(directory: &Path) -> io::Result<Self> {
+        let parent = directory
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        match fs::create_dir(directory) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && directory.is_dir() => (),
+            Err(error) => return Err(error),
+        }
+        File::open(parent)?.sync_all()?;
+        Ok(Self {
+            directory: directory.to_owned(),
+        })
+    }
+
+    /// Rewrites and persists a protected bundle before returning custody metadata.
+    /// Exact retries return the existing record. Conflicts leave it intact.
+    pub fn accept(&self, wire: &[u8], downstream: CustodyTransfer) -> io::Result<RelayRecord> {
+        let (upstream, wire) = replace_custody(wire, downstream).map_err(invalid_data)?;
+        let record = RelayRecord {
+            upstream,
+            downstream,
+            wire,
+        };
+        let path = self.directory.join(record_name(upstream));
+        let bytes = encode_record(&record);
+        match fs::read(&path) {
+            Ok(existing) if existing == bytes => (),
+            Ok(_) => return Err(invalid_data("conflicting relay custody record")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let temporary = self
+                    .directory
+                    .join(format!(".{}-{sequence}.tmp", std::process::id()));
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temporary)?;
+                let result = (|| -> io::Result<()> {
+                    file.write_all(&bytes)?;
+                    file.sync_all()?;
+                    fs::hard_link(&temporary, &path)
+                })();
+                let removed = fs::remove_file(&temporary);
+                result?;
+                removed?;
+            }
+            Err(error) => return Err(error),
+        }
+        File::open(&self.directory)?.sync_all()?;
+        Ok(record)
+    }
+
+    /// Loads pending records after restart. In-progress temporary files are ignored.
+    /// A corrupt committed record stops recovery rather than being silently skipped.
+    pub fn pending(&self) -> io::Result<Vec<RelayRecord>> {
+        let mut records = Vec::new();
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            if entry.path().extension().is_none_or(|ext| ext != "pending") {
+                continue;
+            }
+            let record = decode_record(&fs::read(entry.path())?)?;
+            if entry.file_name() != std::ffi::OsStr::new(&record_name(record.upstream)) {
+                return Err(invalid_data("relay record filename mismatch"));
+            }
+            records.push(record);
+        }
+        records.sort_by_key(|record| record.downstream.sequence_number);
+        Ok(records)
+    }
+}
+
+/// Names a pending record from the upstream custodian and contact sequence.
+fn record_name(upstream: CustodyTransfer) -> String {
+    format!(
+        "{}-{}-{}-{}.pending",
+        upstream.admin.0, upstream.admin.1, upstream.sequence_id, upstream.sequence_number
+    )
+}
+
+/// Stores a version tag, both custody tuples, and the forwarded wire bytes.
+fn encode_record(record: &RelayRecord) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(HEADER + record.wire.len());
+    bytes.extend(b"RLY1");
+    for transfer in [record.upstream, record.downstream] {
+        for value in [
+            transfer.sequence_id,
+            transfer.sequence_number,
+            transfer.admin.0,
+            transfer.admin.1,
+        ] {
+            bytes.extend(value.to_be_bytes());
+        }
+    }
+    bytes.extend(&record.wire);
+    bytes
+}
+
+/// Recovers a record and checks that its wire bundle matches the downstream tuple.
+fn decode_record(bytes: &[u8]) -> io::Result<RelayRecord> {
+    use crate::bundle::Ipn;
+    if !(HEADER + 1..=HEADER + LIMIT).contains(&bytes.len()) || &bytes[..4] != b"RLY1" {
+        return Err(invalid_data("invalid relay record header or length"));
+    }
+    let transfer = |offset| {
+        let value = |index| u64::from_be_bytes(bytes[index..index + 8].try_into().unwrap());
+        CustodyTransfer {
+            sequence_id: value(offset),
+            sequence_number: value(offset + 8),
+            admin: Ipn(value(offset + 16), value(offset + 24)),
+        }
+    };
+    let (upstream, downstream) = (transfer(4), transfer(36));
+    let wire = &bytes[HEADER..];
+    if replace_custody(wire, downstream).map_err(invalid_data)?.0 != downstream {
+        return Err(invalid_data("relay record custody metadata mismatch"));
+    }
+    Ok(RelayRecord {
+        upstream,
+        downstream,
+        wire: wire.to_vec(),
+    })
+}
+
+/// Converts a wire or record validation error to an I/O error.
+fn invalid_data(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}

@@ -219,3 +219,11 @@ key. It preserves the primary block, BCB, and ciphertext bytes. It also
 encodes an upstream CCS for one accepted sequence. The caller must persist
 the forwarding record before issuing that acceptance. These APIs are the
 wire-format pieces for the Rust relay. Live relay replacement remains open.
+
+The relay store persists the upstream custody tuple, downstream custody tuple,
+and exact forwarded ciphertext together before returning an acceptance-ready
+record. Restart recovers the same forwarding bytes. Exact duplicate requests
+reuse their existing record, while conflicting requests and write failures
+return errors. The store is currently a library component. A live Rust relay
+still needs to connect storage, upstream CCS issuance, and downstream
+acceptance.

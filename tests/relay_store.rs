@@ -1,0 +1,89 @@
+use bpsec_bplib_rust::{
+    bpsec::{protect, unprotect},
+    bundle::{Bundle, Ipn},
+    custody::CustodyTransfer,
+    relay_store::RelayStore,
+};
+use std::{fs, io, path::PathBuf};
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    /// Creates a unique scratch directory for a filesystem-backed store test.
+    fn new() -> Self {
+        let mut nonce = [0; 16];
+        openssl::rand::rand_bytes(&mut nonce).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "rust-relay-store-{:032x}",
+            u128::from_be_bytes(nonce)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TestDirectory {
+    /// Removes only this test's scratch directory.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Generates a protected frame with the upstream tuple used by the test.
+fn protected() -> Vec<u8> {
+    let source =
+        Bundle::decode_legacy_lab(include_bytes!("fixtures/legacy-bpnode-data.cbor")).unwrap();
+    protect(&[5; 32], &source.encode_with_custody(7, 3, Ipn(20, 0))).unwrap()
+}
+
+const DOWNSTREAM: CustodyTransfer = CustodyTransfer {
+    sequence_id: 99,
+    sequence_number: 4,
+    admin: Ipn(30, 0),
+};
+
+#[test]
+fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
+    let temp = TestDirectory::new();
+    let path = temp.0.join("queue");
+    let wire = protected();
+    let record = RelayStore::open(&path)
+        .unwrap()
+        .accept(&wire, DOWNSTREAM)
+        .unwrap();
+    assert_eq!(record.upstream.sequence_id, 7);
+    fs::write(path.join(".interrupted.tmp"), b"partial").unwrap();
+
+    let recovered = RelayStore::open(&path).unwrap();
+    assert_eq!(
+        recovered.pending().unwrap().as_slice(),
+        std::slice::from_ref(&record)
+    );
+    let retry = recovered.accept(&wire, DOWNSTREAM).unwrap();
+    let different = CustodyTransfer {
+        sequence_number: 5,
+        ..DOWNSTREAM
+    };
+    assert_eq!(
+        recovered.accept(&wire, different).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(recovered.pending().unwrap(), [retry]);
+    assert!(unprotect(&[5; 32], &record.wire).is_ok());
+}
+
+#[test]
+fn storage_failure_does_not_return_a_custody_record() {
+    let temp = TestDirectory::new();
+    let path = temp.0.join("queue");
+    let store = RelayStore::open(&path).unwrap();
+    let moved = temp.0.join("offline");
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"volume unavailable").unwrap();
+    assert!(store.accept(&protected(), DOWNSTREAM).is_err());
+    assert!(RelayStore::open(&moved)
+        .unwrap()
+        .pending()
+        .unwrap()
+        .is_empty());
+}
