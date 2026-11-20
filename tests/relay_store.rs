@@ -130,3 +130,28 @@ fn acceptance_survives_restart_without_requeuing_upstream_retries() {
     assert!(restarted.acknowledge(&record, &[signal]).unwrap());
     assert!(!path.join("20-0-7-3.pending").exists());
 }
+
+/// Simulates interruption after publishing the terminal name. Recovery must
+/// suppress forwarding even while the matching pending file still exists.
+#[test]
+fn expired_terminal_record_suppresses_interrupted_pending_cleanup() {
+    let temp = TestDirectory::new();
+    let path = temp.0.join("queue");
+    let wire = protected();
+    let store = RelayStore::open(&path).unwrap();
+    let record = store.accept(&wire, DOWNSTREAM).unwrap();
+    let pending = path.join("20-0-7-3.pending");
+    fs::hard_link(&pending, pending.with_extension("expired")).unwrap();
+    drop(store);
+
+    let reopened = RelayStore::open(&path).unwrap();
+    assert!(reopened.pending().unwrap().is_empty());
+    assert_eq!(reopened.expired().unwrap(), std::slice::from_ref(&record));
+    assert_eq!(
+        reopened.accept(&wire, DOWNSTREAM).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    reopened.expire(&record).unwrap();
+    assert!(!pending.exists());
+    assert_eq!(reopened.expired().unwrap(), [record]);
+}

@@ -56,6 +56,9 @@ impl RelayStore {
         };
         let path = self.directory.join(record_name(upstream));
         let bytes = encode_record(&record);
+        if read_matching(&path.with_extension("expired"), &bytes)? {
+            return Err(invalid_data("relay custody record has expired"));
+        }
         if read_matching(&path.with_extension("accepted"), &bytes)? {
             File::open(&self.directory)?.sync_all()?;
             return Ok(record);
@@ -103,19 +106,36 @@ impl RelayStore {
         }) {
             return Ok(false);
         }
+        self.finish(record, "accepted", "expired")?;
+        Ok(true)
+    }
+
+    /// Removes an expired bundle from forwarding and preserves its assigned
+    /// ordinal and duplicate evidence across relay restarts.
+    pub fn expire(&self, record: &RelayRecord) -> io::Result<()> {
+        self.finish(record, "expired", "accepted")
+    }
+
+    /// Commits a terminal state before unlinking its pending name.
+    fn finish(&self, record: &RelayRecord, state: &str, other: &str) -> io::Result<()> {
         let pending = self.directory.join(record_name(record.upstream));
-        let accepted = pending.with_extension("accepted");
+        let terminal = pending.with_extension(state);
         let expected = encode_record(record);
-        if !read_matching(&accepted, &expected)? {
+        if read_matching(&pending.with_extension(other), &expected)? {
+            return Err(invalid_data(
+                "relay record already has a different terminal state",
+            ));
+        }
+        if !read_matching(&terminal, &expected)? {
             if !read_matching(&pending, &expected)? {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     "relay custody record is missing",
                 ));
             }
-            fs::hard_link(&pending, &accepted)?;
+            fs::hard_link(&pending, &terminal)?;
         }
-        // Persist the accepted name before unlinking the pending name.
+        // Persist the terminal name before unlinking the pending name.
         File::open(&self.directory)?.sync_all()?;
         match fs::remove_file(pending) {
             Ok(()) => (),
@@ -123,7 +143,7 @@ impl RelayStore {
             Err(error) => return Err(error),
         }
         File::open(&self.directory)?.sync_all()?;
-        Ok(true)
+        Ok(())
     }
 
     /// Returns the staged file's modification time for a pending bundle.
@@ -135,17 +155,21 @@ impl RelayStore {
     /// Loads pending records after restart. In-progress temporary files are ignored.
     /// A corrupt committed record stops recovery rather than being silently skipped.
     pub fn pending(&self) -> io::Result<Vec<RelayRecord>> {
-        self.load(false)
+        self.load("pending")
     }
 
     /// Loads durably accepted records for sequence recovery and deduplication.
     pub fn accepted(&self) -> io::Result<Vec<RelayRecord>> {
-        self.load(true)
+        self.load("accepted")
+    }
+
+    /// Loads expired records for sequence recovery and duplicate detection.
+    pub fn expired(&self) -> io::Result<Vec<RelayRecord>> {
+        self.load("expired")
     }
 
     /// Loads one state, validating paths and resolving interrupted cleanup.
-    fn load(&self, accepted: bool) -> io::Result<Vec<RelayRecord>> {
-        let extension = if accepted { "accepted" } else { "pending" };
+    fn load(&self, extension: &str) -> io::Result<Vec<RelayRecord>> {
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
@@ -159,7 +183,10 @@ impl RelayStore {
             if path.file_name() != expected.file_name() {
                 return Err(invalid_data("relay record filename mismatch"));
             }
-            if !accepted && read_matching(&path.with_extension("accepted"), &bytes)? {
+            if extension == "pending"
+                && (read_matching(&path.with_extension("accepted"), &bytes)?
+                    || read_matching(&path.with_extension("expired"), &bytes)?)
+            {
                 continue;
             }
             records.push(record);

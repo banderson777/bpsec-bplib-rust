@@ -294,5 +294,7 @@ transmission. It checks lifetime using the host DTN clock for nonzero creation
 timestamps and Bundle Age for zero creation timestamps. It calculates local
 residence time from the pending file's modification time, which survives a
 relay restart. Each attempt derives its outgoing bytes from the stored record.
-An expired bundle stops the finite lab run and remains pending for inspection.
-The RFC 9171 bundle deletion procedure and deletion reports remain open work.
+An expired bundle leaves the pending queue without a downstream transfer.
+The relay keeps an expired record to preserve its assigned ordinal and reject
+duplicate custody requests. The record retains the protected wire bytes.
+The lab relay has no status-report generation or archive reclamation policy.

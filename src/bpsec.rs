@@ -160,6 +160,9 @@ pub fn update_forwarding_blocks(wire: &[u8], residence_ms: u64) -> Result<Vec<u8
     rewrite_forwarding(wire, residence_ms, None)
 }
 
+/// Forwarding error returned when bundle age exceeds its lifetime.
+pub const LIFETIME_EXPIRED: &str = "bundle lifetime expired";
+
 /// Checks bundle lifetime and updates mutable blocks immediately before egress.
 /// `now_dtn_ms` is milliseconds since the DTN epoch. A zero creation timestamp
 /// requires a Bundle Age block. Residence time must include any restart delay.
@@ -234,7 +237,7 @@ fn rewrite_forwarding(
             now.saturating_sub(layout.creation_ms)
         };
         if age > layout.lifetime_ms {
-            return Err("bundle lifetime expired");
+            return Err(LIFETIME_EXPIRED);
         }
     }
     out.extend(&wire[offset..]);

@@ -1,7 +1,7 @@
 //! Native cFE task for a finite keyless relay test.
 
 use bpsec_bplib_rust::{
-    bpsec::prepare_forwarding,
+    bpsec::{prepare_forwarding, LIFETIME_EXPIRED},
     bundle::Ipn,
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
@@ -103,9 +103,11 @@ fn run_contacts(
 
     let recovered = store.pending()?;
     let accepted = store.accepted()?;
+    let expired = store.expired()?;
     let mut assigned: Vec<_> = recovered
         .iter()
         .chain(&accepted)
+        .chain(&expired)
         .map(|record| record.downstream.sequence_number)
         .collect();
     assigned.sort_unstable();
@@ -113,7 +115,7 @@ fn run_contacts(
         return Err("relay store has inconsistent downstream sequence history".into());
     }
     let next_sequence = assigned.len() as u64;
-    if !accepted.is_empty() {
+    if !accepted.is_empty() || !expired.is_empty() {
         writeln!(
             io::stdout(),
             "Rust relay restored {next_sequence} assigned sequences"
@@ -174,7 +176,7 @@ fn run_contacts(
     Ok(())
 }
 
-/// Forwards the immutable stored bundle and commits a matched downstream CCS.
+/// Expires a stale record or forwards it and commits a matched downstream CCS.
 fn forward(
     store: &RelayStore,
     record: &RelayRecord,
@@ -198,7 +200,15 @@ fn forward(
         .ok_or("host time precedes DTN epoch")?
         .as_millis()
         .try_into()?;
-    let forwarded = prepare_forwarding(&record.wire, residence_ms, now_dtn_ms)?;
+    let forwarded = match prepare_forwarding(&record.wire, residence_ms, now_dtn_ms) {
+        Ok(wire) => wire,
+        Err(LIFETIME_EXPIRED) => {
+            store.expire(record)?;
+            writeln!(io::stdout(), "Rust relay expired sequence {index}")?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
     send_bundle(
         &mut DeadlineStream::new(downstream, WAIT)?,
         peer,
@@ -263,6 +273,7 @@ mod tests {
 
     /// Proves a transport ACK alone leaves custody pending and that reopening
     /// the store retries the same protected bundle without upstream replay.
+    /// An older expired record is skipped and keeps its assigned ordinal.
     #[test]
     fn recovers_after_downstream_disconnect_before_custody_signal() {
         let mut nonce = [0; 16];
@@ -272,7 +283,7 @@ mod tests {
             u128::from_be_bytes(nonce)
         )));
         let key = [5; 32];
-        let plain = Bundle {
+        let bundle = Bundle {
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
             report_to: Ipn(10, 0),
@@ -280,9 +291,26 @@ mod tests {
             sequence: 0,
             lifetime_ms: u64::MAX,
             payload: b"relay recovery",
-        }
-        .encode_with_custody(7, 3, Ipn(20, 0));
-        let wire = protect(&key, &plain).unwrap();
+        };
+        let custodian = Ipn(20, 0);
+        let wire = protect(&key, &bundle.encode_with_custody(7, 3, custodian)).unwrap();
+        let stale = Bundle {
+            sequence: 1,
+            lifetime_ms: 1,
+            ..bundle
+        };
+        let stale_wire = protect(&key, &stale.encode_with_custody(7, 2, custodian)).unwrap();
+        let expired_record = RelayStore::open(&scratch.0)
+            .unwrap()
+            .accept(
+                &stale_wire,
+                CustodyTransfer {
+                    sequence_id: 30,
+                    sequence_number: 0,
+                    admin: NODE,
+                },
+            )
+            .unwrap();
         let upstream = peer("ipn:20.0");
         let downstream = peer("ipn:40.0");
 
@@ -311,7 +339,7 @@ mod tests {
             let downstream_address = outgoing.local_addr().unwrap();
             std::thread::scope(|scope| {
                 let relay = scope.spawn(|| {
-                    run_contacts(&store, &incoming, downstream_address, 1, None)
+                    run_contacts(&store, &incoming, downstream_address, 2, None)
                         .map_err(|error| error.to_string())
                 });
                 let (mut socket, _) = outgoing.accept().unwrap();
@@ -337,7 +365,11 @@ mod tests {
                         relay.join().unwrap()
                     ),
                 };
-                assert_eq!(id, 1);
+                assert_eq!(id, 2);
+                assert_eq!(
+                    store.expired().unwrap(),
+                    std::slice::from_ref(&expired_record)
+                );
                 let pending = store.pending().unwrap();
                 assert_eq!(pending.len(), 1);
                 assert_eq!(pending[0].wire, forwarded);
