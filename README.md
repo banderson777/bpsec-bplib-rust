@@ -335,3 +335,9 @@ To exercise native generation and onward delivery in one run, append
 starts the Rust cFE relay and legacy BPNode 2, and verifies the resulting
 deletion report at `ipn:10.0`. It also checks that the Rust relay exits
 successfully and leaves only the compact expiration record.
+
+Use `ingress-expiration-report` in place of `expiration-report` to send an
+already-expired protected bundle over TCPCL to a running Rust cFE relay.
+The probe checks that the relay closes the ingress contact without a custody
+acceptance and that native legacy BPNode 4 forwards the generated report to
+`ipn:50.1`.

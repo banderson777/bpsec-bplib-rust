@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run one legacy BPNode relay between two Rust TCPCLv4 contacts.
 set -euo pipefail
-if [[ $# != 3 && $# != 5 && ( $# != 6 || $6 != expiration-report ) ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report]]\n' "$0" >&2
+if [[ $# != 3 && $# != 5 && ( $# != 6 || ( $6 != expiration-report && $6 != ingress-expiration-report ) ) ]]; then
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report|ingress-expiration-report]]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -29,7 +29,18 @@ python3 "$legacy/demo/five_node.py" prepare-stream --build-dir "$build" --run-di
 if [[ $# == 6 ]]; then
     cargo build --locked --example native_expiration_report --target-dir "$stage/target"
     probe="$stage/target/debug/examples/native_expiration_report"
-    "$probe" seed "$stage/relay-store"
+    if [[ $6 == ingress-expiration-report ]]; then
+        probe_mode=verify-ingress
+        legacy_node=4
+        allowlist=50
+        route=50=40
+    else
+        probe_mode=verify
+        legacy_node=2
+        allowlist=10
+        route=10=20
+        "$probe" seed "$stage/relay-store"
+    fi
     pids=()
     # Stop only the isolated processes belonging to this scenario.
     cleanup() {
@@ -37,15 +48,15 @@ if [[ $# == 6 ]]; then
         for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     }
     trap cleanup EXIT
-    timeout --kill-after=2s 35s "$probe" verify "$port" >"$stage/probe.log" 2>&1 &
+    timeout --kill-after=2s 35s "$probe" "$probe_mode" "$port" >"$stage/probe.log" 2>&1 &
     pids+=("$!")
     (cd "$stage/rust-cfe" && exec env RUST_BPSEC_PORT_BASE="$port" RUST_BPSEC_RELAY_COUNT=1 \
         RUST_BPSEC_RELAY_STORE="$stage/relay-store" RUST_BPSEC_DELETION_REPORTS=1 \
-        RUST_BPSEC_REPORT_TO_ALLOWLIST=10 RUST_BPSEC_REPORT_ROUTES=10=20 \
+        RUST_BPSEC_REPORT_TO_ALLOWLIST="$allowlist" RUST_BPSEC_REPORT_ROUTES="$route" \
         timeout --kill-after=2s 35s ./core-cpu1) >"$stage/rust-relay.log" 2>&1 &
     pids+=("$!")
     timeout --kill-after=2s 35s python3 "$legacy/demo/five_node.py" node \
-        --run-dir "$stage/run" --node 2 --port-base "$port" >"$stage/node2.log" 2>&1 &
+        --run-dir "$stage/run" --node "$legacy_node" --port-base "$port" >"$stage/node$legacy_node.log" 2>&1 &
     pids+=("$!")
     if ! wait "${pids[0]}"; then
         cat "$stage/probe.log" >&2
