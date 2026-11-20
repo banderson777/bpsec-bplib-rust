@@ -52,7 +52,8 @@ if [[ $# == 6 ]]; then
     pids+=("$!")
     (cd "$stage/rust-cfe" && exec env RUST_BPSEC_PORT_BASE="$port" RUST_BPSEC_RELAY_COUNT=1 \
         RUST_BPSEC_RELAY_STORE="$stage/relay-store" RUST_BPSEC_DELETION_REPORTS=1 \
-        RUST_BPSEC_REPORT_TO_ALLOWLIST="$allowlist" RUST_BPSEC_REPORT_ROUTES="$route" \
+        RUST_BPSEC_REPORT_TO_ALLOWLIST="$allowlist" RUST_BPSEC_REPORT_SOURCE_ALLOWLIST=ipn:10.1 \
+        RUST_BPSEC_REPORT_ROUTES="$route" \
         timeout --kill-after=2s 35s ./core-cpu1) >"$stage/rust-relay.log" 2>&1 &
     pids+=("$!")
     timeout --kill-after=2s 35s python3 "$legacy/demo/five_node.py" node \

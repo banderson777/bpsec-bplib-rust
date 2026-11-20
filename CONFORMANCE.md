@@ -23,7 +23,7 @@ the tests.
 | L4 `DTN.4.00250` custody acceptance and `DTN.4.00260` custody signaling | The Rust relay durably stages a record before sending its legacy custody signal. Downstream acceptance and restart recovery are exercised by the mixed harness and controlled tests. | Evidence is limited to the relay role and the legacy custody format. One mixed restart checkpoint has intermittently timed out before the Rust relay restarts. |
 | L4 `DTN.4.00270` status return and L5 `DTN.5.00540`, `DTN.5.00550` report creation and storage | Requested lifetime-expired reports can be enabled, encoded, and committed with the expiration record. Controlled peers verify retry and delivery across two TCPCL contacts. A combined native test generates a report during Rust cFE restart recovery and receives it at `ipn:10.0` through legacy BPNode 2. | Other status types, storage admission guarantees, and management statistics remain open. |
 | L5 `DTN.5.00197` ingress expiration | The Rust relay checks lifetime before upstream custody acceptance and again before forwarding. The controlled test verifies that an already-expired bundle receives no custody acceptance and a following valid bundle does. Expired records remain retired across restart. | The native ingress case also verifies that an expired bundle receives no custody acceptance. Broader lifetime policy remains open. |
-| L6 `DTN.6.09040` deletion-report policy and `DTN.6.09120` authorized report-to destinations | Reporting is off by default. When enabled, the subject’s deletion-report flag and an explicit report-to node allowlist control generation. Static routes independently control dispatch. | Per-source policy remains open. |
+| L6 `DTN.6.09040` deletion-report policy and `DTN.6.09120` authorized report-to destinations | Reporting is off by default. When enabled, the subject’s deletion-report flag, exact source EID allowlist, and report-to node allowlist control generation. Static routes independently control dispatch. | Policy uses startup configuration and the source asserted by the bundle. Live MIB updates and authenticated source authorization remain unverified. |
 | L6 `DTN.6.09130` report reason and subject identity | The encoder test checks reason 1, subject source EID and creation tuple, and the optional deletion timestamp against explicit CBOR bytes. | Evidence covers the lifetime-expired report. Other deletion reasons remain open. |
 
 ## Protocol specifications
@@ -48,5 +48,4 @@ the tests.
   ingress and onward delivery.
 
 The ingress expiration and generation allowlist changes extend the evidence
-from the baseline commit above. The combined native report test extends the evidence further. Per-source
-reporting policy remains open.
+from the baseline commit above. The native report tests and exact source-EID allowlist extend the evidence further.

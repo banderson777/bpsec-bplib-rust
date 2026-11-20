@@ -8,7 +8,7 @@ use crate::bundle::{
     REPORT_DELETION, REPORT_STATUS_TIME,
 };
 use crate::custody::CustodyTransfer;
-use crate::status::{encode_lifetime_expired, DeletionSubject};
+use crate::status::{encode_lifetime_expired, DeletionReportPolicy, DeletionSubject};
 use openssl::{
     rand::rand_bytes,
     symm::{decrypt_aead, encrypt_aead, Cipher},
@@ -181,17 +181,18 @@ pub fn prepare_forwarding(
 
 /// Builds a deletion report for an expired bundle whose primary flags request
 /// one. Call only when local reporting is enabled. The caller supplies the
-/// assertion time, a unique report sequence, and the report-to node allowlist.
+/// assertion time, a unique report sequence, and both authorization lists.
 pub fn requested_expiration_report(
     wire: &[u8],
     reporter: Ipn,
     now_dtn_ms: u64,
     sequence: u64,
-    authorized_report_nodes: &std::collections::BTreeSet<u64>,
+    policy: &DeletionReportPolicy,
 ) -> Result<Option<Vec<u8>>, &'static str> {
     let layout = parse(wire)?;
     if layout.flags & REPORT_DELETION == 0
-        || !authorized_report_nodes.contains(&layout.subject.report_to.0)
+        || !policy.report_to_nodes.contains(&layout.subject.report_to.0)
+        || !policy.sources.contains(&layout.subject.source)
         || layout.subject.source.0 == 0
     {
         return Ok(None);

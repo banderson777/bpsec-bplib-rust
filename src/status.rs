@@ -2,6 +2,15 @@
 
 use crate::bundle::{encode_uint, Bundle, Ipn};
 
+/// Authorizes deletion reports by exact subject source EID and report-to node.
+#[derive(Default)]
+pub struct DeletionReportPolicy {
+    /// Exact source endpoint identifiers from the subject bundle.
+    pub sources: std::collections::BTreeSet<Ipn>,
+    /// Authorized report-to node numbers, regardless of service number.
+    pub report_to_nodes: std::collections::BTreeSet<u64>,
+}
+
 /// Identifies the nonfragmented bundle described by a deletion report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeletionSubject {

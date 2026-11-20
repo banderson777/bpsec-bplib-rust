@@ -5,7 +5,7 @@ pub(crate) const REPORT_STATUS_TIME: u64 = 1 << 6;
 pub(crate) const LAB_DATA_FLAGS: u64 = 4 | REPORT_DELETION | REPORT_STATUS_TIME;
 
 /// A two-component IPN endpoint identifier.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Ipn(pub u64, pub u64);
 
 /// Fields carried by the two-block interoperability profile.

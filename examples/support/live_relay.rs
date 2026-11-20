@@ -6,6 +6,7 @@ use bpsec_bplib_rust::{
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
     relay_store::{RelayRecord, RelayStore},
+    status::DeletionReportPolicy,
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
@@ -71,6 +72,28 @@ fn authorized_report_nodes(value: &str) -> Result<BTreeSet<u64>, Box<dyn std::er
     Ok(nodes)
 }
 
+/// Parses exact two-component IPN source EIDs for deletion report generation.
+fn authorized_report_sources(value: &str) -> Result<BTreeSet<Ipn>, Box<dyn std::error::Error>> {
+    let mut sources = BTreeSet::new();
+    if !value.trim().is_empty() {
+        for source in value.split(',').map(str::trim) {
+            let eid = source
+                .strip_prefix("ipn:")
+                .ok_or("expected an ipn:node.service source EID")?;
+            let (node, service) = eid
+                .split_once('.')
+                .ok_or("expected an ipn:node.service source EID")?;
+            let node = node.parse()?;
+            if node == 0 || !sources.insert(Ipn(node, service.parse()?)) {
+                return Err(
+                    "invalid or duplicate EID in RUST_BPSEC_REPORT_SOURCE_ALLOWLIST".into(),
+                );
+            }
+        }
+    }
+    Ok(sources)
+}
+
 /// Converts a host timestamp to milliseconds from the DTN epoch.
 fn dtn_time(now: SystemTime) -> Result<u64, Box<dyn std::error::Error>> {
     Ok(now
@@ -97,9 +120,18 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         Err(std::env::VarError::NotPresent) => BTreeSet::new(),
         Err(error) => return Err(error.into()),
     };
-    let report_nodes = std::env::var_os("RUST_BPSEC_DELETION_REPORTS")
+    let sources = match std::env::var("RUST_BPSEC_REPORT_SOURCE_ALLOWLIST") {
+        Ok(value) => authorized_report_sources(&value)?,
+        Err(std::env::VarError::NotPresent) => BTreeSet::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let policy = DeletionReportPolicy {
+        sources,
+        report_to_nodes: allowlist,
+    };
+    let report_policy = std::env::var_os("RUST_BPSEC_DELETION_REPORTS")
         .is_some_and(|value| value == "1")
-        .then_some(&allowlist);
+        .then_some(&policy);
     let store = RelayStore::open(directory)?;
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
     socket.set_reuse_address(true)?;
@@ -113,7 +145,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         (Ipv4Addr::LOCALHOST, base + 4).into(),
         count,
         gate.as_deref().map(Path::new),
-        report_nodes,
+        report_policy,
         &routes,
     )
 }
@@ -125,7 +157,7 @@ fn run_contacts(
     downstream_address: SocketAddr,
     count: usize,
     gate: Option<&Path>,
-    report_nodes: Option<&BTreeSet<u64>>,
+    report_policy: Option<&DeletionReportPolicy>,
     routes: &ReportRoutes,
 ) -> Result<(), Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
@@ -207,7 +239,7 @@ fn run_contacts(
             "Rust relay recovered pending sequence {}",
             record.downstream.sequence_number
         )?;
-        forward(store, record, &mut downstream, &local, &peer, report_nodes)?;
+        forward(store, record, &mut downstream, &local, &peer, report_policy)?;
     }
     for index in next_sequence..count as u64 {
         let (_, wire) = receive_bundle(
@@ -233,7 +265,7 @@ fn run_contacts(
         let now = dtn_time(SystemTime::now())?;
         match prepare_forwarding(&record.wire, 0, now) {
             Err(LIFETIME_EXPIRED) => {
-                expire_record(store, &record, now, report_nodes)?;
+                expire_record(store, &record, now, report_policy)?;
                 continue;
             }
             Err(error) => return Err(error.into()),
@@ -256,7 +288,14 @@ fn run_contacts(
                 wait_gate(gate)?;
             }
         }
-        forward(store, &record, &mut downstream, &local, &peer, report_nodes)?;
+        forward(
+            store,
+            &record,
+            &mut downstream,
+            &local,
+            &peer,
+            report_policy,
+        )?;
     }
     dispatch_expiration_reports(
         store,
@@ -303,7 +342,7 @@ fn forward(
     downstream: &mut TcpStream,
     local: &SessionInit,
     peer: &SessionInit,
-    report_nodes: Option<&BTreeSet<u64>>,
+    report_policy: Option<&DeletionReportPolicy>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let index = record.downstream.sequence_number;
     let staged_at = store.staged_at(record)?;
@@ -318,7 +357,7 @@ fn forward(
     let now_dtn_ms = dtn_time(now)?;
     let forwarded = match prepare_forwarding(&record.wire, residence_ms, now_dtn_ms) {
         Ok(wire) => wire,
-        Err(LIFETIME_EXPIRED) => return expire_record(store, record, now_dtn_ms, report_nodes),
+        Err(LIFETIME_EXPIRED) => return expire_record(store, record, now_dtn_ms, report_policy),
         Err(error) => return Err(error.into()),
     };
     send_bundle(
@@ -345,12 +384,12 @@ fn expire_record(
     store: &RelayStore,
     record: &RelayRecord,
     now: u64,
-    report_nodes: Option<&BTreeSet<u64>>,
+    report_policy: Option<&DeletionReportPolicy>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let index = record.downstream.sequence_number;
-    let report = if let Some(nodes) = report_nodes {
+    let report = if let Some(policy) = report_policy {
         // The high bit keeps the report creation tuple distinct from lab CCS.
-        requested_expiration_report(&record.wire, NODE, now, index | (1 << 63), nodes)?
+        requested_expiration_report(&record.wire, NODE, now, index | (1 << 63), policy)?
     } else {
         None
     };
@@ -488,28 +527,50 @@ mod tests {
         .unwrap();
         let mut saved_report = None;
         let routes = ReportRoutes::parse("10=20").unwrap();
-        let allowed_nodes = authorized_report_nodes("10").unwrap();
-        assert!(
-            requested_expiration_report(&stale_wire, NODE, 300, 1, &BTreeSet::new())
-                .unwrap()
-                .is_none()
-        );
-        assert!(requested_expiration_report(
-            &stale_wire,
-            NODE,
-            300,
-            1,
-            &authorized_report_nodes("20").unwrap(),
-        )
-        .unwrap()
-        .is_none());
-        assert!(
-            requested_expiration_report(&stale_wire, NODE, 300, 1, &allowed_nodes)
-                .unwrap()
-                .is_some()
-        );
+        let allowed_policy = DeletionReportPolicy {
+            sources: authorized_report_sources("ipn:10.1").unwrap(),
+            report_to_nodes: authorized_report_nodes("10").unwrap(),
+        };
+        let denied_source = DeletionReportPolicy {
+            sources: authorized_report_sources("ipn:10.2").unwrap(),
+            report_to_nodes: allowed_policy.report_to_nodes.clone(),
+        };
+        let denied_destination = DeletionReportPolicy {
+            sources: allowed_policy.sources.clone(),
+            report_to_nodes: authorized_report_nodes("20").unwrap(),
+        };
+        for policy in [DeletionReportPolicy::default(), denied_destination] {
+            assert!(
+                requested_expiration_report(&stale_wire, NODE, 300, 1, &policy)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(authorized_report_sources("ipn:10.1,ipn:10.1").is_err());
+        assert!(authorized_report_sources("ipn:10").is_err());
         assert!(authorized_report_nodes("0").is_err());
         assert!(authorized_report_nodes("10,10").is_err());
+        // Expiration still retires the bundle when its exact source EID is denied.
+        let store = RelayStore::open(&scratch.0).unwrap();
+        let denied_queue = scratch.0.join("denied-source");
+        let denied_store = RelayStore::open(&denied_queue).unwrap();
+        let record = denied_store
+            .accept(
+                &stale_wire,
+                CustodyTransfer {
+                    sequence_id: 30,
+                    sequence_number: 0,
+                    admin: NODE,
+                },
+            )
+            .unwrap();
+        expire_record(&denied_store, &record, 300, Some(&denied_source)).unwrap();
+        assert!(denied_store.pending().unwrap().is_empty());
+        assert!(denied_store
+            .expiration_report(stale_transfer)
+            .unwrap()
+            .is_none());
+        drop(store);
         let expired_transfer = CustodyTransfer {
             sequence_id: 30,
             sequence_number: 0,
@@ -550,7 +611,7 @@ mod tests {
                         downstream_address,
                         2,
                         None,
-                        Some(&allowed_nodes),
+                        Some(&allowed_policy),
                         &routes,
                     )
                     .map_err(|error| error.to_string())

@@ -302,10 +302,13 @@ duplicate custody requests. Expired records contain only custody metadata.
 Recovery compacts records from earlier versions and removes pending copies
 left by interrupted cleanup. The `status::encode_lifetime_expired` API builds a BPv7 deletion report
 for a nonfragmented IPN bundle and optionally includes the deletion time.
-Set `RUST_BPSEC_DELETION_REPORTS=1` and, for example,
-`RUST_BPSEC_REPORT_TO_ALLOWLIST=10,50` on the native relay task to generate
-requested reports for those IPN node numbers. An empty or unset allowlist
-authorizes no destinations. Routing and report authorization are independent.
+Set `RUST_BPSEC_DELETION_REPORTS=1` on the native relay task and configure
+both authorization lists. For example,
+`RUST_BPSEC_REPORT_SOURCE_ALLOWLIST=ipn:10.1,ipn:50.1` matches exact source
+EIDs, and `RUST_BPSEC_REPORT_TO_ALLOWLIST=10,50` matches report-to node
+numbers. An empty or unset list prevents report generation. The keyless
+relay applies source policy to the EID carried in the bundle primary block.
+Routing and report authorization are independent.
 The relay checks lifetime on ingress before sending a custody acceptance and
 checks it again before forwarding. The relay commits the report with the expiration record before
 releasing the subject bundle bytes. Reporting is disabled by default.
