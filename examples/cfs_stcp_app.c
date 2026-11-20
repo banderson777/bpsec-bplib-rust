@@ -14,7 +14,11 @@ void RustStcp_AppMain(void)
     {
         if (RustStcp_AppStep() == 0)
         {
-            if (getenv("RUST_BPSEC_SOURCE_DIR") != NULL)
+            if (getenv("RUST_BPSEC_RELAY_STORE") != NULL)
+            {
+                CFE_ES_WriteToSysLog("RUST_STCP_APP: Rust relay completed on cFE application task\n");
+            }
+            else if (getenv("RUST_BPSEC_SOURCE_DIR") != NULL)
             {
                 CFE_ES_WriteToSysLog("RUST_STCP_APP: protected source completed on cFE application task\n");
             }

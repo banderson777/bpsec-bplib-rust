@@ -9,6 +9,9 @@ use std::time::Duration;
 #[path = "support/five_node.rs"]
 mod five_node;
 
+#[path = "support/live_relay.rs"]
+mod live_relay;
+
 #[path = "support/relay.rs"]
 mod relay;
 
@@ -28,6 +31,11 @@ pub extern "C" fn RustStcp_AppStep() -> i32 {
 
 /// Selects the live relay check when the staged cFE run provides a port base.
 fn check_task() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(directory) = std::env::var_os("RUST_BPSEC_RELAY_STORE") {
+        let base = std::env::var("RUST_BPSEC_PORT_BASE")?.parse()?;
+        let count = std::env::var("RUST_BPSEC_RELAY_COUNT")?.parse()?;
+        return live_relay::run(std::path::Path::new(&directory), base, count);
+    }
     if let Some(run) = std::env::var_os("RUST_BPSEC_SOURCE_DIR") {
         let run = std::path::PathBuf::from(run);
         let port = std::env::var("RUST_BPSEC_RELAY_PORT")?.parse()?;

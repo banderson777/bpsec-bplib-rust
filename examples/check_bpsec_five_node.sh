@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody|withhold-custody]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody|withhold-custody|rust-relay]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,8 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody && "$mode" != withhold-custody ]]; then
-    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, reclaim-custody, or withhold-custody\n' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody && "$mode" != withhold-custody && "$mode" != rust-relay ]]; then
+    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, reclaim-custody, withhold-custody, or rust-relay\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -52,7 +52,20 @@ if [[ "$mode" == withhold-custody ]]; then
     legacy_window=75
     source_window=18
 fi
-for node in 5 4 3 2; do
+nodes=(5 4 3 2)
+if [[ "$mode" == rust-relay ]]; then
+    nodes=(5 4 2)
+    legacy_window=80
+    source_window=50
+    mkdir "$stage/relay"
+    cp -- "$stage/source/core-cpu1" "$stage/relay/"
+    cp -r -- "$stage/source/cf" "$stage/relay/"
+    (cd "$stage/relay" && RUST_BPSEC_RELAY_STORE="$stage/relay-store" \
+        RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT=2 timeout --kill-after=2s 65s ./core-cpu1) \
+        >"$stage/rust-relay.log" 2>&1 &
+    pids+=("$!")
+fi
+for node in "${nodes[@]}"; do
     fault=()
     if [[ "$mode" == withhold-custody && "$node" == 2 ]]; then
         fault=(BPNODE_DEMO_HOLD_CCS_UNTIL="$stage/release-custody-signal")
@@ -63,7 +76,9 @@ for node in 5 4 3 2; do
 done
 
 # Wait for the downstream route before injecting a non-custodial source fixture.
-for node in 4 3 2; do
+ready_nodes=(4 3 2)
+if [[ "$mode" == rust-relay ]]; then ready_nodes=(4 2); fi
+for node in "${ready_nodes[@]}"; do
     for ((attempt = 0; attempt < 100; attempt++)); do
         grep -Fq "DEMO node=$node contact=1 started" "$stage/node$node.log" && break
         sleep 0.05
@@ -74,7 +89,7 @@ done
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
 if [[ "$mode" == observe-custody ]]; then
     source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
-elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody ]]; then
+elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody || "$mode" == rust-relay ]]; then
     source_env+=(RUST_BPSEC_RECLAIM_CUSTODY=1)
 fi
 if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
@@ -221,4 +236,13 @@ if [[ "$mode" == observe-custody || "$mode" == reclaim-custody ]]; then
         test ! -e "$stage/run/node1/protected-outbox/00000001.cbor"
     fi
 
+fi
+
+
+if [[ "$mode" == rust-relay ]]; then
+    grep -F 'Rust relay closed custody for sequence 0' "$stage/rust-relay.log"
+    grep -F 'Rust relay closed custody for sequence 1' "$stage/rust-relay.log"
+    grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log"
+    test "$(find "$stage/relay-store" -name '*.accepted' -type f | wc -l)" = 2
+    test "$(find "$stage/relay-store" -name '*.pending' -type f | wc -l)" = 0
 fi

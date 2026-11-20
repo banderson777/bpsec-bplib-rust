@@ -217,19 +217,26 @@ the legacy sink must finish with byte-identical output.
 The relay codec can rewrite the hop-local custody block without an endpoint
 key. It preserves the primary block, BCB, and ciphertext bytes. It also
 encodes an upstream CCS for one accepted sequence. The caller must persist
-the forwarding record before issuing that acceptance. These APIs are the
-wire-format pieces for the Rust relay. Live relay replacement remains open.
+the forwarding record before issuing that acceptance. These APIs are used by the native cFE relay example.
 
 The relay store persists the upstream custody tuple, downstream custody tuple,
 and exact forwarded ciphertext together before returning an acceptance-ready
 record. Restart recovers the same forwarding bytes. Exact duplicate requests
 reuse their existing record, while conflicting requests and write failures
-return errors. The store is currently a library component. A live Rust relay
-still needs to connect storage, upstream CCS issuance, and downstream
-acceptance.
+return errors. The native cFE relay example connects storage, upstream CCS issuance,
+and downstream acceptance for the finite lab fixture.
 
 After a trusted downstream contact returns a matching acceptance, the relay
 store syncs an accepted record before removing the pending entry. Recovery
 does not replay a record with a matching accepted copy, including after an
 interruption between those two operations. The accepted copy retains the
 protected wire bytes for exact duplicate detection.
+
+Append `rust-relay` to the protected five-node check to replace node 3 with a
+keyless Rust cFE task. The fixture sends two ADUs through legacy nodes 2, 4
+and 5. The Rust relay persists each forwarded bundle before acknowledging
+upstream custody and leaves the pending queue only after a matching
+downstream acceptance. The harness checks exact sink output, two accepted
+relay records, an empty pending queue, and successful cFE task exit.
+The fixture handles one outstanding bundle at a time. Live relay restart
+and injected storage failure remain separate test cases.
