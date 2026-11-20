@@ -315,3 +315,8 @@ that acknowledgment, the next relay run retries the same encoded report.
 An interruption after acknowledgment and before durable retirement may
 cause duplicate delivery. Reports with no matching route remain queued until a later run finds a route
 or their lifetime expires.
+
+The controlled recovery test verifies two TCPCL hops for a report addressed
+to `ipn:10.7`. It checks retry after a lost acknowledgment, receipt by the
+configured next hop, and byte-for-byte receipt at the destination. The
+onward hop uses a simulated peer.

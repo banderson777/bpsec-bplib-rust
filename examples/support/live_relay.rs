@@ -381,6 +381,36 @@ mod tests {
         }
     }
 
+    /// Models node 20 forwarding an administrative bundle on a separate
+    /// TCPCL contact to node 10, which hosts the report-to service.
+    fn deliver_report_to_destination(next_hop: &SessionInit, report: &[u8]) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut receiver, _) = listener.accept().unwrap();
+        let destination = peer("ipn:10.0");
+        std::thread::scope(|scope| {
+            let receiving = scope.spawn(|| {
+                let mut stream = DeadlineStream::new(&mut receiver, WAIT).unwrap();
+                assert_eq!(
+                    handshake(&mut stream, false, &destination).unwrap(),
+                    *next_hop
+                );
+                let (transfer_id, received) =
+                    receive_bundle(&mut stream, &destination, 17000).unwrap();
+                assert_eq!(transfer_id, 1);
+                let bundle = Bundle::decode_legacy_admin(&received).unwrap();
+                assert_eq!(bundle.destination, Ipn(10, 7));
+                assert_eq!(bundle.source, NODE);
+                assert_eq!(received, report);
+            });
+            let mut stream = DeadlineStream::new(&mut sender, WAIT).unwrap();
+            let contact = handshake(&mut stream, true, next_hop).unwrap();
+            assert_eq!(contact, destination);
+            send_bundle(&mut stream, &contact, 1, 4096, report).unwrap();
+            receiving.join().unwrap();
+        });
+    }
+
     /// Checks direct, static, and absent routes and rejects invalid configuration.
     #[test]
     fn report_routes_use_only_known_contacts() {
@@ -398,6 +428,7 @@ mod tests {
     /// Proves a transport ACK alone leaves custody pending and that reopening
     /// the store retries the same protected bundle without upstream replay.
     /// An older expired record is skipped and keeps its assigned ordinal.
+    /// Its report is retried through a static next hop to the final endpoint.
     #[test]
     fn recovers_after_downstream_disconnect_before_custody_signal() {
         let mut nonce = [0; 16];
@@ -511,6 +542,7 @@ mod tests {
                         Ipn(10, 7)
                     );
                     assert_eq!(saved_report.as_deref(), Some(report.as_slice()));
+                    deliver_report_to_destination(&upstream, &report);
                     relay.join().unwrap().unwrap();
                     assert!(store.expiration_report(stale_transfer).unwrap().is_none());
                     assert_eq!(store.expired().unwrap(), [expired_record.downstream]);
