@@ -298,4 +298,7 @@ An expired bundle leaves the pending queue without a downstream transfer.
 The relay keeps an expired record to preserve its assigned ordinal and reject
 duplicate custody requests. Expired records contain only custody metadata.
 Recovery compacts records from earlier versions and removes pending copies
-left by interrupted cleanup. The lab relay has no deletion status reporting.
+left by interrupted cleanup. The `status::encode_lifetime_expired` API builds a BPv7 deletion report
+for a nonfragmented IPN bundle and optionally includes the deletion time.
+Live relay policy, report persistence, and routing to the report-to
+endpoint remain open.
