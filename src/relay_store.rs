@@ -11,6 +11,8 @@ use std::{
 
 const HEADER: usize = 68;
 const LIMIT: usize = 17_000;
+type ExpiredRecord = (CustodyTransfer, CustodyTransfer, Option<Vec<u8>>);
+
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// A durably stored forwarding decision and its protected bundle.
@@ -244,6 +246,44 @@ impl RelayStore {
 
     /// Recovers assigned downstream sequences and compacts legacy expired records.
     pub fn expired(&self) -> io::Result<Vec<CustodyTransfer>> {
+        Ok(self
+            .load_expired()?
+            .into_iter()
+            .map(|(_, downstream, _)| downstream)
+            .collect())
+    }
+
+    /// Recovers queued reports in assigned sequence order.
+    pub fn pending_expiration_reports(&self) -> io::Result<Vec<(CustodyTransfer, Vec<u8>)>> {
+        Ok(self
+            .load_expired()?
+            .into_iter()
+            .filter_map(|(upstream, _, report)| report.map(|wire| (upstream, wire)))
+            .collect())
+    }
+
+    /// Removes the exact report after its transfer is acknowledged or it expires.
+    /// The terminal custody metadata survives and continues to suppress retries.
+    pub fn retire_expiration_report(
+        &self,
+        upstream: CustodyTransfer,
+        report: &[u8],
+    ) -> io::Result<()> {
+        let path = self
+            .directory
+            .join(record_name(upstream))
+            .with_extension("expired");
+        let bytes = fs::read(&path)?;
+        let (stored, _) = decode_expiration(&bytes)?;
+        if stored != upstream || &bytes[HEADER..] != report {
+            return Err(invalid_data("expiration report changed before retirement"));
+        }
+        self.publish(&path, &bytes[..HEADER], true)?;
+        File::open(&self.directory)?.sync_all()
+    }
+
+    /// Loads validated terminal records and migrates legacy full-wire records.
+    fn load_expired(&self) -> io::Result<Vec<ExpiredRecord>> {
         let mut transfers = Vec::new();
         for entry in fs::read_dir(&self.directory)? {
             let path = entry?.path();
@@ -264,10 +304,12 @@ impl RelayStore {
             if bytes.starts_with(b"RLY1") {
                 self.publish(&path, &expiration_metadata(&bytes), true)?;
             }
-            transfers.push(downstream);
+            let report = (bytes.starts_with(b"RLYE") && bytes.len() > HEADER)
+                .then(|| bytes[HEADER..].to_vec());
+            transfers.push((upstream, downstream, report));
         }
         File::open(&self.directory)?.sync_all()?;
-        transfers.sort_by_key(|transfer| transfer.sequence_number);
+        transfers.sort_by_key(|(_, transfer, _)| transfer.sequence_number);
         Ok(transfers)
     }
 

@@ -304,5 +304,10 @@ Set `RUST_BPSEC_DELETION_REPORTS=1` on the native relay task to generate
 reports for expired bundles that request one and have a usable IPN report-to
 endpoint. The relay commits the report with the expiration record before
 releasing the subject bundle bytes. Reporting is disabled by default.
-Reports can be read from the store by upstream custody ID.
-Report dispatch and retry routing remain open.
+After the finite custody exchange, the relay offers queued reports for IPN
+nodes 20 and 40 over the matching TCPCL contact. A complete TCPCL
+acknowledgment retires the stored report. If the connection fails before
+that acknowledgment, the next relay run retries the same encoded report.
+An interruption after acknowledgment and before durable retirement may
+cause duplicate delivery. Reports to other nodes remain queued until their
+lifetime expires and the relay next checks the queue.

@@ -135,7 +135,7 @@ impl<'a> Bundle<'a> {
     }
 
     /// Parses a CRC-16 administrative bundle from the legacy IPN lab.
-    pub(crate) fn decode_legacy_admin(wire: &'a [u8]) -> Result<Self, &'static str> {
+    pub fn decode_legacy_admin(wire: &'a [u8]) -> Result<Self, &'static str> {
         Self::decode_profile(wire, DecodeProfile::LegacyAdministrative)
     }
 

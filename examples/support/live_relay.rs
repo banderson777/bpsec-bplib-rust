@@ -2,7 +2,7 @@
 
 use bpsec_bplib_rust::{
     bpsec::{prepare_forwarding, requested_expiration_report, LIFETIME_EXPIRED},
-    bundle::Ipn,
+    bundle::{Bundle, Ipn},
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
     relay_store::{RelayRecord, RelayStore},
@@ -189,6 +189,44 @@ fn run_contacts(
             report_deletions,
         )?;
     }
+    dispatch_expiration_reports(
+        store,
+        (&mut upstream, &upstream_peer),
+        (&mut downstream, &peer),
+    )
+}
+
+/// Offers queued reports to a directly connected destination node after the
+/// finite custody exchange. A failed TCPCL transfer leaves the report queued.
+fn dispatch_expiration_reports(
+    store: &RelayStore,
+    upstream: (&mut TcpStream, &SessionInit),
+    downstream: (&mut TcpStream, &SessionInit),
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (custody, wire) in store.pending_expiration_reports()? {
+        let report = Bundle::decode_legacy_admin(&wire)?;
+        let now: u64 = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .checked_sub(Duration::from_secs(946_684_800))
+            .ok_or("host time precedes DTN epoch")?
+            .as_millis()
+            .try_into()?;
+        if now.saturating_sub(report.creation_time_ms) <= report.lifetime_ms {
+            let (socket, peer) = match report.destination.0 {
+                20 => (&mut *upstream.0, upstream.1),
+                40 => (&mut *downstream.0, downstream.1),
+                _ => continue,
+            };
+            send_bundle(
+                &mut DeadlineStream::new(socket, WAIT)?,
+                peer,
+                report.sequence,
+                4096,
+                &wire,
+            )?;
+        }
+        store.retire_expiration_report(custody, &wire)?;
+    }
     Ok(())
 }
 
@@ -319,6 +357,7 @@ mod tests {
         let custodian = Ipn(20, 0);
         let wire = protect(&key, &bundle.encode_with_custody(7, 3, custodian)).unwrap();
         let stale = Bundle {
+            report_to: Ipn(20, 0),
             sequence: 1,
             lifetime_ms: 1,
             ..bundle
@@ -348,9 +387,10 @@ mod tests {
         let upstream = peer("ipn:20.0");
         let downstream = peer("ipn:40.0");
 
-        for restarting in [false, true] {
+        for attempt in 0..3 {
+            let restarting = attempt != 0;
             let store = RelayStore::open(&scratch.0).unwrap();
-            if restarting {
+            if attempt == 1 {
                 // Simulate a clock step backward between staging and recovery.
                 let pending_path = fs::read_dir(&scratch.0)
                     .unwrap()
@@ -392,6 +432,16 @@ mod tests {
                         && signal.ranges.iter().any(|range| range.contains(&3))));
                 }
 
+                if attempt == 2 {
+                    let (id, report) = receive_bundle(&mut source, &upstream, 17000).unwrap();
+                    assert_eq!(id, 1 << 63);
+                    assert_eq!(saved_report.as_deref(), Some(report.as_slice()));
+                    relay.join().unwrap().unwrap();
+                    assert!(store.expiration_report(stale_transfer).unwrap().is_none());
+                    assert_eq!(store.expired().unwrap(), [expired_record.downstream]);
+                    return;
+                }
+
                 let (id, forwarded) = match receive_bundle(&mut receiver, &downstream, 17000) {
                     Ok(bundle) => bundle,
                     Err(error) => panic!(
@@ -420,7 +470,16 @@ mod tests {
                 if restarting {
                     let ccs = encode_acceptance(Ipn(40, 0), pending[0].downstream, 1, 0).unwrap();
                     send_bundle(&mut receiver, &relay_peer, 1, 4096, &ccs).unwrap();
-                    relay.join().unwrap().unwrap();
+                    // Observe the report transfer without acknowledging it.
+                    let mut first_byte = [0];
+                    io::Read::read_exact(&mut source, &mut first_byte).unwrap();
+                    assert_eq!(first_byte, [1]);
+                    source_socket.shutdown(std::net::Shutdown::Both).unwrap();
+                    assert!(relay.join().unwrap().is_err());
+                    assert_eq!(
+                        store.expiration_report(stale_transfer).unwrap(),
+                        saved_report
+                    );
                     assert!(store.pending().unwrap().is_empty());
                     assert_eq!(store.accepted().unwrap(), pending);
                 } else {
