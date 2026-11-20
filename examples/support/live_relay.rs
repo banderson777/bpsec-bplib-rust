@@ -10,7 +10,7 @@ use bpsec_bplib_rust::{
 };
 use std::{
     io::{self, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +30,24 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
     socket.bind(&std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, base + 3)).into())?;
     socket.listen(1)?;
     let listener: TcpListener = socket.into();
+    let gate = std::env::var_os("RUST_BPSEC_RELAY_GATE");
+    run_contacts(
+        &store,
+        &listener,
+        (Ipv4Addr::LOCALHOST, base + 4).into(),
+        count,
+        gate.as_deref().map(Path::new),
+    )
+}
+
+/// Runs the relay over a bound listener and its configured downstream address.
+fn run_contacts(
+    store: &RelayStore,
+    listener: &TcpListener,
+    downstream_address: SocketAddr,
+    count: usize,
+    gate: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
     let local = SessionInit {
         keepalive_seconds: 0,
@@ -38,10 +56,9 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         node_id: "ipn:30.0".into(),
     };
 
-    let address = (Ipv4Addr::LOCALHOST, base + 4).into();
     let deadline = Instant::now() + WAIT;
     let mut downstream = loop {
-        match TcpStream::connect_timeout(&address, Duration::from_secs(2)) {
+        match TcpStream::connect_timeout(&downstream_address, Duration::from_secs(2)) {
             Ok(socket) => break socket,
             Err(error)
                 if error.kind() == io::ErrorKind::ConnectionRefused
@@ -108,9 +125,8 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
             "Rust relay recovered pending sequence {}",
             record.downstream.sequence_number
         )?;
-        forward(&store, record, &mut downstream, &local, &peer)?;
+        forward(store, record, &mut downstream, &local, &peer)?;
     }
-    let gate = std::env::var_os("RUST_BPSEC_RELAY_GATE");
     for index in next_sequence..count as u64 {
         let (_, wire) = receive_bundle(
             &mut DeadlineStream::new(&mut upstream, WAIT)?,
@@ -145,15 +161,15 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
             &ccs,
         )?;
         if index == 0 {
-            if let Some(gate) = &gate {
+            if let Some(gate) = gate {
                 writeln!(
                     io::stdout(),
                     "Rust relay persisted sequence 0 and sent upstream acceptance"
                 )?;
-                wait_gate(Path::new(gate))?;
+                wait_gate(gate)?;
             }
         }
-        forward(&store, &record, &mut downstream, &local, &peer)?;
+        forward(store, &record, &mut downstream, &local, &peer)?;
     }
     Ok(())
 }
@@ -211,4 +227,112 @@ fn wait_gate(path: &Path) -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(25));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bpsec_bplib_rust::{
+        bpsec::{protect, unprotect},
+        bundle::Bundle,
+    };
+    use std::fs;
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        /// Removes the scenario's isolated durable queue.
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Supplies the negotiated limits used by the simulated neighbor.
+    fn peer(node_id: &str) -> SessionInit {
+        SessionInit {
+            keepalive_seconds: 0,
+            segment_mru: 4096,
+            transfer_mru: 17000,
+            node_id: node_id.into(),
+        }
+    }
+
+    /// Proves a transport ACK alone leaves custody pending and that reopening
+    /// the store retries the same protected bundle without upstream replay.
+    #[test]
+    fn recovers_after_downstream_disconnect_before_custody_signal() {
+        let mut nonce = [0; 16];
+        openssl::rand::rand_bytes(&mut nonce).unwrap();
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "bpsec-relay-recovery-{:032x}",
+            u128::from_be_bytes(nonce)
+        )));
+        let key = [5; 32];
+        let plain = Bundle {
+            destination: Ipn(50, 1),
+            source: Ipn(10, 1),
+            report_to: Ipn(10, 0),
+            creation_time_ms: 1,
+            sequence: 0,
+            lifetime_ms: u64::MAX,
+            payload: b"relay recovery",
+        }
+        .encode_with_custody(7, 3, Ipn(20, 0));
+        let wire = protect(&key, &plain).unwrap();
+        let upstream = peer("ipn:20.0");
+        let downstream = peer("ipn:40.0");
+
+        for restarting in [false, true] {
+            let store = RelayStore::open(&scratch.0).unwrap();
+            let incoming = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let outgoing = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let upstream_address = incoming.local_addr().unwrap();
+            let downstream_address = outgoing.local_addr().unwrap();
+            std::thread::scope(|scope| {
+                let relay = scope.spawn(|| {
+                    run_contacts(&store, &incoming, downstream_address, 1, None)
+                        .map_err(|error| error.to_string())
+                });
+                let (mut socket, _) = outgoing.accept().unwrap();
+                let mut receiver = DeadlineStream::new(&mut socket, WAIT).unwrap();
+                let relay_peer = handshake(&mut receiver, false, &downstream).unwrap();
+
+                let mut source_socket = TcpStream::connect(upstream_address).unwrap();
+                let mut source = DeadlineStream::new(&mut source_socket, WAIT).unwrap();
+                let source_relay = handshake(&mut source, true, &upstream).unwrap();
+                if !restarting {
+                    send_bundle(&mut source, &source_relay, 1, 4096, &wire).unwrap();
+                    let (_, ccs) = receive_bundle(&mut source, &upstream, 17000).unwrap();
+                    let signals = decode_ccs_bundle(&ccs, NODE, Ipn(20, 0)).unwrap();
+                    assert!(signals.iter().any(|signal| signal.accepted
+                        && signal.sequence_id == 7
+                        && signal.ranges.iter().any(|range| range.contains(&3))));
+                }
+
+                let (id, forwarded) = receive_bundle(&mut receiver, &downstream, 17000).unwrap();
+                assert_eq!(id, 1);
+                let pending = store.pending().unwrap();
+                assert_eq!(pending.len(), 1);
+                assert_eq!(pending[0].wire, forwarded);
+                assert_eq!(
+                    Bundle::decode_legacy_lab(&unprotect(&key, &forwarded).unwrap())
+                        .unwrap()
+                        .payload,
+                    b"relay recovery"
+                );
+                if restarting {
+                    let ccs = encode_acceptance(Ipn(40, 0), pending[0].downstream, 1, 0).unwrap();
+                    send_bundle(&mut receiver, &relay_peer, 1, 4096, &ccs).unwrap();
+                    relay.join().unwrap().unwrap();
+                    assert!(store.pending().unwrap().is_empty());
+                    assert_eq!(store.accepted().unwrap(), pending);
+                } else {
+                    socket.shutdown(std::net::Shutdown::Both).unwrap();
+                    assert!(relay.join().unwrap().is_err());
+                    assert_eq!(store.pending().unwrap(), pending);
+                    assert!(store.accepted().unwrap().is_empty());
+                }
+            });
+        }
+    }
 }

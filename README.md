@@ -252,7 +252,22 @@ harness checks that the sink has yet to publish it. The restarted relay then
 recovers and forwards the pending record while the source is stopped. After
 the first downstream acceptance, the harness restarts the source to send the
 remaining ADU. It verifies the recovered record's hash and exact sink output.
-This finite case restarts with the first sequence pending.
+This finite case restarts with the first sequence pending. The mixed harness
+can time out waiting for legacy node 2 to acknowledge custody to the source.
+That checkpoint occurs before the relay restart.
+
+Run the relay recovery test with controlled TCPCL peers:
+
+```sh
+cargo test --locked --example cfs_stcp_app recovers_after_downstream_disconnect_before_custody_signal
+```
+
+The downstream peer sends a TCPCL transfer acknowledgment and then disconnects
+before sending a custody signal. The relay retains the pending record. A new
+relay run reopens the queue, forwards the protected bundle without upstream
+replay, and moves the record to accepted after a matching custody signal.
+The test invokes the same Rust relay code as the cFE task using loopback TCP.
+The mixed harness separately verifies cFE execution and legacy interoperability.
 
 The relay restores its next downstream sequence from both pending and
 accepted records. It rejects a store with missing or duplicate ordinals
