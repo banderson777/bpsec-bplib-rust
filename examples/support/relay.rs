@@ -1,13 +1,15 @@
 //! Verifies that a live legacy BPNode relay forwards a Rust-generated bundle.
 
 use bpsec_bplib_rust::{
+    bpsec::protect,
     bundle::{Bundle, Ipn},
+    combined,
     connection::DeadlineStream,
     status::{encode_lifetime_expired, DeletionSubject},
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
-    io,
+    fs, io,
     net::{Ipv4Addr, TcpListener, TcpStream},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -79,6 +81,41 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         lifetime_ms: 60_000,
         payload: payload.as_bytes(),
     };
+    if let Some(directory) = std::env::var_os("RUST_TCPCL_COMBINED_FIXTURE_DIR") {
+        // Keep the interoperability fixture on a fresh pair of contacts.
+        let encryption = [6; 32];
+        let integrity = [5; 64];
+        let plaintext = bundle.encode_with_block_crcs();
+        let wire = combined::seal(&plaintext, &integrity, &encryption, Ipn(10, 0))?;
+        let directory = std::path::Path::new(&directory);
+        fs::write(directory.join("combined.cbor"), &wire)?;
+        fs::write(
+            directory.join("single-bcb.cbor"),
+            protect(&encryption, &plaintext)?,
+        )?;
+        send_bundle(
+            &mut DeadlineStream::new(&mut sender, Duration::from_secs(8))?,
+            &relay,
+            1,
+            32,
+            &wire,
+        )?;
+        println!("Legacy BPNode acknowledged the combined fixture at TCPCL ingress");
+        let (_, received) = receive_bundle(
+            &mut DeadlineStream::new(&mut receiver, Duration::from_secs(8))?,
+            &sink,
+            17000,
+        )?;
+        if received != wire {
+            return Err("legacy BPNode changed the combined BPSec wire bytes".into());
+        }
+        let decoded = combined::open(&received, &integrity, &encryption, Ipn(10, 0))?;
+        if Bundle::decode(&decoded)? != bundle {
+            return Err("combined BPSec payload or primary fields changed".into());
+        }
+        println!("Legacy BPNode forwarded the combined BPSec bundle byte for byte");
+        return Ok(());
+    }
     send_bundle(
         &mut DeadlineStream::new(&mut sender, TIMEOUT)?,
         &relay,

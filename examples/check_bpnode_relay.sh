@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run one legacy BPNode relay between two Rust TCPCLv4 contacts.
 set -euo pipefail
-if [[ $# != 3 && $# != 5 && ( $# != 6 || ( $6 != expiration-report && $6 != ingress-expiration-report && $6 != hop-limit-report && $6 != reception-report ) ) ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report|ingress-expiration-report|hop-limit-report|reception-report]]\n' "$0" >&2
+if [[ $# != 3 && $# != 5 && ( $# != 6 || ( $6 != expiration-report && $6 != ingress-expiration-report && $6 != hop-limit-report && $6 != reception-report && $6 != combined ) ) ]]; then
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report|ingress-expiration-report|hop-limit-report|reception-report|combined]]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -26,7 +26,7 @@ else
     cargo build --locked --example tcpcl_relay --target-dir "$stage/target"
 fi
 python3 "$legacy/demo/five_node.py" prepare-stream --build-dir "$build" --run-dir "$stage/run"
-if [[ $# == 6 ]]; then
+if [[ $# == 6 && $6 != combined ]]; then
     cargo build --locked --example native_expiration_report --target-dir "$stage/target"
     probe="$stage/target/debug/examples/native_expiration_report"
     terminal_log='Rust relay expired sequence 0'
@@ -88,15 +88,58 @@ if [[ $# == 6 ]]; then
     test ! -e "$stage/relay-store/20-0-1-0.pending"
     exit
 fi
-timeout --kill-after=2s 20s python3 "$legacy/demo/five_node.py" node \
+legacy_window=20
+if [[ ${6:-} == combined ]]; then legacy_window=35; fi
+timeout --kill-after=2s "${legacy_window}s" python3 "$legacy/demo/five_node.py" node \
     --run-dir "$stage/run" --node 2 --port-base "$port" >"$stage/node2.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 if [[ $# -ge 5 ]]; then
     status=0
-    (cd "$stage/rust-cfe" && RUST_TCPCL_RELAY_PORT_BASE="$port" \
-        timeout --kill-after=2s 12s ./core-cpu1) >"$stage/probe.log" 2>&1 || status=$?
+    combined_env=()
+    probe_window=12
+    if [[ ${6:-} == combined ]]; then
+        combined_env=(RUST_TCPCL_COMBINED_FIXTURE_DIR="$stage")
+        probe_window=24
+    fi
+    (cd "$stage/rust-cfe" && env "${combined_env[@]}" RUST_TCPCL_RELAY_PORT_BASE="$port" \
+        timeout --kill-after=2s "${probe_window}s" ./core-cpu1) >"$stage/probe.log" 2>&1 || status=$?
     [[ "$status" == 0 || "$status" == 124 ]]
+    if [[ ${6:-} == combined ]]; then
+        python3 - "$build/integration/libbplib_bsl_security.so" "$stage" <<'PY_ENDPOINT'
+"""Compare the shipped legacy endpoint's combined and single-BCB decisions."""
+import ctypes
+from pathlib import Path
+import sys
+
+bridge = ctypes.CDLL(sys.argv[1])
+root = Path(sys.argv[2])
+bridge.BPLib_BSL_SecurityInit.argtypes = [ctypes.c_void_p]
+bridge.BPLib_BSL_SecurityTransform.argtypes = [
+    ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t,
+    ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+]
+
+if bridge.BPLib_BSL_SecurityInit(bytes([6]) * 32) != 0:
+    raise RuntimeError("could not initialize the verified legacy endpoint bridge")
+try:
+    for name, accept in [("single-bcb", True), ("combined", False)]:
+        wire = (root / (name + ".cbor")).read_bytes()
+        output = ctypes.create_string_buffer(17000)
+        length = ctypes.c_size_t()
+        result = bridge.BPLib_BSL_SecurityTransform(
+            False, wire, len(wire), output, len(output), ctypes.byref(length)
+        )
+        if accept and (result != 0 or length.value == 0):
+            raise RuntimeError("legacy endpoint failed the single-BCB positive control")
+        if not accept and (result == 0 or length.value != 0):
+            raise RuntimeError("legacy endpoint did not reject combined protection")
+        print(f"Legacy endpoint {'accepted' if accept else 'rejected without output'} {name}")
+finally:
+    bridge.BPLib_BSL_SecurityClose()
+PY_ENDPOINT
+        grep -F 'Legacy BPNode forwarded the combined BPSec bundle byte for byte' "$stage/probe.log"
+    fi
     grep -F 'TCPCLv4 relay check passed on cFE application task' "$stage/probe.log"
     grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/probe.log"
 else

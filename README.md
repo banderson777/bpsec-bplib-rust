@@ -409,4 +409,10 @@ Append `combined-reference` to the native fixture command to check both
 directions against an independent Python peer. It requires `cbor2` and
 `cryptography` in the `python3` environment. The peer verifies deterministic
 CBOR, CRC-32C, both GCM tags, the distinct IVs, and the full-scope HMAC.
-Legacy BPNode interoperability and other target layouts remain open.
+Append `combined` after the native core and cFE flags when running
+`check_bpnode_relay.sh` to check legacy transit and endpoint behavior.
+Native BPNode 2 can forward the combined bundle byte for byte, and the
+receiving Rust probe decrypts and validates it. The shipped legacy endpoint
+bridge accepts the single-BCB control and rejects the combined bundle
+without returning plaintext. Its policy supports one payload BCB and
+rejects BIBs. Other target layouts remain open.
