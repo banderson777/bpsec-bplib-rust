@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody|withhold-custody|rust-relay|rust-relay-storage-fail]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody|withhold-custody|rust-relay|rust-relay-storage-fail|restart-rust-relay]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,8 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody && "$mode" != withhold-custody && "$mode" != rust-relay && "$mode" != rust-relay-storage-fail ]]; then
-    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, reclaim-custody, withhold-custody, rust-relay, or rust-relay-storage-fail\n' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody && "$mode" != withhold-custody && "$mode" != rust-relay && "$mode" != rust-relay-storage-fail && "$mode" != restart-rust-relay ]]; then
+    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, reclaim-custody, withhold-custody, rust-relay, rust-relay-storage-fail, or restart-rust-relay\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -53,17 +53,23 @@ if [[ "$mode" == withhold-custody ]]; then
     source_window=18
 fi
 nodes=(5 4 3 2)
-if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail ]]; then
+if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail || "$mode" == restart-rust-relay ]]; then
     nodes=(5 4 2)
     legacy_window=80
     source_window=50
     mkdir "$stage/relay"
     cp -- "$stage/source/core-cpu1" "$stage/relay/"
     cp -r -- "$stage/source/cf" "$stage/relay/"
-    (cd "$stage/relay" && RUST_BPSEC_RELAY_STORE="$stage/relay-store" \
-        RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT=2 timeout --kill-after=2s 65s ./core-cpu1) \
+    relay_env=(RUST_BPSEC_RELAY_STORE="$stage/relay-store" RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT=2)
+    if [[ "$mode" == restart-rust-relay ]]; then
+        legacy_window=130
+        source_window=70
+        relay_env+=(RUST_BPSEC_RELAY_GATE="$stage/release-first-relay")
+    fi
+    (cd "$stage/relay" && exec env "${relay_env[@]}" timeout --kill-after=2s 90s ./core-cpu1) \
         >"$stage/rust-relay.log" 2>&1 &
-    pids+=("$!")
+    relay_pid=$!
+    pids+=("$relay_pid")
 fi
 for node in "${nodes[@]}"; do
     fault=()
@@ -77,7 +83,7 @@ done
 
 # Wait for the downstream route before injecting a non-custodial source fixture.
 ready_nodes=(4 3 2)
-if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail ]]; then ready_nodes=(4 2); fi
+if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail || "$mode" == restart-rust-relay ]]; then ready_nodes=(4 2); fi
 for node in "${ready_nodes[@]}"; do
     for ((attempt = 0; attempt < 100; attempt++)); do
         grep -Fq "DEMO node=$node contact=1 started" "$stage/node$node.log" && break
@@ -95,13 +101,13 @@ fi
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
 if [[ "$mode" == observe-custody ]]; then
     source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
-elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody || "$mode" == rust-relay || "$mode" == rust-relay-storage-fail ]]; then
+elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody || "$mode" == rust-relay || "$mode" == rust-relay-storage-fail || "$mode" == restart-rust-relay ]]; then
     source_env+=(RUST_BPSEC_RECLAIM_CUSTODY=1)
 fi
-if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
+if [[ "$mode" == restart-sink || "$mode" == restart-source || "$mode" == restart-rust-relay ]]; then
     source_env+=(RUST_BPSEC_SOURCE_GATE="$stage/release-source")
 fi
-(cd "$stage/source" && env "${source_env[@]}" timeout --kill-after=2s "${source_window}s" ./core-cpu1) \
+(cd "$stage/source" && exec env "${source_env[@]}" timeout --kill-after=2s "${source_window}s" ./core-cpu1) \
     >"$stage/source.log" 2>&1 &
 source_pid=$!
 sink_pid=${pids[0]}
@@ -128,7 +134,7 @@ if [[ "$mode" == restart-source ]]; then
     mkdir "$stage/restarted-source"
     cp -- "$stage/source/core-cpu1" "$stage/restarted-source/"
     cp -r -- "$stage/source/cf" "$stage/restarted-source/"
-    (cd "$stage/restarted-source" && env "${source_env[@]}" timeout --kill-after=2s 20s ./core-cpu1) \
+    (cd "$stage/restarted-source" && exec env "${source_env[@]}" timeout --kill-after=2s 20s ./core-cpu1) \
         >"$stage/source.log" 2>&1 &
     source_pid=$!
     pids[-1]=$source_pid
@@ -154,6 +160,51 @@ elif [[ "$mode" == restart-sink ]]; then
     sha256sum --check "$stage/restart-checkpoint.sha256"
     [[ ! -e "$stage/run/node5/output/complete" ]]
     touch "$stage/release-source"
+fi
+
+if [[ "$mode" == restart-rust-relay ]]; then
+    for ((attempt = 0; attempt < 400; attempt++)); do
+        if grep -Fq 'Rust relay persisted sequence 0 and sent upstream acceptance' "$stage/rust-relay.log" &&
+            test -s "$stage/run/node1/protected-outbox/00000000.accepted"; then
+            break
+        fi
+        sleep 0.05
+    done
+    grep -F 'Rust relay persisted sequence 0 and sent upstream acceptance' "$stage/rust-relay.log"
+    test -s "$stage/run/node1/protected-outbox/00000000.accepted"
+    records=("$stage/relay-store/"*.pending)
+    [[ ${#records[@]} == 1 && -s "${records[0]}" ]]
+    test ! -e "$stage/run/node5/output/ground-000000.ts"
+    accepted_record=${records[0]%.pending}.accepted
+    pending_hash=$(sha256sum "${records[0]}")
+    pending_hash=${pending_hash%% *}
+    kill "$source_pid" "$relay_pid"
+    wait "$source_pid" || true
+    wait "$relay_pid" || true
+    mv -- "$stage/rust-relay.log" "$stage/rust-relay-before-restart.log"
+    mv -- "$stage/source.log" "$stage/source-before-relay-restart.log"
+    mkdir "$stage/restarted-relay"
+    cp -- "$stage/relay/core-cpu1" "$stage/restarted-relay/"
+    cp -r -- "$stage/relay/cf" "$stage/restarted-relay/"
+    (cd "$stage/restarted-relay" && exec env RUST_BPSEC_RELAY_STORE="$stage/relay-store" \
+        RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT=2 timeout --kill-after=2s 85s ./core-cpu1) \
+        >"$stage/rust-relay.log" 2>&1 &
+    pids[0]=$!
+    for ((attempt = 0; attempt < 480; attempt++)); do
+        grep -Fq 'Rust relay closed custody for sequence 0' "$stage/rust-relay.log" && break
+        sleep 0.05
+    done
+    grep -F 'Rust relay recovered pending sequence 0' "$stage/rust-relay.log"
+    grep -F 'Rust relay closed custody for sequence 0' "$stage/rust-relay.log"
+    printf '%s  %s\n' "$pending_hash" "$accepted_record" | sha256sum --check
+    touch "$stage/release-source"
+    mkdir "$stage/restarted-source"
+    cp -- "$stage/source/core-cpu1" "$stage/restarted-source/"
+    cp -r -- "$stage/source/cf" "$stage/restarted-source/"
+    (cd "$stage/restarted-source" && exec env "${source_env[@]}" timeout --kill-after=2s 34s ./core-cpu1) \
+        >"$stage/source.log" 2>&1 &
+    source_pid=$!
+    pids[-1]=$source_pid
 fi
 
 if [[ "$mode" == rust-relay-storage-fail ]]; then
@@ -206,7 +257,7 @@ if [[ "$mode" == withhold-custody ]]; then
     cp -- "$stage/source/core-cpu1" "$stage/custody-retry/"
     cp -r -- "$stage/source/cf" "$stage/custody-retry/"
     status=0
-    (cd "$stage/custody-retry" && env "${source_env[@]}" timeout --kill-after=2s 34s ./core-cpu1) \
+    (cd "$stage/custody-retry" && exec env "${source_env[@]}" timeout --kill-after=2s 34s ./core-cpu1) \
         >"$stage/source.log" 2>&1 || status=$?
     [[ "$status" == 0 || "$status" == 124 ]]
     grep -F 'Legacy relay accepted custody sequence 0' "$stage/source.log"
@@ -259,7 +310,7 @@ if [[ "$mode" == observe-custody || "$mode" == reclaim-custody ]]; then
     cp -- "$stage/source/core-cpu1" "$stage/custody-recovery/"
     cp -r -- "$stage/source/cf" "$stage/custody-recovery/"
     status=0
-    (cd "$stage/custody-recovery" && env "${source_env[@]}" timeout --kill-after=2s 6s ./core-cpu1) \
+    (cd "$stage/custody-recovery" && exec env "${source_env[@]}" timeout --kill-after=2s 6s ./core-cpu1) \
         >"$stage/custody-recovery.log" 2>&1 || status=$?
     [[ "$status" == 0 || "$status" == 124 ]]
     grep -F 'Restored custody acceptance for sequence 0' "$stage/custody-recovery.log"
@@ -274,10 +325,14 @@ if [[ "$mode" == observe-custody || "$mode" == reclaim-custody ]]; then
 fi
 
 
-if [[ "$mode" == rust-relay ]]; then
+if [[ "$mode" == rust-relay || "$mode" == restart-rust-relay ]]; then
     grep -F 'Rust relay closed custody for sequence 0' "$stage/rust-relay.log"
     grep -F 'Rust relay closed custody for sequence 1' "$stage/rust-relay.log"
     grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log"
     test "$(find "$stage/relay-store" -name '*.accepted' -type f | wc -l)" = 2
     test "$(find "$stage/relay-store" -name '*.pending' -type f | wc -l)" = 0
+fi
+if [[ "$mode" == restart-rust-relay ]]; then
+    grep -F 'Restored custody acceptance for sequence 0' "$stage/source.log"
+    grep -F 'Rust cFE source sent 1 protected ADUs' "$stage/source.log"
 fi

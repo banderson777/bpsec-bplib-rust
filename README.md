@@ -245,3 +245,11 @@ Append `rust-relay-storage-fail` to make the Rust node 3 queue path
 unavailable after its contacts start. The harness requires a persistence
 error, an empty offline Rust queue, a retained custodial bundle in legacy
 node 2's SQLite database, and no sink output or completion marker.
+
+Append `restart-rust-relay` to stop the Rust source and relay after node 3
+has durably queued the first bundle and acknowledged upstream custody. The
+harness checks that the sink has yet to publish it. The restarted relay then
+recovers and forwards the pending record while the source is stopped. After
+the first downstream acceptance, the harness restarts the source to send the
+remaining ADU. It verifies the recovered record's hash and exact sink output.
+This finite case restarts with the first sequence pending.

@@ -14,3 +14,4 @@ crate-type = ["staticlib"]
 
 [dependencies]
 openssl = "0.10.66"
+socket2 = "0.5.7"

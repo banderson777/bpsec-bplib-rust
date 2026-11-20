@@ -4,7 +4,7 @@ use bpsec_bplib_rust::{
     bundle::Ipn,
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
-    relay_store::RelayStore,
+    relay_store::{RelayRecord, RelayStore},
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
@@ -24,7 +24,11 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         return Err("invalid relay test configuration".into());
     }
     let store = RelayStore::open(directory)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, base + 3))?;
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+    socket.set_reuse_address(true)?;
+    socket.bind(&std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, base + 3)).into())?;
+    socket.listen(1)?;
+    let listener: TcpListener = socket.into();
     listener.set_nonblocking(true)?;
     let local = SessionInit {
         keepalive_seconds: 0,
@@ -79,7 +83,20 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         return Err("unexpected upstream relay identity".into());
     }
 
-    for index in 0..count as u64 {
+    let recovered = store.pending()?;
+    if recovered.len() > count {
+        return Err("relay queue exceeds configured transfer count".into());
+    }
+    for record in &recovered {
+        writeln!(
+            io::stdout(),
+            "Rust relay recovered pending sequence {}",
+            record.downstream.sequence_number
+        )?;
+        forward(&store, record, &mut downstream, &local, &peer)?;
+    }
+    let gate = std::env::var_os("RUST_BPSEC_RELAY_GATE");
+    for index in recovered.len() as u64..count as u64 {
         let (_, wire) = receive_bundle(
             &mut DeadlineStream::new(&mut upstream, WAIT)?,
             &local,
@@ -112,26 +129,59 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
             4096,
             &ccs,
         )?;
-        send_bundle(
-            &mut DeadlineStream::new(&mut downstream, WAIT)?,
-            &peer,
-            index + 1,
-            4096,
-            &record.wire,
-        )?;
-        let (_, signal) = receive_bundle(
-            &mut DeadlineStream::new(&mut downstream, WAIT)?,
-            &local,
-            17000,
-        )?;
-        let signals = decode_ccs_bundle(&signal, Ipn(40, 0), NODE)?;
-        if !store.acknowledge(&record, &signals)? {
-            return Err("downstream did not accept the pending relay bundle".into());
+        if index == 0 {
+            if let Some(gate) = &gate {
+                writeln!(
+                    io::stdout(),
+                    "Rust relay persisted sequence 0 and sent upstream acceptance"
+                )?;
+                wait_gate(Path::new(gate))?;
+            }
         }
-        writeln!(
-            io::stdout(),
-            "Rust relay closed custody for sequence {index}"
-        )?;
+        forward(&store, &record, &mut downstream, &local, &peer)?;
+    }
+    Ok(())
+}
+
+/// Forwards the immutable stored bundle and commits a matched downstream CCS.
+fn forward(
+    store: &RelayStore,
+    record: &RelayRecord,
+    downstream: &mut TcpStream,
+    local: &SessionInit,
+    peer: &SessionInit,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let index = record.downstream.sequence_number;
+    send_bundle(
+        &mut DeadlineStream::new(downstream, WAIT)?,
+        peer,
+        index + 1,
+        4096,
+        &record.wire,
+    )?;
+    let (_, signal) = receive_bundle(&mut DeadlineStream::new(downstream, WAIT)?, local, 17000)?;
+    let signals = decode_ccs_bundle(&signal, Ipn(40, 0), NODE)?;
+    if !store.acknowledge(record, &signals)? {
+        return Err("downstream did not accept the pending relay bundle".into());
+    }
+    writeln!(
+        io::stdout(),
+        "Rust relay closed custody for sequence {index}"
+    )?;
+    Ok(())
+}
+
+/// Pauses only the first forwarding operation under the test harness.
+fn wait_gate(path: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !path.try_exists()? {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "relay restart gate expired",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
     Ok(())
 }
