@@ -4,6 +4,7 @@
 //! Mutable nonsecurity extension blocks are preserved as opaque wire bytes.
 
 use crate::bundle::{crc16, decode_uint, encode_uint, expect, Bundle, Ipn};
+use crate::custody::CustodyTransfer;
 use openssl::{
     rand::rand_bytes,
     symm::{decrypt_aead, encrypt_aead, Cipher},
@@ -13,12 +14,15 @@ const LIMIT: usize = 17_000;
 const PREFIX: &[u8] = &[0x81, 1, 2, 1, 0x82, 2, 0x82, 10, 0, 0x83, 0x82, 1, 0x4c];
 const PARAMETERS: &[u8] = &[0x82, 2, 3, 0x82, 4, 7, 0x81, 0x81, 0x82, 1, 0x50];
 
+type CustodyLocation = (usize, usize, u64, u64, CustodyTransfer);
+
 struct Layout<'a> {
     primary: &'a [u8],
     extensions: Vec<&'a [u8]>,
     payload: &'a [u8],
     security: Option<(u64, &'a [u8])>,
     highest: u64,
+    custody: Option<CustodyLocation>,
 }
 
 /// Adds one BCB with a random 96-bit IV from the system crypto provider.
@@ -88,6 +92,30 @@ pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
+/// Replaces the hop-local custody block of a protected bundle without a key.
+/// Checks the framing and CRCs and returns the previous hop's custody fields.
+/// Authentication of the protected payload remains the endpoint's job.
+pub fn replace_custody(
+    wire: &[u8],
+    replacement: CustodyTransfer,
+) -> Result<(CustodyTransfer, Vec<u8>), &'static str> {
+    let layout = parse(wire)?;
+    let (start, end, number, flags, previous) = layout.custody.ok_or("missing custody block")?;
+    if layout.security.is_none() {
+        return Err("missing BCB");
+    }
+    let block = replacement.encode(number, flags);
+    let size = wire.len() - (end - start) + block.len();
+    if size > LIMIT {
+        return Err("rewritten bundle exceeds lab limit");
+    }
+    let mut out = Vec::with_capacity(size);
+    out.extend(&wire[..start]);
+    out.extend(block);
+    out.extend(&wire[end..]);
+    Ok((previous, out))
+}
+
 /// Checks the accepted endpoint policy without exposing plaintext to callers.
 fn verify_plain(wire: &[u8]) -> Result<(), &'static str> {
     let bundle = Bundle::decode_legacy_lab(wire)?;
@@ -149,7 +177,8 @@ fn check_crc(block: &[u8], wire: &mut &[u8]) -> Result<(), &'static str> {
 
 /// Locates the primary block, payload, and optional BCB in the bounded lab profile.
 fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
-    if wire.len() > LIMIT {
+    let length = wire.len();
+    if length > LIMIT {
         return Err("bundle exceeds lab limit");
     }
     expect(&mut wire, &[0x9f])?;
@@ -175,6 +204,7 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
     let mut extensions = Vec::new();
     let mut security = None;
     let mut highest = 1;
+    let mut custody = None;
     loop {
         let block = wire;
         let (&array, rest) = wire.split_first().ok_or("missing payload block")?;
@@ -200,11 +230,24 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                     payload: data,
                     security,
                     highest,
+                    custody,
                 });
             }
             (0x85, 12, 2.., 1, 0) if security.is_none() => security = Some((number, data)),
             (0x86, 2..=10 | 13.., 2.., _, 1) => {
                 check_crc(block, &mut wire)?;
+                if kind == 13 {
+                    if custody.is_some() {
+                        return Err("duplicate custody block");
+                    }
+                    custody = Some((
+                        length - block.len(),
+                        length - wire.len(),
+                        number,
+                        flags,
+                        CustodyTransfer::decode(data)?,
+                    ));
+                }
                 extensions.push(&block[..block.len() - wire.len()]);
             }
             _ => return Err("unsupported canonical block in lab policy"),

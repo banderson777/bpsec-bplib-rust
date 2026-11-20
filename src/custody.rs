@@ -1,7 +1,56 @@
-//! Compressed custody signal records used by the legacy BPLib lab.
+//! Custody transfer blocks and compressed signals for the legacy BPLib lab.
 
-use crate::bundle::{decode_uint, expect, Bundle, Ipn};
+use crate::bundle::{crc16, decode_uint, encode_uint, expect, Bundle, Ipn};
 use std::ops::RangeInclusive;
+
+/// Hop-local custody metadata carried by a legacy bundle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustodyTransfer {
+    pub sequence_id: u64,
+    pub sequence_number: u64,
+    pub admin: Ipn,
+}
+
+impl CustodyTransfer {
+    /// Encodes the canonical custody block with its existing number and flags.
+    pub(crate) fn encode(self, number: u64, flags: u64) -> Vec<u8> {
+        let mut data = vec![0x83];
+        for value in [self.sequence_number, self.sequence_id] {
+            encode_uint(&mut data, 0, value);
+        }
+        data.extend([0x82, 2, 0x82]);
+        for value in [self.admin.0, self.admin.1] {
+            encode_uint(&mut data, 0, value);
+        }
+        let mut block = vec![0x86, 13];
+        for value in [number, flags, 1] {
+            encode_uint(&mut block, 0, value);
+        }
+        encode_uint(&mut block, 0x40, data.len() as u64);
+        block.extend(data);
+        block.push(0x42);
+        let crc = crc16(block.iter().copied().chain([0, 0]));
+        block.extend(crc.to_be_bytes());
+        block
+    }
+
+    /// Reads the three fields of a validated custody block.
+    pub(crate) fn decode(mut data: &[u8]) -> Result<Self, &'static str> {
+        expect(&mut data, &[0x83])?;
+        let sequence_number = decode_uint(&mut data, 0)?;
+        let sequence_id = decode_uint(&mut data, 0)?;
+        expect(&mut data, &[0x82, 2, 0x82])?;
+        let admin = Ipn(decode_uint(&mut data, 0)?, decode_uint(&mut data, 0)?);
+        if !data.is_empty() {
+            return Err("trailing custody block bytes");
+        }
+        Ok(Self {
+            sequence_id,
+            sequence_number,
+            admin,
+        })
+    }
+}
 
 /// A custody disposition for an identified sequence set.
 #[derive(Debug, PartialEq, Eq)]
@@ -12,6 +61,34 @@ pub struct CustodySignal {
     pub accepted: bool,
     /// Inclusive runs covered by the disposition. Gaps are omitted.
     pub ranges: Vec<RangeInclusive<u64>>,
+}
+
+/// Creates a legacy CCS accepting one upstream bundle. Call only after the
+/// relay has durably stored the protected bundle and forwarding metadata.
+/// The caller supplies its administrative bundle timestamp and sequence.
+pub fn encode_acceptance(
+    relay: Ipn,
+    transfer: CustodyTransfer,
+    creation_time_ms: u64,
+    admin_sequence: u64,
+) -> Result<Vec<u8>, &'static str> {
+    if creation_time_ms == 0 {
+        return Err("CCS encoder requires a nonzero creation timestamp");
+    }
+    let mut payload = vec![0x82, 13, 0xa1, 1, 0x83];
+    encode_uint(&mut payload, 0, transfer.sequence_id);
+    encode_uint(&mut payload, 0, transfer.sequence_number);
+    payload.extend([0x81, 1]);
+    Ok(Bundle {
+        destination: transfer.admin,
+        source: relay,
+        report_to: Ipn(0, 0),
+        creation_time_ms,
+        sequence: admin_sequence,
+        lifetime_ms: 60_000,
+        payload: &payload,
+    }
+    .encode_admin())
 }
 
 /// Validates a legacy CCS bundle and decodes records addressed to this source.

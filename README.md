@@ -213,3 +213,9 @@ The `withhold-custody` check then releases the fault and starts the Rust
 source again. The acceptance marker must contain the SHA-256 of the original
 protected file. The restarted source must reclaim both accepted bundles, and
 the legacy sink must finish with byte-identical output.
+
+The relay codec can rewrite the hop-local custody block without an endpoint
+key. It preserves the primary block, BCB, and ciphertext bytes. It also
+encodes an upstream CCS for one accepted sequence. The caller must persist
+the forwarding record before issuing that acceptance. These APIs are the
+wire-format pieces for the Rust relay. Live relay replacement remains open.
