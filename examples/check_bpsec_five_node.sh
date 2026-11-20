@@ -46,12 +46,18 @@ cleanup() {
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
 }
 trap cleanup EXIT
+legacy_window=55
+source_window=34
+if [[ "$mode" == withhold-custody ]]; then
+    legacy_window=75
+    source_window=18
+fi
 for node in 5 4 3 2; do
     fault=()
     if [[ "$mode" == withhold-custody && "$node" == 2 ]]; then
         fault=(BPNODE_DEMO_HOLD_CCS_UNTIL="$stage/release-custody-signal")
     fi
-    env "${fault[@]}" timeout --kill-after=2s 55s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
+    env "${fault[@]}" timeout --kill-after=2s "${legacy_window}s" python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
         --node "$node" --port-base "$base" >"$stage/node$node.log" 2>&1 &
     pids+=("$!")
 done
@@ -74,7 +80,7 @@ fi
 if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
     source_env+=(RUST_BPSEC_SOURCE_GATE="$stage/release-source")
 fi
-(cd "$stage/source" && env "${source_env[@]}" timeout --kill-after=2s 34s ./core-cpu1) \
+(cd "$stage/source" && env "${source_env[@]}" timeout --kill-after=2s "${source_window}s" ./core-cpu1) \
     >"$stage/source.log" 2>&1 &
 source_pid=$!
 sink_pid=${pids[0]}
@@ -142,7 +148,25 @@ if [[ "$mode" == withhold-custody ]]; then
     test ! -e "$outbox/00000001.cbor"
     test ! -e "$stage/run/node5/output/complete"
     printf 'Source retained the protected bundle without a custody acceptance\n'
-    exit 0
+    retained_hash=$(sha256sum "$outbox/00000000.cbor")
+    retained_hash=${retained_hash%% *}
+    mv -- "$stage/source.log" "$stage/source-withheld.log"
+    touch "$stage/release-custody-signal"
+    mkdir "$stage/custody-retry"
+    cp -- "$stage/source/core-cpu1" "$stage/custody-retry/"
+    cp -r -- "$stage/source/cf" "$stage/custody-retry/"
+    status=0
+    (cd "$stage/custody-retry" && env "${source_env[@]}" timeout --kill-after=2s 34s ./core-cpu1) \
+        >"$stage/source.log" 2>&1 || status=$?
+    [[ "$status" == 0 || "$status" == 124 ]]
+    grep -F 'Legacy relay accepted custody sequence 0' "$stage/source.log"
+    grep -F 'Legacy relay accepted custody sequence 1' "$stage/source.log"
+    marker_hash=$(tail -c 32 "$outbox/00000000.accepted" | od -An -v -tx1 | tr -d ' \n')
+    [[ "$marker_hash" == "$retained_hash" ]]
+    test ! -e "$outbox/00000000.cbor"
+    test ! -e "$outbox/00000001.cbor"
+    printf 'Restarted source recovered custody and reclaimed the original protected bytes\n'
+
 fi
 grep -F 'protected source completed on cFE application task' "$stage/source.log"
 grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/source.log"

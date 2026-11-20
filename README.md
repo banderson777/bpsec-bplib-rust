@@ -208,3 +208,8 @@ Append `withhold-custody` to exercise reclamation with node 2's custody
 signal deliberately held. The source must time out, retain the protected
 file, and leave the acceptance marker absent. The harness also checks that
 the source never staged EOF and that the sink never marked the run complete.
+
+The `withhold-custody` check then releases the fault and starts the Rust
+source again. The acceptance marker must contain the SHA-256 of the original
+protected file. The restarted source must reclaim both accepted bundles, and
+the legacy sink must finish with byte-identical output.
