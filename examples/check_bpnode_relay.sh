@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Run one legacy BPNode relay between two Rust TCPCLv4 contacts.
 set -euo pipefail
-if [[ $# != 3 && $# != 5 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS]\n' "$0" >&2
+if [[ $# != 3 && $# != 5 && ( $# != 6 || $6 != expiration-report ) ]]; then
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [CORE CFE_FLAGS [expiration-report]]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
 build=$(realpath -e -- "$2")
 port=$3
-if [[ $# == 5 ]]; then
+if [[ $# -ge 5 ]]; then
     core=$(realpath -e -- "$4")
     flags=$(realpath -e -- "$5")
 fi
@@ -16,7 +16,7 @@ cd -- "$(dirname -- "$0")/.."
 stage=$(mktemp -d "${TMPDIR:-/tmp}/bpnode-relay-check.XXXXXX")
 printf 'Evidence directory: %s\n' "$stage"
 
-if [[ $# == 5 ]]; then
+if [[ $# -ge 5 ]]; then
     make -f examples/Makefile.cfs CFE_FLAGS="$flags" RUST_TARGET_DIR="$stage/target"
     mkdir -p "$stage/rust-cfe/cf"
     cp -- "$core" "$stage/rust-cfe/core-cpu1"
@@ -26,11 +26,47 @@ else
     cargo build --locked --example tcpcl_relay --target-dir "$stage/target"
 fi
 python3 "$legacy/demo/five_node.py" prepare-stream --build-dir "$build" --run-dir "$stage/run"
+if [[ $# == 6 ]]; then
+    cargo build --locked --example native_expiration_report --target-dir "$stage/target"
+    probe="$stage/target/debug/examples/native_expiration_report"
+    "$probe" seed "$stage/relay-store"
+    pids=()
+    # Stop only the isolated processes belonging to this scenario.
+    cleanup() {
+        for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+        for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    }
+    trap cleanup EXIT
+    timeout --kill-after=2s 35s "$probe" verify "$port" >"$stage/probe.log" 2>&1 &
+    pids+=("$!")
+    (cd "$stage/rust-cfe" && exec env RUST_BPSEC_PORT_BASE="$port" RUST_BPSEC_RELAY_COUNT=1 \
+        RUST_BPSEC_RELAY_STORE="$stage/relay-store" RUST_BPSEC_DELETION_REPORTS=1 \
+        RUST_BPSEC_REPORT_TO_ALLOWLIST=10 RUST_BPSEC_REPORT_ROUTES=10=20 \
+        timeout --kill-after=2s 35s ./core-cpu1) >"$stage/rust-relay.log" 2>&1 &
+    pids+=("$!")
+    timeout --kill-after=2s 35s python3 "$legacy/demo/five_node.py" node \
+        --run-dir "$stage/run" --node 2 --port-base "$port" >"$stage/node2.log" 2>&1 &
+    pids+=("$!")
+    if ! wait "${pids[0]}"; then
+        cat "$stage/probe.log" >&2
+        exit 1
+    fi
+    cat "$stage/probe.log"
+    for ((attempt = 0; attempt < 100; attempt++)); do
+        grep -Fq ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log" && break
+        sleep 0.05
+    done
+    grep -F 'Rust relay expired sequence 0' "$stage/rust-relay.log"
+    grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log"
+    test "$(wc -c < "$stage/relay-store/20-0-1-0.expired")" -eq 68
+    test ! -e "$stage/relay-store/20-0-1-0.pending"
+    exit
+fi
 timeout --kill-after=2s 20s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$stage/run" --node 2 --port-base "$port" >"$stage/node2.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
-if [[ $# == 5 ]]; then
+if [[ $# -ge 5 ]]; then
     status=0
     (cd "$stage/rust-cfe" && RUST_TCPCL_RELAY_PORT_BASE="$port" \
         timeout --kill-after=2s 12s ./core-cpu1) >"$stage/probe.log" 2>&1 || status=$?

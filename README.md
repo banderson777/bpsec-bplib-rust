@@ -328,3 +328,10 @@ onward hop in that test uses a simulated peer. The separate
 `check_bpnode_relay.sh` interoperability test injects an encoded report from
 `ipn:30.0` into native legacy BPNode 2 and checks its envelope and payload at
 `ipn:10.0` over the upstream contact.
+
+To exercise native generation and onward delivery in one run, append
+`expiration-report` after the native core and cFE flags arguments to
+`check_bpnode_relay.sh`. The harness stages an expired protected bundle,
+starts the Rust cFE relay and legacy BPNode 2, and verifies the resulting
+deletion report at `ipn:10.0`. It also checks that the Rust relay exits
+successfully and leaves only the compact expiration record.
