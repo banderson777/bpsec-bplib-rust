@@ -170,3 +170,9 @@ completion, and unchanged SHA-256 hashes for the first outbox entry and sink
 receipt. Replay resends the original ciphertext. Newly encoded bundles use
 fresh IVs. The outbox retains files after TCPCL acknowledgements. Custody
 acknowledgement and reclamation remain open.
+
+The Rust CCS decoder reads accepted and refused sequence ranges from legacy
+BPLib administrative payloads. It preserves compact ranges and bounds their
+span. The source outbox does not consume these signals yet. That integration
+requires validating the containing bundle and associating each sequence with
+the expected custodian and the source's persisted records.
