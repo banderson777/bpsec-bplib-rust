@@ -169,7 +169,7 @@ ADU before replaying it. The harness requires byte-identical sink output,
 completion, and unchanged SHA-256 hashes for the first outbox entry and sink
 receipt. Replay resends the original ciphertext. Newly encoded bundles use
 fresh IVs. The outbox retains files after TCPCL acknowledgements. Custody
-acceptance is persisted in the observation mode. File reclamation remains open.
+acceptance is persisted in the custody modes. Reclamation is opt-in.
 
 The Rust CCS decoder reads accepted and refused sequence ranges from legacy
 BPLib administrative payloads. It preserves compact ranges and bounds their
@@ -190,8 +190,16 @@ the outbox files remain available for replay.
 
 In `observe-custody` mode the source durably publishes one acceptance marker
 per matched signal. Each marker binds the custodian, local endpoint, custody
-sequence and SHA-256 of the protected artifact. On restart the source checks
+sequence and SHA-256 hashes of the staged plaintext and protected artifact. On restart the source checks
 the marker against that artifact and skips the acknowledged transfer. The
 harness requires the restarted source to send zero ADUs and exit successfully.
 The isolated loopback contact is the trust boundary. The outbox retains its
 protected files alongside the acceptance markers.
+
+
+Append `reclaim-custody` to remove protected artifacts after the matching
+acceptance marker has been synced to disk. Restart validates the retained
+marker against the staged ADU and skips an already accepted sequence even
+when its ciphertext file is gone. If interrupted between marker publication
+and deletion, restart can finish reclamation. Older `CCS1` markers stay
+readable with their protected artifacts and are ineligible for reclamation.

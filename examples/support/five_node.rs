@@ -52,7 +52,9 @@ pub fn send_run(
         publish(&timestamp_path, timestamp.to_string().as_bytes())?;
         timestamp
     };
-    let observe_custody = std::env::var_os("RUST_BPSEC_OBSERVE_CUSTODY").is_some();
+    let reclaim_custody = std::env::var_os("RUST_BPSEC_RECLAIM_CUSTODY").is_some();
+    let observe_custody =
+        reclaim_custody || std::env::var_os("RUST_BPSEC_OBSERVE_CUSTODY").is_some();
     let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
     let mut sent = 0;
     for (sequence, entry) in entries.iter().enumerate() {
@@ -71,13 +73,23 @@ pub fn send_run(
         } else {
             bundle.encode_with_block_crcs()
         };
-        let protected = staged_bundle(&outbox, &key, &bundle, &plain)?;
+        let artifact = outbox.join(format!("{sequence:08}.cbor"));
         let marker = outbox.join(format!("{sequence:08}.accepted"));
-        let evidence = custody_evidence(creation_time_ms, sequence, &protected);
-        if observe_custody && check_acceptance(&marker, &evidence)? {
-            println!("Restored custody acceptance for sequence {sequence}");
-            continue;
+        let identity = format!("ipn:20.0 ipn:10.0 {creation_time_ms} {sequence}\n");
+        let mut evidence = format!("CCS2 {identity}").into_bytes();
+        evidence.extend(openssl::sha::sha256(&plain));
+        if observe_custody {
+            if let Some(can_reclaim) =
+                check_acceptance(&marker, &artifact, &evidence, &identity, &key, &plain)?
+            {
+                if reclaim_custody && can_reclaim {
+                    reclaim(&artifact)?;
+                }
+                println!("Restored custody acceptance for sequence {sequence}");
+                continue;
+            }
         }
+        let protected = staged_bundle(&artifact, &key, &plain)?;
         if contact.is_none() {
             contact = Some(connect_relay(port, timeout)?);
         }
@@ -107,7 +119,12 @@ pub fn send_run(
             }) {
                 return Err("legacy CCS did not accept the expected custody sequence".into());
             }
+            evidence.extend(openssl::sha::sha256(&protected));
             publish(&marker, &evidence)?;
+            if reclaim_custody {
+                reclaim(&artifact)?;
+                println!("Reclaimed custody-accepted sequence {sequence}");
+            }
             println!("Legacy relay accepted custody sequence {sequence}");
         }
         if sequence == 0 {
@@ -159,49 +176,76 @@ fn connect_relay(
     Ok((socket, local, peer))
 }
 
-/// Binds durable acceptance to the lab peer and the exact protected artifact.
-fn custody_evidence(sequence_id: u64, sequence: usize, protected: &[u8]) -> Vec<u8> {
-    let mut evidence = format!("CCS1 ipn:20.0 ipn:10.0 {sequence_id} {sequence}\n").into_bytes();
-    evidence.extend(openssl::sha::sha256(protected));
-    evidence
+/// Restores acceptance only if the marker matches this staged bundle.
+/// Legacy markers require the artifact and are retained without reclamation.
+fn check_acceptance(
+    marker: &Path,
+    artifact: &Path,
+    evidence: &[u8],
+    identity: &str,
+    key: &[u8; 32],
+    plain: &[u8],
+) -> Result<Option<bool>, Box<dyn std::error::Error>> {
+    let saved = match fs::read(marker) {
+        Ok(saved) => saved,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let modern = saved
+        .strip_prefix(evidence)
+        .filter(|digest| digest.len() == 32);
+    if let Some(digest) = modern {
+        match fs::read(artifact) {
+            Ok(wire) if openssl::sha::sha256(&wire) == digest => (),
+            Ok(_) => return Err("protected artifact does not match custody marker".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        let wire = fs::read(artifact)?;
+        let mut legacy = format!("CCS1 {identity}").into_bytes();
+        legacy.extend(openssl::sha::sha256(&wire));
+        if saved != legacy || unprotect(key, &wire)? != plain {
+            return Err("custody acceptance evidence mismatch".into());
+        }
+    }
+    sync_parent(marker)?;
+    Ok(Some(modern.is_some()))
 }
 
-/// A missing marker requires sending. An inconsistent marker fails closed.
-fn check_acceptance(path: &Path, evidence: &[u8]) -> io::Result<bool> {
-    match fs::read(path) {
-        Ok(value) if value == evidence => {
-            fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?;
-            Ok(true)
-        }
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "custody acceptance evidence mismatch",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+/// Removes a protected file after acceptance is durable. Retry is idempotent.
+fn reclaim(artifact: &Path) -> io::Result<()> {
+    match fs::remove_file(artifact) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
     }
+    sync_parent(artifact)
+}
+
+/// Flushes the directory entry containing the given outbox path.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
 }
 
 /// Reuses a protected artifact or durably publishes it before transport starts.
 fn staged_bundle(
-    outbox: &Path,
+    path: &Path,
     key: &[u8; 32],
-    bundle: &Bundle<'_>,
     expected_plain: &[u8],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let path = outbox.join(format!("{:08}.cbor", bundle.sequence));
-    match fs::read(&path) {
+    match fs::read(path) {
         Ok(wire) => {
             let plain = unprotect(key, &wire)?;
             if plain != expected_plain {
                 return Err("protected outbox entry does not match staged ADU".into());
             }
-            fs::File::open(outbox)?.sync_all()?;
+            sync_parent(path)?;
             Ok(wire)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let wire = protect(key, expected_plain)?;
-            publish(&path, &wire)?;
+            publish(path, &wire)?;
             Ok(wire)
         }
         Err(error) => Err(error.into()),
@@ -220,7 +264,7 @@ fn publish(path: &Path, wire: &[u8]) -> io::Result<()> {
         file.sync_all()?;
         fs::hard_link(&temporary, path)?;
         fs::remove_file(&temporary)?;
-        fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+        sync_parent(path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temporary);

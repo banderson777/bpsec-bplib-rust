@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,8 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody ]]; then
-    printf 'Expected baseline, wrong-key, restart-sink, restart-source, or observe-custody\n' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody ]]; then
+    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, or reclaim-custody\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -64,6 +64,8 @@ done
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
 if [[ "$mode" == observe-custody ]]; then
     source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
+elif [[ "$mode" == reclaim-custody ]]; then
+    source_env+=(RUST_BPSEC_RECLAIM_CUSTODY=1)
 fi
 if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
     source_env+=(RUST_BPSEC_SOURCE_GATE="$stage/release-source")
@@ -151,13 +153,16 @@ if [[ "$mode" == restart-source ]]; then
     sha256sum --check "$stage/outbox-checkpoint.sha256"
     printf 'Restarted Rust source replayed the staged ADUs and completed delivery\n'
 fi
-if [[ "$mode" == observe-custody ]]; then
+if [[ "$mode" == observe-custody || "$mode" == reclaim-custody ]]; then
     grep -F 'Legacy relay accepted custody sequence 0' "$stage/source.log"
     grep -F 'Legacy relay accepted custody sequence 1' "$stage/source.log"
-    test -f "$stage/run/node1/protected-outbox/00000000.cbor"
-    test -f "$stage/run/node1/protected-outbox/00000001.cbor"
     for sequence in 00000000 00000001; do
         test -s "$stage/run/node1/protected-outbox/$sequence.accepted"
+        if [[ "$mode" == reclaim-custody ]]; then
+            test ! -e "$stage/run/node1/protected-outbox/$sequence.cbor"
+        else
+            test -f "$stage/run/node1/protected-outbox/$sequence.cbor"
+        fi
     done
     # Restart only the source. A fully accepted outbox requires no TCP contact.
     mkdir "$stage/custody-recovery"
@@ -171,5 +176,9 @@ if [[ "$mode" == observe-custody ]]; then
     grep -F 'Restored custody acceptance for sequence 1' "$stage/custody-recovery.log"
     grep -F 'Rust cFE source sent 0 protected ADUs' "$stage/custody-recovery.log"
     grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/custody-recovery.log"
+    if [[ "$mode" == reclaim-custody ]]; then
+        test ! -e "$stage/run/node1/protected-outbox/00000000.cbor"
+        test ! -e "$stage/run/node1/protected-outbox/00000001.cbor"
+    fi
 
 fi
