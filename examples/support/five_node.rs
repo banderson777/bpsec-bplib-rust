@@ -32,34 +32,7 @@ pub fn send_run(
     }
 
     let timeout = Duration::from_secs(4);
-    let startup = Instant::now() + Duration::from_secs(12);
-    let address = (Ipv4Addr::LOCALHOST, port).into();
-    let mut socket = loop {
-        match TcpStream::connect_timeout(&address, timeout) {
-            Ok(socket) => break socket,
-            Err(error)
-                if error.kind() == io::ErrorKind::ConnectionRefused && Instant::now() < startup =>
-            {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    let local = SessionInit {
-        keepalive_seconds: 0,
-        segment_mru: 4096,
-        transfer_mru: 17000,
-        node_id: "ipn:10.0".into(),
-    };
-    let peer = handshake(
-        &mut DeadlineStream::new(&mut socket, timeout)?,
-        true,
-        &local,
-    )?;
-    if peer.node_id != "ipn:20.0" {
-        return Err("unexpected first relay identity".into());
-    }
-
+    let mut contact = None;
     let outbox = input.with_file_name("protected-outbox");
     match fs::create_dir(&outbox) {
         Ok(()) => fs::File::open(input.parent().ok_or("missing run directory")?)?.sync_all()?,
@@ -81,6 +54,7 @@ pub fn send_run(
     };
     let observe_custody = std::env::var_os("RUST_BPSEC_OBSERVE_CUSTODY").is_some();
     let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
+    let mut sent = 0;
     for (sequence, entry) in entries.iter().enumerate() {
         let data = fs::read(entry.path())?;
         let bundle = Bundle {
@@ -98,17 +72,28 @@ pub fn send_run(
             bundle.encode_with_block_crcs()
         };
         let protected = staged_bundle(&outbox, &key, &bundle, &plain)?;
+        let marker = outbox.join(format!("{sequence:08}.accepted"));
+        let evidence = custody_evidence(creation_time_ms, sequence, &protected);
+        if observe_custody && check_acceptance(&marker, &evidence)? {
+            println!("Restored custody acceptance for sequence {sequence}");
+            continue;
+        }
+        if contact.is_none() {
+            contact = Some(connect_relay(port, timeout)?);
+        }
+        let (socket, local, peer) = contact.as_mut().ok_or("missing relay contact")?;
         send_bundle(
-            &mut DeadlineStream::new(&mut socket, timeout)?,
-            &peer,
+            &mut DeadlineStream::new(socket, timeout)?,
+            peer,
             sequence as u64 + 1,
             4096,
             &protected,
         )?;
+        sent += 1;
         if observe_custody {
             let (_, signal) = receive_bundle(
-                &mut DeadlineStream::new(&mut socket, Duration::from_secs(12))?,
-                &local,
+                &mut DeadlineStream::new(socket, Duration::from_secs(12))?,
+                local,
                 17000,
             )?;
             let signals = decode_ccs_bundle(&signal, Ipn(20, 0), Ipn(10, 0))?;
@@ -122,6 +107,7 @@ pub fn send_run(
             }) {
                 return Err("legacy CCS did not accept the expected custody sequence".into());
             }
+            publish(&marker, &evidence)?;
             println!("Legacy relay accepted custody sequence {sequence}");
         }
         if sequence == 0 {
@@ -130,8 +116,70 @@ pub fn send_run(
             }
         }
     }
-    println!("Rust cFE source sent {} protected ADUs", entries.len());
+    println!("Rust cFE source sent {sent} protected ADUs");
     Ok(())
+}
+
+/// Opens an active TCPCL session to the expected legacy loopback relay.
+fn connect_relay(
+    port: u16,
+    timeout: Duration,
+) -> io::Result<(TcpStream, SessionInit, SessionInit)> {
+    let startup = Instant::now() + Duration::from_secs(12);
+    let address = (Ipv4Addr::LOCALHOST, port).into();
+    let mut socket = loop {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(socket) => break socket,
+            Err(error)
+                if error.kind() == io::ErrorKind::ConnectionRefused && Instant::now() < startup =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 4096,
+        transfer_mru: 17000,
+        node_id: "ipn:10.0".into(),
+    };
+    let peer = handshake(
+        &mut DeadlineStream::new(&mut socket, timeout)?,
+        true,
+        &local,
+    )?;
+    if peer.node_id != "ipn:20.0" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected first relay identity",
+        ));
+    }
+
+    Ok((socket, local, peer))
+}
+
+/// Binds durable acceptance to the lab peer and the exact protected artifact.
+fn custody_evidence(sequence_id: u64, sequence: usize, protected: &[u8]) -> Vec<u8> {
+    let mut evidence = format!("CCS1 ipn:20.0 ipn:10.0 {sequence_id} {sequence}\n").into_bytes();
+    evidence.extend(openssl::sha::sha256(protected));
+    evidence
+}
+
+/// A missing marker requires sending. An inconsistent marker fails closed.
+fn check_acceptance(path: &Path, evidence: &[u8]) -> io::Result<bool> {
+    match fs::read(path) {
+        Ok(value) if value == evidence => {
+            fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?;
+            Ok(true)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "custody acceptance evidence mismatch",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Reuses a protected artifact or durably publishes it before transport starts.

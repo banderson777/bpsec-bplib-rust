@@ -156,4 +156,20 @@ if [[ "$mode" == observe-custody ]]; then
     grep -F 'Legacy relay accepted custody sequence 1' "$stage/source.log"
     test -f "$stage/run/node1/protected-outbox/00000000.cbor"
     test -f "$stage/run/node1/protected-outbox/00000001.cbor"
+    for sequence in 00000000 00000001; do
+        test -s "$stage/run/node1/protected-outbox/$sequence.accepted"
+    done
+    # Restart only the source. A fully accepted outbox requires no TCP contact.
+    mkdir "$stage/custody-recovery"
+    cp -- "$stage/source/core-cpu1" "$stage/custody-recovery/"
+    cp -r -- "$stage/source/cf" "$stage/custody-recovery/"
+    status=0
+    (cd "$stage/custody-recovery" && env "${source_env[@]}" timeout --kill-after=2s 6s ./core-cpu1) \
+        >"$stage/custody-recovery.log" 2>&1 || status=$?
+    [[ "$status" == 0 || "$status" == 124 ]]
+    grep -F 'Restored custody acceptance for sequence 0' "$stage/custody-recovery.log"
+    grep -F 'Restored custody acceptance for sequence 1' "$stage/custody-recovery.log"
+    grep -F 'Rust cFE source sent 0 protected ADUs' "$stage/custody-recovery.log"
+    grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/custody-recovery.log"
+
 fi

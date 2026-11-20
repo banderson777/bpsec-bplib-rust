@@ -169,13 +169,12 @@ ADU before replaying it. The harness requires byte-identical sink output,
 completion, and unchanged SHA-256 hashes for the first outbox entry and sink
 receipt. Replay resends the original ciphertext. Newly encoded bundles use
 fresh IVs. The outbox retains files after TCPCL acknowledgements. Custody
-acknowledgement and reclamation remain open.
+acceptance is persisted in the observation mode. File reclamation remains open.
 
 The Rust CCS decoder reads accepted and refused sequence ranges from legacy
 BPLib administrative payloads. It preserves compact ranges and bounds their
-span. The source outbox does not consume these signals yet. That integration
-requires validating the containing bundle and associating each sequence with
-the expected custodian and the source's persisted records.
+span. The source verifies the signal’s enclosing bundle and matches accepted
+sequences to its persisted records in the isolated loopback lab.
 
 `decode_ccs_bundle` checks the administrative flag, CRC-16 blocks, and
 expected source and destination IPN addresses before parsing the signal.
@@ -187,3 +186,12 @@ Rust bundle and wait for node 2's compressed custody signal. The check matches
 the expected endpoint IDs, persisted sequence ID, and accepted range after
 transport acknowledgement. It also verifies final sink output and confirms
 the outbox files remain available for replay.
+
+
+In `observe-custody` mode the source durably publishes one acceptance marker
+per matched signal. Each marker binds the custodian, local endpoint, custody
+sequence and SHA-256 of the protected artifact. On restart the source checks
+the marker against that artifact and skips the acknowledged transfer. The
+harness requires the restarted source to send zero ADUs and exit successfully.
+The isolated loopback contact is the trust boundary. The outbox retains its
+protected files alongside the acceptance markers.
