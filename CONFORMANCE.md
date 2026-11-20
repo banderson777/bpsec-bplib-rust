@@ -1,0 +1,50 @@
+# Rust DTN conformance review
+
+The Rust implementation demonstrates interoperability for a bounded IPN lab
+profile. The evidence below supports individual behaviors. Full conformance
+to the NASA DTN Implementer’s Guide, the CCSDS BPv7 Orange Book, RFC 9171,
+or RFC 9172 remains unestablished.
+
+This review covers the Rust integration at commit `95c01c1`, including the
+native cFE application task and its legacy BPNode peers. The separate Rust
+cFS rewrite needs its own verification. Fragmentation is outside this review.
+
+## NASA DTN Implementer’s Guide
+
+The references are the supplied Level 3, 4, and 5 Preliminary Release 3
+documents dated December 12, 2025, and Level 6 Preliminary Release 3 dated
+January 28, 2026. The statements below apply to the lab roles exercised by
+the tests.
+
+| Recommendations | Evidence | Remaining gap |
+| --- | --- | --- |
+| L3 `DTN.3.00010` delivery reliability | The five-node harness compares sink output against the source. Controlled tests exercise custody recovery after a disconnect. | General service reliability, contact scheduling, and retransmission policies require verification under representative mission conditions. |
+| L3 `DTN.3.00080` confidentiality and `DTN.3.00180` integrity | The lab AES-GCM BCB protects a single payload and rejects modified ciphertext or a wrong key. | Configurable integrity services, BIB processing, key management, and mission security policies remain outside the demonstrated profile. |
+| L4 `DTN.4.00250` custody acceptance and `DTN.4.00260` custody signaling | The Rust relay durably stages a record before sending its legacy custody signal. Downstream acceptance and restart recovery are exercised by the mixed harness and controlled tests. | Evidence is limited to the relay role and the legacy custody format. One mixed restart checkpoint has intermittently timed out before the Rust relay restarts. |
+| L4 `DTN.4.00270` status return and L5 `DTN.5.00540`, `DTN.5.00550` report creation and storage | Requested lifetime-expired reports can be enabled, encoded, and committed with the expiration record. Controlled peers verify retry and delivery across two TCPCL contacts. Native BPNode 2 forwards an injected report with matching envelope fields and payload. | Other status types, storage admission guarantees, management statistics, and the complete native generate–route–receive chain remain open. |
+| L5 `DTN.5.00197` ingress expiration | The Rust relay checks lifetime immediately before forwarding and durably retires expired pending records, including after restart. | The relay can stage an already-expired bundle and acknowledge upstream custody before this check. Ingress expiration needs explicit handling. |
+| L6 `DTN.6.09040` deletion-report policy and `DTN.6.09120` authorized report-to destinations | Reporting is off by default. When enabled, the subject’s deletion-report flag and report-to endpoint control generation, and static routes control dispatch. | Per-source policy and an authorized report-to list at generation time are missing. Routing availability alone does not enforce the allowlist. |
+| L6 `DTN.6.09130` report reason and subject identity | The encoder test checks reason 1, subject source EID and creation tuple, and the optional deletion timestamp against explicit CBOR bytes. | Evidence covers the lifetime-expired report. Other deletion reasons remain open. |
+
+## Protocol specifications
+
+| Reference | Evidence | Remaining gap |
+| --- | --- | --- |
+| [RFC 9171 §§4 and 5](https://www.rfc-editor.org/rfc/rfc9171.html#section-4) | The lab exchanges two-component IPN bundles with CRC-16. The relay removes Previous Node, updates Bundle Age and Hop Count when present, and checks expiration at egress. | General endpoint support, CRC-32C, full reception and unsupported-block processing, and expiration throughout the bundle lifecycle remain open. |
+| [RFC 9171 §§5.10 and 6.1.1](https://www.rfc-editor.org/rfc/rfc9171.html#section-5.10) | Expiration removes the pending wire bytes and preserves a compact custody record. Optional deletion reports cite lifetime expired and preserve the report-to endpoint. Acknowledged dispatch retires the queued report. | The native legacy probe injects an already encoded report. A native run that generates the report at expiration and delivers it via the configured legacy route remains to be demonstrated. |
+| [CCSDS 734.20-O-1, April 2025](https://ccsds.org/wp-content/uploads/gravity_forms/5-448e85c647331d9cbaf66c096458bdd5/2025/06/734x20o1.pdf) | The tested BPv7 framing, IPN addressing, extension processing, and expiration behaviors provide evidence toward selected Annex A PICS items. | A complete PICS needs deployment and protocol evidence, including the assigned IPN numbering plan and mandatory receive processing. The Orange Book leaves custody transfer to separate mechanisms. |
+| [RFC 9172 §§3 and 5](https://www.rfc-editor.org/rfc/rfc9172.html#section-3) and [RFC 9173 §4](https://www.rfc-editor.org/rfc/rfc9173.html#section-4) | The Rust codec implements the single-target AES-256-GCM BCB lab policy. An independently encoded fixture exercises the RFC 9173 CRC-free target. Mixed native tests use the legacy CRC-bearing profile. | Broader BPSec policy, plaintext integrity through BIB, multi-target processing, and live cross-implementation verification of the CRC-free profile remain open. |
+
+## Reproducing the evidence
+
+- Run `cargo test --locked --all-targets` for codec, expiration, custody,
+  report retry, and controlled two-hop receipt.
+- Run the [five-node native harness](examples/check_bpsec_five_node.sh) in
+  `rust-relay` and `restart-rust-relay` modes for the mixed custody path.
+- Run the [native legacy relay probe](examples/check_bpnode_relay.sh) for
+  onward report forwarding. Use the optional core and cFE flags arguments
+  to run the Rust peer inside a native cFE task.
+
+The next protocol change is to check lifetime before taking upstream
+custody. For status reporting, add a generation-time report-to allowlist
+and per-source policy before expanding native end-to-end coverage.

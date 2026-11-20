@@ -8,6 +8,8 @@ Run `cargo test --locked` to check framing. Protocol and deployment parity
 remain open, including BPv7, BPSec, TCPCLv4, routing, durable custody, the
 five-node runtime, video tools, and the original fault and interoperability tests.
 
+See the [conformance review](CONFORMANCE.md) for the tested profile and open requirements.
+
 ## Deployment target
 
 The five-node DTN lab targets cFS deployment. The application port must retain
