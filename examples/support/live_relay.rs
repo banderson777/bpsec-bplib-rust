@@ -1,6 +1,7 @@
 //! Native cFE task for a finite keyless relay test.
 
 use bpsec_bplib_rust::{
+    bpsec::prepare_forwarding,
     bundle::Ipn,
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
@@ -166,12 +167,24 @@ fn forward(
     peer: &SessionInit,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let index = record.downstream.sequence_number;
+    let now = SystemTime::now();
+    let residence_ms = now
+        .duration_since(store.staged_at(record)?)?
+        .as_millis()
+        .try_into()?;
+    let now_dtn_ms = now
+        .duration_since(UNIX_EPOCH)?
+        .checked_sub(Duration::from_secs(946_684_800))
+        .ok_or("host time precedes DTN epoch")?
+        .as_millis()
+        .try_into()?;
+    let forwarded = prepare_forwarding(&record.wire, residence_ms, now_dtn_ms)?;
     send_bundle(
         &mut DeadlineStream::new(downstream, WAIT)?,
         peer,
         index + 1,
         4096,
-        &record.wire,
+        &forwarded,
     )?;
     let (_, signal) = receive_bundle(&mut DeadlineStream::new(downstream, WAIT)?, local, 17000)?;
     let signals = decode_ccs_bundle(&signal, Ipn(40, 0), NODE)?;

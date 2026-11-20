@@ -126,6 +126,12 @@ impl RelayStore {
         Ok(true)
     }
 
+    /// Returns the staged file's modification time for a pending bundle.
+    /// The lab relay uses it as its persisted residence-time reference.
+    pub fn staged_at(&self, record: &RelayRecord) -> io::Result<std::time::SystemTime> {
+        fs::metadata(self.directory.join(record_name(record.upstream)))?.modified()
+    }
+
     /// Loads pending records after restart. In-progress temporary files are ignored.
     /// A corrupt committed record stops recovery rather than being silently skipped.
     pub fn pending(&self) -> io::Result<Vec<RelayRecord>> {

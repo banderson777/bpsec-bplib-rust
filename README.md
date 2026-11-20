@@ -270,5 +270,12 @@ Both profiles are limited to the existing single-target lab security policy.
 `update_forwarding_blocks` removes Previous Node, advances Bundle Age by
 a caller-supplied residence interval, and increments Hop Count. It rejects
 duplicate mutable blocks and exhausted hop limits. Tests verify that these
-changes preserve payload authentication. The helper has yet to be wired into
-the live relay's scheduler and expiration processing.
+changes preserve payload authentication for the lab security profile.
+
+The live cFE lab relay uses `prepare_forwarding` immediately before
+transmission. It checks lifetime using the host DTN clock for nonzero creation
+timestamps and Bundle Age for zero creation timestamps. It calculates local
+residence time from the pending file's modification time, which survives a
+relay restart. Each attempt derives its outgoing bytes from the stored record.
+An expired bundle stops the finite lab run and remains pending for inspection.
+The RFC 9171 bundle deletion procedure and deletion reports remain open work.

@@ -18,6 +18,8 @@ type CustodyLocation = (usize, usize, u64, u64, CustodyTransfer);
 
 struct Layout<'a> {
     primary: &'a [u8],
+    creation_ms: u64,
+    lifetime_ms: u64,
     extensions: Vec<&'a [u8]>,
     payload: &'a [u8],
     payload_crc: bool,
@@ -155,10 +157,31 @@ pub fn replace_custody(
 /// increments Hop Count. The caller measures residence time and enforces
 /// bundle lifetime and routing policy separately.
 pub fn update_forwarding_blocks(wire: &[u8], residence_ms: u64) -> Result<Vec<u8>, &'static str> {
+    rewrite_forwarding(wire, residence_ms, None)
+}
+
+/// Checks bundle lifetime and updates mutable blocks immediately before egress.
+/// `now_dtn_ms` is milliseconds since the DTN epoch. A zero creation timestamp
+/// requires a Bundle Age block. Residence time must include any restart delay.
+pub fn prepare_forwarding(
+    wire: &[u8],
+    residence_ms: u64,
+    now_dtn_ms: u64,
+) -> Result<Vec<u8>, &'static str> {
+    rewrite_forwarding(wire, residence_ms, Some(now_dtn_ms))
+}
+
+/// Rewrites supported forwarding blocks and optionally checks expiration.
+fn rewrite_forwarding(
+    wire: &[u8],
+    residence_ms: u64,
+    now_dtn_ms: Option<u64>,
+) -> Result<Vec<u8>, &'static str> {
     let layout = parse(wire)?;
     let mut out = Vec::with_capacity(wire.len());
     let mut offset = 0;
     let mut seen = [false; 3];
+    let mut updated_age = None;
     for block in layout.extensions {
         let mut fields = &block[1..];
         let kind = decode_uint(&mut fields, 0)?;
@@ -186,6 +209,7 @@ pub fn update_forwarding_blocks(wire: &[u8], residence_ms: u64) -> Result<Vec<u8
             let age = decode_uint(&mut data, 0)?
                 .checked_add(residence_ms)
                 .ok_or("bundle age overflow")?;
+            updated_age = Some(age);
             encode_uint(&mut updated, 0, age);
         } else {
             expect(&mut data, &[0x82])?;
@@ -202,6 +226,16 @@ pub fn update_forwarding_blocks(wire: &[u8], residence_ms: u64) -> Result<Vec<u8
             return Err("trailing forwarding block data");
         }
         append_crc_block(&mut out, kind, number, flags, &updated);
+    }
+    if let Some(now) = now_dtn_ms {
+        let age = if layout.creation_ms == 0 {
+            updated_age.ok_or("zero creation timestamp requires Bundle Age")?
+        } else {
+            now.saturating_sub(layout.creation_ms)
+        };
+        if age > layout.lifetime_ms {
+            return Err("bundle lifetime expired");
+        }
     }
     out.extend(&wire[offset..]);
     if out.len() > LIMIT {
@@ -304,9 +338,9 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
         decode_uint(&mut wire, 0)?;
     }
     expect(&mut wire, &[0x82])?;
-    for _ in 0..3 {
-        decode_uint(&mut wire, 0)?;
-    }
+    let creation_ms = decode_uint(&mut wire, 0)?;
+    decode_uint(&mut wire, 0)?;
+    let lifetime_ms = decode_uint(&mut wire, 0)?;
     check_crc(primary_start, &mut wire)?;
     let primary = &primary_start[..primary_start.len() - wire.len()];
 
@@ -338,6 +372,8 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                 }
                 return Ok(Layout {
                     primary,
+                    creation_ms,
+                    lifetime_ms,
                     extensions,
                     payload: data,
                     payload_crc: crc == 1,
