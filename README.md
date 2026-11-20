@@ -373,3 +373,12 @@ Bundle Age and Hop Count. The legacy BCB profile preserves the payload CRC
 type, and the RFC 9173 profile still emits a CRC-free encrypted target.
 The `reception-report` native probe uses CRC-32C for its valid protected
 bundle and CRC-16 for its rejected fixtures.
+
+The `bib` module adds and verifies a payload BIB for two-block IPN bundles.
+It supports BIB-HMAC-SHA2 context 1 with HMAC-SHA-512, one plaintext payload
+target, and integrity scope zero. The caller selects the expected security
+source and supplies its dedicated key. Scope zero authenticates the payload
+bytes alone. The tests verify the published RFC 9173 Appendix A.1 bundle
+and reject a modified payload even when its CRC has been recomputed.
+Native cFE policy, other integrity scopes and targets, and shared BIB/BCB
+target processing remain open.
