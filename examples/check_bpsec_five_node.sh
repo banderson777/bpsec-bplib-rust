@@ -163,15 +163,23 @@ elif [[ "$mode" == restart-sink ]]; then
 fi
 
 if [[ "$mode" == restart-rust-relay ]]; then
+    source_marker="$stage/run/node1/protected-outbox/00000000.accepted"
     for ((attempt = 0; attempt < 400; attempt++)); do
         if grep -Fq 'Rust relay persisted sequence 0 and sent upstream acceptance' "$stage/rust-relay.log" &&
-            test -s "$stage/run/node1/protected-outbox/00000000.accepted"; then
+            test -s "$source_marker"; then
+            break
+        fi
+        if grep -Fq 'RUST_STCP_APP: Rust work step failed' "$stage/source.log"; then
             break
         fi
         sleep 0.05
     done
-    grep -F 'Rust relay persisted sequence 0 and sent upstream acceptance' "$stage/rust-relay.log"
-    test -s "$stage/run/node1/protected-outbox/00000000.accepted"
+    if ! grep -F 'Rust relay persisted sequence 0 and sent upstream acceptance' "$stage/rust-relay.log" ||
+        ! test -s "$source_marker"; then
+        printf 'Relay restart checkpoint failed before any process was restarted. Evidence is in %s\n' "$stage" >&2
+        tail -n 15 "$stage/source.log" "$stage/rust-relay.log" >&2
+        exit 1
+    fi
     records=("$stage/relay-store/"*.pending)
     [[ ${#records[@]} == 1 && -s "${records[0]}" ]]
     test ! -e "$stage/run/node5/output/ground-000000.ts"

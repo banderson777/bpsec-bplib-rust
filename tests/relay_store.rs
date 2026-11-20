@@ -47,10 +47,10 @@ fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
     let temp = TestDirectory::new();
     let path = temp.0.join("queue");
     let wire = protected();
-    let record = RelayStore::open(&path)
-        .unwrap()
-        .accept(&wire, DOWNSTREAM)
-        .unwrap();
+    let store = RelayStore::open(&path).unwrap();
+    let record = store.accept(&wire, DOWNSTREAM).unwrap();
+    let staged_at = store.staged_at(&record).unwrap();
+    drop(store);
     assert_eq!(record.upstream.sequence_id, 7);
     fs::write(path.join(".interrupted.tmp"), b"partial").unwrap();
 
@@ -59,7 +59,9 @@ fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
         recovered.pending().unwrap().as_slice(),
         std::slice::from_ref(&record)
     );
+    assert_eq!(recovered.staged_at(&record).unwrap(), staged_at);
     let retry = recovered.accept(&wire, DOWNSTREAM).unwrap();
+    assert_eq!(recovered.staged_at(&retry).unwrap(), staged_at);
     let different = CustodyTransfer {
         sequence_number: 5,
         ..DOWNSTREAM
