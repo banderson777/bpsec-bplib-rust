@@ -4,7 +4,8 @@ use bpsec_bplib_rust::{
     bpsec::{protect, unprotect},
     bundle::{Bundle, Ipn},
     connection::DeadlineStream,
-    tcpcl::{handshake, send_bundle, SessionInit},
+    custody::decode_ccs_bundle,
+    tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
     fs,
@@ -78,6 +79,7 @@ pub fn send_run(
         publish(&timestamp_path, timestamp.to_string().as_bytes())?;
         timestamp
     };
+    let observe_custody = std::env::var_os("RUST_BPSEC_OBSERVE_CUSTODY").is_some();
     let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
     for (sequence, entry) in entries.iter().enumerate() {
         let data = fs::read(entry.path())?;
@@ -90,7 +92,12 @@ pub fn send_run(
             lifetime_ms: 3_600_000,
             payload: &data,
         };
-        let protected = staged_bundle(&outbox, &key, &bundle)?;
+        let plain = if observe_custody {
+            bundle.encode_with_custody(creation_time_ms, sequence as u64, Ipn(10, 0))
+        } else {
+            bundle.encode_with_block_crcs()
+        };
+        let protected = staged_bundle(&outbox, &key, &bundle, &plain)?;
         send_bundle(
             &mut DeadlineStream::new(&mut socket, timeout)?,
             &peer,
@@ -98,6 +105,25 @@ pub fn send_run(
             4096,
             &protected,
         )?;
+        if observe_custody {
+            let (_, signal) = receive_bundle(
+                &mut DeadlineStream::new(&mut socket, Duration::from_secs(12))?,
+                &local,
+                17000,
+            )?;
+            let signals = decode_ccs_bundle(&signal, Ipn(20, 0), Ipn(10, 0))?;
+            if !signals.iter().any(|signal| {
+                signal.accepted
+                    && signal.sequence_id == creation_time_ms
+                    && signal
+                        .ranges
+                        .iter()
+                        .any(|range| range.contains(&(sequence as u64)))
+            }) {
+                return Err("legacy CCS did not accept the expected custody sequence".into());
+            }
+            println!("Legacy relay accepted custody sequence {sequence}");
+        }
         if sequence == 0 {
             if let Some(path) = &gate {
                 wait_for_release(Path::new(path))?;
@@ -113,19 +139,20 @@ fn staged_bundle(
     outbox: &Path,
     key: &[u8; 32],
     bundle: &Bundle<'_>,
+    expected_plain: &[u8],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let path = outbox.join(format!("{:08}.cbor", bundle.sequence));
     match fs::read(&path) {
         Ok(wire) => {
             let plain = unprotect(key, &wire)?;
-            if Bundle::decode(&plain)? != *bundle {
+            if plain != expected_plain {
                 return Err("protected outbox entry does not match staged ADU".into());
             }
             fs::File::open(outbox)?.sync_all()?;
             Ok(wire)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let wire = protect(key, &bundle.encode_with_block_crcs())?;
+            let wire = protect(key, expected_plain)?;
             publish(&path, &wire)?;
             Ok(wire)
         }

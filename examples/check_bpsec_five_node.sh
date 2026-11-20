@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,8 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source ]]; then
-    printf 'Expected baseline, wrong-key, restart-sink, or restart-source\n' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody ]]; then
+    printf 'Expected baseline, wrong-key, restart-sink, restart-source, or observe-custody\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -47,7 +47,7 @@ cleanup() {
 }
 trap cleanup EXIT
 for node in 5 4 3 2; do
-    timeout --kill-after=2s 35s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
+    timeout --kill-after=2s 55s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
         --node "$node" --port-base "$base" >"$stage/node$node.log" 2>&1 &
     pids+=("$!")
 done
@@ -62,10 +62,13 @@ for node in 4 3 2; do
 done
 
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
+if [[ "$mode" == observe-custody ]]; then
+    source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
+fi
 if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
     source_env+=(RUST_BPSEC_SOURCE_GATE="$stage/release-source")
 fi
-(cd "$stage/source" && env "${source_env[@]}" timeout --kill-after=2s 24s ./core-cpu1) \
+(cd "$stage/source" && env "${source_env[@]}" timeout --kill-after=2s 34s ./core-cpu1) \
     >"$stage/source.log" 2>&1 &
 source_pid=$!
 sink_pid=${pids[0]}
@@ -99,7 +102,7 @@ if [[ "$mode" == restart-source ]]; then
 elif [[ "$mode" == restart-sink ]]; then
     kill "$sink_pid"
     wait "$sink_pid" || true
-    timeout --kill-after=2s 35s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
+    timeout --kill-after=2s 55s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
         --node 5 --port-base "$base" >"$stage/node5-restart.log" 2>&1 &
     pids[0]=$!
     for ((attempt = 0; attempt < 120; attempt++)); do
@@ -147,4 +150,10 @@ if [[ "$mode" == restart-source ]]; then
     sha256sum --check "$stage/restart-checkpoint.sha256"
     sha256sum --check "$stage/outbox-checkpoint.sha256"
     printf 'Restarted Rust source replayed the staged ADUs and completed delivery\n'
+fi
+if [[ "$mode" == observe-custody ]]; then
+    grep -F 'Legacy relay accepted custody sequence 0' "$stage/source.log"
+    grep -F 'Legacy relay accepted custody sequence 1' "$stage/source.log"
+    test -f "$stage/run/node1/protected-outbox/00000000.cbor"
+    test -f "$stage/run/node1/protected-outbox/00000001.cbor"
 fi

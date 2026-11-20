@@ -67,3 +67,14 @@ fn checks_the_administrative_flag_crc_and_endpoints_before_decoding() {
         Err("invalid payload CRC-16")
     );
 }
+
+#[test]
+fn custody_request_preserves_bundle_payload_and_encodes_contact_sequence() {
+    use bpsec_bplib_rust::bundle::{Bundle, Ipn};
+    let plain = include_bytes!("fixtures/bpv7-block-crc16.cbor");
+    let bundle = Bundle::decode(plain).unwrap();
+    let wire = bundle.encode_with_custody(7, 3, Ipn(10, 0));
+    assert_eq!(Bundle::decode_legacy_lab(&wire).unwrap(), bundle);
+    let expected = [0x86, 13, 2, 0, 1, 0x48, 0x83, 3, 7, 0x82, 2, 0x82, 10, 0];
+    assert!(wire.windows(expected.len()).any(|part| part == expected));
+}

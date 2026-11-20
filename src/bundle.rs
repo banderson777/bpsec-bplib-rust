@@ -26,21 +26,44 @@ enum DecodeProfile {
 impl<'a> Bundle<'a> {
     /// Encodes a primary block and payload block using definite-length fields.
     pub fn encode(&self) -> Vec<u8> {
-        self.encode_profile(false, false)
+        self.encode_profile(false, false, &[])
     }
 
     /// Encodes the two-block bundle with a CRC-16 on the primary block.
     pub fn encode_with_primary_crc(&self) -> Vec<u8> {
-        self.encode_profile(true, false)
+        self.encode_profile(true, false, &[])
     }
 
     /// Encodes the bundle with a CRC-16 on both blocks.
     pub fn encode_with_block_crcs(&self) -> Vec<u8> {
-        self.encode_profile(true, true)
+        self.encode_profile(true, true, &[])
+    }
+
+    /// Encodes a CRC-16 bundle with a legacy custody-transfer block.
+    /// The caller must retain the sequence identifier and number for CCS matching.
+    pub fn encode_with_custody(
+        &self,
+        sequence_id: u64,
+        sequence_number: u64,
+        admin: Ipn,
+    ) -> Vec<u8> {
+        let mut data = vec![0x83];
+        encode_uint(&mut data, 0, sequence_number);
+        encode_uint(&mut data, 0, sequence_id);
+        data.extend([0x82, 2, 0x82]);
+        encode_uint(&mut data, 0, admin.0);
+        encode_uint(&mut data, 0, admin.1);
+        let mut block = vec![0x86, 13, 2, 0, 1];
+        encode_uint(&mut block, 0x40, data.len() as u64);
+        block.extend(data);
+        block.push(0x42);
+        let crc = crc16(block.iter().copied().chain([0, 0]));
+        block.extend(crc.to_be_bytes());
+        self.encode_profile(true, true, &block)
     }
 
     /// Writes the common fields and inserts CRCs for the selected blocks.
-    fn encode_profile(&self, with_crc: bool, payload_crc: bool) -> Vec<u8> {
+    fn encode_profile(&self, with_crc: bool, payload_crc: bool, extension: &[u8]) -> Vec<u8> {
         let mut out = vec![0x9f, 0x88 + u8::from(with_crc), 7, 0, u8::from(with_crc)];
         for Ipn(node, service) in [self.destination, self.source, self.report_to] {
             out.extend([0x82, 2, 0x82]);
@@ -56,6 +79,7 @@ impl<'a> Bundle<'a> {
             let crc = crc16(out[1..].iter().copied().chain([0, 0]));
             out.extend(crc.to_be_bytes());
         }
+        out.extend(extension);
         let payload_start = out.len();
         out.extend([0x85 + u8::from(payload_crc), 1, 1, 0, u8::from(payload_crc)]);
         encode_uint(&mut out, 0x40, self.payload.len() as u64);

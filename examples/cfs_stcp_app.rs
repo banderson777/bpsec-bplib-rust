@@ -16,10 +16,13 @@ mod relay;
 /// Catches Rust panics before control returns to Executive Services.
 #[no_mangle]
 pub extern "C" fn RustStcp_AppStep() -> i32 {
-    if matches!(std::panic::catch_unwind(check_task), Ok(Ok(()))) {
-        0
-    } else {
-        -1
+    match std::panic::catch_unwind(check_task) {
+        Ok(Ok(())) => 0,
+        Ok(Err(error)) => {
+            let _ = writeln!(io::stderr(), "Rust cFE smoke application: {error}");
+            -1
+        }
+        Err(_) => -1,
     }
 }
 

@@ -181,3 +181,9 @@ the expected custodian and the source's persisted records.
 expected source and destination IPN addresses before parsing the signal.
 It accepts the legacy lab's optional age block. Contact trust and persistent
 sequence matching are still required before reclaiming an outbox entry.
+
+Append `observe-custody` to include a legacy custody-transfer block in each
+Rust bundle and wait for node 2's compressed custody signal. The check matches
+the expected endpoint IDs, persisted sequence ID, and accepted range after
+transport acknowledgement. It also verifies final sink output and confirms
+the outbox files remain available for replay.
