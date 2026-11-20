@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody|withhold-custody|rust-relay]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody|withhold-custody|rust-relay|rust-relay-storage-fail]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,8 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody && "$mode" != withhold-custody && "$mode" != rust-relay ]]; then
-    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, reclaim-custody, withhold-custody, or rust-relay\n' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody && "$mode" != withhold-custody && "$mode" != rust-relay && "$mode" != rust-relay-storage-fail ]]; then
+    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, reclaim-custody, withhold-custody, rust-relay, or rust-relay-storage-fail\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -53,7 +53,7 @@ if [[ "$mode" == withhold-custody ]]; then
     source_window=18
 fi
 nodes=(5 4 3 2)
-if [[ "$mode" == rust-relay ]]; then
+if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail ]]; then
     nodes=(5 4 2)
     legacy_window=80
     source_window=50
@@ -77,7 +77,7 @@ done
 
 # Wait for the downstream route before injecting a non-custodial source fixture.
 ready_nodes=(4 3 2)
-if [[ "$mode" == rust-relay ]]; then ready_nodes=(4 2); fi
+if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail ]]; then ready_nodes=(4 2); fi
 for node in "${ready_nodes[@]}"; do
     for ((attempt = 0; attempt < 100; attempt++)); do
         grep -Fq "DEMO node=$node contact=1 started" "$stage/node$node.log" && break
@@ -86,10 +86,16 @@ for node in "${ready_nodes[@]}"; do
     grep -F "DEMO node=$node contact=1 started" "$stage/node$node.log"
 done
 
+if [[ "$mode" == rust-relay-storage-fail ]]; then
+    # Fail real filesystem operations after node 3 has opened the queue.
+    mv -- "$stage/relay-store" "$stage/relay-store-offline"
+    printf 'simulated unavailable relay queue\n' >"$stage/relay-store"
+fi
+
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
 if [[ "$mode" == observe-custody ]]; then
     source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
-elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody || "$mode" == rust-relay ]]; then
+elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody || "$mode" == rust-relay || "$mode" == rust-relay-storage-fail ]]; then
     source_env+=(RUST_BPSEC_RECLAIM_CUSTODY=1)
 fi
 if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
@@ -148,6 +154,35 @@ elif [[ "$mode" == restart-sink ]]; then
     sha256sum --check "$stage/restart-checkpoint.sha256"
     [[ ! -e "$stage/run/node5/output/complete" ]]
     touch "$stage/release-source"
+fi
+
+if [[ "$mode" == rust-relay-storage-fail ]]; then
+    for ((attempt = 0; attempt < 300; attempt++)); do
+        grep -Fq 'relay store could not persist sequence 0:' "$stage/rust-relay.log" && break
+        sleep 0.05
+    done
+    grep -F 'relay store could not persist sequence 0:' "$stage/rust-relay.log"
+    test -z "$(find "$stage/relay-store-offline" -type f -print -quit)"
+    test ! -e "$stage/run/node5/output/complete"
+    if compgen -G "$stage/run/node5/output/ground-*.ts" >/dev/null; then
+        printf 'Sink published despite Rust relay storage failure\n' >&2
+        exit 1
+    fi
+    python3 - "$stage/run/node2/bplib-storage.db" <<'PY_CHECK_UPSTREAM'
+from pathlib import Path
+import sqlite3
+import sys
+
+with sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True, timeout=2) as database:
+    count = database.execute(
+        "SELECT count(*) FROM bundle_data WHERE is_custodial=1"
+    ).fetchone()[0]
+if count < 1:
+    raise SystemExit("legacy node 2 lost its custodial copy")
+print(f"Legacy node 2 retained {count} custodial bundle(s)")
+PY_CHECK_UPSTREAM
+    printf 'Rust relay storage failure withheld custody and blocked sink publication\n'
+    exit 0
 fi
 
 status=0

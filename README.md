@@ -240,3 +240,8 @@ downstream acceptance. The harness checks exact sink output, two accepted
 relay records, an empty pending queue, and successful cFE task exit.
 The fixture handles one outstanding bundle at a time. Live relay restart
 and injected storage failure remain separate test cases.
+
+Append `rust-relay-storage-fail` to make the Rust node 3 queue path
+unavailable after its contacts start. The harness requires a persistence
+error, an empty offline Rust queue, a retained custodial bundle in legacy
+node 2's SQLite database, and no sink output or completion marker.

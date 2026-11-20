@@ -87,14 +87,16 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         )?;
         // The finite run receives one ordered upstream stream. Persist this
         // hop's assigned custody ID and ordinal along with the forwarded wire.
-        let record = store.accept(
-            &wire,
-            CustodyTransfer {
-                sequence_id: 30,
-                sequence_number: index,
-                admin: NODE,
-            },
-        )?;
+        let record = store
+            .accept(
+                &wire,
+                CustodyTransfer {
+                    sequence_id: 30,
+                    sequence_number: index,
+                    admin: NODE,
+                },
+            )
+            .map_err(|error| format!("relay store could not persist sequence {index}: {error}"))?;
         if record.upstream.admin != Ipn(20, 0) {
             return Err("unexpected upstream custodian".into());
         }
