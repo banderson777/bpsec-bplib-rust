@@ -18,6 +18,10 @@ void RustStcp_AppMain(void)
             {
                 CFE_ES_WriteToSysLog("RUST_STCP_APP: Rust relay completed on cFE application task\n");
             }
+            else if (getenv("RUST_BPSEC_BIB_ROLE") != NULL)
+            {
+                CFE_ES_WriteToSysLog("RUST_STCP_APP: BIB exchange completed on cFE application task\n");
+            }
             else if (getenv("RUST_BPSEC_SOURCE_DIR") != NULL)
             {
                 CFE_ES_WriteToSysLog("RUST_STCP_APP: protected source completed on cFE application task\n");

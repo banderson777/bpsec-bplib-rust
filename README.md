@@ -383,5 +383,15 @@ and BIB header. The verifier requires the scope and security source set by the
 caller, which supplies a key dedicated to that source. Tests verify the
 RFC 9173 Appendix A.1 bundle, match the canonical full-scope input in
 Appendix A.4, and reject payload or covered primary changes even when the
-associated CRC is recomputed. Native cFE policy, other targets, and shared
-BIB/BCB target processing remain open.
+associated CRC is recomputed. Run the native BIB fixture with:
+
+```sh
+bash examples/check_cfs_bib.sh /path/to/core-cpu1 /path/to/sample_app.dir/flags.make
+```
+
+Two isolated cFE tasks transmit a full-scope BIB over loopback STCP. The
+destination verifies the configured security source and MAC before echoing
+the payload. A second run uses mismatched keys and checks that the
+destination returns no payload. The fixture uses private, per-run key
+files. Mission key provisioning, other targets, and shared BIB/BCB
+processing remain open.
