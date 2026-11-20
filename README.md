@@ -405,5 +405,8 @@ successful decryption alone cannot release the payload.
 
 The combined codec uses dedicated keys, fixed block numbering, one payload
 integrity target, and one security source in a two-block IPN input bundle.
-Its native fixture uses Rust at both endpoints. Legacy interoperability
-for the combined profile and other target layouts remain open.
+Append `combined-reference` to the native fixture command to check both
+directions against an independent Python peer. It requires `cbor2` and
+`cryptography` in the `python3` environment. The peer verifies deterministic
+CBOR, CRC-32C, both GCM tags, the distinct IVs, and the full-scope HMAC.
+Legacy BPNode interoperability and other target layouts remain open.

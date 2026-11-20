@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Verify full-scope BIB delivery and rejection between native cFE tasks.
 set -euo pipefail
-if [[ $# != 2 && ( $# != 3 || $3 != combined ) ]]; then
-    printf 'Usage: %s /path/to/core-cpu1 /path/to/sample_app.dir/flags.make [combined]\n' "$0" >&2
+if [[ $# != 2 && ( $# != 3 || ( $3 != combined && $3 != combined-reference ) ) ]]; then
+    printf 'Usage: %s /path/to/core-cpu1 /path/to/sample_app.dir/flags.make [combined|combined-reference]\n' "$0" >&2
     exit 2
 fi
 core=$(realpath -e -- "$1")
@@ -30,7 +30,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for mode in accepted rejected; do
+modes=(accepted rejected)
+if [[ ${3:-} == combined-reference ]]; then
+    modes=(rust-to-reference reference-to-rust)
+fi
+for mode in "${modes[@]}"; do
     for role in source destination; do
         runtime="$stage/$mode/$role"
         mkdir -p "$runtime/cf"
@@ -40,9 +44,14 @@ for mode in accepted rejected; do
     done
     destination_log="$stage/$mode/destination.log"
     source_log="$stage/$mode/source.log"
-    (cd "$stage/$mode/destination" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE=destination \
+    if [[ "$mode" == rust-to-reference ]]; then
+        timeout --kill-after=2s 24s python3 examples/combined_reference_peer.py destination \
+            "$stage/shared.key" "$stage/encryption.key" >"$destination_log" 2>&1 &
+    else
+        (cd "$stage/$mode/destination" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE=destination \
         RUST_BPSEC_BIB_KEY_FILE="$stage/shared.key" \
         timeout --kill-after=2s 24s ./core-cpu1) >"$destination_log" 2>&1 &
+    fi
     pids+=("$!")
     address=
     for ((attempt = 0; attempt < 200; attempt++)); do
@@ -58,10 +67,41 @@ for mode in accepted rejected; do
         source_role=source-expect-rejection
         key="$stage/wrong.key"
     fi
-    (cd "$stage/$mode/source" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE="$source_role" \
+    if [[ "$mode" == reference-to-rust ]]; then
+        timeout --kill-after=2s 24s python3 examples/combined_reference_peer.py source \
+            "$stage/shared.key" "$stage/encryption.key" "$address" >"$source_log" 2>&1 &
+    else
+        (cd "$stage/$mode/source" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE="$source_role" \
         RUST_BPSEC_BIB_KEY_FILE="$key" RUST_BPSEC_BIB_PEER="$address" \
         timeout --kill-after=2s 24s ./core-cpu1) >"$source_log" 2>&1 &
+    fi
     pids+=("$!")
+    if [[ "$mode" == rust-to-reference || "$mode" == reference-to-rust ]]; then
+        if [[ "$mode" == rust-to-reference ]]; then
+            reference_pid=${pids[0]}
+            native_log="$source_log"
+            reference_log="$destination_log"
+            expected='Python reference verified both BCBs and the BIB'
+        else
+            reference_pid=${pids[1]}
+            native_log="$destination_log"
+            reference_log="$source_log"
+            expected='Python reference received the payload verified by native cFE'
+        fi
+        if ! wait "$reference_pid"; then
+            cat "$reference_log" >&2
+            exit 1
+        fi
+        grep -F "$expected" "$reference_log"
+        for ((attempt = 0; attempt < 120; attempt++)); do
+            grep -Fq ': Exit Application RUST_STCP_APP Success.' "$native_log" && break
+            sleep 0.05
+        done
+        grep -F ': Exit Application RUST_STCP_APP Success.' "$native_log"
+        cleanup
+        pids=()
+        continue
+    fi
     for ((attempt = 0; attempt < 240; attempt++)); do
         if grep -Fq 'Exit Application RUST_STCP_APP' "$source_log" &&
             grep -Fq 'Exit Application RUST_STCP_APP' "$destination_log"; then
