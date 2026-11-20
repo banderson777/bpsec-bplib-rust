@@ -1,5 +1,9 @@
 //! BPv7 codecs for the two-block IPN profile and legacy lab payload inspection.
 
+pub(crate) const REPORT_DELETION: u64 = 1 << 18;
+pub(crate) const REPORT_STATUS_TIME: u64 = 1 << 6;
+pub(crate) const LAB_DATA_FLAGS: u64 = 4 | REPORT_DELETION | REPORT_STATUS_TIME;
+
 /// A two-component IPN endpoint identifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Ipn(pub u64, pub u64);
@@ -47,13 +51,30 @@ impl<'a> Bundle<'a> {
         sequence_number: u64,
         admin: Ipn,
     ) -> Vec<u8> {
-        let block = crate::custody::CustodyTransfer {
-            sequence_id,
-            sequence_number,
-            admin,
-        }
-        .encode(2, 0);
-        self.encode_profile(true, true, &block, 0)
+        self.encode_custodial(
+            crate::custody::CustodyTransfer {
+                sequence_id,
+                sequence_number,
+                admin,
+            },
+            0,
+        )
+    }
+
+    /// Encodes a legacy custodial bundle requesting a BPv7 deletion report.
+    pub fn encode_with_deletion_request(
+        &self,
+        transfer: crate::custody::CustodyTransfer,
+        report_time: bool,
+    ) -> Vec<u8> {
+        let flags = REPORT_DELETION | (u64::from(report_time) * REPORT_STATUS_TIME);
+        self.encode_custodial(transfer, flags)
+    }
+
+    /// Encodes the custody extension and selected primary flags.
+    fn encode_custodial(&self, transfer: crate::custody::CustodyTransfer, flags: u64) -> Vec<u8> {
+        let block = transfer.encode(2, 0);
+        self.encode_profile(true, true, &block, flags)
     }
 
     /// Encodes an administrative bundle with validated caller-supplied payload.
@@ -67,15 +88,11 @@ impl<'a> Bundle<'a> {
         with_crc: bool,
         payload_crc: bool,
         extension: &[u8],
-        flags: u8,
+        flags: u64,
     ) -> Vec<u8> {
-        let mut out = vec![
-            0x9f,
-            0x88 + u8::from(with_crc),
-            7,
-            flags,
-            u8::from(with_crc),
-        ];
+        let mut out = vec![0x9f, 0x88 + u8::from(with_crc), 7];
+        encode_uint(&mut out, 0, flags);
+        out.push(u8::from(with_crc));
         for Ipn(node, service) in [self.destination, self.source, self.report_to] {
             out.extend([0x82, 2, 0x82]);
             encode_uint(&mut out, 0, node);
@@ -133,7 +150,7 @@ impl<'a> Bundle<'a> {
         let flags = decode_uint(&mut wire, 0)?;
         let valid_flags = match profile {
             DecodeProfile::TwoBlock => flags == 0,
-            DecodeProfile::LegacyData => matches!(flags, 0 | 4),
+            DecodeProfile::LegacyData => flags & !LAB_DATA_FLAGS == 0,
             DecodeProfile::LegacyAdministrative => flags == 2,
         };
         if !valid_flags {
@@ -224,7 +241,7 @@ pub(crate) fn expect(wire: &mut &[u8], marker: &[u8]) -> Result<(), &'static str
 }
 
 /// Reads one two-component IPN endpoint.
-fn decode_ipn(wire: &mut &[u8]) -> Result<Ipn, &'static str> {
+pub(crate) fn decode_ipn(wire: &mut &[u8]) -> Result<Ipn, &'static str> {
     expect(wire, &[0x82, 2, 0x82])?;
     Ok(Ipn(decode_uint(wire, 0)?, decode_uint(wire, 0)?))
 }

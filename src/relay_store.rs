@@ -1,7 +1,7 @@
 //! Durable forwarding records for the keyless legacy-lab relay.
 
-use crate::bpsec::replace_custody;
 use crate::custody::{CustodySignal, CustodyTransfer};
+use crate::{bpsec::replace_custody, bundle::Bundle};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -107,6 +107,16 @@ impl RelayStore {
 
     /// Persists expiration metadata before releasing the stored bundle bytes.
     pub fn expire(&self, record: &RelayRecord) -> io::Result<()> {
+        self.expire_with_report(record, None)
+    }
+
+    /// Commits a generated deletion report in the same record as expiration.
+    /// A retry preserves the first committed report and its timestamp.
+    pub fn expire_with_report(
+        &self,
+        record: &RelayRecord,
+        report: Option<&[u8]>,
+    ) -> io::Result<()> {
         let pending = self.directory.join(record_name(record.upstream));
         let expired = pending.with_extension("expired");
         let expected = encode_record(record);
@@ -115,7 +125,12 @@ impl RelayStore {
         }
         if !self.matches_expiration(&expired, record)? {
             self.require_pending(&pending, &expected)?;
-            self.publish(&expired, &expiration_metadata(&expected), false)?;
+            let mut bytes = expiration_metadata(&expected).to_vec();
+            if let Some(report) = report {
+                validate_report(report)?;
+                bytes.extend_from_slice(report);
+            }
+            self.publish(&expired, &bytes, false)?;
         }
         self.remove_pending(&pending)
     }
@@ -180,10 +195,34 @@ impl RelayStore {
         let expected = encode_record(record);
         if bytes == expected {
             self.publish(path, &expiration_metadata(&bytes), true)?;
-        } else if bytes != expiration_metadata(&expected) {
+        } else if !bytes.starts_with(&expiration_metadata(&expected)) {
             return Err(invalid_data("conflicting relay custody record"));
         }
+        if bytes.starts_with(b"RLYE") {
+            decode_expiration(&bytes)?;
+        }
         Ok(true)
+    }
+
+    /// Retrieves an expiration report, if one was persisted for this custody ID.
+    pub fn expiration_report(&self, upstream: CustodyTransfer) -> io::Result<Option<Vec<u8>>> {
+        let path = self
+            .directory
+            .join(record_name(upstream))
+            .with_extension("expired");
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if bytes.starts_with(b"RLY1") && decode_record(&bytes)?.upstream == upstream {
+            return Ok(None);
+        }
+        let (stored, _) = decode_expiration(&bytes)?;
+        if stored != upstream {
+            return Err(invalid_data("relay record filename mismatch"));
+        }
+        Ok((bytes.len() > HEADER).then(|| bytes[HEADER..].to_vec()))
     }
 
     /// Returns the staged file's modification time for a pending bundle.
@@ -215,10 +254,8 @@ impl RelayStore {
             let (upstream, downstream) = if bytes.starts_with(b"RLY1") {
                 let record = decode_record(&bytes)?;
                 (record.upstream, record.downstream)
-            } else if bytes.len() == HEADER && bytes.starts_with(b"RLYE") {
-                decode_transfers(&bytes)
             } else {
-                return Err(invalid_data("invalid expiration record header or length"));
+                decode_expiration(&bytes)?
             };
             let expected = PathBuf::from(record_name(upstream)).with_extension("expired");
             if path.file_name() != expected.file_name() {
@@ -324,6 +361,30 @@ fn expiration_metadata(bytes: &[u8]) -> [u8; HEADER] {
     metadata[..4].copy_from_slice(b"RLYE");
     metadata[4..].copy_from_slice(&bytes[4..HEADER]);
     metadata
+}
+
+/// Validates compact expiration metadata and its optional administrative bundle.
+fn decode_expiration(bytes: &[u8]) -> io::Result<(CustodyTransfer, CustodyTransfer)> {
+    if bytes.len() < HEADER || !bytes.starts_with(b"RLYE") {
+        return Err(invalid_data("invalid expiration record header or length"));
+    }
+    validate_report(&bytes[HEADER..])?;
+    Ok(decode_transfers(bytes))
+}
+
+/// Validates the optional report's bundle envelope and administrative record type.
+fn validate_report(report: &[u8]) -> io::Result<()> {
+    if report.is_empty() {
+        return Ok(());
+    }
+    if report.len() > LIMIT {
+        return Err(invalid_data("expiration report exceeds lab limit"));
+    }
+    let bundle = Bundle::decode_legacy_admin(report).map_err(invalid_data)?;
+    if !bundle.payload.starts_with(&[0x82, 1]) {
+        return Err(invalid_data("expiration report requires a status record"));
+    }
+    Ok(())
 }
 
 /// Reads both custody tuples after the caller has validated the header length.

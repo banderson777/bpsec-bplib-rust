@@ -3,8 +3,12 @@
 //! Supports one payload target, AES-256-GCM, scope 7, and a shared key.
 //! Mutable nonsecurity extension blocks are preserved as opaque wire bytes.
 
-use crate::bundle::{crc16, decode_uint, encode_uint, expect, Bundle, Ipn};
+use crate::bundle::{
+    crc16, decode_ipn, decode_uint, encode_uint, expect, Bundle, Ipn, LAB_DATA_FLAGS,
+    REPORT_DELETION, REPORT_STATUS_TIME,
+};
 use crate::custody::CustodyTransfer;
+use crate::status::{encode_lifetime_expired, DeletionSubject};
 use openssl::{
     rand::rand_bytes,
     symm::{decrypt_aead, encrypt_aead, Cipher},
@@ -18,7 +22,8 @@ type CustodyLocation = (usize, usize, u64, u64, CustodyTransfer);
 
 struct Layout<'a> {
     primary: &'a [u8],
-    creation_ms: u64,
+    subject: DeletionSubject,
+    flags: u64,
     lifetime_ms: u64,
     extensions: Vec<&'a [u8]>,
     payload: &'a [u8],
@@ -174,6 +179,26 @@ pub fn prepare_forwarding(
     rewrite_forwarding(wire, residence_ms, Some(now_dtn_ms))
 }
 
+/// Builds a deletion report for an expired bundle whose primary flags request
+/// one. Call only when local reporting is enabled. The caller supplies the
+/// assertion time and a unique report sequence for that time.
+pub fn requested_expiration_report(
+    wire: &[u8],
+    reporter: Ipn,
+    now_dtn_ms: u64,
+    sequence: u64,
+) -> Result<Option<Vec<u8>>, &'static str> {
+    let layout = parse(wire)?;
+    if layout.flags & REPORT_DELETION == 0
+        || layout.subject.report_to.0 == 0
+        || layout.subject.source.0 == 0
+    {
+        return Ok(None);
+    }
+    let time = (layout.flags & REPORT_STATUS_TIME != 0).then_some(now_dtn_ms);
+    encode_lifetime_expired(reporter, layout.subject, now_dtn_ms, sequence, 60_000, time).map(Some)
+}
+
 /// Rewrites supported forwarding blocks and optionally checks expiration.
 fn rewrite_forwarding(
     wire: &[u8],
@@ -231,10 +256,10 @@ fn rewrite_forwarding(
         append_crc_block(&mut out, kind, number, flags, &updated);
     }
     if let Some(now) = now_dtn_ms {
-        let age = if layout.creation_ms == 0 {
+        let age = if layout.subject.creation_time_ms == 0 {
             updated_age.ok_or("zero creation timestamp requires Bundle Age")?
         } else {
-            now.saturating_sub(layout.creation_ms)
+            now.saturating_sub(layout.subject.creation_time_ms)
         };
         if age > layout.lifetime_ms {
             return Err(LIFETIME_EXPIRED);
@@ -331,18 +356,23 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
     expect(&mut wire, &[0x9f])?;
     let primary_start = wire;
     expect(&mut wire, &[0x89, 7])?;
-    if !matches!(decode_uint(&mut wire, 0)?, 0 | 4) {
+    let primary_flags = decode_uint(&mut wire, 0)?;
+    if primary_flags & !LAB_DATA_FLAGS != 0 {
         return Err("unsupported primary flags");
     }
     expect(&mut wire, &[1])?;
-    for _ in 0..3 {
-        expect(&mut wire, &[0x82, 2, 0x82])?;
-        decode_uint(&mut wire, 0)?;
-        decode_uint(&mut wire, 0)?;
-    }
+    decode_ipn(&mut wire)?;
+    let source = decode_ipn(&mut wire)?;
+    let report_to = decode_ipn(&mut wire)?;
     expect(&mut wire, &[0x82])?;
-    let creation_ms = decode_uint(&mut wire, 0)?;
-    decode_uint(&mut wire, 0)?;
+    let creation_time_ms = decode_uint(&mut wire, 0)?;
+    let sequence = decode_uint(&mut wire, 0)?;
+    let subject = DeletionSubject {
+        source,
+        report_to,
+        creation_time_ms,
+        sequence,
+    };
     let lifetime_ms = decode_uint(&mut wire, 0)?;
     check_crc(primary_start, &mut wire)?;
     let primary = &primary_start[..primary_start.len() - wire.len()];
@@ -375,7 +405,8 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                 }
                 return Ok(Layout {
                     primary,
-                    creation_ms,
+                    subject,
+                    flags: primary_flags,
                     lifetime_ms,
                     extensions,
                     payload: data,

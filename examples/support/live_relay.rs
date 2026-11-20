@@ -1,7 +1,7 @@
 //! Native cFE task for a finite keyless relay test.
 
 use bpsec_bplib_rust::{
-    bpsec::{prepare_forwarding, LIFETIME_EXPIRED},
+    bpsec::{prepare_forwarding, requested_expiration_report, LIFETIME_EXPIRED},
     bundle::Ipn,
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
@@ -37,6 +37,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         (Ipv4Addr::LOCALHOST, base + 4).into(),
         count,
         gate.as_deref().map(Path::new),
+        std::env::var_os("RUST_BPSEC_DELETION_REPORTS").is_some_and(|value| value == "1"),
     )
 }
 
@@ -47,6 +48,7 @@ fn run_contacts(
     downstream_address: SocketAddr,
     count: usize,
     gate: Option<&Path>,
+    report_deletions: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
     let local = SessionInit {
@@ -127,7 +129,14 @@ fn run_contacts(
             "Rust relay recovered pending sequence {}",
             record.downstream.sequence_number
         )?;
-        forward(store, record, &mut downstream, &local, &peer)?;
+        forward(
+            store,
+            record,
+            &mut downstream,
+            &local,
+            &peer,
+            report_deletions,
+        )?;
     }
     for index in next_sequence..count as u64 {
         let (_, wire) = receive_bundle(
@@ -171,7 +180,14 @@ fn run_contacts(
                 wait_gate(gate)?;
             }
         }
-        forward(store, &record, &mut downstream, &local, &peer)?;
+        forward(
+            store,
+            &record,
+            &mut downstream,
+            &local,
+            &peer,
+            report_deletions,
+        )?;
     }
     Ok(())
 }
@@ -183,6 +199,7 @@ fn forward(
     downstream: &mut TcpStream,
     local: &SessionInit,
     peer: &SessionInit,
+    report_deletions: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let index = record.downstream.sequence_number;
     let staged_at = store.staged_at(record)?;
@@ -203,7 +220,14 @@ fn forward(
     let forwarded = match prepare_forwarding(&record.wire, residence_ms, now_dtn_ms) {
         Ok(wire) => wire,
         Err(LIFETIME_EXPIRED) => {
-            store.expire(record)?;
+            let report = if report_deletions {
+                // Reserve the high sequence bit for reports so same-time CCS
+                // bundles from this relay have distinct creation tuples.
+                requested_expiration_report(&record.wire, NODE, now_dtn_ms, index | (1 << 63))?
+            } else {
+                None
+            };
+            store.expire_with_report(record, report.as_deref())?;
             writeln!(io::stdout(), "Rust relay expired sequence {index}")?;
             return Ok(());
         }
@@ -299,7 +323,17 @@ mod tests {
             lifetime_ms: 1,
             ..bundle
         };
-        let stale_wire = protect(&key, &stale.encode_with_custody(7, 2, custodian)).unwrap();
+        let stale_transfer = CustodyTransfer {
+            sequence_id: 7,
+            sequence_number: 2,
+            admin: custodian,
+        };
+        let stale_wire = protect(
+            &key,
+            &stale.encode_with_deletion_request(stale_transfer, true),
+        )
+        .unwrap();
+        let mut saved_report = None;
         let expired_record = RelayStore::open(&scratch.0)
             .unwrap()
             .accept(
@@ -339,7 +373,7 @@ mod tests {
             let downstream_address = outgoing.local_addr().unwrap();
             std::thread::scope(|scope| {
                 let relay = scope.spawn(|| {
-                    run_contacts(&store, &incoming, downstream_address, 2, None)
+                    run_contacts(&store, &incoming, downstream_address, 2, None, true)
                         .map_err(|error| error.to_string())
                 });
                 let (mut socket, _) = outgoing.accept().unwrap();
@@ -367,6 +401,13 @@ mod tests {
                 };
                 assert_eq!(id, 2);
                 assert_eq!(store.expired().unwrap(), [expired_record.downstream]);
+                let report = store.expiration_report(stale_transfer).unwrap().unwrap();
+                if restarting {
+                    assert_eq!(saved_report.as_deref(), Some(report.as_slice()));
+                } else {
+                    assert!(report.windows(3).any(|bytes| bytes == [0x82, 0xf5, 0x1b]));
+                    saved_report = Some(report);
+                }
                 let pending = store.pending().unwrap();
                 assert_eq!(pending.len(), 1);
                 assert_eq!(pending[0].wire, forwarded);
