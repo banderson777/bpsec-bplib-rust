@@ -1,7 +1,7 @@
 //! Durable forwarding records for the keyless legacy-lab relay.
 
 use crate::bpsec::replace_custody;
-use crate::custody::CustodyTransfer;
+use crate::custody::{CustodySignal, CustodyTransfer};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -56,6 +56,10 @@ impl RelayStore {
         };
         let path = self.directory.join(record_name(upstream));
         let bytes = encode_record(&record);
+        if read_matching(&path.with_extension("accepted"), &bytes)? {
+            File::open(&self.directory)?.sync_all()?;
+            return Ok(record);
+        }
         match fs::read(&path) {
             Ok(existing) if existing == bytes => (),
             Ok(_) => return Err(invalid_data("conflicting relay custody record")),
@@ -83,6 +87,45 @@ impl RelayStore {
         Ok(record)
     }
 
+    /// Durably records matched downstream acceptance.
+    ///
+    /// The caller must validate the CCS envelope and trust the contact first.
+    /// Returns false for refusal or a signal outside this record's sequence.
+    /// Accepted records retain the wire bytes for duplicate detection.
+    pub fn acknowledge(&self, record: &RelayRecord, signals: &[CustodySignal]) -> io::Result<bool> {
+        if !signals.iter().any(|signal| {
+            signal.accepted
+                && signal.sequence_id == record.downstream.sequence_id
+                && signal
+                    .ranges
+                    .iter()
+                    .any(|range| range.contains(&record.downstream.sequence_number))
+        }) {
+            return Ok(false);
+        }
+        let pending = self.directory.join(record_name(record.upstream));
+        let accepted = pending.with_extension("accepted");
+        let expected = encode_record(record);
+        if !read_matching(&accepted, &expected)? {
+            if !read_matching(&pending, &expected)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "relay custody record is missing",
+                ));
+            }
+            fs::hard_link(&pending, &accepted)?;
+        }
+        // Persist the accepted name before unlinking the pending name.
+        File::open(&self.directory)?.sync_all()?;
+        match fs::remove_file(pending) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        File::open(&self.directory)?.sync_all()?;
+        Ok(true)
+    }
+
     /// Loads pending records after restart. In-progress temporary files are ignored.
     /// A corrupt committed record stops recovery rather than being silently skipped.
     pub fn pending(&self) -> io::Result<Vec<RelayRecord>> {
@@ -92,7 +135,12 @@ impl RelayStore {
             if entry.path().extension().is_none_or(|ext| ext != "pending") {
                 continue;
             }
-            let record = decode_record(&fs::read(entry.path())?)?;
+            let path = entry.path();
+            let bytes = fs::read(&path)?;
+            let record = decode_record(&bytes)?;
+            if read_matching(&path.with_extension("accepted"), &bytes)? {
+                continue;
+            }
             if entry.file_name() != std::ffi::OsStr::new(&record_name(record.upstream)) {
                 return Err(invalid_data("relay record filename mismatch"));
             }
@@ -100,6 +148,16 @@ impl RelayStore {
         }
         records.sort_by_key(|record| record.downstream.sequence_number);
         Ok(records)
+    }
+}
+
+/// Tests for an exact immutable record, rejecting a conflicting copy.
+fn read_matching(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    match fs::read(path) {
+        Ok(bytes) if bytes == expected => Ok(true),
+        Ok(_) => Err(invalid_data("conflicting relay custody record")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

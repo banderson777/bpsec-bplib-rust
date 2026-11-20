@@ -227,3 +227,9 @@ reuse their existing record, while conflicting requests and write failures
 return errors. The store is currently a library component. A live Rust relay
 still needs to connect storage, upstream CCS issuance, and downstream
 acceptance.
+
+After a trusted downstream contact returns a matching acceptance, the relay
+store syncs an accepted record before removing the pending entry. Recovery
+does not replay a record with a matching accepted copy, including after an
+interruption between those two operations. The accepted copy retains the
+protected wire bytes for exact duplicate detection.

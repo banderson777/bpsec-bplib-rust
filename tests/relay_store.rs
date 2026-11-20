@@ -87,3 +87,40 @@ fn storage_failure_does_not_return_a_custody_record() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn acceptance_survives_restart_without_requeuing_upstream_retries() {
+    use bpsec_bplib_rust::custody::CustodySignal;
+    let temp = TestDirectory::new();
+    let path = temp.0.join("queue");
+    let wire = protected();
+    let store = RelayStore::open(&path).unwrap();
+    let record = store.accept(&wire, DOWNSTREAM).unwrap();
+    let mut signal = CustodySignal {
+        sequence_id: DOWNSTREAM.sequence_id,
+        accepted: false,
+        ranges: std::iter::once(4..=4).collect(),
+    };
+    assert!(!store
+        .acknowledge(&record, std::slice::from_ref(&signal))
+        .unwrap());
+    signal.accepted = true;
+    signal.sequence_id += 1;
+    assert!(!store
+        .acknowledge(&record, std::slice::from_ref(&signal))
+        .unwrap());
+    signal.sequence_id = DOWNSTREAM.sequence_id;
+    assert_eq!(store.pending().unwrap().len(), 1);
+    assert!(store
+        .acknowledge(&record, std::slice::from_ref(&signal))
+        .unwrap());
+
+    let restarted = RelayStore::open(&path).unwrap();
+    let accepted = path.join("20-0-7-3.accepted");
+    // Recreate the crash window after linking acceptance but before cleanup.
+    fs::hard_link(&accepted, path.join("20-0-7-3.pending")).unwrap();
+    assert!(restarted.pending().unwrap().is_empty());
+    assert_eq!(restarted.accept(&wire, DOWNSTREAM).unwrap(), record);
+    assert!(restarted.acknowledge(&record, &[signal]).unwrap());
+    assert!(!path.join("20-0-7-3.pending").exists());
+}
