@@ -107,7 +107,14 @@ pub fn send_run(
                 &mut DeadlineStream::new(socket, Duration::from_secs(12))?,
                 local,
                 17000,
-            )?;
+            )
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::TimedOut {
+                    io::Error::new(io::ErrorKind::TimedOut, "custody signal deadline expired")
+                } else {
+                    error
+                }
+            })?;
             let signals = decode_ccs_bundle(&signal, Ipn(20, 0), Ipn(10, 0))?;
             if !signals.iter().any(|signal| {
                 signal.accepted

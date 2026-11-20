@@ -2,7 +2,7 @@
 # Run a Rust cFE source and four legacy BPNode processes on loopback.
 set -euo pipefail
 if [[ $# != 5 && $# != 6 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody]\n' "$0" >&2
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE CORE CFE_FLAGS [wrong-key|restart-sink|restart-source|observe-custody|reclaim-custody|withhold-custody]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -11,8 +11,8 @@ base=$3
 core=$(realpath -e -- "$4")
 flags=$(realpath -e -- "$5")
 mode=${6:-baseline}
-if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody ]]; then
-    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, or reclaim-custody\n' >&2
+if [[ "$mode" != baseline && "$mode" != wrong-key && "$mode" != restart-sink && "$mode" != restart-source && "$mode" != observe-custody && "$mode" != reclaim-custody && "$mode" != withhold-custody ]]; then
+    printf 'Expected baseline, wrong-key, restart-sink, restart-source, observe-custody, reclaim-custody, or withhold-custody\n' >&2
     exit 2
 fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
@@ -47,7 +47,11 @@ cleanup() {
 }
 trap cleanup EXIT
 for node in 5 4 3 2; do
-    timeout --kill-after=2s 55s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
+    fault=()
+    if [[ "$mode" == withhold-custody && "$node" == 2 ]]; then
+        fault=(BPNODE_DEMO_HOLD_CCS_UNTIL="$stage/release-custody-signal")
+    fi
+    env "${fault[@]}" timeout --kill-after=2s 55s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
         --node "$node" --port-base "$base" >"$stage/node$node.log" 2>&1 &
     pids+=("$!")
 done
@@ -64,7 +68,7 @@ done
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
 if [[ "$mode" == observe-custody ]]; then
     source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
-elif [[ "$mode" == reclaim-custody ]]; then
+elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody ]]; then
     source_env+=(RUST_BPSEC_RECLAIM_CUSTODY=1)
 fi
 if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
@@ -128,6 +132,18 @@ fi
 status=0
 wait "$source_pid" || status=$?
 [[ "$status" == 0 || "$status" == 124 ]]
+if [[ "$mode" == withhold-custody ]]; then
+    grep -F 'DEMO fault injection: held CCS at node=2' "$stage/node2.log"
+    grep -F 'custody signal deadline expired' "$stage/source.log"
+    grep -F 'RUST_STCP_APP: Rust work step failed' "$stage/source.log"
+    outbox="$stage/run/node1/protected-outbox"
+    test -s "$outbox/00000000.cbor"
+    test ! -e "$outbox/00000000.accepted"
+    test ! -e "$outbox/00000001.cbor"
+    test ! -e "$stage/run/node5/output/complete"
+    printf 'Source retained the protected bundle without a custody acceptance\n'
+    exit 0
+fi
 grep -F 'protected source completed on cFE application task' "$stage/source.log"
 grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/source.log"
 if [[ "$mode" == wrong-key ]]; then

@@ -203,3 +203,8 @@ marker against the staged ADU and skips an already accepted sequence even
 when its ciphertext file is gone. If interrupted between marker publication
 and deletion, restart can finish reclamation. Older `CCS1` markers stay
 readable with their protected artifacts and are ineligible for reclamation.
+
+Append `withhold-custody` to exercise reclamation with node 2's custody
+signal deliberately held. The source must time out, retain the protected
+file, and leave the acceptance marker absent. The harness also checks that
+the source never staged EOF and that the sink never marked the run complete.
