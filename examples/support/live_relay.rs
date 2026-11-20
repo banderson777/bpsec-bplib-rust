@@ -9,7 +9,7 @@ use bpsec_bplib_rust::{
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::Path,
@@ -57,6 +57,30 @@ impl ReportRoutes {
     }
 }
 
+/// Parses the independent generation allowlist. Unset or empty denies all nodes.
+fn authorized_report_nodes(value: &str) -> Result<BTreeSet<u64>, Box<dyn std::error::Error>> {
+    let mut nodes = BTreeSet::new();
+    if !value.trim().is_empty() {
+        for node in value.split(',') {
+            let node = node.trim().parse()?;
+            if node == 0 || !nodes.insert(node) {
+                return Err("invalid or duplicate node in RUST_BPSEC_REPORT_TO_ALLOWLIST".into());
+            }
+        }
+    }
+    Ok(nodes)
+}
+
+/// Converts a host timestamp to milliseconds from the DTN epoch.
+fn dtn_time(now: SystemTime) -> Result<u64, Box<dyn std::error::Error>> {
+    Ok(now
+        .duration_since(UNIX_EPOCH)?
+        .checked_sub(Duration::from_secs(946_684_800))
+        .ok_or("host time precedes DTN epoch")?
+        .as_millis()
+        .try_into()?)
+}
+
 /// Runs node 3 between the legacy node 2 and node 4 contacts.
 /// This finite test uses one upstream custodian and one outstanding bundle.
 pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std::error::Error>> {
@@ -68,6 +92,14 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         Err(std::env::VarError::NotPresent) => ReportRoutes::default(),
         Err(error) => return Err(error.into()),
     };
+    let allowlist = match std::env::var("RUST_BPSEC_REPORT_TO_ALLOWLIST") {
+        Ok(value) => authorized_report_nodes(&value)?,
+        Err(std::env::VarError::NotPresent) => BTreeSet::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let report_nodes = std::env::var_os("RUST_BPSEC_DELETION_REPORTS")
+        .is_some_and(|value| value == "1")
+        .then_some(&allowlist);
     let store = RelayStore::open(directory)?;
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
     socket.set_reuse_address(true)?;
@@ -81,7 +113,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         (Ipv4Addr::LOCALHOST, base + 4).into(),
         count,
         gate.as_deref().map(Path::new),
-        std::env::var_os("RUST_BPSEC_DELETION_REPORTS").is_some_and(|value| value == "1"),
+        report_nodes,
         &routes,
     )
 }
@@ -93,7 +125,7 @@ fn run_contacts(
     downstream_address: SocketAddr,
     count: usize,
     gate: Option<&Path>,
-    report_deletions: bool,
+    report_nodes: Option<&BTreeSet<u64>>,
     routes: &ReportRoutes,
 ) -> Result<(), Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
@@ -175,14 +207,7 @@ fn run_contacts(
             "Rust relay recovered pending sequence {}",
             record.downstream.sequence_number
         )?;
-        forward(
-            store,
-            record,
-            &mut downstream,
-            &local,
-            &peer,
-            report_deletions,
-        )?;
+        forward(store, record, &mut downstream, &local, &peer, report_nodes)?;
     }
     for index in next_sequence..count as u64 {
         let (_, wire) = receive_bundle(
@@ -205,11 +230,16 @@ fn run_contacts(
         if record.upstream.admin != Ipn(20, 0) {
             return Err("unexpected upstream custodian".into());
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .checked_sub(Duration::from_secs(946_684_800))
-            .ok_or("host time precedes DTN epoch")?;
-        let ccs = encode_acceptance(NODE, record.upstream, now.as_millis().try_into()?, index)?;
+        let now = dtn_time(SystemTime::now())?;
+        match prepare_forwarding(&record.wire, 0, now) {
+            Err(LIFETIME_EXPIRED) => {
+                expire_record(store, &record, now, report_nodes)?;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => (),
+        }
+        let ccs = encode_acceptance(NODE, record.upstream, now, index)?;
         send_bundle(
             &mut DeadlineStream::new(&mut upstream, WAIT)?,
             &upstream_peer,
@@ -226,14 +256,7 @@ fn run_contacts(
                 wait_gate(gate)?;
             }
         }
-        forward(
-            store,
-            &record,
-            &mut downstream,
-            &local,
-            &peer,
-            report_deletions,
-        )?;
+        forward(store, &record, &mut downstream, &local, &peer, report_nodes)?;
     }
     dispatch_expiration_reports(
         store,
@@ -253,12 +276,7 @@ fn dispatch_expiration_reports(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for (custody, wire) in store.pending_expiration_reports()? {
         let report = Bundle::decode_legacy_admin(&wire)?;
-        let now: u64 = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .checked_sub(Duration::from_secs(946_684_800))
-            .ok_or("host time precedes DTN epoch")?
-            .as_millis()
-            .try_into()?;
+        let now = dtn_time(SystemTime::now())?;
         if now.saturating_sub(report.creation_time_ms) <= report.lifetime_ms {
             let (socket, peer) = match routes.next_hop(report.destination.0) {
                 Some(20) => (&mut *upstream.0, upstream.1),
@@ -285,7 +303,7 @@ fn forward(
     downstream: &mut TcpStream,
     local: &SessionInit,
     peer: &SessionInit,
-    report_deletions: bool,
+    report_nodes: Option<&BTreeSet<u64>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let index = record.downstream.sequence_number;
     let staged_at = store.staged_at(record)?;
@@ -297,26 +315,10 @@ fn forward(
         .unwrap_or_default()
         .as_millis()
         .try_into()?;
-    let now_dtn_ms = now
-        .duration_since(UNIX_EPOCH)?
-        .checked_sub(Duration::from_secs(946_684_800))
-        .ok_or("host time precedes DTN epoch")?
-        .as_millis()
-        .try_into()?;
+    let now_dtn_ms = dtn_time(now)?;
     let forwarded = match prepare_forwarding(&record.wire, residence_ms, now_dtn_ms) {
         Ok(wire) => wire,
-        Err(LIFETIME_EXPIRED) => {
-            let report = if report_deletions {
-                // Reserve the high sequence bit for reports so same-time CCS
-                // bundles from this relay have distinct creation tuples.
-                requested_expiration_report(&record.wire, NODE, now_dtn_ms, index | (1 << 63))?
-            } else {
-                None
-            };
-            store.expire_with_report(record, report.as_deref())?;
-            writeln!(io::stdout(), "Rust relay expired sequence {index}")?;
-            return Ok(());
-        }
+        Err(LIFETIME_EXPIRED) => return expire_record(store, record, now_dtn_ms, report_nodes),
         Err(error) => return Err(error.into()),
     };
     send_bundle(
@@ -335,6 +337,25 @@ fn forward(
         io::stdout(),
         "Rust relay closed custody for sequence {index}"
     )?;
+    Ok(())
+}
+
+/// Commits expiration and any locally authorized report as one store update.
+fn expire_record(
+    store: &RelayStore,
+    record: &RelayRecord,
+    now: u64,
+    report_nodes: Option<&BTreeSet<u64>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let index = record.downstream.sequence_number;
+    let report = if let Some(nodes) = report_nodes {
+        // The high bit keeps the report creation tuple distinct from lab CCS.
+        requested_expiration_report(&record.wire, NODE, now, index | (1 << 63), nodes)?
+    } else {
+        None
+    };
+    store.expire_with_report(record, report.as_deref())?;
+    writeln!(io::stdout(), "Rust relay expired sequence {index}")?;
     Ok(())
 }
 
@@ -467,17 +488,33 @@ mod tests {
         .unwrap();
         let mut saved_report = None;
         let routes = ReportRoutes::parse("10=20").unwrap();
-        let expired_record = RelayStore::open(&scratch.0)
-            .unwrap()
-            .accept(
-                &stale_wire,
-                CustodyTransfer {
-                    sequence_id: 30,
-                    sequence_number: 0,
-                    admin: NODE,
-                },
-            )
-            .unwrap();
+        let allowed_nodes = authorized_report_nodes("10").unwrap();
+        assert!(
+            requested_expiration_report(&stale_wire, NODE, 300, 1, &BTreeSet::new())
+                .unwrap()
+                .is_none()
+        );
+        assert!(requested_expiration_report(
+            &stale_wire,
+            NODE,
+            300,
+            1,
+            &authorized_report_nodes("20").unwrap(),
+        )
+        .unwrap()
+        .is_none());
+        assert!(
+            requested_expiration_report(&stale_wire, NODE, 300, 1, &allowed_nodes)
+                .unwrap()
+                .is_some()
+        );
+        assert!(authorized_report_nodes("0").is_err());
+        assert!(authorized_report_nodes("10,10").is_err());
+        let expired_transfer = CustodyTransfer {
+            sequence_id: 30,
+            sequence_number: 0,
+            admin: NODE,
+        };
         let upstream = peer("ipn:20.0");
         let downstream = peer("ipn:40.0");
 
@@ -513,7 +550,7 @@ mod tests {
                         downstream_address,
                         2,
                         None,
-                        true,
+                        Some(&allowed_nodes),
                         &routes,
                     )
                     .map_err(|error| error.to_string())
@@ -526,8 +563,10 @@ mod tests {
                 let mut source = DeadlineStream::new(&mut source_socket, WAIT).unwrap();
                 let source_relay = handshake(&mut source, true, &upstream).unwrap();
                 if !restarting {
-                    send_bundle(&mut source, &source_relay, 1, 4096, &wire).unwrap();
-                    let (_, ccs) = receive_bundle(&mut source, &upstream, 17000).unwrap();
+                    send_bundle(&mut source, &source_relay, 1, 4096, &stale_wire).unwrap();
+                    send_bundle(&mut source, &source_relay, 2, 4096, &wire).unwrap();
+                    let (ccs_id, ccs) = receive_bundle(&mut source, &upstream, 17000).unwrap();
+                    assert_eq!(ccs_id, 2);
                     let signals = decode_ccs_bundle(&ccs, NODE, Ipn(20, 0)).unwrap();
                     assert!(signals.iter().any(|signal| signal.accepted
                         && signal.sequence_id == 7
@@ -545,7 +584,7 @@ mod tests {
                     deliver_report_to_destination(&upstream, &report);
                     relay.join().unwrap().unwrap();
                     assert!(store.expiration_report(stale_transfer).unwrap().is_none());
-                    assert_eq!(store.expired().unwrap(), [expired_record.downstream]);
+                    assert_eq!(store.expired().unwrap(), [expired_transfer]);
                     return;
                 }
 
@@ -557,7 +596,7 @@ mod tests {
                     ),
                 };
                 assert_eq!(id, 2);
-                assert_eq!(store.expired().unwrap(), [expired_record.downstream]);
+                assert_eq!(store.expired().unwrap(), [expired_transfer]);
                 let report = store.expiration_report(stale_transfer).unwrap().unwrap();
                 if restarting {
                     assert_eq!(saved_report.as_deref(), Some(report.as_slice()));

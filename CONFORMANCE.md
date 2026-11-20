@@ -22,8 +22,8 @@ the tests.
 | L3 `DTN.3.00080` confidentiality and `DTN.3.00180` integrity | The lab AES-GCM BCB protects a single payload and rejects modified ciphertext or a wrong key. | Configurable integrity services, BIB processing, key management, and mission security policies remain outside the demonstrated profile. |
 | L4 `DTN.4.00250` custody acceptance and `DTN.4.00260` custody signaling | The Rust relay durably stages a record before sending its legacy custody signal. Downstream acceptance and restart recovery are exercised by the mixed harness and controlled tests. | Evidence is limited to the relay role and the legacy custody format. One mixed restart checkpoint has intermittently timed out before the Rust relay restarts. |
 | L4 `DTN.4.00270` status return and L5 `DTN.5.00540`, `DTN.5.00550` report creation and storage | Requested lifetime-expired reports can be enabled, encoded, and committed with the expiration record. Controlled peers verify retry and delivery across two TCPCL contacts. Native BPNode 2 forwards an injected report with matching envelope fields and payload. | Other status types, storage admission guarantees, management statistics, and the complete native generate–route–receive chain remain open. |
-| L5 `DTN.5.00197` ingress expiration | The Rust relay checks lifetime immediately before forwarding and durably retires expired pending records, including after restart. | The relay can stage an already-expired bundle and acknowledge upstream custody before this check. Ingress expiration needs explicit handling. |
-| L6 `DTN.6.09040` deletion-report policy and `DTN.6.09120` authorized report-to destinations | Reporting is off by default. When enabled, the subject’s deletion-report flag and report-to endpoint control generation, and static routes control dispatch. | Per-source policy and an authorized report-to list at generation time are missing. Routing availability alone does not enforce the allowlist. |
+| L5 `DTN.5.00197` ingress expiration | The Rust relay checks lifetime before upstream custody acceptance and again before forwarding. The controlled test verifies that an already-expired bundle receives no custody acceptance and a following valid bundle does. Expired records remain retired across restart. | The test covers the bounded lab relay profile. General lifetime policy and broader native ingress coverage remain open. |
+| L6 `DTN.6.09040` deletion-report policy and `DTN.6.09120` authorized report-to destinations | Reporting is off by default. When enabled, the subject’s deletion-report flag and an explicit report-to node allowlist control generation. Static routes independently control dispatch. | Per-source policy remains open. |
 | L6 `DTN.6.09130` report reason and subject identity | The encoder test checks reason 1, subject source EID and creation tuple, and the optional deletion timestamp against explicit CBOR bytes. | Evidence covers the lifetime-expired report. Other deletion reasons remain open. |
 
 ## Protocol specifications
@@ -45,6 +45,6 @@ the tests.
   onward report forwarding. Use the optional core and cFE flags arguments
   to run the Rust peer inside a native cFE task.
 
-The next protocol change is to check lifetime before taking upstream
-custody. For status reporting, add a generation-time report-to allowlist
-and per-source policy before expanding native end-to-end coverage.
+The ingress expiration and generation allowlist changes extend the evidence
+from the baseline commit above. Per-source reporting policy and the combined
+native generate–route–receive test remain open.

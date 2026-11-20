@@ -181,16 +181,17 @@ pub fn prepare_forwarding(
 
 /// Builds a deletion report for an expired bundle whose primary flags request
 /// one. Call only when local reporting is enabled. The caller supplies the
-/// assertion time and a unique report sequence for that time.
+/// assertion time, a unique report sequence, and the report-to node allowlist.
 pub fn requested_expiration_report(
     wire: &[u8],
     reporter: Ipn,
     now_dtn_ms: u64,
     sequence: u64,
+    authorized_report_nodes: &std::collections::BTreeSet<u64>,
 ) -> Result<Option<Vec<u8>>, &'static str> {
     let layout = parse(wire)?;
     if layout.flags & REPORT_DELETION == 0
-        || layout.subject.report_to.0 == 0
+        || !authorized_report_nodes.contains(&layout.subject.report_to.0)
         || layout.subject.source.0 == 0
     {
         return Ok(None);
