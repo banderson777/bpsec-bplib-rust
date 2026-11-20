@@ -163,8 +163,10 @@ reports completion and its published bytes match the input.
 
 Append `restart-source` to terminate the Rust cFE source after the sink
 persists its first receipt, then start a fresh source process and replay
-the staged ADUs. The harness stores the lab creation timestamp ahead of
-the first process so replay uses the same bundle identities. Each protection
-call generates a fresh IV. The check requires byte-identical sink output,
-completion, and an unchanged hash for the first receipt. The source replays
-staged input and does not keep a durable custody queue.
+the staged ADUs. The source stores the run timestamp and protected bundle bytes in a disk
+outbox before sending. It validates each existing entry against the staged
+ADU before replaying it. The harness requires byte-identical sink output,
+completion, and unchanged SHA-256 hashes for the first outbox entry and sink
+receipt. Replay resends the original ciphertext. Newly encoded bundles use
+fresh IVs. The outbox retains files after TCPCL acknowledgements. Custody
+acknowledgement and reclamation remain open.

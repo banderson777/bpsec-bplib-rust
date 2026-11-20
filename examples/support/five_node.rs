@@ -1,13 +1,14 @@
 //! Rust source for a finite legacy five-node lab run.
 
 use bpsec_bplib_rust::{
-    bpsec::protect,
+    bpsec::{protect, unprotect},
     bundle::{Bundle, Ipn},
     connection::DeadlineStream,
     tcpcl::{handshake, send_bundle, SessionInit},
 };
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     net::{Ipv4Addr, TcpStream},
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -58,15 +59,24 @@ pub fn send_run(
         return Err("unexpected first relay identity".into());
     }
 
-    let creation_time_ms = if let Some(path) = std::env::var_os("RUST_BPSEC_CREATION_FILE") {
-        fs::read_to_string(path)?.trim().parse()?
+    let outbox = input.with_file_name("protected-outbox");
+    match fs::create_dir(&outbox) {
+        Ok(()) => fs::File::open(input.parent().ok_or("missing run directory")?)?.sync_all()?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error.into()),
+    }
+    let timestamp_path = outbox.join("creation-ms");
+    let creation_time_ms = if timestamp_path.try_exists()? {
+        fs::read_to_string(&timestamp_path)?.trim().parse()?
     } else {
-        SystemTime::now()
+        let timestamp: u64 = SystemTime::now()
             .duration_since(UNIX_EPOCH)?
             .checked_sub(Duration::from_secs(946_684_800))
             .ok_or("host time precedes DTN epoch")?
             .as_millis()
-            .try_into()?
+            .try_into()?;
+        publish(&timestamp_path, timestamp.to_string().as_bytes())?;
+        timestamp
     };
     let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
     for (sequence, entry) in entries.iter().enumerate() {
@@ -80,7 +90,7 @@ pub fn send_run(
             lifetime_ms: 3_600_000,
             payload: &data,
         };
-        let protected = protect(&key, &bundle.encode_with_block_crcs())?;
+        let protected = staged_bundle(&outbox, &key, &bundle)?;
         send_bundle(
             &mut DeadlineStream::new(&mut socket, timeout)?,
             &peer,
@@ -95,6 +105,52 @@ pub fn send_run(
         }
     }
     println!("Rust cFE source sent {} protected ADUs", entries.len());
+    Ok(())
+}
+
+/// Reuses a protected artifact or durably publishes it before transport starts.
+fn staged_bundle(
+    outbox: &Path,
+    key: &[u8; 32],
+    bundle: &Bundle<'_>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let path = outbox.join(format!("{:08}.cbor", bundle.sequence));
+    match fs::read(&path) {
+        Ok(wire) => {
+            let plain = unprotect(key, &wire)?;
+            if Bundle::decode(&plain)? != *bundle {
+                return Err("protected outbox entry does not match staged ADU".into());
+            }
+            fs::File::open(outbox)?.sync_all()?;
+            Ok(wire)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let wire = protect(key, &bundle.encode_with_block_crcs())?;
+            publish(&path, &wire)?;
+            Ok(wire)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Syncs bytes and atomically links an immutable file into the outbox.
+fn publish(path: &Path, wire: &[u8]) -> io::Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let result = (|| -> io::Result<()> {
+        file.write_all(wire)?;
+        file.sync_all()?;
+        fs::hard_link(&temporary, path)?;
+        fs::remove_file(&temporary)?;
+        fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result?;
     Ok(())
 }
 

@@ -62,10 +62,6 @@ for node in 4 3 2; do
 done
 
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
-if [[ "$mode" == restart-source ]]; then
-    python3 -c 'import time; print(time.time_ns() // 1_000_000 - 946_684_800_000)' >"$stage/source-creation-ms"
-    source_env+=(RUST_BPSEC_CREATION_FILE="$stage/source-creation-ms")
-fi
 if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
     source_env+=(RUST_BPSEC_SOURCE_GATE="$stage/release-source")
 fi
@@ -86,6 +82,7 @@ if [[ "$mode" == restart-sink || "$mode" == restart-source ]]; then
     sha256sum -- "${receipts[0]}" >"$stage/restart-checkpoint.sha256"
 fi
 if [[ "$mode" == restart-source ]]; then
+    sha256sum -- "$stage/run/node1/protected-outbox/00000000.cbor" >"$stage/outbox-checkpoint.sha256"
     kill "$source_pid"
     wait "$source_pid" || true
     [[ ! -e "$stage/run/node5/output/complete" ]]
@@ -148,5 +145,6 @@ if [[ "$mode" == restart-sink ]]; then
 fi
 if [[ "$mode" == restart-source ]]; then
     sha256sum --check "$stage/restart-checkpoint.sha256"
+    sha256sum --check "$stage/outbox-checkpoint.sha256"
     printf 'Restarted Rust source replayed the staged ADUs and completed delivery\n'
 fi
