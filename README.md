@@ -259,3 +259,16 @@ accepted records. It rejects a store with missing or duplicate ordinals
 before forwarding. Restart after the first downstream acceptance has been
 exercised during development. The complete legacy custody lifecycle in this
 restart case remains unverified.
+
+The lab BCB codec exposes separate legacy and RFC 9173 CRC profiles.
+`protect_rfc9173` encodes the encrypted payload without a target CRC, and
+`unprotect_rfc9173` expects that encoding. The existing mixed legacy tests
+still exercise the CRC-bearing lab profile. The CRC-free test vector uses an
+independently assembled CBOR bundle and Python's AESGCM with a fixture-only IV.
+Both profiles are limited to the existing single-target lab security policy.
+
+`update_forwarding_blocks` removes Previous Node, advances Bundle Age by
+a caller-supplied residence interval, and increments Hop Count. It rejects
+duplicate mutable blocks and exhausted hop limits. Tests verify that these
+changes preserve payload authentication. The helper has yet to be wired into
+the live relay's scheduler and expiration processing.

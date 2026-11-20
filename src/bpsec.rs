@@ -20,6 +20,7 @@ struct Layout<'a> {
     primary: &'a [u8],
     extensions: Vec<&'a [u8]>,
     payload: &'a [u8],
+    payload_crc: bool,
     security: Option<(u64, &'a [u8])>,
     highest: u64,
     custody: Option<CustodyLocation>,
@@ -28,6 +29,21 @@ struct Layout<'a> {
 /// Adds one BCB with a random 96-bit IV from the system crypto provider.
 /// Returns only complete encoded output of at most 17,000 bytes.
 pub fn protect(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
+    protect_profile(key, plain, true)
+}
+
+/// Protects the lab's single payload target using RFC 9173 CRC handling.
+/// The encrypted target is encoded with CRC type zero.
+pub fn protect_rfc9173(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
+    protect_profile(key, plain, false)
+}
+
+/// Applies the common lab policy using the selected ciphertext encoding.
+fn protect_profile(
+    key: &[u8; 32],
+    plain: &[u8],
+    legacy_crc: bool,
+) -> Result<Vec<u8>, &'static str> {
     let layout = parse(plain)?;
     if layout.security.is_some() {
         return Err("bundle already has a security block");
@@ -59,7 +75,7 @@ pub fn protect(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
     out.extend([1, 0]);
     encode_uint(&mut out, 0x40, asb.len() as u64);
     out.extend(asb);
-    append_payload(&mut out, &encrypted);
+    append_payload(&mut out, &encrypted, legacy_crc);
     if out.len() > LIMIT {
         return Err("protected bundle exceeds lab limit");
     }
@@ -68,8 +84,26 @@ pub fn protect(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
 
 /// Verifies the BCB policy and authentication tag before returning plaintext.
 pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+    unprotect_profile(key, wire, true)
+}
+
+/// Authenticates the restricted RFC 9173 wire profile and restores a local
+/// plaintext CRC-16 for the lab's downstream bundle decoder.
+pub fn unprotect_rfc9173(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+    unprotect_profile(key, wire, false)
+}
+
+/// Authenticates a BCB only when its target matches the selected wire profile.
+fn unprotect_profile(
+    key: &[u8; 32],
+    wire: &[u8],
+    legacy_crc: bool,
+) -> Result<Vec<u8>, &'static str> {
     let layout = parse(wire)?;
     let (number, mut asb) = layout.security.ok_or("missing BCB")?;
+    if layout.payload_crc != legacy_crc {
+        return Err("encrypted payload CRC does not match the selected profile");
+    }
     expect(&mut asb, PREFIX)?;
     let (iv, rest) = asb.split_at_checked(12).ok_or("truncated BCB IV")?;
     asb = rest;
@@ -87,7 +121,7 @@ pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     )
     .map_err(|_| "payload authentication failed")?;
     let mut out = start_bundle(&layout);
-    append_payload(&mut out, &plaintext);
+    append_payload(&mut out, &plaintext, true);
     verify_plain(&out)?;
     Ok(out)
 }
@@ -114,6 +148,80 @@ pub fn replace_custody(
     out.extend(block);
     out.extend(&wire[end..]);
     Ok((previous, out))
+}
+
+/// Applies BPv7 forwarding rules to mutable blocks in the supported BCB
+/// profile. Removes Previous Node, adds residence time to Bundle Age, and
+/// increments Hop Count. The caller measures residence time and enforces
+/// bundle lifetime and routing policy separately.
+pub fn update_forwarding_blocks(wire: &[u8], residence_ms: u64) -> Result<Vec<u8>, &'static str> {
+    let layout = parse(wire)?;
+    let mut out = Vec::with_capacity(wire.len());
+    let mut offset = 0;
+    let mut seen = [false; 3];
+    for block in layout.extensions {
+        let mut fields = &block[1..];
+        let kind = decode_uint(&mut fields, 0)?;
+        let slot = match kind {
+            6 => 0,
+            7 => 1,
+            10 => 2,
+            _ => continue,
+        };
+        if std::mem::replace(&mut seen[slot], true) {
+            return Err("duplicate mutable forwarding block");
+        }
+        let start = block.as_ptr() as usize - wire.as_ptr() as usize;
+        out.extend(&wire[offset..start]);
+        offset = start + block.len();
+        if kind == 6 {
+            continue;
+        }
+        let number = decode_uint(&mut fields, 0)?;
+        let flags = decode_uint(&mut fields, 0)?;
+        expect(&mut fields, &[1])?;
+        let mut data = bytes(&mut fields)?;
+        let mut updated = Vec::new();
+        if kind == 7 {
+            let age = decode_uint(&mut data, 0)?
+                .checked_add(residence_ms)
+                .ok_or("bundle age overflow")?;
+            encode_uint(&mut updated, 0, age);
+        } else {
+            expect(&mut data, &[0x82])?;
+            let limit = decode_uint(&mut data, 0)?;
+            let count = decode_uint(&mut data, 0)?;
+            if !(1..=255).contains(&limit) || count >= limit {
+                return Err("bundle hop limit exceeded");
+            }
+            updated.push(0x82);
+            encode_uint(&mut updated, 0, limit);
+            encode_uint(&mut updated, 0, count + 1);
+        }
+        if !data.is_empty() {
+            return Err("trailing forwarding block data");
+        }
+        append_crc_block(&mut out, kind, number, flags, &updated);
+    }
+    out.extend(&wire[offset..]);
+    if out.len() > LIMIT {
+        return Err("forwarded bundle exceeds lab limit");
+    }
+    Ok(out)
+}
+
+/// Adds a canonical block with CRC-16 in the supported forwarding profile.
+fn append_crc_block(out: &mut Vec<u8>, kind: u64, number: u64, flags: u64, data: &[u8]) {
+    let start = out.len();
+    out.push(0x86);
+    for value in [kind, number, flags, 1] {
+        encode_uint(out, 0, value);
+    }
+    encode_uint(out, 0x40, data.len() as u64);
+    out.extend(data);
+    out.push(0x42);
+    let crc = crc16(out[start..].iter().copied().chain([0, 0]));
+    out.extend(crc.to_be_bytes());
 }
 
 /// Checks the accepted endpoint policy without exposing plaintext to callers.
@@ -146,14 +254,16 @@ fn start_bundle(layout: &Layout<'_>) -> Vec<u8> {
 }
 
 /// Writes a CRC-16 payload block and closes the bundle.
-fn append_payload(out: &mut Vec<u8>, data: &[u8]) {
+fn append_payload(out: &mut Vec<u8>, data: &[u8], with_crc: bool) {
     let start = out.len();
-    out.extend([0x86, 1, 1, 0, 1]);
+    out.extend([0x85 + u8::from(with_crc), 1, 1, 0, u8::from(with_crc)]);
     encode_uint(out, 0x40, data.len() as u64);
     out.extend(data);
-    out.push(0x42);
-    let crc = crc16(out[start..].iter().copied().chain([0, 0]));
-    out.extend(crc.to_be_bytes());
+    if with_crc {
+        out.push(0x42);
+        let crc = crc16(out[start..].iter().copied().chain([0, 0]));
+        out.extend(crc.to_be_bytes());
+    }
     out.push(0xff);
 }
 
@@ -219,8 +329,10 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
         highest = highest.max(number);
         let data = bytes(&mut wire)?;
         match (array, kind, number, flags, crc) {
-            (0x86, 1, 1, 0, 1) => {
-                check_crc(block, &mut wire)?;
+            (0x86, 1, 1, 0, 1) | (0x85, 1, 1, 0, 0) => {
+                if crc == 1 {
+                    check_crc(block, &mut wire)?;
+                }
                 if wire != [0xff] {
                     return Err("payload must end the bundle");
                 }
@@ -228,6 +340,7 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                     primary,
                     extensions,
                     payload: data,
+                    payload_crc: crc == 1,
                     security,
                     highest,
                     custody,
@@ -280,10 +393,70 @@ mod tests {
         let mut changed = protected[..payload_block].to_vec();
         let mut ciphertext = layout.payload.to_vec();
         ciphertext[0] ^= 1;
-        append_payload(&mut changed, &ciphertext);
+        append_payload(&mut changed, &ciphertext, true);
         assert_eq!(
             unprotect(&key, &changed),
             Err("payload authentication failed")
+        );
+    }
+}
+
+#[cfg(test)]
+mod rfc9173_tests {
+    use super::*;
+
+    #[test]
+    fn ciphertext_crc_profiles_are_explicit_and_incompatible() {
+        let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
+        let key = [7; 32];
+        let standard = protect_rfc9173(&key, plain).unwrap();
+        let layout = parse(&standard).unwrap();
+        assert!(!layout.payload_crc);
+        assert_eq!(unprotect_rfc9173(&key, &standard).unwrap(), plain);
+        assert!(unprotect(&key, &standard).is_err());
+        let legacy = protect(&key, plain).unwrap();
+        assert!(parse(&legacy).unwrap().payload_crc);
+        assert!(unprotect_rfc9173(&key, &legacy).is_err());
+        let mut changed = standard;
+        let payload_tail = changed.len() - 2;
+        changed[payload_tail] ^= 1;
+        assert_eq!(
+            unprotect_rfc9173(&key, &changed),
+            Err("payload authentication failed")
+        );
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests {
+    use super::*;
+
+    #[test]
+    fn mutable_blocks_update_without_invalidating_bcb() {
+        let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
+        let key = [7; 32];
+        let wire = protect_rfc9173(&key, plain).unwrap();
+        let forwarded = update_forwarding_blocks(&wire, 5).unwrap();
+        let recovered = unprotect_rfc9173(&key, &forwarded).unwrap();
+        let original = Bundle::decode_legacy_lab(plain).unwrap();
+        assert_eq!(Bundle::decode_legacy_lab(&recovered).unwrap(), original);
+        let layout = parse(&forwarded).unwrap();
+        assert!(layout.extensions.iter().all(|block| block[1] != 6));
+        assert!(layout
+            .extensions
+            .iter()
+            .any(|block| block.starts_with(&[0x86, 7, 3, 0, 1, 0x42, 0x18, 0xce])));
+        assert!(layout
+            .extensions
+            .iter()
+            .any(|block| block.starts_with(&[0x86, 10, 4, 0, 1, 0x43, 0x82, 10, 2])));
+        let mut wire = forwarded;
+        for _ in 0..8 {
+            wire = update_forwarding_blocks(&wire, 0).unwrap();
+        }
+        assert_eq!(
+            update_forwarding_blocks(&wire, 0),
+            Err("bundle hop limit exceeded")
         );
     }
 }
