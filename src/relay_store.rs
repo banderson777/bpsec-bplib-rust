@@ -129,20 +129,32 @@ impl RelayStore {
     /// Loads pending records after restart. In-progress temporary files are ignored.
     /// A corrupt committed record stops recovery rather than being silently skipped.
     pub fn pending(&self) -> io::Result<Vec<RelayRecord>> {
+        self.load(false)
+    }
+
+    /// Loads durably accepted records for sequence recovery and deduplication.
+    pub fn accepted(&self) -> io::Result<Vec<RelayRecord>> {
+        self.load(true)
+    }
+
+    /// Loads one state, validating paths and resolving interrupted cleanup.
+    fn load(&self, accepted: bool) -> io::Result<Vec<RelayRecord>> {
+        let extension = if accepted { "accepted" } else { "pending" };
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
-            if entry.path().extension().is_none_or(|ext| ext != "pending") {
+            if entry.path().extension().is_none_or(|ext| ext != extension) {
                 continue;
             }
             let path = entry.path();
             let bytes = fs::read(&path)?;
             let record = decode_record(&bytes)?;
-            if read_matching(&path.with_extension("accepted"), &bytes)? {
-                continue;
-            }
-            if entry.file_name() != std::ffi::OsStr::new(&record_name(record.upstream)) {
+            let expected = PathBuf::from(record_name(record.upstream)).with_extension(extension);
+            if path.file_name() != expected.file_name() {
                 return Err(invalid_data("relay record filename mismatch"));
+            }
+            if !accepted && read_matching(&path.with_extension("accepted"), &bytes)? {
+                continue;
             }
             records.push(record);
         }

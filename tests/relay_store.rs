@@ -120,6 +120,10 @@ fn acceptance_survives_restart_without_requeuing_upstream_retries() {
     // Recreate the crash window after linking acceptance but before cleanup.
     fs::hard_link(&accepted, path.join("20-0-7-3.pending")).unwrap();
     assert!(restarted.pending().unwrap().is_empty());
+    assert_eq!(
+        restarted.accepted().unwrap().as_slice(),
+        std::slice::from_ref(&record)
+    );
     assert_eq!(restarted.accept(&wire, DOWNSTREAM).unwrap(), record);
     assert!(restarted.acknowledge(&record, &[signal]).unwrap());
     assert!(!path.join("20-0-7-3.pending").exists());

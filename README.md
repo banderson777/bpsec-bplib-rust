@@ -253,3 +253,9 @@ recovers and forwards the pending record while the source is stopped. After
 the first downstream acceptance, the harness restarts the source to send the
 remaining ADU. It verifies the recovered record's hash and exact sink output.
 This finite case restarts with the first sequence pending.
+
+The relay restores its next downstream sequence from both pending and
+accepted records. It rejects a store with missing or duplicate ordinals
+before forwarding. Restart after the first downstream acceptance has been
+exercised during development. The complete legacy custody lifecycle in this
+restart case remains unverified.

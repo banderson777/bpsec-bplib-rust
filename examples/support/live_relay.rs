@@ -84,8 +84,22 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
     }
 
     let recovered = store.pending()?;
-    if recovered.len() > count {
-        return Err("relay queue exceeds configured transfer count".into());
+    let accepted = store.accepted()?;
+    let mut assigned: Vec<_> = recovered
+        .iter()
+        .chain(&accepted)
+        .map(|record| record.downstream.sequence_number)
+        .collect();
+    assigned.sort_unstable();
+    if assigned.len() > count || assigned.iter().copied().ne(0..assigned.len() as u64) {
+        return Err("relay store has inconsistent downstream sequence history".into());
+    }
+    let next_sequence = assigned.len() as u64;
+    if !accepted.is_empty() {
+        writeln!(
+            io::stdout(),
+            "Rust relay restored {next_sequence} assigned sequences"
+        )?;
     }
     for record in &recovered {
         writeln!(
@@ -96,7 +110,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         forward(&store, record, &mut downstream, &local, &peer)?;
     }
     let gate = std::env::var_os("RUST_BPSEC_RELAY_GATE");
-    for index in recovered.len() as u64..count as u64 {
+    for index in next_sequence..count as u64 {
         let (_, wire) = receive_bundle(
             &mut DeadlineStream::new(&mut upstream, WAIT)?,
             &local,
