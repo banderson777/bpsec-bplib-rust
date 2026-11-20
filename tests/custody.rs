@@ -37,3 +37,33 @@ fn rejects_duplicate_dispositions_and_range_overflow() {
         Err("invalid CCS sequence span")
     );
 }
+
+#[test]
+fn checks_the_administrative_flag_crc_and_endpoints_before_decoding() {
+    use bpsec_bplib_rust::{bundle::Ipn, custody::decode_ccs_bundle};
+    let wire = include_bytes!("fixtures/legacy-ccs-crc16.cbor");
+    let signals = decode_ccs_bundle(wire, Ipn(20, 0), Ipn(10, 0)).unwrap();
+    assert_eq!(signals[0].sequence_id, 7);
+    assert!(signals[0].accepted);
+    assert!(signals[0].ranges[0].contains(&0));
+    assert_eq!(
+        decode_ccs_bundle(wire, Ipn(30, 0), Ipn(10, 0)),
+        Err("unexpected CCS endpoints")
+    );
+    assert_eq!(
+        decode_ccs_bundle(wire, Ipn(20, 0), Ipn(11, 0)),
+        Err("unexpected CCS endpoints")
+    );
+    let mut changed = *wire;
+    changed[3] = 4;
+    assert_eq!(
+        decode_ccs_bundle(&changed, Ipn(20, 0), Ipn(10, 0)),
+        Err("unsupported primary flags")
+    );
+    let mut changed = *wire;
+    changed[wire.len() - 5] ^= 1;
+    assert_eq!(
+        decode_ccs_bundle(&changed, Ipn(20, 0), Ipn(10, 0)),
+        Err("invalid payload CRC-16")
+    );
+}

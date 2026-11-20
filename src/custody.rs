@@ -1,6 +1,6 @@
 //! Compressed custody signal records used by the legacy BPLib lab.
 
-use crate::bundle::{decode_uint, expect};
+use crate::bundle::{decode_uint, expect, Bundle, Ipn};
 use std::ops::RangeInclusive;
 
 /// A custody disposition for an identified sequence set.
@@ -12,6 +12,27 @@ pub struct CustodySignal {
     pub accepted: bool,
     /// Inclusive runs covered by the disposition. Gaps are omitted.
     pub ranges: Vec<RangeInclusive<u64>>,
+}
+
+/// Validates a legacy CCS bundle and decodes records addressed to this source.
+/// CRCs detect corruption. The caller must establish trust in the ingress
+/// contact independently, because endpoint fields are not authentication.
+pub fn decode_ccs_bundle(
+    wire: &[u8],
+    expected_custodian: Ipn,
+    local_admin: Ipn,
+) -> Result<Vec<CustodySignal>, &'static str> {
+    if wire.len() > 17_000 {
+        return Err("CCS bundle exceeds lab limit");
+    }
+    let bundle = Bundle::decode_legacy_admin(wire)?;
+    if bundle.source != expected_custodian
+        || bundle.destination != local_admin
+        || bundle.report_to != Ipn(0, 0)
+    {
+        return Err("unexpected CCS endpoints");
+    }
+    decode_ccs(bundle.payload)
 }
 
 /// Decodes a legacy CCS administrative payload.

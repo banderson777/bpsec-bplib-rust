@@ -176,3 +176,8 @@ BPLib administrative payloads. It preserves compact ranges and bounds their
 span. The source outbox does not consume these signals yet. That integration
 requires validating the containing bundle and associating each sequence with
 the expected custodian and the source's persisted records.
+
+`decode_ccs_bundle` checks the administrative flag, CRC-16 blocks, and
+expected source and destination IPN addresses before parsing the signal.
+It accepts the legacy lab's optional age block. Contact trust and persistent
+sequence matching are still required before reclaiming an outbox entry.

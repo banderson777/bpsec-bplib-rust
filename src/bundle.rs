@@ -16,6 +16,13 @@ pub struct Bundle<'a> {
     pub payload: &'a [u8],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecodeProfile {
+    TwoBlock,
+    LegacyData,
+    LegacyAdministrative,
+}
+
 impl<'a> Bundle<'a> {
     /// Encodes a primary block and payload block using definite-length fields.
     pub fn encode(&self) -> Vec<u8> {
@@ -65,24 +72,36 @@ impl<'a> Bundle<'a> {
     /// Decodes exactly one supported bundle, borrowing the payload bytes.
     /// Returns an error on truncation, trailing input or unsupported fields.
     pub fn decode(wire: &'a [u8]) -> Result<Self, &'static str> {
-        Self::decode_profile(wire, false)
+        Self::decode_profile(wire, DecodeProfile::TwoBlock)
     }
 
     /// Inspects a legacy lab bundle with CRC-16 blocks and optional extensions.
     /// Validates block CRCs and numbering. Extension contents are opaque and are
     /// not interpreted for routing, custody, or BPSec.
     pub fn decode_legacy_lab(wire: &'a [u8]) -> Result<Self, &'static str> {
-        Self::decode_profile(wire, true)
+        Self::decode_profile(wire, DecodeProfile::LegacyData)
+    }
+
+    /// Parses a CRC-16 administrative bundle from the legacy IPN lab.
+    pub(crate) fn decode_legacy_admin(wire: &'a [u8]) -> Result<Self, &'static str> {
+        Self::decode_profile(wire, DecodeProfile::LegacyAdministrative)
     }
 
     /// Parses the common primary fields and the selected canonical block profile.
-    fn decode_profile(mut wire: &'a [u8], legacy: bool) -> Result<Self, &'static str> {
+    fn decode_profile(mut wire: &'a [u8], profile: DecodeProfile) -> Result<Self, &'static str> {
+        let legacy = profile != DecodeProfile::TwoBlock;
+        let admin = profile == DecodeProfile::LegacyAdministrative;
         expect(&mut wire, &[0x9f])?;
         let primary = wire;
         let with_crc = wire.starts_with(&[0x89]);
         expect(&mut wire, &[if with_crc { 0x89 } else { 0x88 }, 7])?;
         let flags = decode_uint(&mut wire, 0)?;
-        if flags != 0 && !(legacy && flags == 4) {
+        let valid_flags = match profile {
+            DecodeProfile::TwoBlock => flags == 0,
+            DecodeProfile::LegacyData => matches!(flags, 0 | 4),
+            DecodeProfile::LegacyAdministrative => flags == 2,
+        };
+        if !valid_flags {
             return Err("unsupported primary flags");
         }
         expect(&mut wire, &[u8::from(with_crc)])?;
@@ -112,7 +131,10 @@ impl<'a> Bundle<'a> {
                 if kind <= 1 || number <= 1 || !numbers.insert(number) {
                     return Err("invalid extension block type or number");
                 }
-                decode_uint(&mut wire, 0)?;
+                let block_flags = decode_uint(&mut wire, 0)?;
+                if admin && (kind != 7 || number != 2 || block_flags != 0) {
+                    return Err("unsupported administrative extension");
+                }
                 expect(&mut wire, &[1])?;
                 let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
                     .map_err(|_| "extension length does not fit this platform")?;
