@@ -3,6 +3,7 @@
 use bpsec_bplib_rust::{
     bib::{add_payload_bib_with_scope, verify_payload_bib_with_scope, IntegrityScope},
     bundle::{Bundle, Ipn},
+    combined,
     connection::StcpConnection,
 };
 use std::{
@@ -20,22 +21,37 @@ const PAYLOAD: &[u8] = b"native cFE full-scope payload BIB";
 /// Loads the fixture key and runs the configured source or destination task.
 pub fn run(role: &str) -> Result<(), Box<dyn std::error::Error>> {
     let key_path = std::env::var_os("RUST_BPSEC_BIB_KEY_FILE").ok_or("missing BIB key file")?;
-    let mut key_file = File::open(key_path)?;
-    let mut key = [0; 64];
-    key_file.read_exact(&mut key)?;
-    if key_file.read(&mut [0])? != 0 {
-        return Err("expected a 64-byte BIB fixture key".into());
-    }
+    let key = read_key::<64>(key_path)?;
+    let encryption = std::env::var_os("RUST_BPSEC_BCB_KEY_FILE")
+        .map(read_key::<32>)
+        .transpose()?;
     match role {
-        "source" => send(&key, false),
-        "source-expect-rejection" => send(&key, true),
-        "destination" => receive(&key),
+        "source" => send(&key, encryption.as_ref(), false),
+        "source-expect-rejection" => send(&key, encryption.as_ref(), true),
+        "destination" => receive(&key, encryption.as_ref()),
         _ => Err("unknown native BIB fixture role".into()),
     }
 }
 
+/// Loads exactly the selected context's fixture key length.
+fn read_key<const N: usize>(
+    path: std::ffi::OsString,
+) -> Result<[u8; N], Box<dyn std::error::Error>> {
+    let mut file = File::open(path)?;
+    let mut key = [0; N];
+    file.read_exact(&mut key)?;
+    if file.read(&mut [0])? != 0 {
+        return Err("unexpected BPSec fixture key length".into());
+    }
+    Ok(key)
+}
+
 /// Signs the fixed plaintext fixture and checks the destination response.
-fn send(key: &[u8; 64], expect_rejection: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn send(
+    key: &[u8; 64],
+    encryption: Option<&[u8; 32]>,
+    expect_rejection: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let peer: SocketAddr = std::env::var("RUST_BPSEC_BIB_PEER")?.parse()?;
     if !peer.is_ipv4() || !peer.ip().is_loopback() {
         return Err("BIB fixture requires a loopback IPv4 peer".into());
@@ -55,12 +71,12 @@ fn send(key: &[u8; 64], expect_rejection: bool) -> Result<(), Box<dyn std::error
         lifetime_ms: 60_000,
         payload: PAYLOAD,
     };
-    let wire = add_payload_bib_with_scope(
-        &bundle.encode_with_crc32c(),
-        key,
-        SOURCE,
-        IntegrityScope::FULL,
-    )?;
+    let plain = bundle.encode_with_crc32c();
+    let wire = if let Some(encryption) = encryption {
+        combined::seal(&plain, key, encryption, SOURCE)?
+    } else {
+        add_payload_bib_with_scope(&plain, key, SOURCE, IntegrityScope::FULL)?
+    };
     let mut session =
         StcpConnection::new(TcpStream::connect_timeout(&peer, TIMEOUT)?, 1024, TIMEOUT)?;
     session.send(&wire)?;
@@ -82,7 +98,10 @@ fn send(key: &[u8; 64], expect_rejection: bool) -> Result<(), Box<dyn std::error
 }
 
 /// Delivers the payload to the echo step only after full-scope verification.
-fn receive(key: &[u8; 64]) -> Result<(), Box<dyn std::error::Error>> {
+fn receive(
+    key: &[u8; 64],
+    encryption: Option<&[u8; 32]>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     writeln!(
@@ -104,7 +123,11 @@ fn receive(key: &[u8; 64]) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut session = StcpConnection::new(socket, 1024, TIMEOUT)?;
     let wire = session.receive()?;
-    let plain = verify_payload_bib_with_scope(&wire, key, SOURCE, IntegrityScope::FULL)?;
+    let plain = if let Some(encryption) = encryption {
+        combined::open(&wire, key, encryption, SOURCE)?
+    } else {
+        verify_payload_bib_with_scope(&wire, key, SOURCE, IntegrityScope::FULL)?
+    };
     let bundle = Bundle::decode(&plain)?;
     if bundle.destination != DESTINATION || bundle.source != SOURCE {
         return Err("unexpected verified BIB bundle endpoints".into());

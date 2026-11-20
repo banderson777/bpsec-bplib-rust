@@ -393,5 +393,17 @@ Two isolated cFE tasks transmit a full-scope BIB over loopback STCP. The
 destination verifies the configured security source and MAC before echoing
 the payload. A second run uses mismatched keys and checks that the
 destination returns no payload. The fixture uses private, per-run key
-files. Mission key provisioning, other targets, and shared BIB/BCB
-processing remain open.
+files. Mission key provisioning and other targets remain open.
+
+Append `combined` to the native BIB fixture command to exercise shared
+payload integrity and confidentiality. The Rust source adds the full-scope
+BIB first, then encrypts the payload and the BIB with separate AES-256-GCM
+BCBs and distinct nonces. The destination authenticates and decrypts both
+targets before verifying the BIB and delivering plaintext. The negative
+case keeps the AES key correct and changes the HMAC key to verify that
+successful decryption alone cannot release the payload.
+
+The combined codec uses dedicated keys, fixed block numbering, one payload
+integrity target, and one security source in a two-block IPN input bundle.
+Its native fixture uses Rust at both endpoints. Legacy interoperability
+for the combined profile and other target layouts remain open.

@@ -410,7 +410,7 @@ fn start_bundle(layout: &Layout<'_>) -> Vec<u8> {
 }
 
 /// Writes the payload block with its selected CRC type and closes the bundle.
-fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
+pub(crate) fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
     let start = out.len();
     out.extend([0x85 + u8::from(crc != Crc::None), 1, 1, 0, crc as u8]);
     encode_uint(out, 0x40, data.len() as u64);
@@ -420,7 +420,7 @@ fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
 }
 
 /// Takes one definite-length byte string from a bounded bundle.
-fn bytes<'a>(wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
+pub(crate) fn bytes<'a>(wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
     let length = usize::try_from(decode_uint(wire, 0x40)?).map_err(|_| "invalid length")?;
     let (value, rest) = wire
         .split_at_checked(length)

@@ -4,7 +4,7 @@ use crate::bundle::{decode_ipn, decode_uint, encode_uint, expect, Bundle, Crc, I
 use openssl::{hash::MessageDigest, memcmp, pkey::PKey, sign::Signer};
 
 const LIMIT: usize = 17_000;
-const HEADER: &[u8] = &[0x85, 11, 2, 0, 0];
+pub(crate) const HEADER: &[u8] = &[0x85, 11, 2, 0, 0];
 const PARAMETERS: &[u8] = &[0x82, 0x82, 1, 7, 0x82, 3];
 const RESULT: &[u8] = &[0x81, 0x81, 0x82, 1, 0x58, 64];
 
@@ -124,7 +124,7 @@ pub fn verify_payload_bib_with_scope(
 }
 
 /// Locates and validates the bounded primary block while preserving its bytes.
-fn split_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
+pub(crate) fn split_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
     if wire.len() > LIMIT {
         return Err("BIB bundle exceeds lab limit");
     }

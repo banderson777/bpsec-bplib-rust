@@ -3,6 +3,7 @@
 pub mod bib;
 pub mod bpsec;
 pub mod bundle;
+pub mod combined;
 pub mod connection;
 pub mod custody;
 pub mod relay_store;

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Verify full-scope BIB delivery and rejection between native cFE tasks.
 set -euo pipefail
-if [[ $# != 2 ]]; then
-    printf 'Usage: %s /path/to/core-cpu1 /path/to/sample_app.dir/flags.make\n' "$0" >&2
+if [[ $# != 2 && ( $# != 3 || $3 != combined ) ]]; then
+    printf 'Usage: %s /path/to/core-cpu1 /path/to/sample_app.dir/flags.make [combined]\n' "$0" >&2
     exit 2
 fi
 core=$(realpath -e -- "$1")
@@ -15,6 +15,12 @@ make -f examples/Makefile.cfs CFE_FLAGS="$flags" RUST_TARGET_DIR="$stage/target"
 (umask 077
  head -c 64 /dev/urandom >"$stage/shared.key"
  head -c 64 /dev/urandom >"$stage/wrong.key")
+
+encryption_env=()
+if [[ $# == 3 ]]; then
+    (umask 077; head -c 32 /dev/urandom >"$stage/encryption.key")
+    encryption_env=(RUST_BPSEC_BCB_KEY_FILE="$stage/encryption.key")
+fi
 
 pids=()
 # Reap the isolated cores once the checks finish or an assertion fails.
@@ -34,7 +40,7 @@ for mode in accepted rejected; do
     done
     destination_log="$stage/$mode/destination.log"
     source_log="$stage/$mode/source.log"
-    (cd "$stage/$mode/destination" && exec env RUST_BPSEC_BIB_ROLE=destination \
+    (cd "$stage/$mode/destination" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE=destination \
         RUST_BPSEC_BIB_KEY_FILE="$stage/shared.key" \
         timeout --kill-after=2s 24s ./core-cpu1) >"$destination_log" 2>&1 &
     pids+=("$!")
@@ -52,7 +58,7 @@ for mode in accepted rejected; do
         source_role=source-expect-rejection
         key="$stage/wrong.key"
     fi
-    (cd "$stage/$mode/source" && exec env RUST_BPSEC_BIB_ROLE="$source_role" \
+    (cd "$stage/$mode/source" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE="$source_role" \
         RUST_BPSEC_BIB_KEY_FILE="$key" RUST_BPSEC_BIB_PEER="$address" \
         timeout --kill-after=2s 24s ./core-cpu1) >"$source_log" 2>&1 &
     pids+=("$!")
