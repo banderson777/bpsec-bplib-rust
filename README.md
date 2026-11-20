@@ -319,4 +319,7 @@ or their lifetime expires.
 The controlled recovery test verifies two TCPCL hops for a report addressed
 to `ipn:10.7`. It checks retry after a lost acknowledgment, receipt by the
 configured next hop, and byte-for-byte receipt at the destination. The
-onward hop uses a simulated peer.
+onward hop in that test uses a simulated peer. The separate
+`check_bpnode_relay.sh` interoperability test injects an encoded report from
+`ipn:30.0` into native legacy BPNode 2 and checks its envelope and payload at
+`ipn:10.0` over the upstream contact.
