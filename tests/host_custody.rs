@@ -1,0 +1,179 @@
+use bpsec_bplib_rust::{
+    connection::StcpConnection,
+    host_custody::{Store, MAX_FRAME},
+};
+use std::{
+    fs,
+    net::TcpListener,
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[test]
+fn recover_backlog_after_outage_restart_and_lost_ack() {
+    let timeout = Duration::from_secs(5);
+    for count in [1u128, 32, 512] {
+        let root = std::env::temp_dir().join(format!(
+            "rust-custody-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            count
+        ));
+        fs::create_dir(&root).unwrap();
+        let src = root.join("source.db");
+        let dst = root.join("sink.db");
+        let frame = |n: u128| [n.to_be_bytes().as_slice(), b"example payload"].concat();
+        let source = Store::open(&src).unwrap();
+        source.accept(&frame(0)).unwrap();
+        // The peer accepts the frame durably, then disconnects before sending its ACK.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut conn =
+                    StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+                Store::open(&dst)
+                    .unwrap()
+                    .accept(&conn.receive().unwrap())
+                    .unwrap();
+            });
+            assert!(source.forward_one(addr, timeout).is_err());
+        });
+        drop(listener);
+        assert!(source.forward_one(addr, timeout).is_err());
+        for n in 1..count {
+            source.accept(&frame(n)).unwrap();
+        }
+        drop(source);
+        let source = Store::open(&src).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let sink = Store::open(&dst).unwrap();
+                for _ in 0..count {
+                    sink.receive_one(listener.accept().unwrap().0, timeout)
+                        .unwrap();
+                }
+            });
+            for _ in 0..count {
+                assert!(source.forward_one(addr, timeout).unwrap());
+            }
+        });
+        source.accept(&frame(0)).unwrap();
+        assert!(source.oldest().unwrap().is_none());
+        let mut conflicting = frame(0);
+        conflicting.push(1);
+        assert!(source.accept(&conflicting).is_err());
+        let db = rusqlite::Connection::open(&dst).unwrap();
+        let rows: Vec<Vec<u8>> = db
+            .prepare("SELECT frame FROM records ORDER BY sequence")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, (0..count).map(frame).collect::<Vec<_>>());
+        drop(db);
+        drop(source);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn five_nodes_resume_after_relay_process_restart() {
+    use std::{
+        path::Path,
+        process::{Child, Command, Stdio},
+        time::Instant,
+    };
+    struct Node(Child);
+    impl Drop for Node {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn wait_for(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for custody transfer"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    fn held(db: &Path) -> usize {
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT count(*) FROM records WHERE frame IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap_or(0)
+    }
+    let root = std::env::temp_dir().join(format!(
+        "custody-chain-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let listeners: Vec<_> = (0..5)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let addrs: Vec<_> = listeners
+        .iter()
+        .map(|l| l.local_addr().unwrap().to_string())
+        .collect();
+    let dbs: Vec<_> = (0..5).map(|i| root.join(format!("node{i}.db"))).collect();
+    let start = |i: usize| {
+        Node(
+            Command::new(env!("CARGO_BIN_EXE_custody_node"))
+                .arg("run")
+                .arg(&dbs[i])
+                .arg(&addrs[i])
+                .arg(addrs.get(i + 1).map(String::as_str).unwrap_or("sink"))
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    drop(listeners);
+    let payloads: Vec<_> = (0u128..32)
+        .map(|i| [i.to_be_bytes().as_slice(), b"five hops"].concat())
+        .collect();
+    let src = Store::open(&dbs[0]).unwrap();
+    let n1 = start(0);
+    let n2 = start(1);
+    let n3 = start(2);
+    for frame in &payloads {
+        src.accept(frame).unwrap();
+    }
+    wait_for(|| {
+        held(&dbs[2]) == payloads.len() && src.oldest().unwrap().is_none() && held(&dbs[1]) == 0
+    });
+    drop((n1, n2, n3, src));
+    let nodes = [start(4), start(3), start(2)];
+    wait_for(|| held(&dbs[4]) == payloads.len() && held(&dbs[2]) == 0 && held(&dbs[3]) == 0);
+    drop(nodes);
+    let sink = rusqlite::Connection::open(&dbs[4]).unwrap();
+    let received: Vec<Vec<u8>> = sink
+        .prepare("SELECT frame FROM records ORDER BY sequence")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(received, payloads);
+    drop(sink);
+    fs::remove_dir_all(root).unwrap();
+}

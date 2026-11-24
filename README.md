@@ -416,3 +416,36 @@ receiving Rust probe decrypts and validates it. The shipped legacy endpoint
 bridge accepts the single-BCB control and rejects the combined bundle
 without returning plaintext. Its policy supports one payload BCB and
 rejects BIBs. Other target layouts remain open.
+
+## Five-node host trace and benchmark
+
+```sh
+cargo run --locked --release --example stcp_chain -- 3 8192 trace > trace.csv
+cargo run --locked --release --example stcp_chain -- 10000 65536
+```
+
+The example passes numbered test frames through four loopback TCP links. CSV
+events show when each relay receives a frame, when its local socket write
+finishes, and when the sink accepts the frame. Correlate by `frame_id` and sort
+by `elapsed_us` to follow a frame. The example prints delivered throughput to
+stderr. Run without tracing when comparing throughput to avoid measuring CSV
+output. The IDs belong to the test workload. Socket write completion confirms
+local submission of bytes. The benchmark uses one host, one clock, and an
+always-connected topology without persistent queues.
+
+## Durable forwarding across interrupted contacts
+
+From this crate, run each node command in its own terminal. Use one local database per node and reuse its path on restart. Each node has one fixed next hop.
+
+```sh
+cargo run --locked --bin custody_node -- run sink.db 127.0.0.1:41003 sink
+cargo run --locked --bin custody_node -- run relay.db 127.0.0.1:41002 127.0.0.1:41003
+cargo run --locked --bin custody_node -- run source.db 127.0.0.1:41001 127.0.0.1:41002
+cargo run --locked --bin custody_node -- enqueue source.db 00000000000000000000000000000001 segment.ts
+```
+
+Assign a unique 16-byte ID to each payload and reuse it on retry. On a trusted link, the sender transmits one STCP frame containing the ID and payload. The receiver commits the frame to SQLite with full synchronous writes before replying with an STCP frame containing `ACK1` and the ID. A sender releases its payload only after validating that reply. A digest retained at each hop makes duplicate acceptance idempotent and detects conflicting reuse of an ID. At the sink, the `records.frame` column retains the ID followed by the original bytes.
+
+A separate forwarding worker polls the oldest pending record while the listener accepts arrivals. A failed contact or missing acknowledgement leaves the record eligible for retry after one second. The ten-second socket timeout applies to each complete frame transfer. Pending records have no automatic expiry. Capacity depends on local disk space, including retained digests and sink payloads.
+
+The custody tests exercise 1, 32, and 512 frames, a lost acknowledgement, conflicting IDs, and recovery from a reopened database. A five-process test stops the source and the first two relays during an outage, then restarts the relay holding custody and verifies every payload at the sink.

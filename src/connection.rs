@@ -36,6 +36,12 @@ impl StcpConnection {
         self.transfer(|stream, max_len| read_stcp_frame(stream, max_len))
     }
 
+    /// Reuse receive storage while enforcing the complete-frame deadline.
+    pub fn receive_into(&mut self, bundle: &mut Vec<u8>) -> io::Result<()> {
+        bundle.clear();
+        self.transfer(|stream, max_len| crate::read_stcp_frame_into(stream, max_len, bundle))
+    }
+
     /// Sends one frame. Invalid local frame lengths leave the connection usable.
     /// A socket error closes the session because a partial frame may be on wire.
     pub fn send(&mut self, bundle: &[u8]) -> io::Result<()> {
