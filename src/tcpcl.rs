@@ -114,7 +114,7 @@ pub fn send_single_segment(
         ));
     }
 
-    send_segments(stream, transfer_id, bundle, bundle.len())
+    send_segments(stream, transfer_id, bundle, bundle.len(), None)
 }
 
 /// Sends a bundle in ordered segments, validating each cumulative ACK.
@@ -136,7 +136,57 @@ pub fn send_bundle(
             "invalid segmented transfer limits",
         ));
     }
-    send_segments(stream, transfer_id, bundle, cap)
+    send_segments(stream, transfer_id, bundle, cap, None)
+}
+
+/// Bounded receive state for a contact that can send in both directions.
+#[derive(Default)]
+pub struct DuplexInbox {
+    transfer: InboundTransfer,
+    ready: std::collections::VecDeque<(u64, Vec<u8>)>,
+}
+
+impl DuplexInbox {
+    /// Return an already received bundle or continue reading its segments.
+    pub fn receive(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        local: &SessionInit,
+        limit: usize,
+    ) -> io::Result<(u64, Vec<u8>)> {
+        if let Some(bundle) = self.ready.pop_front() {
+            return Ok(bundle);
+        }
+        loop {
+            let mut prefix = [0; 2];
+            stream.read_exact(&mut prefix)?;
+            if let Some(bundle) =
+                self.transfer
+                    .read_segment(stream, prefix, local, limit, false, &mut |_| Ok(()))?
+            {
+                return Ok(bundle);
+            }
+        }
+    }
+
+    /// Send a one-segment response while accepting concurrent peer transfers.
+    pub fn send_reply(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        local: &SessionInit,
+        peer: &SessionInit,
+        limit: usize,
+        id: u64,
+        bundle: &[u8],
+    ) -> io::Result<()> {
+        if bundle.is_empty() || bundle.len() as u64 > peer.segment_mru.min(peer.transfer_mru) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reply exceeds single-segment limits",
+            ));
+        }
+        send_segments(stream, id, bundle, bundle.len(), Some((self, local, limit)))
+    }
 }
 
 /// Writes segment headers and checks acknowledgements in transfer order.
@@ -145,6 +195,7 @@ fn send_segments(
     transfer_id: u64,
     bundle: &[u8],
     cap: usize,
+    mut inbound: Option<(&mut DuplexInbox, &SessionInit, usize)>,
 ) -> io::Result<()> {
     let id = transfer_id.to_be_bytes();
     let mut sent = 0;
@@ -163,7 +214,31 @@ fn send_segments(
         stream.flush()?;
 
         let mut prefix = [0; 2];
-        stream.read_exact(&mut prefix)?;
+        loop {
+            stream.read_exact(&mut prefix)?;
+            if prefix[0] != 1 {
+                break;
+            }
+            let Some((inbox, local, limit)) = inbound.as_mut() else {
+                break;
+            };
+            if inbox.ready.len() >= 8 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TCPCL receive queue is full",
+                ));
+            }
+            if let Some(bundle) = inbox.transfer.read_segment(
+                stream,
+                prefix,
+                local,
+                *limit,
+                false,
+                &mut |_| Ok(()),
+            )? {
+                inbox.ready.push_back(bundle);
+            }
+        }
         if prefix != [2, flags] {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -224,13 +299,43 @@ fn receive_segments(
     single_only: bool,
     mut commit: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<(u64, Vec<u8>)> {
-    let mut bundle = Vec::new();
-    let mut transfer_id = None;
+    let mut transfer = InboundTransfer::default();
     loop {
         let mut prefix = [0; 2];
         stream.read_exact(&mut prefix)?;
+        if let Some(bundle) = transfer.read_segment(
+            stream,
+            prefix,
+            local,
+            max_bundle_bytes,
+            single_only,
+            &mut commit,
+        )? {
+            return Ok(bundle);
+        }
+    }
+}
+
+/// Bounded reassembly state for one non-interleaved inbound transfer.
+#[derive(Default)]
+struct InboundTransfer {
+    bundle: Vec<u8>,
+    transfer_id: Option<u64>,
+}
+
+impl InboundTransfer {
+    /// Consume the rest of one segment and acknowledge its cumulative size.
+    fn read_segment(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        prefix: [u8; 2],
+        local: &SessionInit,
+        max_bundle_bytes: usize,
+        single_only: bool,
+        commit: &mut impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<Option<(u64, Vec<u8>)>> {
         let flags = prefix[1];
-        let first = transfer_id.is_none();
+        let first = self.transfer_id.is_none();
         if prefix[0] != 1
             || flags & !3 != 0
             || (flags & 2 != 0) != first
@@ -244,7 +349,7 @@ fn receive_segments(
         let mut id_bytes = [0; 8];
         stream.read_exact(&mut id_bytes)?;
         let id = u64::from_be_bytes(id_bytes);
-        if transfer_id.is_some_and(|current| current != id) {
+        if self.transfer_id.is_some_and(|current| current != id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "interleaved transfer ID",
@@ -259,37 +364,43 @@ fn receive_segments(
                     "unsupported transfer extensions",
                 ));
             }
-            transfer_id = Some(id);
+            self.transfer_id = Some(id);
         }
         let mut length_bytes = [0; 8];
         stream.read_exact(&mut length_bytes)?;
         let wire_length = u64::from_be_bytes(length_bytes);
-        let remaining = local.transfer_mru.saturating_sub(bundle.len() as u64);
+        let remaining = local.transfer_mru.saturating_sub(self.bundle.len() as u64);
         let length = usize::try_from(wire_length)
             .ok()
-            .filter(|length| *length != 0 && *length <= max_bundle_bytes - bundle.len())
+            .filter(|length| {
+                *length != 0 && *length <= max_bundle_bytes.saturating_sub(self.bundle.len())
+            })
             .filter(|_| wire_length <= local.segment_mru.min(remaining))
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "segment exceeds local limits")
             })?;
 
-        let offset = bundle.len();
-        bundle.try_reserve_exact(length).map_err(io::Error::other)?;
-        bundle.resize(offset + length, 0);
-        stream.read_exact(&mut bundle[offset..])?;
+        let offset = self.bundle.len();
+        self.bundle
+            .try_reserve_exact(length)
+            .map_err(io::Error::other)?;
+        self.bundle.resize(offset + length, 0);
+        stream.read_exact(&mut self.bundle[offset..])?;
 
         if flags & 1 != 0 {
-            commit(&bundle)?;
+            commit(&self.bundle)?;
         }
 
         let mut ack = [0; 18];
         ack[..2].copy_from_slice(&[2, flags]);
         ack[2..10].copy_from_slice(&id_bytes);
-        ack[10..].copy_from_slice(&(bundle.len() as u64).to_be_bytes());
+        ack[10..].copy_from_slice(&(self.bundle.len() as u64).to_be_bytes());
         stream.write_all(&ack)?;
         stream.flush()?;
         if flags & 1 != 0 {
-            return Ok((id, bundle));
+            self.transfer_id = None;
+            return Ok(Some((id, std::mem::take(&mut self.bundle))));
         }
+        Ok(None)
     }
 }

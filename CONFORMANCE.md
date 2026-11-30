@@ -176,3 +176,11 @@ In the native test, Rust relay 3 recovered and closed the first pending
 combined bundle after process restart. A subsequent legacy upstream
 contact closed before the full video completed. The C-to-Rust run with
 a C intermediate relay remains the complete native restart result.
+
+The Rust relay uses a bounded TCPCL inbox while returning upstream
+custody signals. The transport regression verifies a peer transfer that
+starts before the reply acknowledgment and finishes afterward. In the
+native restart test with the upstream custody checkpoint, Rust node 3
+recovered and closed the first bundle and closed one additional bundle
+after reopening the contact. The next upstream custody reply hit a
+broken pipe before the complete video arrived.

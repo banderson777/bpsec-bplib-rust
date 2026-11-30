@@ -144,6 +144,9 @@ def main():
             pending, = (root / "relay-store").glob("*.pending")
             held = pending.read_bytes()
             assert not output.exists()
+            # Wait until C node 2 owns the records that Rust has yet to stage.
+            # Restarting node 2 sooner can strand those records on node 1's old socket.
+            wait_custody(run / "node2/bplib-storage.db", lambda count: count >= record_count - 1)
             # Reset the C upstream contact from its durable queue as well. Its
             # in-flight TCPCL exchange may otherwise outlive the killed relay.
             stop(upstream)

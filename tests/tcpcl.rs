@@ -226,3 +226,60 @@ fn reassembles_multiple_segments_and_enforces_the_cumulative_limit() {
         });
     }
 }
+
+/// A peer may send a segmented bundle before acknowledging our reply.
+#[test]
+fn duplex_reply_buffers_segments_without_losing_ack_framing() {
+    use bpsec_bplib_rust::tcpcl::DuplexInbox;
+    use std::io::{Cursor, Read, Write};
+
+    struct Contact {
+        inbound: Cursor<Vec<u8>>,
+        outbound: Vec<u8>,
+    }
+    impl Read for Contact {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            self.inbound.read(bytes)
+        }
+    }
+    impl Write for Contact {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.outbound.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut wire = Vec::new();
+    for (kind, flags, id, count) in [(1, 2, 9u64, 2u64), (2, 3, 4, 1), (1, 1, 9, 2)] {
+        wire.extend([kind, flags]);
+        wire.extend(id.to_be_bytes());
+        if flags == 2 {
+            wire.extend([0; 4]);
+        }
+        wire.extend(count.to_be_bytes());
+        if kind == 1 {
+            wire.extend(if flags == 2 { b"DT" } else { b"N!" });
+        }
+    }
+    let mut contact = Contact {
+        inbound: Cursor::new(wire),
+        outbound: Vec::new(),
+    };
+    let local = SessionInit {
+        node_id: "ipn:30.0".into(),
+        keepalive_seconds: 0,
+        segment_mru: 16,
+        transfer_mru: 64,
+    };
+    let mut inbox = DuplexInbox::default();
+    inbox
+        .send_reply(&mut contact, &local, &local, 64, 4, b"A")
+        .unwrap();
+    assert_eq!(
+        inbox.receive(&mut contact, &local, 64).unwrap(),
+        (9, b"DTN!".to_vec())
+    );
+    assert_eq!(&contact.outbound[23..25], &[2, 2]);
+    assert_eq!(&contact.outbound[41..43], &[2, 1]);
+}

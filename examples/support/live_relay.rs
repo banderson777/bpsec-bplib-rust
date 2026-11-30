@@ -10,7 +10,10 @@ use bpsec_bplib_rust::{
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
     relay_store::{RelayRecord, RelayStore},
     status::{DeletionReason, DeletionReportPolicy},
-    tcpcl::{handshake, receive_bundle, receive_bundle_with_commit, send_bundle, SessionInit},
+    tcpcl::{
+        handshake, receive_bundle, receive_bundle_with_commit, send_bundle, DuplexInbox,
+        SessionInit,
+    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -268,9 +271,10 @@ fn run_contacts(
     }
     let mut next_index = next_sequence;
     let mut reconnects = 0;
+    let mut inbox = DuplexInbox::default();
     for _ in next_sequence..count as u64 {
         let (_, wire) = loop {
-            match receive_bundle(
+            match inbox.receive(
                 &mut DeadlineStream::new(&mut upstream, WAIT)?,
                 &local,
                 17000,
@@ -292,6 +296,7 @@ fn run_contacts(
                     )?;
                     reconnects += 1;
                     drop(upstream);
+                    inbox = DuplexInbox::default();
                     (upstream, upstream_peer) =
                         accept_upstream(listener, &local, Duration::from_secs(45))?;
                 }
@@ -330,14 +335,18 @@ fn run_contacts(
             continue;
         }
         let ccs = encode_acceptance(NODE, record.upstream, now, index)?;
-        send_bundle(
-            &mut DeadlineStream::new(&mut upstream, WAIT)?,
-            &upstream_peer,
-            index + 1,
-            4096,
-            &ccs,
-        )
-        .map_err(|error| format!("upstream custody acknowledgment for {index} failed: {error}"))?;
+        inbox
+            .send_reply(
+                &mut DeadlineStream::new(&mut upstream, WAIT)?,
+                &local,
+                &upstream_peer,
+                17000,
+                index + 1,
+                &ccs,
+            )
+            .map_err(|error| {
+                format!("upstream custody acknowledgment for {index} failed: {error}")
+            })?;
         if index == 0 {
             if let Some(gate) = gate {
                 writeln!(
