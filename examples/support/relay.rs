@@ -89,6 +89,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         let wire = combined::seal(&plaintext, &integrity, &encryption, Ipn(10, 0))?;
         let directory = std::path::Path::new(&directory);
         fs::write(directory.join("combined.cbor"), &wire)?;
+        fs::write(directory.join("combined-plaintext.cbor"), &plaintext)?;
         fs::write(
             directory.join("single-bcb.cbor"),
             protect(&encryption, &plaintext)?,

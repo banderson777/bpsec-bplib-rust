@@ -111,6 +111,7 @@ if [[ $# -ge 5 ]]; then
         python3 - "$build/integration/libbplib_bsl_security.so" "$stage" <<'PY_ENDPOINT'
 """Compare the shipped legacy endpoint's combined and single-BCB decisions."""
 import ctypes
+import cbor2
 from pathlib import Path
 import sys
 
@@ -139,7 +140,73 @@ try:
         print(f"Legacy endpoint {'accepted' if accept else 'rejected without output'} {name}")
 finally:
     bridge.BPLib_BSL_SecurityClose()
+
+bridge.BPLib_BSL_SecurityInitWithIntegrity.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+wire = (root / "combined.cbor").read_bytes()
+for label, enc, integ, accept in [
+    ("correct keys", 6, 5, True),
+    ("wrong integrity key", 6, 4, False),
+    ("wrong encryption key", 7, 5, False),
+]:
+    if bridge.BPLib_BSL_SecurityInitWithIntegrity(bytes([enc]) * 32, bytes([integ]) * 64) != 0:
+        raise RuntimeError("could not initialize combined legacy endpoint policy")
+    try:
+        output = ctypes.create_string_buffer(17000)
+        length = ctypes.c_size_t()
+        result = bridge.BPLib_BSL_SecurityTransform(
+            False, wire, len(wire), output, len(output), ctypes.byref(length)
+        )
+        if accept:
+            if result != 0 or length.value == 0:
+                raise RuntimeError("legacy endpoint failed Rust combined bundle with correct keys")
+            decoded = cbor2.loads(output.raw[:length.value])
+            original = cbor2.loads((root / "combined-plaintext.cbor").read_bytes())
+            if decoded[0][:8] != original[0][:8] or decoded[-1][4] != original[-1][4] or len(decoded) != 2:
+                raise RuntimeError("legacy combined endpoint changed the subject or payload")
+        elif result == 0 or length.value != 0:
+            raise RuntimeError(f"legacy endpoint released plaintext with {label}")
+        print(f"Legacy combined endpoint {'accepted' if accept else 'rejected without output'} with {label}")
+    finally:
+        bridge.BPLib_BSL_SecurityClose()
+
+if bridge.BPLib_BSL_SecurityInitWithIntegrity(bytes([6]) * 32, bytes([5]) * 64) != 0:
+    raise RuntimeError("could not initialize legacy combined sender")
+try:
+    plain = (root / "combined-plaintext.cbor").read_bytes()
+    output = ctypes.create_string_buffer(17000)
+    length = ctypes.c_size_t()
+    if bridge.BPLib_BSL_SecurityTransform(True, plain, len(plain), output, len(output), ctypes.byref(length)) != 0:
+        raise RuntimeError("legacy combined sender could not seal the fixture")
+    (root / "c-combined.cbor").write_bytes(output.raw[:length.value])
+    for name, byte, size in [("enc", 6, 32), ("int", 5, 64), ("bad-enc", 7, 32), ("bad-int", 4, 64)]:
+        (root / name).write_bytes(bytes([byte]) * size)
+finally:
+    bridge.BPLib_BSL_SecurityClose()
 PY_ENDPOINT
+        cargo build --locked --example lab_bpsec --target-dir "$stage/target"
+        verifier="$stage/target/debug/examples/lab_bpsec"
+        "$verifier" open-combined "$stage/enc" "$stage/int" "$stage/c-combined.cbor" "$stage/rust-opened.cbor"
+        python3 - "$stage" <<'PY_PLAINTEXT'
+"""Compare the primary and payload after independently removing C protection."""
+import cbor2
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+original = cbor2.loads((root / "combined-plaintext.cbor").read_bytes())
+opened = cbor2.loads((root / "rust-opened.cbor").read_bytes())
+if len(opened) != 2 or opened[0][:8] != original[0][:8] or opened[1][4] != original[1][4]:
+    raise RuntimeError("Rust combined endpoint changed the subject or payload")
+PY_PLAINTEXT
+        for pair in 'bad-enc int' 'enc bad-int'; do
+            read -r encryption integrity <<< "$pair"
+            if "$verifier" open-combined "$stage/$encryption" "$stage/$integrity" "$stage/c-combined.cbor" "$stage/rejected.cbor"; then
+                printf 'Rust unexpectedly accepted the C bundle with a wrong key\n' >&2
+                exit 1
+            fi
+            test ! -e "$stage/rejected.cbor"
+        done
+        printf 'Rust recovered the C combined bundle payload and rejected both wrong keys\n'
         grep -F 'Legacy BPNode forwarded the combined BPSec bundle byte for byte' "$stage/probe.log"
     fi
     grep -F 'TCPCLv4 relay check passed on cFE application task' "$stage/probe.log"

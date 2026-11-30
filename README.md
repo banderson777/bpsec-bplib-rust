@@ -600,3 +600,14 @@ relay's downstream peer. The C sink accepts a two-block bundle for
 `ipn:50.1` with a checksummed primary and a valid lab video record.
 This opt-in mode is for trusted lab contacts. The default video sink
 continues to require BPSec protection.
+
+### Combined BIB and BCB interoperability with C BPNode
+
+Run the native relay probe in `combined` mode with Python 3 and `cbor2`
+installed. It checks unchanged transit through C BPNode and runs the C
+bridge and Rust verifier in both directions using disposable fixture keys.
+Each verifier must recover the original payload and reject an incorrect
+integrity or encryption key without producing output. The C bridge's
+combined policy is enabled with a separate integrity key. For a C BPNode
+deployment, set `BPNODE_DEMO_BIB_KEY_FILE` to a 64-byte binary key file
+and use the ordinary configured video encryption key.
