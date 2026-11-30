@@ -221,7 +221,7 @@ pub fn prepare_forwarding(
 }
 
 /// Prepare a plain IPN bundle for a directly connected destination node.
-/// Accept only Bundle Age and Hop Count extensions with their own CRCs.
+/// Accept only Previous Node, Bundle Age and Hop Count extensions with their own CRCs.
 /// Preserve the payload CRC policy and reject expired or hop-exhausted bundles.
 pub fn prepare_plain_forwarding(
     wire: &[u8],
@@ -242,7 +242,7 @@ pub fn prepare_plain_forwarding(
         || layout
             .extensions
             .iter()
-            .any(|block| !matches!(block[1], 7 | 10))
+            .any(|block| !matches!(block[1], 6 | 7 | 10))
     {
         return Err("unsupported block or flags in plain forwarding profile");
     }
@@ -543,7 +543,7 @@ fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str
                 });
             }
             (0x85, 12, 2.., 1, Crc::None) if security.is_none() => security = Some((number, data)),
-            (0x85, 7 | 10, 2.., _, Crc::None) if plain => {
+            (0x85, 6 | 7 | 10, 2.., _, Crc::None) if plain => {
                 extensions.push(&block[..block.len() - wire.len()]);
             }
             (0x86, 2..=10 | 13.., 2.., _, _) => {

@@ -52,7 +52,7 @@ def checksum(block, width, polynomial):
     return block[:-width] + (value ^ mask).to_bytes(width, "big")
 
 
-def wire_bundle(age, hops, checksum_extensions=True):
+def wire_bundle(age, hops, checksum_extensions=True, previous=False):
     """Encode a zero-time bundle with checksummed or CRC-free mutable blocks."""
     primary = checksum(bytes.fromhex("89070001820282182801820282140182028214018200010a420000"), 2, 0x8408)
     age_block = checksum(bytes.fromhex("860702000141") + bytes([age]) + b"\x42\0\0", 2, 0x8408)
@@ -60,7 +60,12 @@ def wire_bundle(age, hops, checksum_extensions=True):
     if not checksum_extensions:
         age_block = bytes.fromhex("850702000041") + bytes([age])
         hop_block = bytes.fromhex("850a030000438202") + bytes([hops])
-    return b"\x9f" + primary + age_block + hop_block + bytes.fromhex("85010100004344544eff")
+    previous_node = b""
+    if previous:
+        data = bytes.fromhex("8202821400")
+        previous_node = (checksum(bytes.fromhex("860604000145") + data + b"\x42\0\0", 2, 0x8408)
+                         if checksum_extensions else bytes.fromhex("850604000045") + data)
+    return b"\x9f" + primary + previous_node + age_block + hop_block + bytes.fromhex("85010100004344544eff")
 
 
 def run_case(stage, base, age, hops, expected_error=None, checksum_extensions=True):
@@ -75,7 +80,7 @@ def run_case(stage, base, age, hops, expected_error=None, checksum_extensions=Tr
                 sink.settimeout(8)
                 exchange(sink, 40, False)
                 exchange(source, 20, True)
-                wire = wire_bundle(age, hops, checksum_extensions)
+                wire = wire_bundle(age, hops, checksum_extensions, previous=True)
                 source.sendall(struct.pack(">BBQIQ", 1, 3, 1, 0, len(wire)) + wire)
                 if expected_error:
                     assert sink.recv(1) == b"", "rejected bundle reached downstream"
@@ -123,7 +128,7 @@ def main():
     parser.add_argument("--port-base", type=int, default=43200)
     args = parser.parse_args()
     run_case(args.stage, args.port_base, 1, 1)
-    print("PASS: age and hop count forwarded with valid CRCs before upstream ACK")
+    print("PASS: Previous Node removed and mutable blocks rewritten before upstream ACK")
     run_case(args.stage, args.port_base + 10, 11, 1, "bundle lifetime expired")
     print("PASS: expired bundle rejected before forwarding and ACK")
     run_case(args.stage, args.port_base + 30, 1, 1, checksum_extensions=False)

@@ -517,18 +517,33 @@ with `--report-keys` to verify the original archived wire bytes.
 
 ### Plain BPv7 forwarding in native cFE
 
-Start the existing Rust cFE relay with `RUST_BPSEC_PLAIN_FORWARDING=1`,
-`RUST_BPSEC_PORT_BASE`, `RUST_BPSEC_RELAY_COUNT`, and
-`RUST_BPSEC_RELAY_STORE` in the environment. The store path selects the
-relay entry point. The plain mode does not open the custody store.
-The upstream contact identifies as `ipn:20.0` and the downstream contact
-as `ipn:40.0`. Set the count to the number of bundles to forward.
+Stage the native Rust cFE application as described above. Start the
+downstream peer first, then the relay, then the upstream peer.
+
+| Setting | Plain forwarding behavior |
+| --- | --- |
+| `RUST_BPSEC_PLAIN_FORWARDING` | Set to `1` for plain forwarding. Unset or `0` selects protected custody. |
+| `RUST_BPSEC_RELAY_STORE` | Selects the cFE relay entry point. Plain mode does not open this path. Protected mode uses it for persistent custody. |
+| `RUST_BPSEC_PORT_BASE` | Base TCP port. The relay listens on loopback at base + 3 for peer `ipn:20.0` and connects to base + 4 for peer `ipn:40.0`. |
+| `RUST_BPSEC_RELAY_COUNT` | Positive number of bundles to forward in this run. |
+
+From the staged cFE directory, launch the relay with:
+
+```sh
+RUST_BPSEC_PLAIN_FORWARDING=1 RUST_BPSEC_PORT_BASE=43200 \
+  RUST_BPSEC_RELAY_COUNT=1 RUST_BPSEC_RELAY_STORE=./relay-store ./core-cpu1
+```
+
+The plain mode uses live TCPCL contacts. Custody, restart recovery, and
+deletion-report generation settings apply to protected mode. The report
+collector starts separately under its own settings above.
 
 This mode accepts IPN bundles with a checksummed primary, zero primary
 processing flags, and a destination at node 40. The payload can carry no
-CRC, CRC-16, or CRC-32C. The relay supports Bundle Age and Hop Count
-extensions with or without CRCs. It increments Hop Count, adds local processing time
-to Bundle Age, and recalculates the affected block CRCs. A zero creation
+CRC, CRC-16, or CRC-32C. The relay supports Previous Node, Bundle Age, and
+Hop Count extensions with or without CRCs. It removes the incoming Previous
+Node, increments Hop Count, and adds local processing time
+to Bundle Age. It recalculates the affected block CRCs. A zero creation
 time requires a Bundle Age block. Expired and hop-exhausted bundles fail
 admission. The relay waits for the downstream TCPCL acknowledgment before
 acknowledging the final upstream segment.
