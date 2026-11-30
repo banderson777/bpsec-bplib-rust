@@ -211,7 +211,7 @@ pub fn receive_bundle_with_commit(
     stream: &mut (impl Read + Write),
     local: &SessionInit,
     max_bundle_bytes: usize,
-    commit: impl Fn(&[u8]) -> io::Result<()>,
+    commit: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<(u64, Vec<u8>)> {
     receive_segments(stream, local, max_bundle_bytes, false, commit)
 }
@@ -222,7 +222,7 @@ fn receive_segments(
     local: &SessionInit,
     max_bundle_bytes: usize,
     single_only: bool,
-    commit: impl Fn(&[u8]) -> io::Result<()>,
+    mut commit: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<(u64, Vec<u8>)> {
     let mut bundle = Vec::new();
     let mut transfer_id = None;

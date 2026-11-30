@@ -24,6 +24,7 @@ type CustodyLocation = (usize, usize, u64, u64, Crc, CustodyTransfer);
 
 struct Layout<'a> {
     primary: &'a [u8],
+    destination: Ipn,
     subject: DeletionSubject,
     flags: u64,
     lifetime_ms: u64,
@@ -219,6 +220,35 @@ pub fn prepare_forwarding(
     rewrite_forwarding(wire, residence_ms, Some(now_dtn_ms))
 }
 
+/// Prepare a plain IPN bundle for a directly connected destination node.
+/// Accept only Bundle Age and Hop Count extensions with their own CRCs.
+/// Preserve the payload CRC policy and reject expired or hop-exhausted bundles.
+pub fn prepare_plain_forwarding(
+    wire: &[u8],
+    destination_node: u64,
+    residence_ms: u64,
+    now_dtn_ms: u64,
+) -> Result<Vec<u8>, &'static str> {
+    let layout = parse(wire)?;
+    if layout.destination.0 != destination_node
+        || destination_node == 0
+        || layout.subject.source.0 == 0
+    {
+        return Err("plain bundle has an invalid source or no downstream route");
+    }
+    if layout.flags != 0
+        || layout.security.is_some()
+        || layout.custody.is_some()
+        || layout
+            .extensions
+            .iter()
+            .any(|block| !matches!(block[1], 7 | 10))
+    {
+        return Err("unsupported block or flags in plain forwarding profile");
+    }
+    rewrite_forwarding_layout(wire, layout, residence_ms, Some(now_dtn_ms))
+}
+
 /// Builds a deletion report for an expired bundle whose primary flags request
 /// one. Call only when local reporting is enabled. The caller supplies the
 /// assertion time, a unique report sequence, and both authorization lists.
@@ -276,6 +306,16 @@ fn rewrite_forwarding(
     now_dtn_ms: Option<u64>,
 ) -> Result<Vec<u8>, &'static str> {
     let layout = parse(wire)?;
+    rewrite_forwarding_layout(wire, layout, residence_ms, now_dtn_ms)
+}
+
+/// Update parsed mutable blocks while preserving all other wire bytes.
+fn rewrite_forwarding_layout(
+    wire: &[u8],
+    layout: Layout<'_>,
+    residence_ms: u64,
+    now_dtn_ms: Option<u64>,
+) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::with_capacity(wire.len());
     let mut offset = 0;
     let mut seen = [false; 3];
@@ -443,7 +483,7 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
         return Err("unsupported primary flags");
     }
     let primary_crc = Crc::decode(&mut wire, true)?;
-    decode_ipn(&mut wire)?;
+    let destination = decode_ipn(&mut wire)?;
     let source = decode_ipn(&mut wire)?;
     let report_to = decode_ipn(&mut wire)?;
     expect(&mut wire, &[0x82])?;
@@ -485,6 +525,7 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                 }
                 return Ok(Layout {
                     primary,
+                    destination,
                     subject,
                     flags: primary_flags,
                     lifetime_ms,
@@ -522,6 +563,42 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercise the plain relay profile with a zero creation timestamp and both mutable blocks.
+    #[test]
+    fn plain_forwarding_applies_age_and_hop_limits() {
+        let bundle = Bundle {
+            source: Ipn(20, 1),
+            destination: Ipn(40, 1),
+            report_to: Ipn(20, 1),
+            creation_time_ms: 0,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"DTN",
+        };
+        let base = bundle.encode_with_primary_crc();
+        let primary_end = 1 + parse(&base).unwrap().primary.len();
+        let mut wire = base[..primary_end].to_vec();
+        append_crc_block(&mut wire, 7, 2, 0, Crc::X25, &[4]);
+        append_crc_block(&mut wire, 10, 3, 0, Crc::Crc32c, &[0x82, 2, 1]);
+        wire.extend_from_slice(&base[primary_end..]);
+
+        let updated = prepare_plain_forwarding(&wire, 40, 6, 123).unwrap();
+        let mut expected = base[..primary_end].to_vec();
+        append_crc_block(&mut expected, 7, 2, 0, Crc::X25, &[10]);
+        append_crc_block(&mut expected, 10, 3, 0, Crc::Crc32c, &[0x82, 2, 2]);
+        expected.extend_from_slice(&base[primary_end..]);
+        assert_eq!(updated, expected);
+        assert_eq!(
+            prepare_plain_forwarding(&wire, 40, 7, 123),
+            Err(LIFETIME_EXPIRED)
+        );
+        assert_eq!(
+            prepare_plain_forwarding(&updated, 40, 0, 123),
+            Err(HOP_LIMIT_EXCEEDED)
+        );
+        assert!(prepare_plain_forwarding(&base, 40, 0, 123).is_err());
+    }
 
     #[test]
     fn authentication_rejects_wrong_key_and_modified_ciphertext() {

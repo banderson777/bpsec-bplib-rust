@@ -2,15 +2,15 @@
 
 use bpsec_bplib_rust::{
     bpsec::{
-        prepare_forwarding, requested_deletion_report, validate_reception, BLOCK_UNSUPPORTED,
-        HOP_LIMIT_EXCEEDED, LIFETIME_EXPIRED,
+        prepare_forwarding, prepare_plain_forwarding, requested_deletion_report,
+        validate_reception, BLOCK_UNSUPPORTED, HOP_LIMIT_EXCEEDED, LIFETIME_EXPIRED,
     },
     bundle::{Bundle, Ipn},
     connection::DeadlineStream,
     custody::{decode_ccs_bundle, encode_acceptance, CustodyTransfer},
     relay_store::{RelayRecord, RelayStore},
     status::{DeletionReason, DeletionReportPolicy},
-    tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
+    tcpcl::{handshake, receive_bundle, receive_bundle_with_commit, send_bundle, SessionInit},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -135,7 +135,16 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
     let report_policy = std::env::var_os("RUST_BPSEC_DELETION_REPORTS")
         .is_some_and(|value| value == "1")
         .then_some(&policy);
-    let store = RelayStore::open(directory)?;
+    let plain = match std::env::var("RUST_BPSEC_PLAIN_FORWARDING").as_deref() {
+        Ok("1") => true,
+        Ok("0") | Err(std::env::VarError::NotPresent) => false,
+        _ => return Err("RUST_BPSEC_PLAIN_FORWARDING must be 0 or 1".into()),
+    };
+    let store = if plain {
+        None
+    } else {
+        Some(RelayStore::open(directory)?)
+    };
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
     socket.set_reuse_address(true)?;
     socket.bind(&std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, base + 3)).into())?;
@@ -143,7 +152,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
     let listener: TcpListener = socket.into();
     let gate = std::env::var_os("RUST_BPSEC_RELAY_GATE");
     run_contacts(
-        &store,
+        store.as_ref(),
         &listener,
         (Ipv4Addr::LOCALHOST, base + 4).into(),
         count,
@@ -155,7 +164,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
 
 /// Runs the relay over a bound listener and its configured downstream address.
 fn run_contacts(
-    store: &RelayStore,
+    store: Option<&RelayStore>,
     listener: &TcpListener,
     downstream_address: SocketAddr,
     count: usize,
@@ -216,6 +225,31 @@ fn run_contacts(
         return Err("unexpected upstream relay identity".into());
     }
 
+    let Some(store) = store else {
+        for id in 1..=count as u64 {
+            receive_bundle_with_commit(
+                &mut DeadlineStream::new(&mut upstream, WAIT)?,
+                &local,
+                17000,
+                |wire| {
+                    let received = Instant::now();
+                    let now = dtn_time(SystemTime::now())
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                    let residence = received.elapsed().as_millis() as u64;
+                    let forwarded = prepare_plain_forwarding(wire, 40, residence, now)
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    send_bundle(
+                        &mut DeadlineStream::new(&mut downstream, WAIT)?,
+                        &peer,
+                        id,
+                        4096,
+                        &forwarded,
+                    )
+                },
+            )?;
+        }
+        return Ok(());
+    };
     let recovered = store.pending()?;
     let accepted = store.accepted()?;
     let expired = store.expired()?;
@@ -654,7 +688,7 @@ mod tests {
             std::thread::scope(|scope| {
                 let relay = scope.spawn(|| {
                     run_contacts(
-                        &store,
+                        Some(&store),
                         &incoming,
                         downstream_address,
                         if attempt == 0 { 3 } else { 2 },

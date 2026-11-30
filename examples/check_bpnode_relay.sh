@@ -39,7 +39,7 @@ if [[ $# == 6 && $6 != combined ]]; then
         elif [[ $6 == reception-report ]]; then
             probe_mode=verify-reception
             terminal_log='Rust relay deleted sequence 0: unsupported block requests bundle deletion'
-            relay_count=3
+            relay_count=5
         fi
         legacy_node=4
         allowlist=50
@@ -81,6 +81,8 @@ if [[ $# == 6 && $6 != combined ]]; then
     grep -F "$terminal_log" "$stage/rust-relay.log"
     if [[ $6 == reception-report ]]; then
         grep -F 'Rust relay discarded malformed reception: invalid block CRC-16' "$stage/rust-relay.log"
+        # Both plain controls must reach the custody check, irrespective of payload CRC.
+        test "$(grep -Fc 'Rust relay discarded malformed reception: missing custody block' "$stage/rust-relay.log")" -eq 2
         grep -F 'Rust relay closed custody for sequence 1' "$stage/rust-relay.log"
     fi
     grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log"

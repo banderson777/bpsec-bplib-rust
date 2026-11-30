@@ -514,3 +514,29 @@ when saving is disabled. It withholds the final TCPCL acknowledgment on a
 missing key or invalid signature. With the key directory unset, the collector
 accepts the unsigned lab report profile. Configure the viewer independently
 with `--report-keys` to verify the original archived wire bytes.
+
+### Plain BPv7 forwarding in native cFE
+
+Start the existing Rust cFE relay with `RUST_BPSEC_PLAIN_FORWARDING=1`,
+`RUST_BPSEC_PORT_BASE`, `RUST_BPSEC_RELAY_COUNT`, and
+`RUST_BPSEC_RELAY_STORE` in the environment. The store path selects the
+relay entry point. The plain mode does not open the custody store.
+The upstream contact identifies as `ipn:20.0` and the downstream contact
+as `ipn:40.0`. Set the count to the number of bundles to forward.
+
+This mode accepts IPN bundles with a checksummed primary, zero primary
+processing flags, and a destination at node 40. The payload can carry no
+CRC, CRC-16, or CRC-32C. The relay supports checksummed Bundle Age and
+Hop Count extensions. It increments Hop Count, adds local processing time
+to Bundle Age, and recalculates the affected block CRCs. A zero creation
+time requires a Bundle Age block. Expired and hop-exhausted bundles fail
+admission. The relay waits for the downstream TCPCL acknowledgment before
+acknowledging the final upstream segment.
+An admission or downstream transfer failure ends the session without that
+final acknowledgment. Plain forwarding uses live contacts and has no durable
+queue. The protected custody mode remains the default.
+
+To exercise the native plain relay, stage `core-cpu1`,
+`cf/rust_stcp_app.so`, and the Rust app's `cf/cfe_es_startup.scr` as for
+the native STCP test above. Run `python3 examples/check_plain_cfs.py STAGE`.
+Use `--port-base` to select a different range of local test ports.

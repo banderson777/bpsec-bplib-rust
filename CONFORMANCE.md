@@ -59,3 +59,39 @@ do not establish repeated-transfer reliability.
 
 The ingress expiration and generation allowlist changes extend the evidence
 from the baseline commit above. The native report tests and exact source-EID allowlist extend the evidence further.
+
+## Nonfragmented receive and forward checks at f2db180
+
+The independent CBOR vectors in `tests/bpv7_receive_vectors.rs` cover the
+same IPN endpoints and payload with two canonical block encodings. The
+checks are scoped to these wire profiles and do not complete the Annex A PICS.
+
+| Check | Observed result |
+| --- | --- |
+| RFC 9171 §§4.2.1 and 4.3.2, mixed block CRC types | The lab decoder accepts a CRC-16 primary and CRC-32C payload in the same bundle and recovers the exact source, destination, and payload. |
+| RFC 9171 §§4.2.1 and 4.3.2, CRC type zero on a payload with a checksummed primary | The two-block decoder accepts the bundle. The legacy lab decoder rejects it because that profile requires a payload CRC. The receive fixture records the gap without changing legacy policy. |
+| RFC 9171 §5.6, forwarding a valid bundle following rejected ingress | The native Rust cFE relay completed a CRC-32C custody transfer through legacy BPNode 4 after the existing reception probe's two rejected inputs. The probe uses the lab custody and security profiles. |
+
+Run the independent vectors with
+`cargo test --locked --test bpv7_receive_vectors`. Run the native path
+with the `reception-report` mode of `examples/check_bpnode_relay.sh`.
+
+A second native run sent two otherwise identical plain bundles with a current
+DTN timestamp. Both passed wire parsing and stopped at the lab custody check
+(`missing custody block`), regardless of whether the payload carried a CRC.
+The subsequent protected custody control reached the downstream peer through
+legacy BPNode 4 with its payload intact. TCPCL transfer acknowledgment did
+not imply custody acceptance. General plain BPv7 forwarding needs a separate
+admission path from the lab's protected custody profile.
+
+The opt-in plain forwarding mode now accepts the two CRC variants on the
+native cFE relay. A Python loopback peer encoded the fixtures independently
+and confirmed byte-for-byte egress and final acknowledgment ordering. This
+test used the directly connected node 40 identity and a two-block IPN bundle.
+
+The native plain forwarding regression in `examples/check_plain_cfs.py`
+uses independent Python TCPCL peers and CBOR wire fixtures. It verifies a
+zero creation timestamp with Bundle Age, a Hop Count increment, valid
+CRC-16 and CRC-32C on the rewritten blocks, and an unchanged CRC-free
+payload. It also verifies that expiration and hop-limit rejection produce
+neither a downstream transfer nor a final upstream acknowledgment.

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Exercise native cFE plain forwarding with independently encoded BPv7/TCPCL."""
+
+import argparse
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+
+
+def read_exact(peer, size):
+    """Read a complete protocol field or fail on early disconnect."""
+    data = bytearray()
+    while len(data) < size:
+        chunk = peer.recv(size - len(data))
+        if not chunk:
+            raise EOFError("peer closed mid-field")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def exchange(peer, node, active):
+    """Negotiate the bounded lab TCPCL contact as node 20 or 40."""
+    header = b"dtn!\x04\0"
+    name = f"ipn:{node}.0".encode()
+    init = struct.pack(">BHQQH", 7, 0, 4096, 17000, len(name)) + name + bytes(4)
+    if active:
+        peer.sendall(header)
+    assert read_exact(peer, 6) == header
+    if not active:
+        peer.sendall(header)
+    if active:
+        peer.sendall(init)
+    kind, _, _, _, length = struct.unpack(">BHQQH", read_exact(peer, 21))
+    assert kind == 7 and read_exact(peer, length) == b"ipn:30.0"
+    assert read_exact(peer, 4) == bytes(4)
+    if not active:
+        peer.sendall(init)
+
+
+def checksum(block, width, polynomial):
+    """Fill the zero CRC trailer using a reflected CRC with all-ones XORs."""
+    mask = (1 << (8 * width)) - 1
+    value = mask
+    for byte in block:
+        value ^= byte
+        for _ in range(8):
+            value = (value >> 1) ^ (polynomial if value & 1 else 0)
+    return block[:-width] + (value ^ mask).to_bytes(width, "big")
+
+
+def wire_bundle(age, hops):
+    """Encode a zero-time bundle with CRC-16 Age and CRC-32C Hop Count."""
+    primary = checksum(bytes.fromhex("89070001820282182801820282140182028214018200010a420000"), 2, 0x8408)
+    age_block = checksum(bytes.fromhex("860702000141") + bytes([age]) + b"\x42\0\0", 2, 0x8408)
+    hop_block = checksum(bytes.fromhex("860a030002438202") + bytes([hops]) + b"\x44" + bytes(4), 4, 0x82F63B78)
+    return b"\x9f" + primary + age_block + hop_block + bytes.fromhex("85010100004344544eff")
+
+
+def run_case(stage, base, age, hops, expected_error=None):
+    """Check rewritten egress or require closure before either transfer or ACK."""
+    env = dict(os.environ, RUST_BPSEC_PORT_BASE=str(base), RUST_BPSEC_RELAY_COUNT="1",
+               RUST_BPSEC_RELAY_STORE=str(stage / "unused"), RUST_BPSEC_PLAIN_FORWARDING="1")
+    with socket.create_server(("127.0.0.1", base + 4)) as listener, tempfile.TemporaryFile() as log:
+        listener.settimeout(10)
+        proc = subprocess.Popen(["./core-cpu1"], cwd=stage, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            with listener.accept()[0] as sink, socket.create_connection(("127.0.0.1", base + 3), timeout=8) as source:
+                sink.settimeout(8)
+                exchange(sink, 40, False)
+                exchange(source, 20, True)
+                wire = wire_bundle(age, hops)
+                source.sendall(struct.pack(">BBQIQ", 1, 3, 1, 0, len(wire)) + wire)
+                if expected_error:
+                    assert sink.recv(1) == b"", "rejected bundle reached downstream"
+                    assert source.recv(1) == b"", "rejected bundle received an ACK"
+                else:
+                    kind, flags, transfer, ext, size = struct.unpack(">BBQIQ", read_exact(sink, 22))
+                    assert (kind, flags, transfer, ext) == (1, 3, 1, 0)
+                    forwarded = read_exact(sink, size)
+                    assert forwarded in [wire_bundle(value, hops + 1) for value in range(age, 11)]
+                    source.settimeout(0.15)
+                    try:
+                        source.recv(1)
+                    except TimeoutError:
+                        pass
+                    else:
+                        raise AssertionError("upstream contact responded before the downstream ACK")
+                    source.settimeout(8)
+                    sink.sendall(struct.pack(">BBQQ", 2, 3, 1, size))
+                    assert read_exact(source, 18) == struct.pack(">BBQQ", 2, 3, 1, len(wire))
+            marker = expected_error or "Exit Application RUST_STCP_APP Success"
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                log.seek(0)
+                if marker.encode() in log.read():
+                    return
+                time.sleep(0.05)
+            raise AssertionError(f"cFE log missing {marker!r}")
+        except Exception:
+            log.seek(0)
+            print(log.read().decode(errors="replace"))
+            raise
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def main():
+    """Run three isolated contacts against a staged native Rust cFE application."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", type=Path)
+    parser.add_argument("--port-base", type=int, default=43200)
+    args = parser.parse_args()
+    run_case(args.stage, args.port_base, 1, 1)
+    print("PASS: age and hop count forwarded with valid CRCs before upstream ACK")
+    run_case(args.stage, args.port_base + 10, 11, 1, "bundle lifetime expired")
+    print("PASS: expired bundle rejected before forwarding and ACK")
+    run_case(args.stage, args.port_base + 20, 1, 2, "bundle hop limit exceeded")
+    print("PASS: hop-exhausted bundle rejected before forwarding and ACK")
+
+
+if __name__ == "__main__":
+    main()

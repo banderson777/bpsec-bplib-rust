@@ -188,7 +188,7 @@ fn verify_ingress(base: u16, reason: DeletionReason) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-/// Sends malformed and unsupported inputs followed by a valid data bundle.
+/// Compares plain BPv7 with and without a payload CRC against the protected custody profile.
 fn verify_reception(
     source: &mut DeadlineStream<'_>,
     relay: &SessionInit,
@@ -216,6 +216,9 @@ fn verify_reception(
         lifetime_ms: 60_000,
         payload: b"valid data after rejected bundles",
     };
+    // Both bundles share the same primary and payload. Only their payload CRC differs.
+    send_bundle(source, relay, 3, 4096, &valid.encode_with_primary_crc())?;
+    send_bundle(source, relay, 4, 4096, &valid.encode_with_block_crcs())?;
     let protected = protect(
         &[7; 32],
         &valid.encode_with_custody_crc32c(CustodyTransfer {
@@ -223,7 +226,7 @@ fn verify_reception(
             ..UPSTREAM
         }),
     )?;
-    send_bundle(source, relay, 3, 4096, &protected)?;
+    send_bundle(source, relay, 5, 4096, &protected)?;
     let (transfer, ccs) = receive_bundle(source, &session(20), 17000)?;
     let signals = decode_ccs_bundle(&ccs, Ipn(30, 0), UPSTREAM.admin)?;
     if transfer != 2
@@ -259,7 +262,7 @@ fn verify_reception(
     if !received_data || !received_report {
         return Err("expected both the valid bundle and the unsupported-block report".into());
     }
-    println!("Valid CRC-32C data followed both rejected ingress transfers through native BPNode 4");
+    println!("Valid protected CRC-32C data followed four rejected ingress transfers through native BPNode 4");
     Ok(())
 }
 
