@@ -181,6 +181,18 @@ fn run_contacts(
     routes: &ReportRoutes,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (downstream_address, downstream_node) = downstream;
+    // A route may reach a destination in another allocator through the existing
+    // lab contact. Session authentication still checks the next hop's own EID.
+    let destination_node = if store.is_none() {
+        let allocator = match std::env::var("RUST_BPSEC_PLAIN_DEST_ALLOCATOR") {
+            Ok(value) => value.parse::<u32>()?,
+            Err(std::env::VarError::NotPresent) => 0,
+            Err(error) => return Err(error.into()),
+        };
+        Ipn::from_parts(allocator, downstream_node.try_into()?, 0).0
+    } else {
+        downstream_node
+    };
     listener.set_nonblocking(true)?;
     let local = SessionInit {
         keepalive_seconds: 0,
@@ -227,8 +239,9 @@ fn run_contacts(
                     let now = dtn_time(SystemTime::now())
                         .map_err(|error| io::Error::other(error.to_string()))?;
                     let residence = received.elapsed().as_millis() as u64;
-                    let forwarded = prepare_plain_forwarding(wire, downstream_node, residence, now)
-                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    let forwarded =
+                        prepare_plain_forwarding(wire, destination_node, residence, now)
+                            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
                     send_bundle(
                         &mut DeadlineStream::new(&mut downstream, WAIT)?,
                         &peer,

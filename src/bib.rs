@@ -205,7 +205,14 @@ fn scoped_mac(
 ) -> Result<Vec<u8>, &'static str> {
     if scope.0 & 1 != 0 {
         let mut canonical = Vec::new();
-        bundle.append_primary(&mut canonical, crc, primary[3] as u64);
+        // split_signable_primary validated the five single-byte prefix fields.
+        let mut endpoints = &primary[5..];
+        let mut explicit = [false; 3];
+        for form in &mut explicit {
+            *form = endpoints.starts_with(&[0x82, 2, 0x83]);
+            decode_ipn(&mut endpoints)?;
+        }
+        bundle.append_primary_with_forms(&mut canonical, crc, primary[3] as u64, explicit);
         if canonical != primary[1..] {
             return Err("BIB requires deterministic primary encoding");
         }
@@ -283,6 +290,49 @@ mod tests {
                 "0b03005823526561647920746f2067656e657261746520612033322d62797465",
                 "207061796c6f6164",
             ))
+        );
+    }
+
+    /// Authenticate a mixed-form primary and reject substitution of an equivalent
+    /// endpoint encoding even when the replacement primary has a valid CRC.
+    #[test]
+    fn authenticates_explicit_ipn_wire_form() {
+        let subject = Bundle {
+            destination: Ipn::from_parts(7, 50, 1),
+            source: Ipn(10, 0),
+            report_to: Ipn(10, 0),
+            creation_time_ms: 300,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"explicit IPN",
+        };
+        let packed = subject.encode_with_primary_crc();
+        let (packed_primary, payload, crc) = split_primary(&packed).unwrap();
+        let mut plain = vec![0x9f];
+        subject.append_primary_with_forms(
+            &mut plain,
+            crc,
+            packed_primary[3].into(),
+            [true, false, true],
+        );
+        plain.extend(payload);
+        let key = [9; 64];
+        let scope = IntegrityScope::FULL;
+        let signed = add_payload_bib_with_scope(&plain, &key, subject.source, scope).unwrap();
+        assert_eq!(
+            verify_payload_bib_with_scope(&signed, &key, subject.source, scope).unwrap(),
+            plain
+        );
+        let mut substituted = packed_primary.to_vec();
+        substituted.extend(split_primary(&signed).unwrap().1);
+        assert_eq!(
+            verify_payload_bib_with_scope(&substituted, &key, subject.source, scope),
+            Err("BIB payload authentication failed")
+        );
+        let encrypted = crate::combined::seal(&plain, &key, &[3; 32], subject.source).unwrap();
+        assert_eq!(
+            crate::combined::open(&encrypted, &key, &[3; 32], subject.source).unwrap(),
+            plain
         );
     }
 

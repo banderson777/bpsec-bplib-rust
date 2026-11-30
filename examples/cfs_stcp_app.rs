@@ -103,6 +103,16 @@ fn receive_delivery(
         tcpcl::{handshake, receive_bundle_with_commit, SessionInit},
     };
     use std::{fs::OpenOptions, time::SystemTime};
+    let allocator = if keys.is_some() {
+        match std::env::var("RUST_BPSEC_PROTECTED_DEST_ALLOCATOR") {
+            Ok(value) => value.parse::<u32>()?,
+            Err(std::env::VarError::NotPresent) => 0,
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        0
+    };
+    let destination = Ipn::from_parts(allocator, 50, 1);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let (mut socket, _) = listener.accept()?;
     // A video contact can pause while an intermediate node reopens its
@@ -155,7 +165,7 @@ fn receive_delivery(
                         .saturating_sub(bundle.creation_time_ms.into())
                 };
                 if wire[1] != 0x89
-                    || bundle.destination != Ipn(50, 1)
+                    || bundle.destination != destination
                     || bundle.source.0 == 0
                     || elapsed > bundle.lifetime_ms.into()
                 {

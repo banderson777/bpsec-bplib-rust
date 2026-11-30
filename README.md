@@ -525,6 +525,7 @@ downstream peer first, then the relay, then the upstream peer.
 | `RUST_BPSEC_PLAIN_FORWARDING` | Set to `1` for plain forwarding. Unset or `0` selects protected custody. |
 | `RUST_BPSEC_RELAY_STORE` | Selects the cFE relay entry point. Plain mode does not open this path. Protected mode uses it for persistent custody. |
 | `RUST_BPSEC_PORT_BASE` | Base TCP port. The relay listens on loopback at base + 3 for peer `ipn:20.0` and connects to base + 4 for the configured downstream peer. |
+| `RUST_BPSEC_PLAIN_DEST_ALLOCATOR` | Destination allocator for the plain route, from 0 (default) through 4294967295. The destination node number comes from `RUST_BPSEC_PLAIN_NEXT_NODE`. The TCPCL peer uses its existing lab identity. |
 | `RUST_BPSEC_PLAIN_NEXT_NODE` | Downstream node in plain mode. Defaults to 40. Set to 50 for direct forwarding to the C sink. |
 | `RUST_BPSEC_RELAY_COUNT` | Positive number of bundles to forward in this run. |
 
@@ -555,7 +556,7 @@ queue. The protected custody mode remains the default.
 To exercise the native plain relay, stage `core-cpu1`,
 `cf/rust_stcp_app.so`, and the Rust app's `cf/cfe_es_startup.scr` as for
 the native STCP test above. Run `python3 examples/check_plain_cfs.py STAGE`.
-Use `--port-base` to select a different range of local test ports.
+This fixture requires Python with `cbor2`. Use `--port-base` to select a different range of local test ports.
 
 For an unrecognized extension, the plain relay honors the delete-bundle
 and discard-block flags. Delete takes precedence when both are set.
@@ -594,6 +595,10 @@ same stage and builds as the matrix above:
 python3 -B examples/check_plain_delivery.py RUST_STAGE LEGACY_CHECKOUT LEGACY_BUILD
 ```
 
+Use `--c-route-allocator 7` on the plain-delivery command to run C relay 4
+and C sink 5. Repeat with `--explicit-ipn` to test the three-field destination.
+Both runs verify the exact application receipt at node 5.
+
 For the reverse test, add `--reverse`. The harness enables
 `BPNODE_DEMO_PLAIN_SINK=1` on C node 5 and selects `ipn:50.0` as the Rust
 relay's downstream peer. The C sink accepts a two-block bundle for
@@ -626,6 +631,14 @@ With the Rust cFE application staged and the C five-node lab built, run:
 cargo build --locked --example lab_bpsec
 python3 -B examples/check_combined_delivery.py RUST_STAGE LEGACY_CHECKOUT LEGACY_BUILD target/debug/examples/lab_bpsec
 ```
+
+Pass `--allocator 7` to test protected delivery to `ipn:7.50.1` and rejection by
+an allocator-zero sink with the correct keys. The fixture sets
+`BPNODE_DEMO_PROTECTED_DEST_ALLOCATOR` for the C nodes and
+`RUST_BPSEC_PROTECTED_DEST_ALLOCATOR` for the Rust combined sink. Both
+default to zero. TCPCL and security-source identities keep their lab values.
+
+Append `--explicit-ipn` to the combined-delivery command to exercise three-field IPN addresses with allocator zero in both directions, including wrong-key rejection.
 
 The harness uses disposable keys. It runs the C bridge through C BPNode 4
 to the native Rust sink, then sends a Rust-protected fixture to native C
@@ -694,3 +707,13 @@ Add `--keep-upstream-running` to `--rust-relay --restart-relay` to restart
 only Rust node 3. This variant verifies that the original C node 2 stays
 running, all six bundles receive downstream custody acceptance, and the
 assembled video matches the two input segments byte for byte.
+
+### IPN wire forms
+
+The bundle decoder accepts the packed two-element and explicit
+three-element BPv7 IPN arrays described in RFC 9758. `Ipn::from_parts`
+and `Ipn::parts` work with allocator, node, and service values. The Rust
+encoder emits the packed form. Existing lab routes use allocator zero.
+Pass `--explicit-ipn` to `check_plain_delivery.py` to test the explicit
+default-allocator form in either native delivery direction. Combined
+BPSec interoperability with explicit primary EIDs remains unverified.

@@ -4,9 +4,22 @@ pub(crate) const REPORT_DELETION: u64 = 1 << 18;
 pub(crate) const REPORT_STATUS_TIME: u64 = 1 << 6;
 pub(crate) const LAB_DATA_FLAGS: u64 = 4 | REPORT_DELETION | REPORT_STATUS_TIME;
 
-/// A two-component IPN endpoint identifier.
+/// An IPN endpoint as a packed fully qualified node number and service.
+/// Allocator zero preserves the legacy `Ipn(node, service)` representation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Ipn(pub u64, pub u64);
+
+impl Ipn {
+    /// Construct a normalized IPN identity from its three logical fields.
+    pub const fn from_parts(allocator: u32, node: u32, service: u64) -> Self {
+        Self(((allocator as u64) << 32) | node as u64, service)
+    }
+
+    /// Return the allocator, node and service independently of wire encoding.
+    pub const fn parts(self) -> (u32, u32, u64) {
+        ((self.0 >> 32) as u32, self.0 as u32, self.1)
+    }
+}
 
 /// Fields carried by the two-block interoperability profile.
 #[derive(Debug, Eq, PartialEq)]
@@ -191,14 +204,36 @@ impl<'a> Bundle<'a> {
 
     /// Appends the deterministic primary block representation.
     pub(crate) fn append_primary(&self, out: &mut Vec<u8>, primary_crc: Crc, flags: u64) {
+        self.append_primary_with_forms(out, primary_crc, flags, [false; 3]);
+    }
+
+    /// Encodes each IPN SSP in its specified packed or explicit form so a verifier
+    /// can check deterministic CBOR while retaining the sender's endpoint representation.
+    pub(crate) fn append_primary_with_forms(
+        &self,
+        out: &mut Vec<u8>,
+        primary_crc: Crc,
+        flags: u64,
+        explicit: [bool; 3],
+    ) {
         let start = out.len();
         out.extend([0x88 + u8::from(primary_crc != Crc::None), 7]);
         encode_uint(out, 0, flags);
         out.push(primary_crc as u8);
-        for Ipn(node, service) in [self.destination, self.source, self.report_to] {
-            out.extend([0x82, 2, 0x82]);
-            encode_uint(out, 0, node);
-            encode_uint(out, 0, service);
+        for (eid, explicit) in [self.destination, self.source, self.report_to]
+            .into_iter()
+            .zip(explicit)
+        {
+            if explicit {
+                let (allocator, node, _) = eid.parts();
+                out.extend([0x82, 2, 0x83]);
+                encode_uint(out, 0, allocator.into());
+                encode_uint(out, 0, node.into());
+            } else {
+                out.extend([0x82, 2, 0x82]);
+                encode_uint(out, 0, eid.0);
+            }
+            encode_uint(out, 0, eid.1);
         }
         out.push(0x82);
         for number in [self.creation_time_ms, self.sequence, self.lifetime_ms] {
@@ -313,10 +348,20 @@ pub(crate) fn expect(wire: &mut &[u8], marker: &[u8]) -> Result<(), &'static str
     Ok(())
 }
 
-/// Reads one two-component IPN endpoint.
+/// Decode either RFC 9758 IPN array into the same endpoint identity.
 pub(crate) fn decode_ipn(wire: &mut &[u8]) -> Result<Ipn, &'static str> {
-    expect(wire, &[0x82, 2, 0x82])?;
-    Ok(Ipn(decode_uint(wire, 0)?, decode_uint(wire, 0)?))
+    expect(wire, &[0x82, 2])?;
+    match decode_uint(wire, 0x80)? {
+        2 => Ok(Ipn(decode_uint(wire, 0)?, decode_uint(wire, 0)?)),
+        3 => {
+            let allocator = u32::try_from(decode_uint(wire, 0)?)
+                .map_err(|_| "IPN allocator exceeds 32 bits")?;
+            let node =
+                u32::try_from(decode_uint(wire, 0)?).map_err(|_| "IPN node exceeds 32 bits")?;
+            Ok(Ipn::from_parts(allocator, node, decode_uint(wire, 0)?))
+        }
+        _ => Err("IPN endpoint requires two or three elements"),
+    }
 }
 
 /// Encodes a CBOR unsigned argument using its shortest representation.

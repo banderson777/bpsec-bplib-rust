@@ -206,3 +206,31 @@ a run-wide reconnect budget after four downstream acceptances. Resetting
 the budget after each completed downstream custody transfer allowed the
 remaining bundles to progress. The final run recorded all six downstream
 acceptances, emptied the pending queue, and produced identical video.
+
+### Allocator-aware IPN wire decoding
+
+Rust and C normalize an explicit allocator, node, and service array to
+the packed fully qualified node and service identity. Rust's independent
+decoder fixture verifies allocator 7 in both encodings and rejects an
+explicit allocator wider than 32 bits. The mixed native plain-delivery
+fixture uses an explicit allocator of zero in the three primary endpoint
+fields. C-to-Rust and Rust-to-C each delivered the exact CRC-free payload.
+The native test covers routing under the default allocator. A Rust regression
+test signs and verifies a mixed-form primary containing allocator 7, rejects
+substitution of an equivalent packed endpoint after signing, and checks
+byte-for-byte recovery under combined BIB and BCB protection. The native
+combined-delivery fixture (`examples/check_combined_delivery.py --explicit-ipn`)
+also verifies preservation of all three explicit allocator-zero endpoint fields.
+The C security bridge and Rust codec each produced a protected bundle that the
+opposite native sink authenticated and delivered. Both sinks rejected mismatched
+integrity and encryption keys without writing application output. The native Rust plain relay forwards both encodings of
+`ipn:7.40.1` over its configured TCPCL contact. With the same route it rejects
+`ipn:0.40.1` before forwarding or acknowledging the transfer. Native C node 4 also forwarded both encodings of
+`ipn:7.50.1` to C plain sink 5, which persisted the exact application record.
+The combined BIB/BCB fixture also checks protected delivery to `ipn:7.50.1`
+in both directions and both wire forms. Each native sink delivered the exact
+payload with matching policy and keys. Wrong integrity keys, wrong encryption
+keys, and an allocator-zero sink with correct keys each produced an explicit
+rejection without application output.
+
+Reference: [RFC 9758 sections 6.1–6.4](https://www.rfc-editor.org/rfc/rfc9758.html#section-6.1).

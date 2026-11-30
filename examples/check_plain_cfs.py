@@ -52,9 +52,12 @@ def checksum(block, width, polynomial):
     return block[:-width] + (value ^ mask).to_bytes(width, "big")
 
 
-def wire_bundle(age, hops, checksum_extensions=True, previous=False):
+def wire_bundle(age, hops, checksum_extensions=True, previous=False, allocator=0, explicit=False):
     """Encode a zero-time bundle with checksummed or CRC-free mutable blocks."""
-    primary = checksum(bytes.fromhex("89070001820282182801820282140182028214018200010a420000"), 2, 0x8408)
+    import cbor2
+    destination = [allocator, 40, 1] if explicit else [(allocator << 32) | 40, 1]
+    primary = checksum(cbor2.dumps([7, 0, 1, [2, destination], [2, [20, 1]],
+                                    [2, [20, 1]], [0, 1], 10, bytes(2)]), 2, 0x8408)
     age_block = checksum(bytes.fromhex("860702000141") + bytes([age]) + b"\x42\0\0", 2, 0x8408)
     hop_block = checksum(bytes.fromhex("860a030002438202") + bytes([hops]) + b"\x44" + bytes(4), 4, 0x82F63B78)
     if not checksum_extensions:
@@ -68,9 +71,11 @@ def wire_bundle(age, hops, checksum_extensions=True, previous=False):
     return b"\x9f" + primary + previous_node + age_block + hop_block + bytes.fromhex("85010100004344544eff")
 
 
-def run_case(stage, base, age, hops, expected_error=None, checksum_extensions=True):
+def run_case(stage, base, age, hops, expected_error=None, checksum_extensions=True,
+             route_allocator=0, allocator=0, explicit=False):
     """Check rewritten egress or require closure before either transfer or ACK."""
     env = dict(os.environ, RUST_BPSEC_PORT_BASE=str(base), RUST_BPSEC_RELAY_COUNT="1",
+               RUST_BPSEC_PLAIN_DEST_ALLOCATOR=str(route_allocator),
                RUST_BPSEC_RELAY_STORE=str(stage / "unused"), RUST_BPSEC_PLAIN_FORWARDING="1")
     with socket.create_server(("127.0.0.1", base + 4)) as listener, tempfile.TemporaryFile() as log:
         listener.settimeout(10)
@@ -80,7 +85,7 @@ def run_case(stage, base, age, hops, expected_error=None, checksum_extensions=Tr
                 sink.settimeout(8)
                 exchange(sink, 40, False)
                 exchange(source, 20, True)
-                wire = wire_bundle(age, hops, checksum_extensions, previous=True)
+                wire = wire_bundle(age, hops, checksum_extensions, previous=True, allocator=allocator, explicit=explicit)
                 source.sendall(struct.pack(">BBQIQ", 1, 3, 1, 0, len(wire)) + wire)
                 if expected_error:
                     assert sink.recv(1) == b"", "rejected bundle reached downstream"
@@ -89,7 +94,7 @@ def run_case(stage, base, age, hops, expected_error=None, checksum_extensions=Tr
                     kind, flags, transfer, ext, size = struct.unpack(">BBQIQ", read_exact(sink, 22))
                     assert (kind, flags, transfer, ext) == (1, 3, 1, 0)
                     forwarded = read_exact(sink, size)
-                    assert forwarded in [wire_bundle(value, hops + 1, checksum_extensions) for value in range(age, 11)]
+                    assert forwarded in [wire_bundle(value, hops + 1, checksum_extensions, allocator=allocator, explicit=explicit) for value in range(age, 11)]
                     source.settimeout(0.15)
                     try:
                         source.recv(1)
@@ -135,6 +140,14 @@ def main():
     print("PASS: CRC-free age and hop count rewritten with CRC type zero")
     run_case(args.stage, args.port_base + 20, 1, 2, "bundle hop limit exceeded")
     print("PASS: hop-exhausted bundle rejected before forwarding and ACK")
+    for index, explicit in enumerate((False, True)):
+        run_case(args.stage, args.port_base + 40 + index * 10, 1, 1,
+                 route_allocator=7, allocator=7, explicit=explicit)
+    print("PASS: allocator 7 node 40 forwarded in packed and explicit form")
+    run_case(args.stage, args.port_base + 60, 1, 1,
+             "plain bundle has an invalid source or no downstream route",
+             route_allocator=7, allocator=0, explicit=True)
+    print("PASS: allocator 0 node 40 rejected on allocator 7 route before forwarding or ACK")
 
 
 if __name__ == "__main__":
