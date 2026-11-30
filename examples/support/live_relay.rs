@@ -209,27 +209,9 @@ fn run_contacts(
     }
     writeln!(io::stdout(), "Rust relay downstream contact ready")?;
 
-    let deadline = Instant::now() + WAIT;
-    let mut upstream = loop {
-        match listener.accept() {
-            Ok((socket, _)) => break socket,
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    upstream.set_nonblocking(false)?;
-    let upstream_peer = handshake(
-        &mut DeadlineStream::new(&mut upstream, WAIT)?,
-        false,
-        &local,
-    )?;
-    if upstream_peer.node_id != "ipn:20.0" {
-        return Err("unexpected upstream relay identity".into());
-    }
+    let (mut upstream, mut upstream_peer) = accept_upstream(listener, &local, WAIT)?;
+    let reopen_upstream =
+        std::env::var_os("RUST_BPSEC_RELAY_RECONNECT").is_some_and(|value| value == "1");
 
     let Some(store) = store else {
         for id in 1..=count as u64 {
@@ -285,12 +267,39 @@ fn run_contacts(
         forward(store, record, &mut downstream, &local, &peer, report_policy)?;
     }
     let mut next_index = next_sequence;
+    let mut reconnects = 0;
     for _ in next_sequence..count as u64 {
-        let (_, wire) = receive_bundle(
-            &mut DeadlineStream::new(&mut upstream, WAIT)?,
-            &local,
-            17000,
-        )?;
+        let (_, wire) = loop {
+            match receive_bundle(
+                &mut DeadlineStream::new(&mut upstream, WAIT)?,
+                &local,
+                17000,
+            ) {
+                Ok(bundle) => break bundle,
+                Err(error)
+                    if reopen_upstream
+                        && reconnects < 3
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::BrokenPipe
+                                | io::ErrorKind::ConnectionReset
+                        ) =>
+                {
+                    writeln!(
+                        io::stdout(),
+                        "Rust relay reopening upstream contact: {error}"
+                    )?;
+                    reconnects += 1;
+                    drop(upstream);
+                    (upstream, upstream_peer) =
+                        accept_upstream(listener, &local, Duration::from_secs(45))?;
+                }
+                Err(error) => {
+                    return Err(format!("upstream bundle reception failed: {error}").into())
+                }
+            }
+        };
         if let Err(error) = validate_reception(&wire) {
             writeln!(
                 io::stdout(),
@@ -327,7 +336,8 @@ fn run_contacts(
             index + 1,
             4096,
             &ccs,
-        )?;
+        )
+        .map_err(|error| format!("upstream custody acknowledgment for {index} failed: {error}"))?;
         if index == 0 {
             if let Some(gate) = gate {
                 writeln!(
@@ -352,6 +362,37 @@ fn run_contacts(
         (&mut downstream, &peer),
         routes,
     )
+}
+
+/// Accept a fresh upstream lab contact within the requested recovery window.
+fn accept_upstream(
+    listener: &TcpListener,
+    local: &SessionInit,
+    timeout: Duration,
+) -> Result<(TcpStream, SessionInit), Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + timeout;
+    let mut upstream = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    upstream.set_nonblocking(false)?;
+    let upstream_peer = handshake(
+        &mut DeadlineStream::new(&mut upstream, timeout)?,
+        false,
+        local,
+    )?;
+    if upstream_peer.node_id != "ipn:20.0" {
+        return Err("unexpected upstream relay identity".into());
+    }
+
+    Ok((upstream, upstream_peer))
 }
 
 /// Offers queued reports to a direct destination or its next hop after the

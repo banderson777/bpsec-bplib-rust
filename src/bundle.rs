@@ -235,7 +235,7 @@ impl<'a> Bundle<'a> {
         expect(&mut wire, &[if with_crc { 0x89 } else { 0x88 }, 7])?;
         let flags = decode_uint(&mut wire, 0)?;
         let valid_flags = match profile {
-            DecodeProfile::TwoBlock => flags == 0,
+            DecodeProfile::TwoBlock => matches!(flags, 0 | 4),
             DecodeProfile::LegacyData => flags & !LAB_DATA_FLAGS == 0,
             DecodeProfile::LegacyAdministrative => flags == 2 || flags == 6,
         };

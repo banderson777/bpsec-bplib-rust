@@ -1,11 +1,9 @@
 //! A two-block IPN bundle protected by a full-scope BIB and two AES-GCM BCBs.
 
 use crate::{
-    bib::{
-        add_payload_bib_with_scope, split_primary, verify_payload_bib_with_scope, IntegrityScope,
-    },
+    bib::{add_payload_bib_with_scope, split_primary, verify_payload_bib_header, IntegrityScope},
     bpsec::{append_payload, bytes},
-    bundle::{decode_ipn, encode_uint, expect, Crc, Ipn},
+    bundle::{decode_ipn, decode_uint, encode_uint, expect, Crc, Ipn},
 };
 use openssl::{
     rand::rand_bytes,
@@ -17,16 +15,16 @@ const BIB: &[u8] = crate::bib::HEADER;
 const PAYLOAD: &[u8] = &[0x85, 1, 1, 0, 0];
 
 /// Fixed target and security headers for one AES-GCM operation in this profile.
-struct Operation {
-    target: &'static [u8],
-    bcb: &'static [u8],
+struct Operation<'a> {
+    target: &'a [u8],
+    bcb: &'a [u8],
 }
 
-const PAYLOAD_OP: Operation = Operation {
+const PAYLOAD_OP: Operation<'static> = Operation {
     target: PAYLOAD,
     bcb: &[0x85, 12, 3, 1, 0],
 };
-const BIB_OP: Operation = Operation {
+const BIB_OP: Operation<'static> = Operation {
     target: BIB,
     bcb: &[0x85, 12, 4, 0, 0],
 };
@@ -90,15 +88,33 @@ pub fn open(
     encryption_key: &[u8; 32],
     expected_source: Ipn,
 ) -> Result<Vec<u8>, &'static str> {
+    open_for_delivery(wire, integrity_key, encryption_key, expected_source).map(|(plain, _)| plain)
+}
+
+/// Open the protected bundle and return its validated mutable Bundle Age if present.
+/// Bundle Age is hop metadata and is outside the end-to-end security operations.
+pub fn open_for_delivery(
+    wire: &[u8],
+    integrity_key: &[u8],
+    encryption_key: &[u8; 32],
+    expected_source: Ipn,
+) -> Result<(Vec<u8>, Option<u64>), &'static str> {
     check_keys(integrity_key, encryption_key)?;
     let (primary, mut rest, _) = split_primary(wire)?;
-    expect(&mut rest, BIB)?;
-    let bib = bytes(&mut rest)?;
-    let (payload_iv, payload_tag) = PAYLOAD_OP.read_bcb(&mut rest, expected_source)?;
-    let (bib_iv, bib_tag) = BIB_OP.read_bcb(&mut rest, expected_source)?;
-    if payload_iv == bib_iv {
-        return Err("combined BCB operations reuse an IV");
-    }
+    let security = read_security(&mut rest, expected_source)?;
+    let bib_header = security.bib_header;
+    let (payload_iv, payload_tag) = security.payload_parameters;
+    let (bib_iv, bib_tag) = security.bib_parameters;
+    let bib = security.encrypted_bib;
+    let payload_op = Operation {
+        target: PAYLOAD,
+        bcb: &security.payload_header,
+    };
+    let bib_op = Operation {
+        target: bib_header,
+        bcb: &security.bib_bcb_header,
+    };
+    let age = skip_lab_extensions(&mut rest, bib_header[2])?;
     expect(&mut rest, PAYLOAD)?;
     let payload = bytes(&mut rest)?;
     expect(&mut rest, &[0xff])?;
@@ -106,8 +122,8 @@ pub fn open(
         return Err("trailing bytes after combined BPSec bundle");
     }
 
-    let bib = BIB_OP.decrypt(&primary[1..], encryption_key, bib_iv, bib_tag, bib)?;
-    let payload = PAYLOAD_OP.decrypt(
+    let bib = bib_op.decrypt(&primary[1..], encryption_key, bib_iv, bib_tag, bib)?;
+    let payload = payload_op.decrypt(
         &primary[1..],
         encryption_key,
         payload_iv,
@@ -115,16 +131,122 @@ pub fn open(
         payload,
     )?;
     let mut signed = primary.to_vec();
-    signed.extend(BIB);
+    signed.extend(bib_header);
     encode_uint(&mut signed, 0x40, bib.len() as u64);
     signed.extend(bib);
     append_payload(&mut signed, &payload, Crc::None);
-    verify_payload_bib_with_scope(
+    verify_payload_bib_header(
         &signed,
         integrity_key,
         expected_source,
         IntegrityScope::FULL,
+        bib_header,
     )
+    .map(|plain| (plain, age))
+}
+
+/// Parsed contiguous security blocks, with borrowed target and ASB bytes.
+struct SecurityPrefix<'a> {
+    bib_header: &'a [u8],
+    encrypted_bib: &'a [u8],
+    payload_header: [u8; 5],
+    bib_bcb_header: [u8; 5],
+    payload_parameters: (&'a [u8], &'a [u8]),
+    bib_parameters: (&'a [u8], &'a [u8]),
+}
+
+/// Validate the combined profile's security layout without processing ciphertext.
+fn read_security<'a>(
+    rest: &mut &'a [u8],
+    expected_source: Ipn,
+) -> Result<SecurityPrefix<'a>, &'static str> {
+    let bib_header = rest.get(..5).ok_or("missing combined BIB header")?;
+    let bib_number = bib_header[2];
+    if !(2..=21).contains(&bib_number) || bib_header != [0x85, 11, bib_number, 0, 0] {
+        return Err("unsupported combined BIB header");
+    }
+    expect(rest, bib_header)?;
+    let bib = bytes(rest)?;
+    let payload_header = [0x85, 12, bib_number + 1, 1, 0];
+    let encrypted_bib_header = [0x85, 12, bib_number + 2, 0, 0];
+    let payload_op = Operation {
+        target: PAYLOAD,
+        bcb: &payload_header,
+    };
+    let bib_op = Operation {
+        target: bib_header,
+        bcb: &encrypted_bib_header,
+    };
+    let (payload_iv, payload_tag) = payload_op.read_bcb(rest, expected_source)?;
+    let (bib_iv, bib_tag) = bib_op.read_bcb(rest, expected_source)?;
+    if payload_iv == bib_iv {
+        return Err("combined BCB operations reuse an IV");
+    }
+    Ok(SecurityPrefix {
+        bib_header,
+        encrypted_bib: bib,
+        payload_header,
+        bib_bcb_header: encrypted_bib_header,
+        payload_parameters: (payload_iv, payload_tag),
+        bib_parameters: (bib_iv, bib_tag),
+    })
+}
+
+/// Check combined framing for the keyless custody relay and locate its mutable blocks.
+/// Authentication remains the destination's responsibility.
+pub(crate) fn relay_extension_offset(
+    wire: &[u8],
+    expected_source: Ipn,
+) -> Result<usize, &'static str> {
+    let (_, mut rest, _) = split_primary(wire)?;
+    let security = read_security(&mut rest, expected_source)?;
+    let offset = wire.len() - rest.len();
+    skip_lab_extensions(&mut rest, security.bib_header[2])?;
+    expect(&mut rest, PAYLOAD)?;
+    bytes(&mut rest)?;
+    if rest != [0xff] {
+        return Err("invalid combined transfer terminator");
+    }
+    Ok(offset)
+}
+
+/// Validate and consume C lab Bundle Age and custody blocks before payload delivery.
+/// These mutable blocks are outside the payload security operations.
+fn skip_lab_extensions(wire: &mut &[u8], bib_number: u8) -> Result<Option<u64>, &'static str> {
+    let mut age = None;
+    let mut seen = [false; 2];
+    let mut numbers = 0u32;
+    while !wire.starts_with(PAYLOAD) {
+        let start = *wire;
+        expect(wire, &[0x86])?;
+        let kind = decode_uint(wire, 0)?;
+        let slot = match kind {
+            7 => 0,
+            13 => 1,
+            _ => return Err("unsupported extension in combined delivery"),
+        };
+        let number = decode_uint(wire, 0)?;
+        if !(2..u64::from(bib_number)).contains(&number)
+            || std::mem::replace(&mut seen[slot], true)
+            || numbers & (1u32 << number) != 0
+        {
+            return Err("duplicate or invalid combined extension block number");
+        }
+        numbers |= 1u32 << number;
+        decode_uint(wire, 0)?;
+        let crc = Crc::decode(wire, true)?;
+        let mut data = bytes(wire)?;
+        if kind == 7 {
+            age = Some(decode_uint(&mut data, 0)?);
+            if !data.is_empty() {
+                return Err("trailing Bundle Age data");
+            }
+        } else {
+            crate::custody::CustodyTransfer::decode(data)?;
+        }
+        crc.check(start, wire)?;
+    }
+    Ok(age)
 }
 
 /// Rejects accidental reuse of a key for both security contexts.
@@ -135,7 +257,7 @@ fn check_keys(integrity_key: &[u8], encryption_key: &[u8; 32]) -> Result<(), &'s
     Ok(())
 }
 
-impl Operation {
+impl Operation<'_> {
     /// Builds full-scope AAD for the operation's target and BCB headers.
     fn aad(&self, primary: &[u8]) -> Vec<u8> {
         let mut aad = vec![7];

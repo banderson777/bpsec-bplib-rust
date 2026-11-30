@@ -134,3 +134,45 @@ application. A Rust-protected bundle delivered its exact application record
 to C BPNode 5. Wrong integrity and wrong encryption keys each caused
 an explicit endpoint rejection and no application output, in both directions.
 The fixture senders use the C bridge and Rust executable, respectively.
+
+### Full five-node combined Rust source to C sink
+
+The native Rust application source sealed its two staged video records with
+combined BIB and BCB protection. Native C BPNode instances 2 through 4
+forwarded them to C node 5. The resulting segment matched the source byte
+for byte. In a second run, restarting node 5 after its first durable receipt
+preserved the receipt hash and produced the exact output. With a wrong
+destination encryption key, both source transfers completed at the TCPCL
+layer and the sink rejected both without application receipts or video.
+
+The two-block Rust combined profile does not yet cover the custody
+extension. These scenarios exercise the destination restart rather than
+custody recovery at an intermediate relay. The native C video source adds Bundle Age and custody before protection.
+A reverse-path native test forwarded a C-generated combined bundle through
+C nodes 2–4 to the Rust cFE sink. The sink validated the actual security
+block numbers, accepted the nonfragmentation flag, applied the Bundle Age
+lifetime check for the zero creation timestamp, and assembled the complete
+video. The native test sent two segments split across five data records
+and a completion marker, and the reconstructed video matched byte for byte.
+The Rust sink holds incomplete assemblies in memory and does not send
+custody signals.
+
+The same full C-to-Rust test passed with C relay 3 restarted. All six
+combined-protected records were custodial in SQLite with egress disabled.
+The same count survived process shutdown. After restart, the Rust sink
+assembled the exact video and the intermediate C relay released all six
+custodial records. This test uses a C intermediate relay and a Rust
+application sink.
+
+Rust relay admission now validates the lab's combined security layout
+before accepting custody. The relay leaves the authenticated bytes intact
+and rewrites the hop-local custody block and Bundle Age. The fixture
+`tests/fixtures/combined-c-bpnode-custody.cbor` was sealed by the C BSL
+bridge with disposable keys. The Rust store regression reopens its saved
+record, verifies the forwarded ciphertext at the endpoint, and closes
+custody on a matching downstream signal.
+
+In the native test, Rust relay 3 recovered and closed the first pending
+combined bundle after process restart. A subsequent legacy upstream
+contact closed before the full video completed. The C-to-Rust run with
+a C intermediate relay remains the complete native restart result.

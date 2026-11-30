@@ -32,6 +32,7 @@ struct Layout<'a> {
     payload: &'a [u8],
     payload_crc: Crc,
     security: Option<(u64, &'a [u8])>,
+    combined: bool,
     highest: u64,
     custody: Option<CustodyLocation>,
 }
@@ -161,9 +162,11 @@ fn decode_lab_asb(mut asb: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
 /// Checks a received protected custodial bundle before staging.
 /// Authentication of the encrypted payload is performed at the endpoint.
 pub fn validate_reception(wire: &[u8]) -> Result<(), &'static str> {
-    let layout = parse(wire)?;
+    let layout = parse_relay(wire)?;
     layout.custody.ok_or("missing custody block")?;
-    decode_lab_asb(layout.security.ok_or("missing BCB")?.1)?;
+    if !layout.combined {
+        decode_lab_asb(layout.security.ok_or("missing BCB")?.1)?;
+    }
     Ok(())
 }
 
@@ -174,10 +177,10 @@ pub fn replace_custody(
     wire: &[u8],
     replacement: CustodyTransfer,
 ) -> Result<(CustodyTransfer, Vec<u8>), &'static str> {
-    let layout = parse(wire)?;
+    let layout = parse_relay(wire)?;
     let (start, end, number, flags, crc, previous) =
         layout.custody.ok_or("missing custody block")?;
-    if layout.security.is_none() {
+    if layout.security.is_none() && !layout.combined {
         return Err("missing BCB");
     }
     let block = replacement.encode(number, flags, crc);
@@ -229,7 +232,7 @@ pub fn prepare_plain_forwarding(
     residence_ms: u64,
     now_dtn_ms: u64,
 ) -> Result<Vec<u8>, &'static str> {
-    let layout = parse_blocks(wire, true)?;
+    let layout = parse_blocks(wire, true, None)?;
     if layout.destination.0 != destination_node
         || destination_node == 0
         || layout.subject.source.0 == 0
@@ -271,7 +274,7 @@ pub fn requested_deletion_report(
     policy: &DeletionReportPolicy,
     reason: DeletionReason,
 ) -> Result<Option<Vec<u8>>, &'static str> {
-    let layout = parse(wire)?;
+    let layout = parse_relay(wire)?;
     if layout.flags & REPORT_DELETION == 0
         || !policy.report_to_nodes.contains(&layout.subject.report_to.0)
         || !policy.sources.contains(&layout.subject.source)
@@ -298,7 +301,7 @@ fn rewrite_forwarding(
     residence_ms: u64,
     now_dtn_ms: Option<u64>,
 ) -> Result<Vec<u8>, &'static str> {
-    let layout = parse(wire)?;
+    let layout = parse_relay(wire)?;
     rewrite_forwarding_layout(wire, layout, residence_ms, now_dtn_ms)
 }
 
@@ -464,11 +467,27 @@ pub(crate) fn bytes<'a>(wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
 
 /// Locates the primary block, payload, and optional BCB in the bounded lab profile.
 fn parse(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
-    parse_blocks(wire, false)
+    parse_blocks(wire, false, None)
+}
+
+/// Parse protected relay traffic, including the narrowly scoped combined C profile.
+fn parse_relay(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
+    if let Ok((_, rest, _)) = crate::bib::split_primary(wire) {
+        if rest.starts_with(&[0x85, 11]) {
+            let offset = crate::combined::relay_extension_offset(wire, Ipn(10, 0))?;
+            return parse_blocks(wire, false, Some(offset));
+        }
+    }
+    parse(wire)
 }
 
 /// Parse the lab block layout and allow CRC-free mutable extensions in plain mode.
-fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str> {
+fn parse_blocks(
+    mut wire: &[u8],
+    plain: bool,
+    combined_offset: Option<usize>,
+) -> Result<Layout<'_>, &'static str> {
+    let original = wire;
     let length = wire.len();
     if length > LIMIT {
         return Err("bundle exceeds lab limit");
@@ -497,6 +516,9 @@ fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str
     primary_crc.check(primary_start, &mut wire)?;
     let primary = &primary_start[..primary_start.len() - wire.len()];
 
+    if let Some(offset) = combined_offset {
+        wire = &original[offset..];
+    }
     let mut numbers = std::collections::HashSet::new();
     let mut extensions = Vec::new();
     let mut security = None;
@@ -534,6 +556,7 @@ fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str
                     payload: data,
                     payload_crc: crc,
                     security,
+                    combined: combined_offset.is_some(),
                     highest,
                     custody,
                 });

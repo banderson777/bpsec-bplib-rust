@@ -16,6 +16,9 @@ mod five_node;
 #[path = "support/live_relay.rs"]
 mod live_relay;
 
+#[path = "support/video_sink.rs"]
+mod video_sink;
+
 #[path = "support/relay.rs"]
 mod relay;
 
@@ -43,15 +46,19 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
         let encryption = bib_exchange::read_key(
             std::env::var_os("RUST_BPSEC_BCB_KEY_FILE").ok_or("missing BCB key file")?,
         )?;
+        let session = std::env::var_os("RUST_BPSEC_COMBINED_VIDEO_SESSION")
+            .map(bib_exchange::read_key::<16>)
+            .transpose()?;
         return receive_delivery(
             port,
             std::path::Path::new(&output),
             Some((&integrity, &encryption)),
+            session,
         );
     }
     if let Some(output) = std::env::var_os("RUST_BPSEC_PLAIN_SINK_OUTPUT") {
         let port = std::env::var("RUST_BPSEC_PLAIN_SINK_PORT")?.parse()?;
-        return receive_delivery(port, std::path::Path::new(&output), None);
+        return receive_delivery(port, std::path::Path::new(&output), None, None);
     }
     if let Some(port) = std::env::var_os("RUST_BPSEC_REPORT_PORT") {
         let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
@@ -82,13 +89,14 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Deliver one plain or combined-protected lab bundle for ipn:50.1 to a new application file.
-/// The TCPCL contact accepts only the lab's node 40 peer. The final ACK
-/// follows successful validation and exclusive creation of the output.
+/// Deliver one verified record or a complete combined-protected video for ipn:50.1.
+/// Accept one TCPCL contact from the lab's node 40. Acknowledge each
+/// validated record after admission, and sync completed output before its ACK.
 fn receive_delivery(
     port: u16,
     output: &std::path::Path,
     keys: Option<(&[u8; 64], &[u8; 32])>,
+    session: Option<[u8; 16]>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use bpsec_bplib_rust::{
         connection::DeadlineStream,
@@ -108,55 +116,75 @@ fn receive_delivery(
     {
         return Err("unexpected application sink peer".into());
     }
-    receive_bundle_with_commit(
-        &mut DeadlineStream::new(&mut socket, wait)?,
-        &local,
-        17000,
-        |wire| {
-            let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
-            let opened;
-            let wire = if let Some((integrity, encryption)) = keys {
-                opened = bpsec_bplib_rust::combined::open(wire, integrity, encryption, Ipn(10, 0))
+    let mut video = session.map(video_sink::VideoSink::new);
+    loop {
+        let mut complete = false;
+        receive_bundle_with_commit(
+            &mut DeadlineStream::new(&mut socket, wait)?,
+            &local,
+            17000,
+            |wire| {
+                let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+                let opened;
+                let mut age = None;
+                let wire = if let Some((integrity, encryption)) = keys {
+                    (opened, age) = bpsec_bplib_rust::combined::open_for_delivery(
+                        wire,
+                        integrity,
+                        encryption,
+                        Ipn(10, 0),
+                    )
                     .map_err(invalid)?;
-                opened.as_slice()
-            } else {
-                wire
-            };
-            let bundle = Bundle::decode(wire).map_err(invalid)?;
-            let now = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .ok()
-                .and_then(|time| time.checked_sub(Duration::from_secs(946_684_800)))
-                .ok_or_else(|| invalid("invalid DTN clock"))?;
-            if wire[1] != 0x89
-                || bundle.destination != Ipn(50, 1)
-                || bundle.source.0 == 0
-                || bundle.creation_time_ms == 0
-                || now
-                    .as_millis()
-                    .saturating_sub(bundle.creation_time_ms.into())
-                    > bundle.lifetime_ms.into()
-            {
-                return Err(invalid(
-                    "bundle outside the lab application delivery profile",
-                ));
-            }
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(output)?;
-            if let Err(error) = file
-                .write_all(bundle.payload)
-                .and_then(|()| file.sync_all())
-            {
-                drop(file);
-                let _ = std::fs::remove_file(output);
-                return Err(error);
-            }
-            Ok(())
-        },
-    )?;
-    Ok(())
+                    opened.as_slice()
+                } else {
+                    wire
+                };
+                let bundle = Bundle::decode(wire).map_err(invalid)?;
+                let now = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|time| time.checked_sub(Duration::from_secs(946_684_800)))
+                    .ok_or_else(|| invalid("invalid DTN clock"))?;
+                let elapsed = if bundle.creation_time_ms == 0 {
+                    age.ok_or_else(|| invalid("zero creation time requires Bundle Age"))?
+                        .into()
+                } else {
+                    now.as_millis()
+                        .saturating_sub(bundle.creation_time_ms.into())
+                };
+                if wire[1] != 0x89
+                    || bundle.destination != Ipn(50, 1)
+                    || bundle.source.0 == 0
+                    || elapsed > bundle.lifetime_ms.into()
+                {
+                    return Err(invalid(
+                        "bundle outside the lab application delivery profile",
+                    ));
+                }
+                if let Some(video) = &mut video {
+                    complete = video.accept(bundle.payload, output)?;
+                    return Ok(());
+                }
+                complete = true;
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(output)?;
+                if let Err(error) = file
+                    .write_all(bundle.payload)
+                    .and_then(|()| file.sync_all())
+                {
+                    drop(file);
+                    let _ = std::fs::remove_file(output);
+                    return Err(error);
+                }
+                Ok(())
+            },
+        )?;
+        if complete {
+            return Ok(());
+        }
+    }
 }
 
 /// Exchanges one frame in each direction with a raw TCP peer on loopback.

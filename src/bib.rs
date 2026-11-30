@@ -63,7 +63,7 @@ pub fn add_payload_bib_with_scope(
     asb.extend(PARAMETERS);
     asb.push(scope.0);
     asb.extend(RESULT);
-    asb.extend(scoped_mac(key, &bundle, primary, crc, scope)?);
+    asb.extend(scoped_mac(key, &bundle, primary, crc, scope, HEADER)?);
 
     let mut signed = Vec::new();
     signed.extend(primary);
@@ -95,8 +95,19 @@ pub fn verify_payload_bib_with_scope(
     expected_source: Ipn,
     required_scope: IntegrityScope,
 ) -> Result<Vec<u8>, &'static str> {
+    verify_payload_bib_header(wire, key, expected_source, required_scope, HEADER)
+}
+
+/// Verify the BIB with the canonical block header supplied by the combined profile parser.
+pub(crate) fn verify_payload_bib_header(
+    wire: &[u8],
+    key: &[u8],
+    expected_source: Ipn,
+    required_scope: IntegrityScope,
+    header: &[u8],
+) -> Result<Vec<u8>, &'static str> {
     let (primary, mut rest, crc) = split_signable_primary(wire)?;
-    expect(&mut rest, HEADER)?;
+    expect(&mut rest, header)?;
     let length = usize::try_from(decode_uint(&mut rest, 0x40)?)
         .map_err(|_| "BIB length exceeds platform limit")?;
     let (mut asb, payload) = rest.split_at_checked(length).ok_or("truncated BIB")?;
@@ -116,7 +127,7 @@ pub fn verify_payload_bib_with_scope(
     plain.extend(primary);
     plain.extend(payload);
     let bundle = decode_signable(&plain, primary)?;
-    let mac = scoped_mac(key, &bundle, primary, crc, required_scope)?;
+    let mac = scoped_mac(key, &bundle, primary, crc, required_scope, header)?;
     if !memcmp::eq(&mac, asb) {
         return Err("BIB payload authentication failed");
     }
@@ -126,7 +137,7 @@ pub fn verify_payload_bib_with_scope(
 /// Locates and validates the bounded primary block while preserving its bytes.
 pub(crate) fn split_primary(wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
     let parts = split_signable_primary(wire)?;
-    if parts.0[3] != 0 {
+    if !matches!(parts.0[3], 0 | 4) {
         return Err("expected a data bundle");
     }
     Ok(parts)
@@ -134,7 +145,7 @@ pub(crate) fn split_primary(wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static
 
 /// Selects the data or administrative decoder using the checked primary flags.
 fn decode_signable<'a>(wire: &'a [u8], primary: &[u8]) -> Result<Bundle<'a>, &'static str> {
-    if primary[3] == 0 {
+    if matches!(primary[3], 0 | 4) {
         Bundle::decode(wire)
     } else {
         Bundle::decode_legacy_admin(wire)
@@ -151,7 +162,7 @@ pub(crate) fn split_signable_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], C
     let start = wire;
     let has_crc = wire.starts_with(&[0x89]);
     expect(&mut wire, &[if has_crc { 0x89 } else { 0x88 }, 7])?;
-    if !matches!(wire.first(), Some(0 | 2 | 6)) {
+    if !matches!(wire.first(), Some(0 | 2 | 4 | 6)) {
         return Err("unsupported BIB primary flags");
     }
     wire = &wire[1..];
@@ -190,6 +201,7 @@ fn scoped_mac(
     primary: &[u8],
     crc: Crc,
     scope: IntegrityScope,
+    bib_header: &[u8],
 ) -> Result<Vec<u8>, &'static str> {
     if scope.0 & 1 != 0 {
         let mut canonical = Vec::new();
@@ -204,7 +216,12 @@ fn scoped_mac(
     let key = PKey::hmac(key).map_err(|_| "BIB key initialization failed")?;
     let mut signer =
         Signer::new(MessageDigest::sha512(), &key).map_err(|_| "BIB HMAC initialization failed")?;
-    let header = ippt_prefix(scope, &primary[1..], &HEADER[1..4], bundle.payload.len());
+    let header = ippt_prefix(
+        scope,
+        &primary[1..],
+        &bib_header[1..4],
+        bundle.payload.len(),
+    );
     signer
         .update(&header)
         .map_err(|_| "BIB HMAC update failed")?;

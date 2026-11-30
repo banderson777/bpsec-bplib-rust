@@ -25,9 +25,19 @@ make -f examples/Makefile.cfs CFE_FLAGS="$flags" RUST_TARGET_DIR="$stage/target"
 mkdir -p "$stage/segments" "$stage/source/cf"
 printf 'Rust BPSec five-node fixture %s\n' "$(basename "$stage")" >"$stage/segments/segment-000000.ts"
 python3 "$legacy/demo/five_node.py" prepare --build-dir "$build" --run-dir "$stage/run" --segment-dir "$stage/segments"
+combined=${BPSEC_TEST_COMBINED:-0}
+if [[ "$combined" == 1 ]]; then
+    case "$mode" in
+        baseline|wrong-key|restart-sink|restart-source) ;;
+        *) printf 'Combined source supports baseline, wrong-key, restart-sink and restart-source only\n' >&2; exit 2 ;;
+    esac
+    (umask 077; head -c 64 /dev/urandom >"$stage/integrity.key")
+fi
 if [[ "$mode" == wrong-key ]]; then
-    # Change only the isolated Rust source's key; the legacy sink retains its run key.
-    python3 - "$stage/run/node1/video.key" <<'PY_WRONG_KEY'
+    # Flip the sink key for combined runs and retain the historical BCB-only fixture.
+    key_node=node1
+    if [[ "$combined" == 1 ]]; then key_node=node5; fi
+    python3 - "$stage/run/$key_node/video.key" <<'PY_WRONG_KEY'
 from pathlib import Path
 import sys
 path = Path(sys.argv[1])
@@ -73,6 +83,9 @@ if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail || "$mode" == 
 fi
 for node in "${nodes[@]}"; do
     fault=()
+    if [[ "$combined" == 1 && "$node" == 5 ]]; then
+        fault+=(BPNODE_DEMO_BIB_KEY_FILE="$stage/integrity.key")
+    fi
     if [[ "$mode" == withhold-custody && "$node" == 2 ]]; then
         fault=(BPNODE_DEMO_HOLD_CCS_UNTIL="$stage/release-custody-signal")
     fi
@@ -99,6 +112,9 @@ if [[ "$mode" == rust-relay-storage-fail ]]; then
 fi
 
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
+if [[ "$combined" == 1 ]]; then
+    source_env+=(RUST_BPSEC_BIB_KEY_FILE="$stage/integrity.key")
+fi
 if [[ "$mode" == observe-custody ]]; then
     source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
 elif [[ "$mode" == reclaim-custody || "$mode" == withhold-custody || "$mode" == rust-relay || "$mode" == rust-relay-storage-fail || "$mode" == restart-rust-relay ]]; then
@@ -139,9 +155,13 @@ if [[ "$mode" == restart-source ]]; then
     source_pid=$!
     pids[-1]=$source_pid
 elif [[ "$mode" == restart-sink ]]; then
+    sink_restart_env=()
+    if [[ "$combined" == 1 ]]; then
+        sink_restart_env+=(BPNODE_DEMO_BIB_KEY_FILE="$stage/integrity.key")
+    fi
     kill "$sink_pid"
     wait "$sink_pid" || true
-    timeout --kill-after=2s 55s python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
+    timeout --kill-after=2s 55s env "${sink_restart_env[@]}" python3 "$legacy/demo/five_node.py" node --run-dir "$stage/run" \
         --node 5 --port-base "$base" >"$stage/node5-restart.log" 2>&1 &
     pids[0]=$!
     for ((attempt = 0; attempt < 120; attempt++)); do
@@ -280,14 +300,19 @@ fi
 grep -F 'protected source completed on cFE application task' "$stage/source.log"
 grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/source.log"
 if [[ "$mode" == wrong-key ]]; then
+    for ((attempt = 0; attempt < 100; attempt++)); do
+        grep -Fq 'DEMO security rejected bundle at node=5' "$stage/node5.log" && break
+        sleep 0.05
+    done
     grep -F 'DEMO security rejected bundle at node=5' "$stage/node5.log"
     if [[ -e "$stage/run/node5/output/complete" ]] ||
+        compgen -G "$stage/run/node5/receipts/*.adu" >/dev/null ||
         compgen -G "$stage/run/node5/output/ground-*.ts" >/dev/null; then
         printf 'Legacy sink published output with a wrong source key
 ' >&2
         exit 1
     fi
-    printf 'Legacy sink rejected the Rust wrong-key transfer without publishing output
+    printf 'Legacy sink rejected the wrong-key transfer without publishing output
 '
     exit 0
 fi

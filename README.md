@@ -631,3 +631,55 @@ The harness uses disposable keys. It runs the C bridge through C BPNode 4
 to the native Rust sink, then sends a Rust-protected fixture to native C
 BPNode 5. It verifies the output bytes with correct keys and no application
 file with a wrong integrity or encryption key in either direction.
+
+For a real native Rust source and C sink across all five lab nodes, prefix
+the command for `examples/check_bpsec_five_node.sh` with
+`BPSEC_TEST_COMBINED=1`. The harness provisions an integrity key only for
+the Rust source and C sink. Its `wrong-key` mode changes the destination
+encryption key and checks that neither video nor an application receipt is
+published. Its `restart-sink` mode restarts the destination after the first
+persisted receipt and verifies the resulting video.
+
+Combined protection in this Rust source supports the two-block
+noncustodial wire profile. The combined five-node mode therefore does
+not exercise Rust relay custody recovery. The Rust combined sink also accepts the C source's Bundle Age and
+custody extensions. It validates those blocks and uses Bundle Age for
+lifetime checks when the source clock supplies a zero creation timestamp.
+The default sink writes one application record. Set
+`RUST_BPSEC_COMBINED_VIDEO_SESSION` to the run's 16-byte session file to
+assemble video instead. The sink requires matching data records and an
+end marker, orders segments and parts numerically, and writes the
+assembled bytes to the configured output file. This lab mode uses one
+TCPCL contact and holds up to 64 MiB and 16,384 records in memory.
+Its TCPCL acknowledgments provide transport receipt. Intermediate
+custody recovery is a separate capability.
+
+Run the native C source through C relays 2–4 into the Rust application with:
+
+```sh
+python3 -B examples/check_c_source_combined.py RUST_STAGE LEGACY_CHECKOUT LEGACY_BUILD PORT_BASE
+```
+
+The harness verifies the complete concatenated video byte for byte.
+If the host has stale cFE shared-memory segments, run the command in a
+private IPC namespace with sufficient POSIX message-queue depth. For
+example, on Linux with unprivileged user namespaces enabled:
+
+```sh
+unshare -Urimpf --mount-proc sh -c 'sysctl -qw fs.mqueue.msg_max=2048 && exec "$@"' sh \
+  python3 -B examples/check_c_source_combined.py RUST_STAGE LEGACY_CHECKOUT LEGACY_BUILD PORT_BASE
+```
+
+Add `--restart-relay` to this C-source test to start C node 3 with
+egress disabled. The harness waits for every protected record to enter
+its durable custody queue, restarts node 3 with egress enabled, compares
+the final Rust video byte for byte, and checks that node 3's custody
+queue drains after downstream acceptance.
+
+The native C-source harness also has an experimental `--rust-relay`
+path for investigating mixed upstream contact recovery. With
+`--restart-relay`, it checkpoints persisted Rust custody before
+restarting node 3. The recovered first bundle was accepted downstream.
+Completing the multi-record run across the legacy upstream reconnect
+remains open. `RUST_BPSEC_RELAY_RECONNECT=1` enables up to three
+upstream reopen attempts after connection loss.

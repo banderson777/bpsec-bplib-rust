@@ -3,6 +3,7 @@
 use bpsec_bplib_rust::{
     bpsec::{protect, unprotect},
     bundle::{Bundle, Ipn},
+    combined,
     connection::DeadlineStream,
     custody::decode_ccs_bundle,
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
@@ -24,6 +25,9 @@ pub fn send_run(
     let key: [u8; 32] = fs::read(key_path)?
         .try_into()
         .map_err(|_| "expected a 32-byte key")?;
+    let integrity = std::env::var_os("RUST_BPSEC_BIB_KEY_FILE")
+        .map(super::bib_exchange::read_key::<64>)
+        .transpose()?;
     let mut entries = fs::read_dir(input)?.collect::<Result<Vec<_>, _>>()?;
     entries.retain(|entry| entry.path().extension().is_some_and(|ext| ext == "adu"));
     entries.sort_by_key(|entry| entry.file_name());
@@ -55,6 +59,9 @@ pub fn send_run(
     let reclaim_custody = std::env::var_os("RUST_BPSEC_RECLAIM_CUSTODY").is_some();
     let observe_custody =
         reclaim_custody || std::env::var_os("RUST_BPSEC_OBSERVE_CUSTODY").is_some();
+    if integrity.is_some() && observe_custody {
+        return Err("combined source requires the two-block noncustodial profile".into());
+    }
     let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
     let mut sent = 0;
     for (sequence, entry) in entries.iter().enumerate() {
@@ -89,7 +96,7 @@ pub fn send_run(
                 continue;
             }
         }
-        let protected = staged_bundle(&artifact, &key, &plain)?;
+        let protected = staged_bundle(&artifact, &key, integrity.as_ref(), &plain)?;
         if contact.is_none() {
             contact = Some(connect_relay(port, timeout)?);
         }
@@ -239,19 +246,29 @@ fn sync_parent(path: &Path) -> io::Result<()> {
 fn staged_bundle(
     path: &Path,
     key: &[u8; 32],
+    integrity: Option<&[u8; 64]>,
     expected_plain: &[u8],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     match fs::read(path) {
         Ok(wire) => {
-            let plain = unprotect(key, &wire)?;
-            if plain != expected_plain {
+            let matches = if let Some(integrity) = integrity {
+                let plain = combined::open(&wire, integrity, key, Ipn(10, 0))?;
+                Bundle::decode(&plain)? == Bundle::decode(expected_plain)?
+            } else {
+                unprotect(key, &wire)? == expected_plain
+            };
+            if !matches {
                 return Err("protected outbox entry does not match staged ADU".into());
             }
             sync_parent(path)?;
             Ok(wire)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let wire = protect(key, expected_plain)?;
+            let wire = if let Some(integrity) = integrity {
+                combined::seal(expected_plain, integrity, key, Ipn(10, 0))?
+            } else {
+                protect(key, expected_plain)?
+            };
             publish(path, &wire)?;
             Ok(wire)
         }

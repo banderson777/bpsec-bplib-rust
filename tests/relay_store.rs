@@ -162,3 +162,44 @@ fn expired_terminal_record_suppresses_interrupted_pending_cleanup() {
     assert!(!pending.exists());
     assert_eq!(reopened.expired().unwrap(), [record.downstream]);
 }
+
+/// Reopen a queue containing a C-generated combined BIB/BCB bundle and
+/// verify that rewriting custody and age preserves end-to-end authentication.
+#[test]
+fn restores_combined_c_bundle_and_releases_matched_custody() {
+    use bpsec_bplib_rust::{bpsec, combined, custody::CustodySignal};
+    let root = TestDirectory::new();
+    let path = root.0.join("queue");
+    let wire = include_bytes!("fixtures/combined-c-bpnode-custody.cbor");
+    bpsec::validate_reception(wire).unwrap();
+    let store = RelayStore::open(&path).unwrap();
+    let record = store.accept(wire, DOWNSTREAM).unwrap();
+    assert_eq!(record.upstream.admin, Ipn(20, 0));
+    drop(store);
+
+    let store = RelayStore::open(&path).unwrap();
+    assert_eq!(
+        store.pending().unwrap().as_slice(),
+        std::slice::from_ref(&record)
+    );
+    let forwarded = bpsec::prepare_forwarding(&record.wire, 6, 1000).unwrap();
+    let (plain, age) =
+        combined::open_for_delivery(&forwarded, &[5; 64], &[6; 32], Ipn(10, 0)).unwrap();
+    assert_eq!(age, Some(10));
+    assert_eq!(
+        Bundle::decode(&plain).unwrap().payload,
+        b"combined custody restart fixture"
+    );
+    assert!(store
+        .acknowledge(
+            &record,
+            &[CustodySignal {
+                accepted: true,
+                sequence_id: DOWNSTREAM.sequence_id,
+                ranges: std::iter::once(DOWNSTREAM.sequence_number..=DOWNSTREAM.sequence_number)
+                    .collect(),
+            }]
+        )
+        .unwrap());
+    assert!(store.pending().unwrap().is_empty());
+}
