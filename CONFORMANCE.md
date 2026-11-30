@@ -174,8 +174,8 @@ custody on a matching downstream signal.
 
 In the native test, Rust relay 3 recovered and closed the first pending
 combined bundle after process restart. A subsequent legacy upstream
-contact closed before the full video completed. The C-to-Rust run with
-a C intermediate relay remains the complete native restart result.
+contact closed before the full video completed. At that stage, the C-to-Rust run with a C intermediate relay was the
+only complete native restart result. The later Rust relay results follow.
 
 The Rust relay uses a bounded TCPCL inbox while returning upstream
 custody signals. The transport regression verifies a peer transfer that
@@ -184,3 +184,25 @@ native restart test with the upstream custody checkpoint, Rust node 3
 recovered and closed the first bundle and closed one additional bundle
 after reopening the contact. The next upstream custody reply hit a
 broken pipe before the complete video arrived.
+
+The Rust relay indexes pending and accepted records by upstream custody
+identity. An exact retransmission reuses its existing downstream
+assignment. A conflicting retransmission fails before an ordinal can be
+allocated. On a bounded contact reopen, a failed custody reply is sent
+again using the persisted assignment. The native run observed a broken
+pipe on reply 2, reopened the TCPCL contact and released that record
+after downstream acceptance. The store regression covers both persisted
+pending and already accepted retries.
+
+The full native Rust-relay restart run subsequently passed. It restarted
+C node 2 and Rust node 3 from their existing stores, reopened the legacy
+TCPCL contact on a receive deadline, and finished with six accepted Rust
+records and an empty pending queue. The Rust application output matched
+both source segments byte for byte.
+
+A separate five-node run restarted only Rust node 3. The original C
+node 2 process remained running throughout. The first attempt exhausted
+a run-wide reconnect budget after four downstream acceptances. Resetting
+the budget after each completed downstream custody transfer allowed the
+remaining bundles to progress. The final run recorded all six downstream
+acceptances, emptied the pending queue, and produced identical video.

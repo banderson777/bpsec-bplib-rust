@@ -105,7 +105,9 @@ fn receive_delivery(
     use std::{fs::OpenOptions, time::SystemTime};
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let (mut socket, _) = listener.accept()?;
-    let wait = Duration::from_secs(15);
+    // A video contact can pause while an intermediate node reopens its
+    // upstream contact and retries custody signaling.
+    let wait = Duration::from_secs(if session.is_some() { 60 } else { 15 });
     let local = SessionInit {
         node_id: "ipn:50.0".into(),
         keepalive_seconds: 0,

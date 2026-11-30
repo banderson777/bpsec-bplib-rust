@@ -65,7 +65,11 @@ def main():
     parser.add_argument("--restart-relay", action="store_true",
                         help="restart C node 3 after it persists custody with egress disabled")
     parser.add_argument("--rust-relay", action="store_true", help="use the native Rust relay for node 3")
+    parser.add_argument("--keep-upstream-running", action="store_true",
+                        help="leave C node 2 running while Rust node 3 restarts")
     args = parser.parse_args()
+    if args.keep_upstream_running and not (args.rust_relay and args.restart_relay):
+        parser.error("--keep-upstream-running requires --rust-relay and --restart-relay")
     stage, legacy, build = (path.resolve() for path in
                             (args.rust_stage, args.legacy_checkout, args.legacy_build))
     base = args.port_base
@@ -149,11 +153,13 @@ def main():
             wait_custody(run / "node2/bplib-storage.db", lambda count: count >= record_count - 1)
             # Reset the C upstream contact from its durable queue as well. Its
             # in-flight TCPCL exchange may otherwise outlive the killed relay.
-            stop(upstream)
+            if not args.keep_upstream_running:
+                stop(upstream)
             stop(relay)
             assert pending.read_bytes() == held
             relay, relay_log = start_rust_relay()
-            start_node(2, restarted=True)
+            if not args.keep_upstream_running:
+                start_node(2, restarted=True)
             wait_marker(relay_log, "Rust relay recovered pending sequence 0", relay)
         elif args.restart_relay:
             retained = wait_custody(relay_database, lambda count: count == record_count)
@@ -163,7 +169,7 @@ def main():
             wait_custody(relay_database, lambda count: count == retained)
             start_node(3)
         try:
-            wait_marker(rust_log, "Exit Application RUST_STCP_APP Success", rust, 55 if args.rust_relay else 12)
+            wait_marker(rust_log, "Exit Application RUST_STCP_APP Success", rust, 140 if args.rust_relay else 12)
         except RuntimeError:
             for log in sorted(root.glob("*.log")):
                 lines = log.read_text(errors="replace").splitlines()
@@ -179,6 +185,10 @@ def main():
             store = root / "relay-store"
             assert not list(store.glob("*.pending"))
             assert len(list(store.glob("*.accepted"))) == record_count
+            if args.keep_upstream_running:
+                if upstream.poll() is not None:
+                    raise AssertionError("C node 2 did not stay running")
+                print("PASS: C node 2 stayed running throughout the Rust restart")
             print(f"PASS: Rust relay recorded downstream custody acceptance for all {record_count} bundles")
         elif args.restart_relay:
             wait_custody(relay_database, lambda count: count == 0)

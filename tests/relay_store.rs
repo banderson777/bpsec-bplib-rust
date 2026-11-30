@@ -203,3 +203,50 @@ fn restores_combined_c_bundle_and_releases_matched_custody() {
         .unwrap());
     assert!(store.pending().unwrap().is_empty());
 }
+
+/// An exact upstream retry retains its old downstream identity across restart,
+/// and downstream acceptance does not turn that retry into a new transfer.
+#[test]
+fn finds_original_assignment_for_pending_and_accepted_retries() {
+    use bpsec_bplib_rust::custody::CustodySignal;
+    let root = TestDirectory::new();
+    let path = root.0.join("queue");
+    let wire = protected();
+    let candidate = CustodyTransfer {
+        sequence_number: 5,
+        ..DOWNSTREAM
+    };
+    let store = RelayStore::open(&path).unwrap();
+    assert!(store.find_retry(&wire, candidate).unwrap().is_none());
+    let record = store.accept(&wire, DOWNSTREAM).unwrap();
+    drop(store);
+
+    let store = RelayStore::open(&path).unwrap();
+    assert_eq!(
+        store.find_retry(&wire, candidate).unwrap(),
+        Some((record, false))
+    );
+    let record = store.pending().unwrap().pop().unwrap();
+    assert_eq!(
+        store
+            .find_retry(&protected(), candidate)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(store
+        .acknowledge(
+            &record,
+            &[CustodySignal {
+                sequence_id: DOWNSTREAM.sequence_id,
+                accepted: true,
+                ranges: std::iter::once(4..=4).collect(),
+            }]
+        )
+        .unwrap());
+    assert_eq!(
+        store.find_retry(&wire, candidate).unwrap(),
+        Some((record, true))
+    );
+    assert!(store.pending().unwrap().is_empty());
+}

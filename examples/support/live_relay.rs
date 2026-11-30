@@ -272,7 +272,9 @@ fn run_contacts(
     let mut next_index = next_sequence;
     let mut reconnects = 0;
     let mut inbox = DuplexInbox::default();
-    for _ in next_sequence..count as u64 {
+    let mut remaining = count as u64 - next_sequence;
+    let mut reply_id = next_sequence + 1;
+    while remaining != 0 {
         let (_, wire) = loop {
             match inbox.receive(
                 &mut DeadlineStream::new(&mut upstream, WAIT)?,
@@ -280,16 +282,7 @@ fn run_contacts(
                 17000,
             ) {
                 Ok(bundle) => break bundle,
-                Err(error)
-                    if reopen_upstream
-                        && reconnects < 3
-                        && matches!(
-                            error.kind(),
-                            io::ErrorKind::UnexpectedEof
-                                | io::ErrorKind::BrokenPipe
-                                | io::ErrorKind::ConnectionReset
-                        ) =>
-                {
+                Err(error) if reopen_upstream && reconnects < 3 && is_contact_loss(&error) => {
                     writeln!(
                         io::stdout(),
                         "Rust relay reopening upstream contact: {error}"
@@ -297,6 +290,7 @@ fn run_contacts(
                     reconnects += 1;
                     drop(upstream);
                     inbox = DuplexInbox::default();
+                    reply_id = 1;
                     (upstream, upstream_peer) =
                         accept_upstream(listener, &local, Duration::from_secs(45))?;
                 }
@@ -310,43 +304,73 @@ fn run_contacts(
                 io::stdout(),
                 "Rust relay discarded malformed reception: {error}"
             )?;
+            remaining -= 1;
             continue;
         }
-        let index = next_index;
-        next_index += 1;
-        // The finite run receives one ordered upstream stream. Persist this
-        // hop's assigned custody ID and ordinal along with the forwarded wire.
-        let record = store
-            .accept(
-                &wire,
-                CustodyTransfer {
-                    sequence_id: 30,
-                    sequence_number: index,
-                    admin: NODE,
-                },
-            )
-            .map_err(|error| format!("relay store could not persist sequence {index}: {error}"))?;
+        let candidate = CustodyTransfer {
+            sequence_id: 30,
+            sequence_number: next_index,
+            admin: NODE,
+        };
+        let (record, accepted) = if let Some(found) = store.find_retry(&wire, candidate)? {
+            found
+        } else {
+            let record = store.accept(&wire, candidate).map_err(|error| {
+                format!("relay store could not persist sequence {next_index}: {error}")
+            })?;
+            next_index += 1;
+            remaining -= 1;
+            (record, false)
+        };
+        let index = record.downstream.sequence_number;
         if record.upstream.admin != Ipn(20, 0) {
             return Err("unexpected upstream custodian".into());
         }
         let now = dtn_time(SystemTime::now())?;
-        if let Err(error) = prepare_forwarding(&record.wire, 0, now) {
-            retire_unforwardable(store, &record, now, report_policy, error)?;
-            continue;
+        if !accepted {
+            if let Err(error) = prepare_forwarding(&record.wire, 0, now) {
+                retire_unforwardable(store, &record, now, report_policy, error)?;
+                continue;
+            }
         }
         let ccs = encode_acceptance(NODE, record.upstream, now, index)?;
-        inbox
-            .send_reply(
+        reply_id = reply_id.max(index + 1);
+        loop {
+            match inbox.send_reply(
                 &mut DeadlineStream::new(&mut upstream, WAIT)?,
                 &local,
                 &upstream_peer,
                 17000,
-                index + 1,
+                reply_id,
                 &ccs,
-            )
-            .map_err(|error| {
-                format!("upstream custody acknowledgment for {index} failed: {error}")
-            })?;
+            ) {
+                Ok(()) => {
+                    reply_id += 1;
+                    break;
+                }
+                Err(error) if reopen_upstream && reconnects < 3 && is_contact_loss(&error) => {
+                    writeln!(
+                        io::stdout(),
+                        "Rust relay reopening upstream contact to replay custody {index}: {error}"
+                    )?;
+                    reconnects += 1;
+                    drop(upstream);
+                    inbox = DuplexInbox::default();
+                    reply_id = 1;
+                    (upstream, upstream_peer) =
+                        accept_upstream(listener, &local, Duration::from_secs(45))?;
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "upstream custody acknowledgment for {index} failed: {error}"
+                    )
+                    .into())
+                }
+            }
+        }
+        if accepted {
+            continue;
+        }
         if index == 0 {
             if let Some(gate) = gate {
                 writeln!(
@@ -364,12 +388,26 @@ fn run_contacts(
             &peer,
             report_policy,
         )?;
+        // Bound retries without progress. A completed downstream custody
+        // transfer gives the next bundle a fresh recovery budget.
+        reconnects = 0;
     }
     dispatch_expiration_reports(
         store,
         (&mut upstream, &upstream_peer),
         (&mut downstream, &peer),
         routes,
+    )
+}
+
+/// Identify I/O failures that require a fresh upstream TCPCL session.
+fn is_contact_loss(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::TimedOut
     )
 }
 

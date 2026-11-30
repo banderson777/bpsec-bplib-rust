@@ -676,10 +676,21 @@ its durable custody queue, restarts node 3 with egress enabled, compares
 the final Rust video byte for byte, and checks that node 3's custody
 queue drains after downstream acceptance.
 
-The native C-source harness also has an experimental `--rust-relay`
-path for investigating mixed upstream contact recovery. With
-`--restart-relay`, it checkpoints persisted Rust custody before
-restarting node 3. The recovered first bundle was accepted downstream.
-Completing the multi-record run across the legacy upstream reconnect
-remains open. `RUST_BPSEC_RELAY_RECONNECT=1` enables up to three
-upstream reopen attempts after connection loss.
+Use `--rust-relay --restart-relay` to run the same fixture with native
+Rust at node 3. The harness checkpoints Rust's first durable record and
+the remaining records at C node 2, then restarts both processes with
+their own stores to reopen the interrupted contact. The verified run
+delivered the exact video and recorded downstream acceptance for all six
+bundles at node 3.
+
+The harness sets `RUST_BPSEC_RELAY_RECONNECT=1`. This enables up to three
+upstream contact reopens without downstream custody progress after connection
+loss or an I/O deadline. A completed downstream transfer resets the budget. A
+failed custody reply is sent again for the original persisted assignment.
+Exact retries reuse that assignment. Video assembly allows up to 60
+seconds per receive operation for intermediate contact recovery.
+
+Add `--keep-upstream-running` to `--rust-relay --restart-relay` to restart
+only Rust node 3. This variant verifies that the original C node 2 stays
+running, all six bundles receive downstream custody acceptance, and the
+assembled video matches the two input segments byte for byte.

@@ -77,6 +77,33 @@ impl RelayStore {
         Ok(record)
     }
 
+    /// Locate an exact retransmission by its upstream custody identity.
+    /// Return the original assignment and whether downstream already accepted it.
+    /// A conflicting wire bundle is rejected before it can consume another ordinal.
+    pub fn find_retry(
+        &self,
+        wire: &[u8],
+        candidate: CustodyTransfer,
+    ) -> io::Result<Option<(RelayRecord, bool)>> {
+        let (upstream, _) = replace_custody(wire, candidate).map_err(invalid_data)?;
+        let path = self.directory.join(record_name(upstream));
+        for (path, accepted) in [(path.with_extension("accepted"), true), (path, false)] {
+            let bytes = match fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let record = decode_record(&bytes)?;
+            let (original, rewritten) =
+                replace_custody(wire, record.downstream).map_err(invalid_data)?;
+            if original != record.upstream || rewritten != record.wire {
+                return Err(invalid_data("conflicting relay custody retransmission"));
+            }
+            return Ok(Some((record, accepted)));
+        }
+        Ok(None)
+    }
+
     /// Durably records matched downstream acceptance.
     ///
     /// The caller must validate the CCS envelope and trust the contact first.
