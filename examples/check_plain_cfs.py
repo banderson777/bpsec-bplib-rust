@@ -22,7 +22,7 @@ def read_exact(peer, size):
     return bytes(data)
 
 
-def exchange(peer, node, active):
+def exchange(peer, node, active, expected_node=30):
     """Negotiate the bounded lab TCPCL contact as node 20 or 40."""
     header = b"dtn!\x04\0"
     name = f"ipn:{node}.0".encode()
@@ -35,7 +35,7 @@ def exchange(peer, node, active):
     if active:
         peer.sendall(init)
     kind, _, _, _, length = struct.unpack(">BHQQH", read_exact(peer, 21))
-    assert kind == 7 and read_exact(peer, length) == b"ipn:30.0"
+    assert kind == 7 and read_exact(peer, length) == f"ipn:{expected_node}.0".encode()
     assert read_exact(peer, 4) == bytes(4)
     if not active:
         peer.sendall(init)

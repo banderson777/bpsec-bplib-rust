@@ -99,3 +99,29 @@ neither a downstream transfer nor a final upstream acknowledgment.
 The plain relay also accepts CRC type zero on Bundle Age and Hop Count.
 The native regression checks that both rewritten blocks retain CRC type
 zero and that the original payload arrives intact.
+
+### Shared native C and Rust unknown-extension matrix
+
+The fixture generator uses the same nonfragmented type-192 extension,
+payload, and CRC construction for both implementations. Destination EIDs
+follow each relay's native lab route (`ipn:40.1` for Rust and `ipn:50.1`
+for C BPNode 4). The test decodes the downstream bundle to distinguish
+preservation from block removal and records the final TCPCL receipt
+acknowledgment separately. See the README for the reproducible command.
+
+All 24 native cases passed. For each CRC type, both implementations
+preserved the unflagged extension and forwarded without the extension
+when discard alone was set. Delete alone or together with discard
+produced no downstream transfer during the observation window. C sent
+the final TCPCL receipt acknowledgment on these delete cases, while
+Rust's plain relay withheld it under its downstream-acknowledgment policy.
+
+### Mixed C-to-Rust plain application delivery
+
+The independent two-block fixture has a CRC-16 primary and a CRC-free
+payload. C BPNode 4 forwarded it to the Rust cFE task at `ipn:50.1`.
+The task completed successfully and the application output file contained
+the exact fixture payload. This exercises delivery in addition to TCPCL
+receipt. The reverse test used the Rust plain relay and the opt-in C BPNode 5
+sink. Its captured application receipt matched the input video record
+byte for byte. Both tests used CRC-free payload blocks.

@@ -35,6 +35,10 @@ pub extern "C" fn RustStcp_AppStep() -> i32 {
 
 /// Selects the configured native cFE test path.
 fn check_task() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(output) = std::env::var_os("RUST_BPSEC_PLAIN_SINK_OUTPUT") {
+        let port = std::env::var("RUST_BPSEC_PLAIN_SINK_PORT")?.parse()?;
+        return receive_plain_delivery(port, std::path::Path::new(&output));
+    }
     if let Some(port) = std::env::var_os("RUST_BPSEC_REPORT_PORT") {
         let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
         let endpoint = Ipn(50, 0);
@@ -61,6 +65,72 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
         return relay::verify(base.to_str().ok_or("invalid relay port base")?.parse()?);
     }
     check_connection()?;
+    Ok(())
+}
+
+/// Deliver one plain lab bundle for ipn:50.1 to a new application file.
+/// The TCPCL contact accepts only the lab's node 40 peer. The final ACK
+/// follows successful validation and exclusive creation of the output.
+fn receive_plain_delivery(
+    port: u16,
+    output: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use bpsec_bplib_rust::{
+        connection::DeadlineStream,
+        tcpcl::{handshake, receive_bundle_with_commit, SessionInit},
+    };
+    use std::{fs::OpenOptions, time::SystemTime};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let (mut socket, _) = listener.accept()?;
+    let wait = Duration::from_secs(15);
+    let local = SessionInit {
+        node_id: "ipn:50.0".into(),
+        keepalive_seconds: 0,
+        segment_mru: 4096,
+        transfer_mru: 17000,
+    };
+    if handshake(&mut DeadlineStream::new(&mut socket, wait)?, false, &local)?.node_id != "ipn:40.0"
+    {
+        return Err("unexpected plain sink peer".into());
+    }
+    receive_bundle_with_commit(
+        &mut DeadlineStream::new(&mut socket, wait)?,
+        &local,
+        17000,
+        |wire| {
+            let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+            let bundle = Bundle::decode(wire).map_err(invalid)?;
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .and_then(|time| time.checked_sub(Duration::from_secs(946_684_800)))
+                .ok_or_else(|| invalid("invalid DTN clock"))?;
+            if wire[1] != 0x89
+                || bundle.destination != Ipn(50, 1)
+                || bundle.source.0 == 0
+                || bundle.creation_time_ms == 0
+                || now
+                    .as_millis()
+                    .saturating_sub(bundle.creation_time_ms.into())
+                    > bundle.lifetime_ms.into()
+            {
+                return Err(invalid("bundle outside the plain delivery profile"));
+            }
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output)?;
+            if let Err(error) = file
+                .write_all(bundle.payload)
+                .and_then(|()| file.sync_all())
+            {
+                drop(file);
+                let _ = std::fs::remove_file(output);
+                return Err(error);
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

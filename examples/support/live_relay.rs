@@ -140,6 +140,11 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
         Ok("0") | Err(std::env::VarError::NotPresent) => false,
         _ => return Err("RUST_BPSEC_PLAIN_FORWARDING must be 0 or 1".into()),
     };
+    let downstream_node = match std::env::var("RUST_BPSEC_PLAIN_NEXT_NODE").as_deref() {
+        Ok("50") if plain => 50,
+        Ok("40") | Err(std::env::VarError::NotPresent) => 40,
+        _ => return Err("RUST_BPSEC_PLAIN_NEXT_NODE must be 40 or, in plain mode, 50".into()),
+    };
     let store = if plain {
         None
     } else {
@@ -154,7 +159,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
     run_contacts(
         store.as_ref(),
         &listener,
-        (Ipv4Addr::LOCALHOST, base + 4).into(),
+        ((Ipv4Addr::LOCALHOST, base + 4).into(), downstream_node),
         count,
         gate.as_deref().map(Path::new),
         report_policy,
@@ -166,12 +171,13 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
 fn run_contacts(
     store: Option<&RelayStore>,
     listener: &TcpListener,
-    downstream_address: SocketAddr,
+    downstream: (SocketAddr, u64),
     count: usize,
     gate: Option<&Path>,
     report_policy: Option<&DeletionReportPolicy>,
     routes: &ReportRoutes,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (downstream_address, downstream_node) = downstream;
     listener.set_nonblocking(true)?;
     let local = SessionInit {
         keepalive_seconds: 0,
@@ -198,7 +204,7 @@ fn run_contacts(
         true,
         &local,
     )?;
-    if peer.node_id != "ipn:40.0" {
+    if peer.node_id != format!("ipn:{downstream_node}.0") {
         return Err("unexpected downstream relay identity".into());
     }
     writeln!(io::stdout(), "Rust relay downstream contact ready")?;
@@ -236,7 +242,7 @@ fn run_contacts(
                     let now = dtn_time(SystemTime::now())
                         .map_err(|error| io::Error::other(error.to_string()))?;
                     let residence = received.elapsed().as_millis() as u64;
-                    let forwarded = prepare_plain_forwarding(wire, 40, residence, now)
+                    let forwarded = prepare_plain_forwarding(wire, downstream_node, residence, now)
                         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
                     send_bundle(
                         &mut DeadlineStream::new(&mut downstream, WAIT)?,
@@ -690,7 +696,7 @@ mod tests {
                     run_contacts(
                         Some(&store),
                         &incoming,
-                        downstream_address,
+                        (downstream_address, 40),
                         if attempt == 0 { 3 } else { 2 },
                         None,
                         Some(&allowed_policy),

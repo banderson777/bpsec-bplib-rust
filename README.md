@@ -524,7 +524,8 @@ downstream peer first, then the relay, then the upstream peer.
 | --- | --- |
 | `RUST_BPSEC_PLAIN_FORWARDING` | Set to `1` for plain forwarding. Unset or `0` selects protected custody. |
 | `RUST_BPSEC_RELAY_STORE` | Selects the cFE relay entry point. Plain mode does not open this path. Protected mode uses it for persistent custody. |
-| `RUST_BPSEC_PORT_BASE` | Base TCP port. The relay listens on loopback at base + 3 for peer `ipn:20.0` and connects to base + 4 for peer `ipn:40.0`. |
+| `RUST_BPSEC_PORT_BASE` | Base TCP port. The relay listens on loopback at base + 3 for peer `ipn:20.0` and connects to base + 4 for the configured downstream peer. |
+| `RUST_BPSEC_PLAIN_NEXT_NODE` | Downstream node in plain mode. Defaults to 40. Set to 50 for direct forwarding to the C sink. |
 | `RUST_BPSEC_RELAY_COUNT` | Positive number of bundles to forward in this run. |
 
 From the staged cFE directory, launch the relay with:
@@ -539,7 +540,7 @@ deletion-report generation settings apply to protected mode. The report
 collector starts separately under its own settings above.
 
 This mode accepts IPN bundles with a checksummed primary, zero primary
-processing flags, and a destination at node 40. The payload can carry no
+processing flags, and a destination at the configured downstream node. The payload can carry no
 CRC, CRC-16, or CRC-32C. The relay supports Previous Node, Bundle Age, and
 Hop Count extensions with or without CRCs. It removes the incoming Previous
 Node, increments Hop Count, and adds local processing time
@@ -561,3 +562,41 @@ and discard-block flags. Delete takes precedence when both are set.
 Otherwise, an unrecognized extension is retained byte for byte. Security
 and lab custody blocks are outside the plain profile. The plain mode
 does not generate a report for an unrecognized extension.
+
+To compare unknown-extension handling with native C BPNode, use Python 3
+with `cbor2` installed. Pass the staged Rust core, the legacy checkout,
+and the build directory containing the native C five-node install.
+
+```sh
+python3 -B examples/check_unknown_extensions.py RUST_STAGE LEGACY_CHECKOUT LEGACY_BUILD
+```
+
+The matrix tests CRC type zero, CRC-16, and CRC-32C with retain,
+discard-block, delete-bundle, and combined discard/delete flags. Each
+result shows the observed downstream disposition and whether the upstream
+peer received the final TCPCL acknowledgment. Use `--port-base` to isolate
+the test's loopback ports.
+
+### Plain application delivery in native Rust cFE
+
+Set `RUST_BPSEC_PLAIN_SINK_PORT` to the loopback listener port and
+`RUST_BPSEC_PLAIN_SINK_OUTPUT` to a new output file. The task accepts
+one contact identifying as `ipn:40.0` and delivers one unexpired two-block
+IPN bundle for `ipn:50.1`. The primary requires a CRC. The payload may
+omit its CRC. The output contains the exact payload bytes. The final
+TCPCL acknowledgment follows the file write and sync. Use this mode on a
+trusted lab contact.
+
+To reproduce C BPNode 4 forwarding to the Rust cFE application, use the
+same stage and builds as the matrix above:
+
+```sh
+python3 -B examples/check_plain_delivery.py RUST_STAGE LEGACY_CHECKOUT LEGACY_BUILD
+```
+
+For the reverse test, add `--reverse`. The harness enables
+`BPNODE_DEMO_PLAIN_SINK=1` on C node 5 and selects `ipn:50.0` as the Rust
+relay's downstream peer. The C sink accepts a two-block bundle for
+`ipn:50.1` with a checksummed primary and a valid lab video record.
+This opt-in mode is for trusted lab contacts. The default video sink
+continues to require BPSec protection.
