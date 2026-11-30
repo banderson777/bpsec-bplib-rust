@@ -555,3 +555,9 @@ To exercise the native plain relay, stage `core-cpu1`,
 `cf/rust_stcp_app.so`, and the Rust app's `cf/cfe_es_startup.scr` as for
 the native STCP test above. Run `python3 examples/check_plain_cfs.py STAGE`.
 Use `--port-base` to select a different range of local test ports.
+
+For an unrecognized extension, the plain relay honors the delete-bundle
+and discard-block flags. Delete takes precedence when both are set.
+Otherwise, an unrecognized extension is retained byte for byte. Security
+and lab custody blocks are outside the plain profile. The plain mode
+does not generate a report for an unrecognized extension.

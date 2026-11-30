@@ -236,15 +236,8 @@ pub fn prepare_plain_forwarding(
     {
         return Err("plain bundle has an invalid source or no downstream route");
     }
-    if layout.flags != 0
-        || layout.security.is_some()
-        || layout.custody.is_some()
-        || layout
-            .extensions
-            .iter()
-            .any(|block| !matches!(block[1], 6 | 7 | 10))
-    {
-        return Err("unsupported block or flags in plain forwarding profile");
+    if layout.flags != 0 {
+        return Err("unsupported primary flags in plain forwarding profile");
     }
     rewrite_forwarding_layout(wire, layout, residence_ms, Some(now_dtn_ms))
 }
@@ -522,6 +515,9 @@ fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str
         }
         highest = highest.max(number);
         let data = bytes(&mut wire)?;
+        if plain && matches!(kind, 11..=13) {
+            return Err("security or custody block requires the protected profile");
+        }
         match (array, kind, number, flags, crc) {
             (0x85 | 0x86, 1, 1, 0, _) => {
                 crc.check(block, &mut wire)?;
@@ -543,7 +539,7 @@ fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str
                 });
             }
             (0x85, 12, 2.., 1, Crc::None) if security.is_none() => security = Some((number, data)),
-            (0x85, 6 | 7 | 10, 2.., _, Crc::None) if plain => {
+            (0x85, 2.., 2.., _, Crc::None) if plain => {
                 extensions.push(&block[..block.len() - wire.len()]);
             }
             (0x86, 2..=10 | 13.., 2.., _, _) => {
@@ -571,6 +567,37 @@ fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Check unknown block retention, removal, and deletion across all CRC types.
+    #[test]
+    fn plain_forwarding_applies_unknown_block_flags() {
+        let base = Bundle {
+            source: Ipn(20, 1),
+            destination: Ipn(40, 1),
+            report_to: Ipn(20, 1),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"DTN",
+        }
+        .encode_with_primary_crc();
+        let primary_end = 1 + parse(&base).unwrap().primary.len();
+        for crc in [Crc::None, Crc::X25, Crc::Crc32c] {
+            for (flags, kind) in [(0, 192), (16, 192), (20, 192), (16, 11)] {
+                let mut wire = base[..primary_end].to_vec();
+                append_crc_block(&mut wire, kind, 2, flags, crc, &[0]);
+                wire.extend_from_slice(&base[primary_end..]);
+                let forwarded = prepare_plain_forwarding(&wire, 40, 0, 1);
+                match (flags, kind) {
+                    (_, 11) => assert!(forwarded.is_err()),
+                    (0, _) => assert_eq!(forwarded.unwrap(), wire),
+                    (16, _) => assert_eq!(forwarded.unwrap(), base),
+                    (20, _) => assert_eq!(forwarded, Err(BLOCK_UNSUPPORTED)),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
 
     /// Exercise the plain relay profile with a zero creation timestamp and both mutable blocks.
     #[test]
