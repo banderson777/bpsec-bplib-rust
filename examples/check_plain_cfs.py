@@ -52,15 +52,18 @@ def checksum(block, width, polynomial):
     return block[:-width] + (value ^ mask).to_bytes(width, "big")
 
 
-def wire_bundle(age, hops):
-    """Encode a zero-time bundle with CRC-16 Age and CRC-32C Hop Count."""
+def wire_bundle(age, hops, checksum_extensions=True):
+    """Encode a zero-time bundle with checksummed or CRC-free mutable blocks."""
     primary = checksum(bytes.fromhex("89070001820282182801820282140182028214018200010a420000"), 2, 0x8408)
     age_block = checksum(bytes.fromhex("860702000141") + bytes([age]) + b"\x42\0\0", 2, 0x8408)
     hop_block = checksum(bytes.fromhex("860a030002438202") + bytes([hops]) + b"\x44" + bytes(4), 4, 0x82F63B78)
+    if not checksum_extensions:
+        age_block = bytes.fromhex("850702000041") + bytes([age])
+        hop_block = bytes.fromhex("850a030000438202") + bytes([hops])
     return b"\x9f" + primary + age_block + hop_block + bytes.fromhex("85010100004344544eff")
 
 
-def run_case(stage, base, age, hops, expected_error=None):
+def run_case(stage, base, age, hops, expected_error=None, checksum_extensions=True):
     """Check rewritten egress or require closure before either transfer or ACK."""
     env = dict(os.environ, RUST_BPSEC_PORT_BASE=str(base), RUST_BPSEC_RELAY_COUNT="1",
                RUST_BPSEC_RELAY_STORE=str(stage / "unused"), RUST_BPSEC_PLAIN_FORWARDING="1")
@@ -72,7 +75,7 @@ def run_case(stage, base, age, hops, expected_error=None):
                 sink.settimeout(8)
                 exchange(sink, 40, False)
                 exchange(source, 20, True)
-                wire = wire_bundle(age, hops)
+                wire = wire_bundle(age, hops, checksum_extensions)
                 source.sendall(struct.pack(">BBQIQ", 1, 3, 1, 0, len(wire)) + wire)
                 if expected_error:
                     assert sink.recv(1) == b"", "rejected bundle reached downstream"
@@ -81,7 +84,7 @@ def run_case(stage, base, age, hops, expected_error=None):
                     kind, flags, transfer, ext, size = struct.unpack(">BBQIQ", read_exact(sink, 22))
                     assert (kind, flags, transfer, ext) == (1, 3, 1, 0)
                     forwarded = read_exact(sink, size)
-                    assert forwarded in [wire_bundle(value, hops + 1) for value in range(age, 11)]
+                    assert forwarded in [wire_bundle(value, hops + 1, checksum_extensions) for value in range(age, 11)]
                     source.settimeout(0.15)
                     try:
                         source.recv(1)
@@ -114,7 +117,7 @@ def run_case(stage, base, age, hops, expected_error=None):
 
 
 def main():
-    """Run three isolated contacts against a staged native Rust cFE application."""
+    """Run isolated contacts against a staged native Rust cFE application."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path)
     parser.add_argument("--port-base", type=int, default=43200)
@@ -123,6 +126,8 @@ def main():
     print("PASS: age and hop count forwarded with valid CRCs before upstream ACK")
     run_case(args.stage, args.port_base + 10, 11, 1, "bundle lifetime expired")
     print("PASS: expired bundle rejected before forwarding and ACK")
+    run_case(args.stage, args.port_base + 30, 1, 1, checksum_extensions=False)
+    print("PASS: CRC-free age and hop count rewritten with CRC type zero")
     run_case(args.stage, args.port_base + 20, 1, 2, "bundle hop limit exceeded")
     print("PASS: hop-exhausted bundle rejected before forwarding and ACK")
 

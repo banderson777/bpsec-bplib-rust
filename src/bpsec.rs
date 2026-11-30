@@ -229,7 +229,7 @@ pub fn prepare_plain_forwarding(
     residence_ms: u64,
     now_dtn_ms: u64,
 ) -> Result<Vec<u8>, &'static str> {
-    let layout = parse(wire)?;
+    let layout = parse_blocks(wire, true)?;
     if layout.destination.0 != destination_node
         || destination_node == 0
         || layout.subject.source.0 == 0
@@ -355,7 +355,7 @@ fn rewrite_forwarding_layout(
         offset = start + block.len();
         let number = decode_uint(&mut fields, 0)?;
         let flags = decode_uint(&mut fields, 0)?;
-        let crc = Crc::decode(&mut fields, true)?;
+        let crc = Crc::decode(&mut fields, block[0] == 0x86)?;
         let mut data = bytes(&mut fields)?;
         let mut updated = Vec::new();
         if kind == 6 {
@@ -411,7 +411,7 @@ fn rewrite_forwarding_layout(
 /// Adds a canonical block using its existing CRC type.
 fn append_crc_block(out: &mut Vec<u8>, kind: u64, number: u64, flags: u64, crc: Crc, data: &[u8]) {
     let start = out.len();
-    out.push(0x86);
+    out.push(if crc == Crc::None { 0x85 } else { 0x86 });
     for value in [kind, number, flags, crc as u64] {
         encode_uint(out, 0, value);
     }
@@ -470,7 +470,12 @@ pub(crate) fn bytes<'a>(wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
 }
 
 /// Locates the primary block, payload, and optional BCB in the bounded lab profile.
-fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
+fn parse(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
+    parse_blocks(wire, false)
+}
+
+/// Parse the lab block layout and allow CRC-free mutable extensions in plain mode.
+fn parse_blocks(mut wire: &[u8], plain: bool) -> Result<Layout<'_>, &'static str> {
     let length = wire.len();
     if length > LIMIT {
         return Err("bundle exceeds lab limit");
@@ -538,6 +543,9 @@ fn parse(mut wire: &[u8]) -> Result<Layout<'_>, &'static str> {
                 });
             }
             (0x85, 12, 2.., 1, Crc::None) if security.is_none() => security = Some((number, data)),
+            (0x85, 7 | 10, 2.., _, Crc::None) if plain => {
+                extensions.push(&block[..block.len() - wire.len()]);
+            }
             (0x86, 2..=10 | 13.., 2.., _, _) => {
                 crc.check(block, &mut wire)?;
                 if kind == 13 {

@@ -95,3 +95,7 @@ zero creation timestamp with Bundle Age, a Hop Count increment, valid
 CRC-16 and CRC-32C on the rewritten blocks, and an unchanged CRC-free
 payload. It also verifies that expiration and hop-limit rejection produce
 neither a downstream transfer nor a final upstream acknowledgment.
+
+The plain relay also accepts CRC type zero on Bundle Age and Hop Count.
+The native regression checks that both rewritten blocks retain CRC type
+zero and that the original payload arrives intact.

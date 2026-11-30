@@ -526,8 +526,8 @@ as `ipn:40.0`. Set the count to the number of bundles to forward.
 
 This mode accepts IPN bundles with a checksummed primary, zero primary
 processing flags, and a destination at node 40. The payload can carry no
-CRC, CRC-16, or CRC-32C. The relay supports checksummed Bundle Age and
-Hop Count extensions. It increments Hop Count, adds local processing time
+CRC, CRC-16, or CRC-32C. The relay supports Bundle Age and Hop Count
+extensions with or without CRCs. It increments Hop Count, adds local processing time
 to Bundle Age, and recalculates the affected block CRCs. A zero creation
 time requires a Bundle Age block. Expired and hop-exhausted bundles fail
 admission. The relay waits for the downstream TCPCL acknowledgment before
