@@ -8,6 +8,8 @@ pub mod connection;
 pub mod custody;
 pub mod host_custody;
 pub mod relay_store;
+pub mod report_archive;
+mod report_body;
 pub mod status;
 pub mod tcpcl;
 

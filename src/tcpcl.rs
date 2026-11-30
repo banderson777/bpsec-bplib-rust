@@ -191,7 +191,7 @@ pub fn receive_single_segment(
     local: &SessionInit,
     max_bundle_bytes: usize,
 ) -> io::Result<(u64, Vec<u8>)> {
-    receive_segments(stream, local, max_bundle_bytes, true)
+    receive_segments(stream, local, max_bundle_bytes, true, |_| Ok(()))
 }
 
 /// Reassembles one bounded, non-interleaved TCPCLv4 bundle transfer.
@@ -202,7 +202,18 @@ pub fn receive_bundle(
     local: &SessionInit,
     max_bundle_bytes: usize,
 ) -> io::Result<(u64, Vec<u8>)> {
-    receive_segments(stream, local, max_bundle_bytes, false)
+    receive_segments(stream, local, max_bundle_bytes, false, |_| Ok(()))
+}
+
+/// Receives a bundle and commits the completed bytes before the final acknowledgment.
+/// A commit failure leaves the final segment unacknowledged.
+pub fn receive_bundle_with_commit(
+    stream: &mut (impl Read + Write),
+    local: &SessionInit,
+    max_bundle_bytes: usize,
+    commit: impl Fn(&[u8]) -> io::Result<()>,
+) -> io::Result<(u64, Vec<u8>)> {
+    receive_segments(stream, local, max_bundle_bytes, false, commit)
 }
 
 /// Validates segment order and size before appending data and acknowledging it.
@@ -211,6 +222,7 @@ fn receive_segments(
     local: &SessionInit,
     max_bundle_bytes: usize,
     single_only: bool,
+    commit: impl Fn(&[u8]) -> io::Result<()>,
 ) -> io::Result<(u64, Vec<u8>)> {
     let mut bundle = Vec::new();
     let mut transfer_id = None;
@@ -265,6 +277,10 @@ fn receive_segments(
         bundle.try_reserve_exact(length).map_err(io::Error::other)?;
         bundle.resize(offset + length, 0);
         stream.read_exact(&mut bundle[offset..])?;
+
+        if flags & 1 != 0 {
+            commit(&bundle)?;
+        }
 
         let mut ack = [0; 18];
         ack[..2].copy_from_slice(&[2, flags]);

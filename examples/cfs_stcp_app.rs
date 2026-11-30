@@ -2,6 +2,7 @@
 
 use bpsec_bplib_rust::bundle::{Bundle, Ipn};
 use bpsec_bplib_rust::connection::StcpConnection;
+use bpsec_bplib_rust::report_archive::{receive_reports, ReportArchive};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
@@ -34,6 +35,15 @@ pub extern "C" fn RustStcp_AppStep() -> i32 {
 
 /// Selects the configured native cFE test path.
 fn check_task() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(port) = std::env::var_os("RUST_BPSEC_REPORT_PORT") {
+        let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
+        let endpoint = Ipn(50, 0);
+        let archive = ReportArchive::from_environment(endpoint)?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let (mut socket, _) = listener.accept()?;
+        receive_reports(&mut socket, endpoint, archive.as_ref())?;
+        return Ok(());
+    }
     if let Ok(role) = std::env::var("RUST_BPSEC_BIB_ROLE") {
         return bib_exchange::run(&role);
     }

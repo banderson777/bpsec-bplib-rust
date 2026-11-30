@@ -13,7 +13,7 @@ name = "cfs_stcp_app"
 crate-type = ["staticlib"]
 
 [dependencies]
-openssl = "0.10.66"
+openssl = "0.10.82"
 socket2 = "0.5.7"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"

@@ -449,3 +449,68 @@ Assign a unique 16-byte ID to each payload and reuse it on retry. On a trusted l
 A separate forwarding worker polls the oldest pending record while the listener accepts arrivals. A failed contact or missing acknowledgement leaves the record eligible for retry after one second. The ten-second socket timeout applies to each complete frame transfer. Pending records have no automatic expiry. Capacity depends on local disk space, including retained digests and sink payloads.
 
 The custody tests exercise 1, 32, and 512 frames, a lost acknowledgement, conflicting IDs, and recovery from a reopened database. A five-process test stops the source and the first two relays during an outage, then restarts the relay holding custody and verifies every payload at the sink.
+
+### Encoding movement observations
+
+A Rust application can call `status::encode_status_report` with a
+`StatusSubject` and `StatusEvent::Reception`, `Forwarding`, or `Delivery`
+to encode a single observed event. Use the subject bundle’s creation tuple to
+correlate observations across nodes. Supply the event time when the subject
+requests timestamps. The caller checks reporting authorization and arranges
+delivery. The five-node Rust relay automatically emits only its supported
+deletion reports.
+
+### Destination report archive
+
+Run the standalone Rust report endpoint on a loopback TCPCL contact:
+
+```sh
+cargo run --locked --example report_collector -- 4605 50 ./bundle-reports
+```
+
+Send reports to the destination administrative EID, `ipn:50.0` in this
+example. Source and relay roles do not archive incoming reports. The
+destination saves reports by default. Set `RUST_BPSEC_SAVE_REPORTS=0`
+to receive without saving. The archive requires Linux or another Unix
+runtime and the `gzip` utility for standard reports.
+
+The cFE example can receive a single report contact on the application
+task. Set `RUST_BPSEC_REPORT_PORT` and optionally
+`RUST_BPSEC_REPORT_DIR` (default `bundle-reports`). This mode uses
+`ipn:50.0` and honors the same save switch.
+
+The collector retains complete checked IPN lab wire bundles before
+acknowledging the final TCPCL segment. Type-1 BPv7 reports are archived
+as `.bsr.cbor.gz`. Type-14 CRS and legacy type-3 records are retained in
+original CBOR as `.crs.cbor`. File names are published atomically.
+The collector checks the complete report body using the lab IPN envelope profile.
+Legacy type 3 retains its opaque body. CRS generation is a separate capability.
+
+#### Authenticating reporters
+
+Provision one independent, 64-byte binary HMAC key per reporting EID.
+For example, a key for reporter `ipn:30.0` is named `30-0.key` in the
+collector's trusted directory. Give the reporter only its own signing key.
+Restrict the directory to its owner (mode 0700) and key files to mode 0600.
+The collector and viewer need read access to the trusted copies. Anyone who
+can read a shared key can produce a report under that identity.
+
+In the Rust relay terminal, set the path to its own key before starting the relay:
+
+```sh
+export RUST_BPSEC_REPORT_SIGNING_KEY="$HOME/report-secrets/30-0.key"
+```
+
+In the collector terminal, select the trusted keys before starting the collector:
+
+```sh
+export RUST_BPSEC_REPORT_KEYS="$HOME/report-verification-keys"
+cargo run --locked --example report_collector -- 4605 50 ./bundle-reports
+```
+
+The relay signs the deletion reports it dispatches. The configured collector
+requires a full-scope payload BIB with the reporter as security source, even
+when saving is disabled. It withholds the final TCPCL acknowledgment on a
+missing key or invalid signature. With the key directory unset, the collector
+accepts the unsigned lab report profile. Configure the viewer independently
+with `--report-keys` to verify the original archived wire bytes.

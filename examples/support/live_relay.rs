@@ -331,6 +331,20 @@ fn dispatch_expiration_reports(
                 Some(40) => (&mut *downstream.0, downstream.1),
                 _ => continue,
             };
+            // Bind the reporting EID and full payload to a reporter-specific key.
+            let wire = if let Some(path) = std::env::var_os("RUST_BPSEC_REPORT_SIGNING_KEY") {
+                let key: [u8; 64] = std::fs::read(path)?
+                    .try_into()
+                    .map_err(|_| "report signing key must contain 64 bytes")?;
+                bpsec_bplib_rust::bib::add_payload_bib_with_scope(
+                    &wire,
+                    &key,
+                    report.source,
+                    bpsec_bplib_rust::bib::IntegrityScope::FULL,
+                )?
+            } else {
+                wire.clone()
+            };
             send_bundle(
                 &mut DeadlineStream::new(socket, WAIT)?,
                 peer,

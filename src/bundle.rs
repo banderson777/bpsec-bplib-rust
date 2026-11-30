@@ -237,7 +237,7 @@ impl<'a> Bundle<'a> {
         let valid_flags = match profile {
             DecodeProfile::TwoBlock => flags == 0,
             DecodeProfile::LegacyData => flags & !LAB_DATA_FLAGS == 0,
-            DecodeProfile::LegacyAdministrative => flags == 2,
+            DecodeProfile::LegacyAdministrative => flags == 2 || flags == 6,
         };
         if !valid_flags {
             return Err("unsupported primary flags");

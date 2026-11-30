@@ -1,0 +1,158 @@
+//! Structural validation for archived reports in the lab IPN profile.
+use crate::bundle::{decode_ipn, decode_uint, expect};
+use std::collections::BTreeSet;
+
+type Validation = Result<(), &'static str>;
+
+/// Consume one bounded CBOR value for opaque legacy data and reserved event codes.
+fn skip(input: &mut &[u8], depth: usize) -> Validation {
+    if depth > 16 {
+        return Err("excessive report nesting");
+    }
+    let head = *input.first().ok_or("missing report item")?;
+    let kind = head & 0xe0;
+    let size = decode_uint(input, kind)?;
+    match kind {
+        0 | 0x20 => Ok(()),
+        0xe0 if head == 0xf4 || head == 0xf5 => Ok(()),
+        0x40 | 0x60 => {
+            let (value, rest) = input
+                .split_at_checked(usize::try_from(size).map_err(|_| "oversize string")?)
+                .ok_or("truncated string")?;
+            if kind == 0x60 {
+                std::str::from_utf8(value).map_err(|_| "invalid report text")?;
+            }
+            *input = rest;
+            Ok(())
+        }
+        0x80 | 0xa0 => {
+            let mut keys = BTreeSet::new();
+            for _ in 0..size {
+                if kind == 0xa0 && !keys.insert(decode_uint(input, 0)?) {
+                    return Err("duplicate report map key");
+                }
+                skip(input, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => Err("unsupported report item"),
+    }
+}
+
+/// Validate all BSR assertions, the subject identity and optional fragment fields.
+fn status(input: &mut &[u8]) -> Validation {
+    let fields = decode_uint(input, 0x80)?;
+    if !matches!(fields, 4 | 6) {
+        return Err("invalid report field count");
+    }
+    let count = decode_uint(input, 0x80)?;
+    if count < 4 {
+        return Err("missing status assertions");
+    }
+    for _ in 0..count {
+        let length = decode_uint(input, 0x80)?;
+        let asserted = match input.first() {
+            Some(0xf4) => false,
+            Some(0xf5) => true,
+            _ => return Err("expected status boolean"),
+        };
+        *input = &input[1..];
+        match (length, asserted) {
+            (1, _) => (),
+            (2, true) => {
+                decode_uint(input, 0)?;
+            }
+            _ => return Err("invalid status timestamp"),
+        }
+    }
+    decode_uint(input, 0)?;
+    decode_ipn(input)?;
+    expect(input, &[0x82])?;
+    for _ in 0..(fields - 2) {
+        decode_uint(input, 0)?;
+    }
+    Ok(())
+}
+
+/// Validate one compact sequence without expanding its included or excluded runs.
+fn sequence(input: &mut &[u8]) -> Validation {
+    let count = decode_uint(input, 0x80)?;
+    if !matches!(count, 3 | 4) {
+        return Err("invalid sequence size");
+    }
+    if input.first().is_some_and(|b| b & 0xe0 == 0x80) {
+        decode_ipn(input)?;
+    } else if decode_uint(input, 0)? == 0 {
+        return Err("expected positive sequence ID");
+    }
+    let mut first = decode_uint(input, 0)?;
+    let runs = if input.first().is_some_and(|b| b & 0xe0 == 0x80) {
+        decode_uint(input, 0x80)?
+    } else {
+        1
+    };
+    if runs % 2 == 0 {
+        return Err("invalid sequence range");
+    }
+    for i in 0..runs {
+        let length = decode_uint(input, 0)?.checked_sub(1).ok_or("empty range")?;
+        let end = first.checked_add(length).ok_or("sequence range overflow")?;
+        if i + 1 < runs {
+            first = end.checked_add(1).ok_or("sequence range overflow")?;
+        }
+    }
+    if count == 4 {
+        decode_ipn(input)?;
+    }
+    Ok(())
+}
+
+/// Check the entire administrative record body and return its archive suffix.
+pub(crate) fn validate(kind: u64, mut body: &[u8]) -> Result<&'static str, &'static str> {
+    let suffix = match kind {
+        1 => {
+            status(&mut body)?;
+            "bsr.cbor.gz"
+        }
+        3 => {
+            skip(&mut body, 0)?;
+            "crs.cbor"
+        }
+        14 => {
+            let mut codes = BTreeSet::new();
+            for _ in 0..decode_uint(&mut body, 0xa0)? {
+                let code = decode_uint(&mut body, 0)?;
+                if !codes.insert(code) {
+                    return Err("duplicate CRS event code");
+                }
+                if code > 5 {
+                    skip(&mut body, 0)?;
+                    continue;
+                }
+                for _ in 0..decode_uint(&mut body, 0x80)? {
+                    sequence(&mut body)?;
+                }
+            }
+            "crs.cbor"
+        }
+        _ => return Err("unsupported report record"),
+    };
+    if !body.is_empty() {
+        return Err("trailing report data");
+    }
+    Ok(suffix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Reject incomplete records, extra fields, and impossible sequence ranges.
+    #[test]
+    fn rejects_invalid_bodies() {
+        assert!(validate(1, &[0x84]).is_err());
+        assert!(validate(14, &[0xa1]).is_err());
+        assert!(validate(3, &[0x80, 0]).is_err());
+        assert!(validate(14, &[0xa1, 1, 0x81, 0x83, 1, 1, 0]).is_err());
+        assert!(validate(14, &[0xa2, 1, 0x80, 1, 0x80]).is_err());
+    }
+}

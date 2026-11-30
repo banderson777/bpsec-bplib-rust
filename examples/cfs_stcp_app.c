@@ -14,7 +14,11 @@ void RustStcp_AppMain(void)
     {
         if (RustStcp_AppStep() == 0)
         {
-            if (getenv("RUST_BPSEC_RELAY_STORE") != NULL)
+            if (getenv("RUST_BPSEC_REPORT_PORT") != NULL)
+            {
+                CFE_ES_WriteToSysLog("RUST_STCP_APP: report collector session completed\n");
+            }
+            else if (getenv("RUST_BPSEC_RELAY_STORE") != NULL)
             {
                 CFE_ES_WriteToSysLog("RUST_STCP_APP: Rust relay completed on cFE application task\n");
             }

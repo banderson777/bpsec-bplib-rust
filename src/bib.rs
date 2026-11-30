@@ -49,8 +49,8 @@ pub fn add_payload_bib_with_scope(
     security_source: Ipn,
     scope: IntegrityScope,
 ) -> Result<Vec<u8>, &'static str> {
-    let (primary, payload, crc) = split_primary(wire)?;
-    let bundle = Bundle::decode(wire)?;
+    let (primary, payload, crc) = split_signable_primary(wire)?;
+    let bundle = decode_signable(wire, primary)?;
     if crc == Crc::None || bundle.creation_time_ms == 0 {
         return Err("BIB creation requires a primary CRC and nonzero creation time");
     }
@@ -95,7 +95,7 @@ pub fn verify_payload_bib_with_scope(
     expected_source: Ipn,
     required_scope: IntegrityScope,
 ) -> Result<Vec<u8>, &'static str> {
-    let (primary, mut rest, crc) = split_primary(wire)?;
+    let (primary, mut rest, crc) = split_signable_primary(wire)?;
     expect(&mut rest, HEADER)?;
     let length = usize::try_from(decode_uint(&mut rest, 0x40)?)
         .map_err(|_| "BIB length exceeds platform limit")?;
@@ -115,7 +115,7 @@ pub fn verify_payload_bib_with_scope(
     let mut plain = Vec::with_capacity(primary.len() + payload.len());
     plain.extend(primary);
     plain.extend(payload);
-    let bundle = Bundle::decode(&plain)?;
+    let bundle = decode_signable(&plain, primary)?;
     let mac = scoped_mac(key, &bundle, primary, crc, required_scope)?;
     if !memcmp::eq(&mac, asb) {
         return Err("BIB payload authentication failed");
@@ -124,7 +124,25 @@ pub fn verify_payload_bib_with_scope(
 }
 
 /// Locates and validates the bounded primary block while preserving its bytes.
-pub(crate) fn split_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
+pub(crate) fn split_primary(wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
+    let parts = split_signable_primary(wire)?;
+    if parts.0[3] != 0 {
+        return Err("expected a data bundle");
+    }
+    Ok(parts)
+}
+
+/// Selects the data or administrative decoder using the checked primary flags.
+fn decode_signable<'a>(wire: &'a [u8], primary: &[u8]) -> Result<Bundle<'a>, &'static str> {
+    if primary[3] == 0 {
+        Bundle::decode(wire)
+    } else {
+        Bundle::decode_legacy_admin(wire)
+    }
+}
+
+/// Parses a deterministic data or administrative primary for a payload BIB.
+pub(crate) fn split_signable_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
     if wire.len() > LIMIT {
         return Err("BIB bundle exceeds lab limit");
     }
@@ -132,7 +150,11 @@ pub(crate) fn split_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'st
     expect(&mut wire, &[0x9f])?;
     let start = wire;
     let has_crc = wire.starts_with(&[0x89]);
-    expect(&mut wire, &[if has_crc { 0x89 } else { 0x88 }, 7, 0])?;
+    expect(&mut wire, &[if has_crc { 0x89 } else { 0x88 }, 7])?;
+    if !matches!(wire.first(), Some(0 | 2 | 6)) {
+        return Err("unsupported BIB primary flags");
+    }
+    wire = &wire[1..];
     let crc = Crc::decode(&mut wire, has_crc)?;
     for _ in 0..3 {
         decode_ipn(&mut wire)?;
@@ -171,7 +193,7 @@ fn scoped_mac(
 ) -> Result<Vec<u8>, &'static str> {
     if scope.0 & 1 != 0 {
         let mut canonical = Vec::new();
-        bundle.append_primary(&mut canonical, crc, 0);
+        bundle.append_primary(&mut canonical, crc, primary[3] as u64);
         if canonical != primary[1..] {
             return Err("BIB requires deterministic primary encoding");
         }
