@@ -611,3 +611,23 @@ integrity or encryption key without producing output. The C bridge's
 combined policy is enabled with a separate integrity key. For a C BPNode
 deployment, set `BPNODE_DEMO_BIB_KEY_FILE` to a 64-byte binary key file
 and use the ordinary configured video encryption key.
+
+For a native Rust application sink, set `RUST_BPSEC_COMBINED_SINK_PORT`
+and `RUST_BPSEC_COMBINED_SINK_OUTPUT` to a loopback port and a new output
+file. Set `RUST_BPSEC_BIB_KEY_FILE` to a 64-byte integrity key and
+`RUST_BPSEC_BCB_KEY_FILE` to a 32-byte encryption key. This mode accepts a
+single bundle for `ipn:50.1` from a contact identifying as `ipn:40.0`.
+The security source is `ipn:10.0`. Both security checks must succeed
+before the application writes any payload bytes.
+
+With the Rust cFE application staged and the C five-node lab built, run:
+
+```sh
+cargo build --locked --example lab_bpsec
+python3 -B examples/check_combined_delivery.py RUST_STAGE LEGACY_CHECKOUT LEGACY_BUILD target/debug/examples/lab_bpsec
+```
+
+The harness uses disposable keys. It runs the C bridge through C BPNode 4
+to the native Rust sink, then sends a Rust-protected fixture to native C
+BPNode 5. It verifies the output bytes with correct keys and no application
+file with a wrong integrity or encryption key in either direction.

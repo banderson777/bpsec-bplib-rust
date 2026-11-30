@@ -35,9 +35,23 @@ pub extern "C" fn RustStcp_AppStep() -> i32 {
 
 /// Selects the configured native cFE test path.
 fn check_task() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(output) = std::env::var_os("RUST_BPSEC_COMBINED_SINK_OUTPUT") {
+        let port = std::env::var("RUST_BPSEC_COMBINED_SINK_PORT")?.parse()?;
+        let integrity = bib_exchange::read_key(
+            std::env::var_os("RUST_BPSEC_BIB_KEY_FILE").ok_or("missing BIB key file")?,
+        )?;
+        let encryption = bib_exchange::read_key(
+            std::env::var_os("RUST_BPSEC_BCB_KEY_FILE").ok_or("missing BCB key file")?,
+        )?;
+        return receive_delivery(
+            port,
+            std::path::Path::new(&output),
+            Some((&integrity, &encryption)),
+        );
+    }
     if let Some(output) = std::env::var_os("RUST_BPSEC_PLAIN_SINK_OUTPUT") {
         let port = std::env::var("RUST_BPSEC_PLAIN_SINK_PORT")?.parse()?;
-        return receive_plain_delivery(port, std::path::Path::new(&output));
+        return receive_delivery(port, std::path::Path::new(&output), None);
     }
     if let Some(port) = std::env::var_os("RUST_BPSEC_REPORT_PORT") {
         let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
@@ -68,12 +82,13 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Deliver one plain lab bundle for ipn:50.1 to a new application file.
+/// Deliver one plain or combined-protected lab bundle for ipn:50.1 to a new application file.
 /// The TCPCL contact accepts only the lab's node 40 peer. The final ACK
 /// follows successful validation and exclusive creation of the output.
-fn receive_plain_delivery(
+fn receive_delivery(
     port: u16,
     output: &std::path::Path,
+    keys: Option<(&[u8; 64], &[u8; 32])>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use bpsec_bplib_rust::{
         connection::DeadlineStream,
@@ -91,7 +106,7 @@ fn receive_plain_delivery(
     };
     if handshake(&mut DeadlineStream::new(&mut socket, wait)?, false, &local)?.node_id != "ipn:40.0"
     {
-        return Err("unexpected plain sink peer".into());
+        return Err("unexpected application sink peer".into());
     }
     receive_bundle_with_commit(
         &mut DeadlineStream::new(&mut socket, wait)?,
@@ -99,6 +114,14 @@ fn receive_plain_delivery(
         17000,
         |wire| {
             let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+            let opened;
+            let wire = if let Some((integrity, encryption)) = keys {
+                opened = bpsec_bplib_rust::combined::open(wire, integrity, encryption, Ipn(10, 0))
+                    .map_err(invalid)?;
+                opened.as_slice()
+            } else {
+                wire
+            };
             let bundle = Bundle::decode(wire).map_err(invalid)?;
             let now = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -114,7 +137,9 @@ fn receive_plain_delivery(
                     .saturating_sub(bundle.creation_time_ms.into())
                     > bundle.lifetime_ms.into()
             {
-                return Err(invalid("bundle outside the plain delivery profile"));
+                return Err(invalid(
+                    "bundle outside the lab application delivery profile",
+                ));
             }
             let mut file = OpenOptions::new()
                 .write(true)

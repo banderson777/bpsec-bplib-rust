@@ -34,7 +34,7 @@ pub fn run(role: &str) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Loads exactly the selected context's fixture key length.
-fn read_key<const N: usize>(
+pub(super) fn read_key<const N: usize>(
     path: std::ffi::OsString,
 ) -> Result<[u8; N], Box<dyn std::error::Error>> {
     let mut file = File::open(path)?;
