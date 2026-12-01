@@ -154,8 +154,10 @@ block numbers, accepted the nonfragmentation flag, applied the Bundle Age
 lifetime check for the zero creation timestamp, and assembled the complete
 video. The native test sent two segments split across five data records
 and a completion marker, and the reconstructed video matched byte for byte.
-The Rust sink holds incomplete assemblies in memory and does not send
-custody signals.
+The Rust sink journals authenticated video records before TCPCL acknowledgment.
+A native allocator-7 test killed the sink after its first acknowledgment,
+restarted it with the same journal, completed the exact output, and replayed
+the final record on a third contact. Destination BP custody signaling remains open.
 
 The same full C-to-Rust test passed with C relay 3 restarted. All six
 combined-protected records were custodial in SQLite with egress disabled.
@@ -232,5 +234,14 @@ in both directions and both wire forms. Each native sink delivered the exact
 payload with matching policy and keys. Wrong integrity keys, wrong encryption
 keys, and an allocator-zero sink with correct keys each produced an explicit
 rejection without application output.
+
+The five-node combined-security video fixture also passed with destination
+`ipn:7.50.1`. C node 3 retained all six bundles with its outgoing contact
+disabled, recovered them after restart, and released custody. The Rust sink
+authenticated the bundles and assembled both fixture segments byte for byte.
+To repeat this case, set `BPNODE_DEMO_PROTECTED_DEST_ALLOCATOR=7` and
+`RUST_BPSEC_PROTECTED_DEST_ALLOCATOR=7` in the environment and run
+`examples/check_c_source_combined.py` with the usual stage, C checkout,
+build directory, and port base, followed by `--restart-relay`.
 
 Reference: [RFC 9758 sections 6.1–6.4](https://www.rfc-editor.org/rfc/rfc9758.html#section-6.1).

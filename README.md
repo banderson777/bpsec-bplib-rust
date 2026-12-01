@@ -663,7 +663,19 @@ The default sink writes one application record. Set
 assemble video instead. The sink requires matching data records and an
 end marker, orders segments and parts numerically, and writes the
 assembled bytes to the configured output file. This lab mode uses one
-TCPCL contact and holds up to 64 MiB and 16,384 records in memory.
+TCPCL contact and holds up to 64 MiB and 16,384 data records in memory.
+Before acknowledging a new record, the sink commits it to SQLite in
+`OUTPUT.<hex-session-id>.session` beside the configured video output. Restart
+with the same session and output path to resume. The completed file appears
+atomically after reassembly. Keep the session directory through the retry
+window so a repeated final record can be acknowledged. After stopping the
+sink and ending retries, the directory can be removed. It contains decrypted
+application data and needs the same storage protections as the output.
+
+Run `python3 -B examples/check_video_sink_restart.py STAGE C_SECURITY_LIBRARY`
+to test process termination immediately after a TCPCL acknowledgment. The
+fixture restarts the native sink, completes delivery without resending the
+first part, and exercises a repeated final record on a third contact.
 Its TCPCL acknowledgments provide transport receipt. Intermediate
 custody recovery is a separate capability.
 

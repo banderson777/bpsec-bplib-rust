@@ -128,7 +128,9 @@ fn receive_delivery(
     {
         return Err("unexpected application sink peer".into());
     }
-    let mut video = session.map(video_sink::VideoSink::new);
+    let mut video = session
+        .map(|id| video_sink::VideoSink::open(id, output))
+        .transpose()?;
     loop {
         let mut complete = false;
         receive_bundle_with_commit(
@@ -174,7 +176,7 @@ fn receive_delivery(
                     ));
                 }
                 if let Some(video) = &mut video {
-                    complete = video.accept(bundle.payload, output)?;
+                    complete = video.accept(bundle.payload)?;
                     return Ok(());
                 }
                 complete = true;
