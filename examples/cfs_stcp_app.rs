@@ -102,7 +102,7 @@ fn receive_delivery(
         connection::DeadlineStream,
         tcpcl::{handshake, receive_bundle_with_commit, SessionInit},
     };
-    use std::{fs::OpenOptions, time::SystemTime};
+    use std::time::SystemTime;
     let allocator = if keys.is_some() {
         match std::env::var("RUST_BPSEC_PROTECTED_DEST_ALLOCATOR") {
             Ok(value) => value.parse::<u32>()?,
@@ -180,18 +180,7 @@ fn receive_delivery(
                     return Ok(());
                 }
                 complete = true;
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(output)?;
-                if let Err(error) = file
-                    .write_all(bundle.payload)
-                    .and_then(|()| file.sync_all())
-                {
-                    drop(file);
-                    let _ = std::fs::remove_file(output);
-                    return Err(error);
-                }
+                publish_plain(output, bundle.payload)?;
                 Ok(())
             },
         )?;
@@ -199,6 +188,65 @@ fn receive_delivery(
             return Ok(());
         }
     }
+}
+
+/// Commit one plain payload without replacing a conflicting delivery. The final name
+/// appears only after the staged bytes are durable. A repeated delivery may safely
+/// acknowledge an existing byte-identical file after syncing its directory.
+fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
+    use std::fs::{self, File, OpenOptions};
+    use std::os::unix::fs::OpenOptionsExt;
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let mut nonce = [0u8; 16];
+    openssl::rand::rand_bytes(&mut nonce).map_err(io::Error::other)?;
+    let stage = parent.join(format!(".plain-{:032x}.tmp", u128::from_be_bytes(nonce)));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&stage)?;
+    let result = (|| {
+        file.write_all(payload)?;
+        file.sync_all()?;
+        match fs::hard_link(&stage, output) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let mut existing = Vec::new();
+                File::open(output)?
+                    .take(payload.len() as u64 + 1)
+                    .read_to_end(&mut existing)?;
+                if existing != payload {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        File::open(parent)?.sync_all()
+    })();
+    fs::remove_file(stage)?;
+    result
+}
+
+/// Exercise interrupted staging, lost acknowledgment, and conflicting replay.
+#[test]
+fn plain_delivery_replays_without_replacing_output() {
+    let mut nonce = [0u8; 16];
+    openssl::rand::rand_bytes(&mut nonce).unwrap();
+    let dir = std::env::temp_dir().join(format!("plain-test-{:032x}", u128::from_be_bytes(nonce)));
+    std::fs::create_dir(&dir).unwrap();
+    let output = dir.join("payload");
+    std::fs::write(dir.join(".plain-interrupted.tmp"), b"part").unwrap();
+    publish_plain(&output, b"complete").unwrap();
+    publish_plain(&output, b"complete").unwrap();
+    assert_eq!(
+        publish_plain(&output, b"conflict").unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(output).unwrap(), b"complete");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Exchanges one frame in each direction with a raw TCP peer on loopback.

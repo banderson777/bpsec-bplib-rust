@@ -118,6 +118,10 @@ fn acceptance_survives_restart_without_requeuing_upstream_retries() {
         .unwrap());
 
     let restarted = RelayStore::open(&path).unwrap();
+    assert_eq!(
+        restarted.accepted_sequences().unwrap(),
+        vec![DOWNSTREAM.sequence_number]
+    );
     let accepted = path.join("20-0-7-3.accepted");
     // Recreate the crash window after linking acceptance but before cleanup.
     fs::hard_link(&accepted, path.join("20-0-7-3.pending")).unwrap();

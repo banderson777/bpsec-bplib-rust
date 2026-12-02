@@ -255,12 +255,12 @@ fn run_contacts(
         return Ok(());
     };
     let recovered = store.pending()?;
-    let accepted = store.accepted()?;
+    let accepted = store.accepted_sequences()?;
     let expired = store.expired()?;
     let mut assigned: Vec<_> = recovered
         .iter()
-        .chain(&accepted)
         .map(|record| record.downstream.sequence_number)
+        .chain(accepted.iter().copied())
         .chain(expired.iter().map(|transfer| transfer.sequence_number))
         .collect();
     assigned.sort_unstable();

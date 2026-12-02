@@ -263,12 +263,17 @@ impl RelayStore {
     /// Loads pending records after restart. In-progress temporary files are ignored.
     /// A corrupt committed record stops recovery rather than being silently skipped.
     pub fn pending(&self) -> io::Result<Vec<RelayRecord>> {
-        self.load("pending")
+        self.load("pending", |record| record)
     }
 
     /// Loads durably accepted records for sequence recovery and deduplication.
     pub fn accepted(&self) -> io::Result<Vec<RelayRecord>> {
-        self.load("accepted")
+        self.load("accepted", |record| record)
+    }
+
+    /// Validate accepted records one at a time and retain only their sequence numbers.
+    pub fn accepted_sequences(&self) -> io::Result<Vec<u64>> {
+        self.load("accepted", |record| record.downstream.sequence_number)
     }
 
     /// Recovers assigned downstream sequences and compacts legacy expired records.
@@ -341,7 +346,7 @@ impl RelayStore {
     }
 
     /// Loads one state, validating paths and resolving interrupted cleanup.
-    fn load(&self, extension: &str) -> io::Result<Vec<RelayRecord>> {
+    fn load<T>(&self, extension: &str, project: impl Fn(RelayRecord) -> T) -> io::Result<Vec<T>> {
         let mut records = Vec::new();
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
@@ -364,10 +369,10 @@ impl RelayStore {
                     continue;
                 }
             }
-            records.push(record);
+            records.push((record.downstream.sequence_number, project(record)));
         }
-        records.sort_by_key(|record| record.downstream.sequence_number);
-        Ok(records)
+        records.sort_by_key(|(sequence, _)| *sequence);
+        Ok(records.into_iter().map(|(_, value)| value).collect())
     }
 }
 

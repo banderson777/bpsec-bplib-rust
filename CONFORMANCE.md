@@ -259,3 +259,11 @@ Sources are the supplied NASA DIG Preliminary Release 3 documents, L4 PDF page 2
 | DTN.5.00410 · initialize a signal for a new forwarding peer on refusal · includes DTN.4.00250 as a parent | C exercises refusal collections in its sender regression. Destination refusal and reason-code interoperability are unverified. | Cause a supported refusal with no open signal for the peer. Check peer, reason, sequence and absence of success acknowledgment. |
 
 Evidence anchors are the [C integration test](https://github.com/banderson777/bpsec-bplib-integration/blob/fba13de/integration/storage_recovery_regression.c), [C custody implementation](https://github.com/banderson777/bplib/blob/a3b99575/bpa/ct/src/bplib_ct_ccs.c), and Rust destination restart fixture at revision `b347e13801bebfbd209663ba360056894ce252c9` in `examples/check_video_sink_restart.py`. The three C load trials used a locally instrumented deployment. The integration revision identifies the committed regression and its pinned library.
+
+### Custody and delivery recovery review, December 2, 2026
+
+The C custody admission regression injects failure when adding an acceptance to a custody signal after storage commits. It exercises the public signaling function twice, verifies that the durable bundle is counted once, and repeats delivery completion to check that the count remains zero. This covers local bookkeeping. The on-wire destination signal and lost-reply checks above remain open.
+
+The Rust plain sink stages and syncs a private file, publishes it with a no-replace hard link, and syncs the containing directory. Its regression exercises interrupted staging, identical replay and conflicting output. A process crash may leave a private staging file. The Rust relay now validates accepted records one at a time during startup and retains their sequence numbers for consistency checks. Historical disk use and restart scan time still grow with retained records.
+
+Validation on the local changes passed 39 C integration tests and 61 Rust all-target tests. These tests use the lab configuration. Physical power interruption and peak resident memory under a mission-sized backlog remain unmeasured.
