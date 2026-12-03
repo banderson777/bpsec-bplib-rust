@@ -13,3 +13,17 @@ cfs_stcp_app:
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
 		-o "$(RUST_TARGET_DIR)/rust_stcp_app.so" examples/cfs_stcp_app.c \
 		"$(RUST_TARGET_DIR)/debug/examples/libcfs_stcp_app.a" -lpthread -ldl -lm -lssl -lcrypto
+
+.PHONY: cfs_bpnode_app
+cfs_bpnode_app:
+	$(CARGO) build --locked --example cfs_bpnode_app --target-dir "$(RUST_TARGET_DIR)"
+	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
+		$(BPNODE_FLAGS) -o "$(RUST_TARGET_DIR)/rust_bpnode_app.so" examples/cfs_bpnode_app.c \
+		"$(RUST_TARGET_DIR)/debug/examples/libcfs_bpnode_app.a" -lpthread -ldl -lm -lssl -lcrypto
+
+.PHONY: cfs_bpnode_route
+cfs_bpnode_route:
+	mkdir -p "$(RUST_TARGET_DIR)"
+	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) $(BPNODE_FLAGS) -c \
+		-o "$(RUST_TARGET_DIR)/rust_bp_route.o" examples/cfs_bpnode_route.c
+	cd "$(RUST_TARGET_DIR)" && "$(ELF2CFETBL)" rust_bp_route.o

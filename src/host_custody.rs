@@ -40,9 +40,46 @@ impl Store {
                 sequence INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE, digest BLOB NOT NULL, frame BLOB
             );
             CREATE INDEX IF NOT EXISTS pending ON records(sequence)
-                WHERE frame IS NOT NULL;",
+                WHERE frame IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS receipt_times (
+                id BLOB PRIMARY KEY, dtn_ms INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS records_receipt_time AFTER INSERT ON records
+            BEGIN
+                INSERT INTO receipt_times(id, dtn_ms)
+                VALUES (NEW.id, CAST(strftime('%s', 'now') AS INTEGER) * 1000
+                    + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) - 946684800000);
+            END;",
         )?;
         Ok(Self(db))
+    }
+
+    /// Return the first durable receipt time, when available for the stored frame.
+    pub fn receipt_time_ms(&self, frame: &[u8]) -> io::Result<Option<u64>> {
+        self.0
+            .query_row(
+                "SELECT dtn_ms FROM receipt_times WHERE id=?",
+                [id(frame)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)
+    }
+
+    /// Reserve a durable sequence number before creating a locally sourced bundle.
+    pub fn reserve_bundle_sequence(&self) -> rusqlite::Result<u64> {
+        self.0.execute_batch(
+            "CREATE TABLE IF NOT EXISTS local_bundle_sequence (
+                id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO local_bundle_sequence VALUES (1, 0);",
+        )?;
+        self.0.query_row(
+            "UPDATE local_bundle_sequence SET value = value + 1
+             WHERE id = 1 AND value < 9223372036854775807 RETURNING value",
+            [],
+            |row| row.get(0),
+        )
     }
 
     /// Commit before acknowledging. A retained digest also recognizes a
@@ -117,6 +154,25 @@ impl Store {
             Duration::ZERO
         };
         Ok((true, delay))
+    }
+
+    /// Release a pending frame after local delivery, retaining its replay record.
+    pub fn release_local(&self, frame: &[u8]) -> io::Result<()> {
+        self.0
+            .execute(
+                "UPDATE records SET frame=NULL WHERE id=? AND frame=?",
+                params![id(frame)?, frame],
+            )
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    /// Atomically queue a generated report and release the subject payload.
+    pub fn replace_with_report(&self, subject: &[u8], report: &[u8]) -> io::Result<()> {
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        self.accept(report)?;
+        self.release_local(subject)?;
+        tx.commit().map_err(io::Error::other)
     }
 
     /// One transfer per connection gives interrupted frames a clean retry boundary.

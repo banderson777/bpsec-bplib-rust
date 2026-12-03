@@ -1,0 +1,62 @@
+//! Durable admission of application data units into the flight node's outbound queue.
+
+use crate::{
+    bundle::Bundle,
+    host_custody::{Store, MAX_FRAME},
+};
+use sha2::{Digest, Sha256};
+use std::io;
+
+/// Admit one complete application data unit with the identity assigned by the calling node.
+/// Retrying the same identity and payload is idempotent. Reuse with different data fails.
+pub fn admit(store: &Store, bundle: &Bundle<'_>) -> io::Result<()> {
+    if bundle.payload.len() > MAX_FRAME - 16 || bundle.lifetime_ms == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid flight bundle payload size or lifetime",
+        ));
+    }
+
+    let mut identity = Sha256::new();
+    for field in [
+        bundle.source.0,
+        bundle.source.1,
+        bundle.creation_time_ms,
+        bundle.sequence,
+    ] {
+        identity.update(field.to_be_bytes());
+    }
+    let mut frame = identity.finalize()[..16].to_vec();
+    frame.extend(if bundle.report_to.0 == 0 {
+        bundle.encode_with_crc32c()
+    } else {
+        bundle.encode_with_expiration_reporting()
+    });
+    store.accept(&frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::Ipn;
+
+    #[test]
+    fn queues_a_decodable_bundle_and_rejects_conflicting_replays() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut bundle = Bundle {
+            source: Ipn(42, 3),
+            destination: Ipn(43, 3),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 123_456,
+            sequence: 7,
+            lifetime_ms: 60_000,
+            payload: b"flight application data",
+        };
+        admit(&store, &bundle).unwrap();
+        admit(&store, &bundle).unwrap();
+        let frame = store.oldest().unwrap().unwrap();
+        assert_eq!(Bundle::decode(&frame[16..]).unwrap(), bundle);
+        bundle.payload = b"different application data";
+        assert!(admit(&store, &bundle).is_err());
+    }
+}

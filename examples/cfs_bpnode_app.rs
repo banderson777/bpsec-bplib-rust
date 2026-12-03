@@ -1,0 +1,944 @@
+//! Rust command state for the initial cFS BPNode interface.
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct Counters {
+    accepted: u32,
+    rejected: u32,
+}
+
+static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
+    accepted: 0,
+    rejected: 0,
+});
+
+/// Apply a command classified by the cFE shim. Return true for a housekeeping request.
+#[no_mangle]
+pub extern "C" fn RustBpNode_Dispatch(command: u32) -> bool {
+    let mut counters = COUNTERS.lock().unwrap_or_else(|error| error.into_inner());
+    match command {
+        0 => counters.accepted = counters.accepted.saturating_add(1),
+        1 => {
+            *counters = Counters::default();
+            FORWARDED.store(0, Ordering::Relaxed);
+            EXPIRED.store(0, Ordering::Relaxed);
+        }
+        2 => return true,
+        _ => counters.rejected = counters.rejected.saturating_add(1),
+    }
+    false
+}
+
+/// Return a consistent snapshot with accepted in the upper half and rejected in the lower half.
+#[no_mangle]
+pub extern "C" fn RustBpNode_Directives() -> u64 {
+    let counters = COUNTERS.lock().unwrap_or_else(|error| error.into_inner());
+    (u64::from(counters.accepted) << 32) | u64::from(counters.rejected)
+}
+
+/// Convert the mission epoch to milliseconds relative to 2000-01-01.
+fn epoch_offset_ms(year: i64, day: i64, time_of_day_ms: i64) -> Option<i64> {
+    let leap = |year: i64| year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if !(1..=9999).contains(&year)
+        || !(1..=365 + i64::from(leap(year))).contains(&day)
+        || !(0..86_400_000).contains(&time_of_day_ms)
+    {
+        return None;
+    }
+    let days_before = |year: i64| {
+        let prior = year - 1;
+        prior * 365 + prior / 4 - prior / 100 + prior / 400
+    };
+    Some((days_before(year) - days_before(2000) + day - 1) * 86_400_000 + time_of_day_ms)
+}
+
+/// Correlate cFE mission TAI with platform monotonic milliseconds when the clock is valid.
+#[no_mangle]
+pub extern "C" fn RustBpNode_Correlation(
+    clock_valid: bool,
+    host_ms: i64,
+    monotonic_ms: i64,
+    epoch_year: i64,
+    epoch_day: i64,
+    epoch_time_ms: i64,
+) -> i64 {
+    if !clock_valid {
+        return 0;
+    }
+    epoch_offset_ms(epoch_year, epoch_day, epoch_time_ms)
+        .and_then(|offset| host_ms.checked_sub(monotonic_ms)?.checked_add(offset))
+        .unwrap_or(0)
+}
+
+/// Queue the full cFE message as an ADU using a durable BP sequence.
+#[no_mangle]
+pub unsafe extern "C" fn RustBpNode_Admit(
+    data: *const u8,
+    len: usize,
+    source: u64,
+    dest: u64,
+) -> bool {
+    use bpsec_bplib_rust::{
+        bundle::{Bundle, Ipn},
+        flight_ingress,
+        host_custody::Store,
+    };
+    // cFE owns the buffer and guarantees it remains readable for this call.
+    if data.is_null() || !(1..=65536).contains(&len) {
+        return false;
+    }
+    let Ok(store) = Store::open(std::path::Path::new("rust-bpnode.db")) else {
+        return false;
+    };
+    let Ok(sequence) = store.reserve_bundle_sequence() else {
+        return false;
+    };
+    let Some(creation_time_ms) = dtn_now_ms() else {
+        return false;
+    };
+    let report_to = match expiration_report_node() {
+        Ok(node) => node.unwrap_or(0),
+        Err(_) => return false,
+    };
+    let lifetime_ms = match std::env::var("RUST_BPNODE_ADU_LIFETIME_MS") {
+        Ok(value) => match value.parse::<u64>() {
+            Ok(lifetime) if lifetime > 0 => lifetime,
+            _ => return false,
+        },
+        Err(std::env::VarError::NotPresent) => 300_000,
+        Err(_) => return false,
+    };
+    flight_ingress::admit(
+        &store,
+        &Bundle {
+            destination: Ipn(dest, 1),
+            source: Ipn(source, 1),
+            report_to: Ipn(report_to, 0),
+            creation_time_ms,
+            sequence,
+            lifetime_ms,
+            payload: unsafe { std::slice::from_raw_parts(data, len) },
+        },
+    )
+    .is_ok()
+}
+
+use std::{
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+/// Return the Linux lab wall time in BPv7 epoch milliseconds.
+fn dtn_now_ms() -> Option<u64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let epoch = UNIX_EPOCH + Duration::from_secs(946_684_800);
+    u64::try_from(SystemTime::now().duration_since(epoch).ok()?.as_millis()).ok()
+}
+
+/// An explicit report collector enables reporting for locally originated bundles.
+fn expiration_report_node() -> std::io::Result<Option<u64>> {
+    match std::env::var("RUST_BPNODE_EXPIRATION_REPORT_NODE") {
+        Ok(value) => value
+            .parse::<u64>()
+            .ok()
+            .filter(|node| *node > 0)
+            .map(Some)
+            .ok_or_else(|| std::io::ErrorKind::InvalidInput.into()),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(std::io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+/// Release expired payload bytes and retain the replay record.
+fn discard_expired(
+    store: &Store,
+    frame: &[u8],
+    now_ms: u64,
+    report_node: Option<u64>,
+) -> std::io::Result<bool> {
+    use bpsec_bplib_rust::{bpsec::requested_expiration_report, status::DeletionReportPolicy};
+    use sha2::{Digest, Sha256};
+    use std::io;
+
+    let wire = &frame[16..];
+    let Ok(bundle) = Bundle::decode_legacy_lab(wire).or_else(|_| Bundle::decode_legacy_admin(wire))
+    else {
+        return Ok(false);
+    };
+    let age = if bundle.creation_time_ms == 0 {
+        match (
+            bpsec_bplib_rust::bpsec::bundle_age_ms(wire).ok().flatten(),
+            store.receipt_time_ms(frame)?,
+        ) {
+            (Some(age), Some(received)) => age.saturating_add(now_ms.saturating_sub(received)),
+            _ => {
+                // Older queue entries without an age baseline cannot be delivered safely.
+                store.release_local(frame)?;
+                return Ok(true);
+            }
+        }
+    } else {
+        now_ms.saturating_sub(bundle.creation_time_ms)
+    };
+    if age <= bundle.lifetime_ms {
+        return Ok(false);
+    }
+    let mut reported = false;
+    if let Some(node) = report_node.filter(|node| *node == bundle.report_to.0) {
+        let sequence = store.reserve_bundle_sequence().map_err(io::Error::other)?;
+        let policy = DeletionReportPolicy {
+            sources: [bundle.source].into(),
+            report_to_nodes: [node].into(),
+        };
+        if let Some(wire) =
+            requested_expiration_report(wire, Ipn(bundle.source.0, 0), now_ms, sequence, &policy)
+                .map_err(io::Error::other)?
+        {
+            let mut report = Sha256::digest(&wire)[..16].to_vec();
+            report.extend(wire);
+            store.replace_with_report(frame, &report)?;
+            reported = true;
+        }
+    }
+    if !reported {
+        store.release_local(frame)?;
+    }
+    let _ = EXPIRED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        Some(value.saturating_add(1))
+    });
+    Ok(true)
+}
+
+/// Report expired payloads removed from the inbound or outbound queue.
+#[no_mangle]
+pub extern "C" fn RustBpNode_Expired() -> u32 {
+    EXPIRED.load(Ordering::Relaxed)
+}
+
+static EXPIRED: AtomicU32 = AtomicU32::new(0);
+static FORWARDED: AtomicU32 = AtomicU32::new(0);
+static EGRESS: Mutex<Option<(Sender<()>, JoinHandle<()>)>> = Mutex::new(None);
+
+/// An omitted identity pair selects the existing Rust host custody protocol.
+fn tcpcl_identities() -> std::io::Result<Option<(String, String)>> {
+    match (
+        std::env::var("RUST_BPNODE_TCPCL_LOCAL_EID"),
+        std::env::var("RUST_BPNODE_TCPCL_PEER_EID"),
+    ) {
+        (Ok(local), Ok(remote)) if !local.is_empty() && !remote.is_empty() => {
+            Ok(Some((local, remote)))
+        }
+        (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => Ok(None),
+        _ => Err(std::io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+/// Load an optional binary AES-256 key exactly once during worker initialization.
+fn tcpcl_bcb_key(variable: &str, tcpcl_enabled: bool) -> std::io::Result<Option<[u8; 32]>> {
+    use std::io;
+
+    let Some(path) = std::env::var_os(variable) else {
+        return Ok(None);
+    };
+    if !tcpcl_enabled {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "BCB requires TCPCL",
+        ));
+    }
+    let mut key = [0; 32];
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    file.read_exact(&mut key)?;
+    if file.read(&mut [0])? != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a 32-byte BCB key",
+        ));
+    }
+    Ok(Some(key))
+}
+
+/// Update the forwarding blocks of a zero-timestamp bundle from its durable receipt time.
+fn aged_tcpcl_wire(store: &Store, frame: &[u8], now_ms: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io;
+
+    let wire = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
+    if !Bundle::decode_legacy_lab(wire).is_ok_and(|bundle| bundle.creation_time_ms == 0) {
+        return Ok(None);
+    }
+    let received = store
+        .receipt_time_ms(frame)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing receipt time"))?;
+    bpsec_bplib_rust::bpsec::prepare_forwarding(wire, now_ms.saturating_sub(received), now_ms)
+        .map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Send the BPv7 wire bytes on an isolated TCPCLv4 session.
+fn forward_tcpcl(
+    store: &Store,
+    address: std::net::SocketAddr,
+    local_node: &str,
+    expected_peer: &str,
+    key: Option<&[u8; 32]>,
+) -> std::io::Result<bool> {
+    use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+    use std::{io, net::TcpStream};
+
+    let Some(frame) = store.oldest().map_err(io::Error::other)? else {
+        return Ok(false);
+    };
+    let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
+    let timeout = Duration::from_secs(1);
+    let mut socket = TcpStream::connect_timeout(&address, timeout)?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    let peer = handshake(
+        &mut socket,
+        true,
+        &SessionInit {
+            keepalive_seconds: 0,
+            segment_mru: 4096,
+            transfer_mru: 65536,
+            node_id: local_node.to_owned(),
+        },
+    )?;
+    if peer.node_id != expected_peer {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected TCPCL peer identity",
+        ));
+    }
+    let aged = aged_tcpcl_wire(
+        store,
+        &frame,
+        dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?,
+    )?;
+    let bundle = aged.as_deref().unwrap_or(bundle);
+    let protected;
+    let wire = if let Some(key) = key.filter(|_| Bundle::decode_legacy_admin(bundle).is_err()) {
+        protected = bpsec_bplib_rust::bpsec::protect(key, bundle)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        protected.as_slice()
+    } else {
+        bundle
+    };
+    send_bundle(&mut socket, &peer, 1, 4096, wire)?;
+    store.release_local(&frame)?;
+    Ok(true)
+}
+
+/// Start the native lab egress worker if a numeric peer address is configured.
+#[no_mangle]
+pub extern "C" fn RustBpNode_StartEgress() -> bool {
+    let peer = match std::env::var("RUST_BPNODE_PEER") {
+        Ok(value) => match value.parse::<std::net::SocketAddr>() {
+            Ok(peer) => peer,
+            Err(_) => return false,
+        },
+        Err(std::env::VarError::NotPresent) => return true,
+        Err(_) => return false,
+    };
+    let Ok(tcpcl) = tcpcl_identities() else {
+        return false;
+    };
+    let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcpcl.is_some()) else {
+        return false;
+    };
+    let Ok(report_node) = expiration_report_node() else {
+        return false;
+    };
+    let mut worker = EGRESS.lock().unwrap_or_else(|error| error.into_inner());
+    if worker.is_some() {
+        return false;
+    }
+    let Ok(store) =
+        bpsec_bplib_rust::host_custody::Store::open(std::path::Path::new("rust-bpnode.db"))
+    else {
+        return false;
+    };
+    let (stop, receiver) = mpsc::channel();
+    let Ok(handle) = thread::Builder::new()
+        .name("bpnode-egress".into())
+        .spawn(move || {
+            while receiver.recv_timeout(Duration::from_millis(250))
+                == Err(RecvTimeoutError::Timeout)
+            {
+                if let (Some(now), Ok(Some(frame))) = (dtn_now_ms(), store.oldest()) {
+                    match discard_expired(&store, &frame, now, report_node) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("Rust BPNode expiry: {error}");
+                            continue;
+                        }
+                    }
+                }
+                let result = match &tcpcl {
+                    Some((local, remote)) => {
+                        forward_tcpcl(&store, peer, local, remote, key.as_ref())
+                    }
+                    None => store.forward_one(peer, Duration::from_secs(1)),
+                };
+                if let Err(ref error) = result {
+                    eprintln!("Rust BPNode forward: {error}");
+                }
+                if let Ok(true) = result {
+                    let _ = FORWARDED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                        Some(value.saturating_add(1))
+                    });
+                }
+            }
+        })
+    else {
+        return false;
+    };
+    *worker = Some((stop, handle));
+    true
+}
+
+/// Stop the worker and finish any in-flight exchange before cFE exits the app.
+#[no_mangle]
+pub extern "C" fn RustBpNode_StopEgress() {
+    if let Some((stop, handle)) = EGRESS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = stop.send(());
+        let _ = handle.join();
+    }
+}
+
+/// Report the number of frames successfully acknowledged by the downstream peer.
+#[no_mangle]
+pub extern "C" fn RustBpNode_Forwarded() -> u32 {
+    FORWARDED.load(Ordering::Relaxed)
+}
+
+use bpsec_bplib_rust::{
+    bundle::{Bundle, Ipn},
+    host_custody::Store,
+};
+const INBOX: &str = "rust-bpnode-in.db";
+static INGRESS: Mutex<Option<(Sender<()>, JoinHandle<()>)>> = Mutex::new(None);
+
+/// Accept a supported BPv7 bundle and commit the exact wire bytes before the final ACK.
+fn receive_tcpcl(
+    store: &Store,
+    mut socket: std::net::TcpStream,
+    local_node: &str,
+    expected_peer: &str,
+    key: Option<&[u8; 32]>,
+    archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
+) -> std::io::Result<()> {
+    use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle_with_commit, SessionInit};
+    use sha2::{Digest, Sha256};
+    use std::io;
+
+    let timeout = Duration::from_secs(1);
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 4096,
+        transfer_mru: 65536,
+        node_id: local_node.to_owned(),
+    };
+    let peer = handshake(&mut socket, false, &local)?;
+    if peer.node_id != expected_peer {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected TCPCL peer identity",
+        ));
+    }
+    receive_bundle_with_commit(&mut socket, &local, 65536, |wire| {
+        if let Some(archive) =
+            archive.filter(|_| bpsec_bplib_rust::report_archive::is_administrative(wire))
+        {
+            archive.save(wire)?;
+            return Ok(());
+        }
+        let plaintext;
+        let wire = if let Some(key) = key {
+            let opened = bpsec_bplib_rust::bpsec::unprotect(key, wire)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            // The C lab source carries forwarding extensions. The local delivery
+            // queue retains the verified application bundle without hop state.
+            let bundle = Bundle::decode_legacy_lab(&opened)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            plaintext = if bundle.creation_time_ms == 0 {
+                opened
+            } else {
+                bundle.encode_with_crc32c()
+            };
+            plaintext.as_slice()
+        } else {
+            wire
+        };
+        let bundle = decode_local_data(wire)?;
+        if bundle.creation_time_ms == 0
+            && bpsec_bplib_rust::bpsec::bundle_age_ms(wire)
+                .map_err(io::Error::other)?
+                .is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "zero timestamp requires Bundle Age",
+            ));
+        }
+        let digest = Sha256::digest(wire);
+        let mut frame = Vec::with_capacity(16 + wire.len());
+        frame.extend_from_slice(&digest[..16]);
+        frame.extend_from_slice(wire);
+        store.accept(&frame)
+    })?;
+    Ok(())
+}
+
+/// Spool incoming host custody frames on a worker so socket reads cannot stall cFE.
+#[no_mangle]
+pub extern "C" fn RustBpNode_StartIngress() -> bool {
+    let address = match std::env::var("RUST_BPNODE_LISTEN") {
+        Ok(address) => address,
+        Err(std::env::VarError::NotPresent) => return true,
+        Err(_) => return false,
+    };
+    let Ok(tcpcl) = tcpcl_identities() else {
+        return false;
+    };
+    let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", tcpcl.is_some()) else {
+        return false;
+    };
+    let archive = match std::env::var("RUST_BPNODE_REPORT_ARCHIVE_NODE") {
+        Ok(value) => {
+            let Some(node) = value
+                .parse::<u64>()
+                .ok()
+                .filter(|node| *node > 0 && tcpcl.is_some())
+            else {
+                return false;
+            };
+            match bpsec_bplib_rust::report_archive::ReportArchive::from_environment(Ipn(node, 0)) {
+                Ok(archive) => archive,
+                Err(_) => return false,
+            }
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => return false,
+    };
+    let mut worker = INGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    if worker.is_some() {
+        return false;
+    }
+    let Ok(address) = address.parse::<std::net::SocketAddr>() else {
+        return false;
+    };
+    let Ok(listener) = std::net::TcpListener::bind(address) else {
+        return false;
+    };
+    let Ok(store) = Store::open(std::path::Path::new(INBOX)) else {
+        return false;
+    };
+    if listener.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let (stop, receiver) = mpsc::channel();
+    let Ok(handle) = thread::Builder::new()
+        .name("bpnode-ingress".into())
+        .spawn(move || {
+            while receiver.recv_timeout(Duration::from_millis(100))
+                == Err(RecvTimeoutError::Timeout)
+            {
+                if let Ok((socket, _)) = listener.accept() {
+                    let result = match &tcpcl {
+                        Some((local, remote)) => receive_tcpcl(
+                            &store,
+                            socket,
+                            local,
+                            remote,
+                            key.as_ref(),
+                            archive.as_ref(),
+                        ),
+                        None => store.receive_one(socket, Duration::from_secs(1)),
+                    };
+                    if let Err(error) = result {
+                        eprintln!("Rust BPNode receive: {error}");
+                    }
+                }
+            }
+        })
+    else {
+        return false;
+    };
+    *worker = Some((stop, handle));
+    true
+}
+
+/// Join the receiver before the cFE module is unloaded.
+#[no_mangle]
+pub extern "C" fn RustBpNode_StopIngress() {
+    if let Some((stop, handle)) = INGRESS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = stop.send(());
+        let _ = handle.join();
+    }
+}
+
+/// Accept the ordinary profile and zero-timestamp lab bundles carrying extensions.
+fn decode_local_data(wire: &[u8]) -> std::io::Result<Bundle<'_>> {
+    Bundle::decode(wire)
+        .or_else(|original| match Bundle::decode_legacy_lab(wire) {
+            Ok(bundle) if bundle.creation_time_ms == 0 => Ok(bundle),
+            _ => Err(original),
+        })
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// Deliver one queued bundle on the cFE application task and release it on success.
+/// The callback returns -1 for a permanently invalid ADU, 0 for retry, and 1 for delivery.
+#[no_mangle]
+pub extern "C" fn RustBpNode_Deliver(
+    node: u64,
+    publish: extern "C" fn(*const u8, usize) -> i32,
+) -> i32 {
+    if INGRESS.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return 0;
+    }
+    let Ok(store) = Store::open(std::path::Path::new(INBOX)) else {
+        return -1;
+    };
+    let frame = match store.oldest() {
+        Ok(Some(frame)) => frame,
+        Ok(None) => return 0,
+        Err(_) => return -1,
+    };
+    if let Some(now) = dtn_now_ms() {
+        match discard_expired(&store, &frame, now, None) {
+            Ok(true) => return 0,
+            Ok(false) => {}
+            Err(_) => return -1,
+        }
+    }
+    let result = match decode_local_data(&frame[16..]) {
+        Ok(bundle) if bundle.destination == Ipn(node, 1) => {
+            publish(bundle.payload.as_ptr(), bundle.payload.len())
+        }
+        _ => -1,
+    };
+    if result != 0 && store.release_local(&frame).is_err() {
+        return -1;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn correlates_valid_clocks_to_the_dtn_epoch() {
+        assert_eq!(RustBpNode_Correlation(true, 5000, 2000, 2000, 1, 0), 3000);
+        assert_eq!(
+            RustBpNode_Correlation(true, 0, 0, 1999, 365, 0),
+            -86_400_000
+        );
+        assert_eq!(
+            RustBpNode_Correlation(true, 0, 0, 2000, 366, 0),
+            365 * 86_400_000
+        );
+        assert_eq!(RustBpNode_Correlation(true, 9000, 0, 1900, 366, 0), 0);
+        assert_eq!(RustBpNode_Correlation(false, 5000, 2000, 2000, 1, 0), 0);
+    }
+
+    #[test]
+    fn tcpcl_releases_only_after_transfer_acknowledgment() {
+        use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle, SessionInit};
+        use std::net::TcpListener;
+
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut frame = vec![7; 16];
+        frame.extend([3; 5000]);
+        store.accept(&frame).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            let local = SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 4096,
+                transfer_mru: 65536,
+                node_id: "ipn:43.0".into(),
+            };
+            for acknowledge in [false, true] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                handshake(&mut socket, false, &local).unwrap();
+                if acknowledge {
+                    let (id, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
+                    assert_eq!(id, 1);
+                    assert_eq!(wire, vec![3; 5000]);
+                }
+            }
+        });
+        assert!(forward_tcpcl(&store, address, "ipn:42.0", "ipn:43.0", None).is_err());
+        assert_eq!(store.oldest().unwrap(), Some(frame));
+        assert!(forward_tcpcl(&store, address, "ipn:42.0", "ipn:43.0", None).unwrap());
+        assert!(store.oldest().unwrap().is_none());
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn tcpcl_receiver_commits_valid_bundles_and_rejects_invalid_wire() {
+        use bpsec_bplib_rust::flight_ingress::admit;
+        use std::net::TcpListener;
+
+        let outbound = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let bundle = Bundle {
+            destination: Ipn(43, 1),
+            source: Ipn(42, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 1_000,
+            sequence: 1,
+            lifetime_ms: 300_000,
+            payload: b"flight data",
+        };
+        let expected = bundle.encode_with_crc32c();
+        let mut invalid = vec![5; 16];
+        invalid.extend(b"invalid bundle");
+        outbound.accept(&invalid).unwrap();
+        admit(&outbound, &bundle).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = thread::spawn(move || {
+            let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            assert!(receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None).is_err());
+            assert!(inbox.oldest().unwrap().is_none());
+            let (socket, _) = listener.accept().unwrap();
+            receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None).unwrap();
+            assert_eq!(&inbox.oldest().unwrap().unwrap()[16..], expected);
+        });
+        assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).is_err());
+        outbound.release_local(&invalid).unwrap();
+        assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).unwrap());
+        receiver.join().unwrap();
+    }
+
+    #[test]
+    fn tcpcl_receiver_requires_configured_bcb_and_deduplicates_fresh_ivs() {
+        use bpsec_bplib_rust::flight_ingress::admit;
+        use std::net::TcpListener;
+
+        let key = [42; 32];
+        let outbound = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let bundle = Bundle {
+            destination: Ipn(50, 1),
+            source: Ipn(10, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 1_000,
+            sequence: 1,
+            lifetime_ms: 300_000,
+            payload: b"authenticated flight data",
+        };
+        let expected = bundle.encode_with_crc32c();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = thread::spawn(move || {
+            let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            for attempt in 0..4 {
+                let (socket, _) = listener.accept().unwrap();
+                assert_eq!(
+                    receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", Some(&key), None).is_ok(),
+                    attempt >= 2
+                );
+                if attempt == 2 {
+                    let frame = inbox.oldest().unwrap().unwrap();
+                    assert_eq!(&frame[16..], expected);
+                    inbox.release_local(&frame).unwrap();
+                }
+                assert!(inbox.oldest().unwrap().is_none());
+            }
+        });
+        admit(&outbound, &bundle).unwrap();
+        assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).is_err());
+        assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", Some(&[3; 32])).is_err());
+        assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", Some(&key)).unwrap());
+        let replay = Store::open(std::path::Path::new(":memory:")).unwrap();
+        admit(&replay, &bundle).unwrap();
+        assert!(forward_tcpcl(&replay, address, "ipn:42.0", "ipn:43.0", Some(&key)).unwrap());
+        receiver.join().unwrap();
+    }
+
+    #[test]
+    fn expiry_releases_payload_after_the_lifetime_boundary() {
+        use bpsec_bplib_rust::flight_ingress::admit;
+
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let bundle = Bundle {
+            destination: Ipn(43, 1),
+            source: Ipn(42, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"expires",
+        };
+        admit(&store, &bundle).unwrap();
+        let frame = store.oldest().unwrap().unwrap();
+        assert!(!discard_expired(&store, &frame, 1010, None).unwrap());
+        assert!(discard_expired(&store, &frame, 1011, None).unwrap());
+        admit(&store, &bundle).unwrap();
+        assert!(store.oldest().unwrap().is_none());
+    }
+
+    #[test]
+    fn expiry_atomically_replaces_an_authorized_subject_with_a_report() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(20, 0),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"subject",
+        };
+        bpsec_bplib_rust::flight_ingress::admit(&store, &bundle).unwrap();
+        let subject = store.oldest().unwrap().unwrap();
+        assert!(discard_expired(&store, &subject, 1011, Some(20)).unwrap());
+        let report = store.oldest().unwrap().unwrap();
+        let report = Bundle::decode_legacy_admin(&report[16..]).unwrap();
+        assert_eq!(report.source, Ipn(10, 0));
+        assert_eq!(report.destination, Ipn(20, 0));
+        assert_eq!(report.creation_time_ms, 1011);
+        assert!(!report.payload.is_empty());
+    }
+
+    #[test]
+    fn expiration_report_reaches_archive_over_tcpcl() {
+        use bpsec_bplib_rust::{flight_ingress::admit, report_archive::ReportArchive};
+        use std::net::TcpListener;
+
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let subject = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(20, 0),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"subject",
+        };
+        admit(&store, &subject).unwrap();
+        assert!(
+            discard_expired(&store, &store.oldest().unwrap().unwrap(), 1011, Some(20)).unwrap()
+        );
+        let expected = store.oldest().unwrap().unwrap()[16..].to_vec();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut random = [0; 8];
+        openssl::rand::rand_bytes(&mut random).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "bpnode-reports-{:016x}",
+            u64::from_be_bytes(random)
+        ));
+        let archive = ReportArchive::open(&directory, Ipn(20, 0)).unwrap();
+        let receiver = thread::spawn(move || {
+            let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            receive_tcpcl(
+                &inbox,
+                socket,
+                "ipn:20.0",
+                "ipn:10.0",
+                Some(&[42; 32]),
+                Some(&archive),
+            )
+            .unwrap();
+            assert!(inbox.oldest().unwrap().is_none());
+        });
+        assert!(forward_tcpcl(&store, address, "ipn:10.0", "ipn:20.0", None).unwrap());
+        receiver.join().unwrap();
+        assert!(store.oldest().unwrap().is_none());
+        let mut files = std::fs::read_dir(&directory).unwrap();
+        let report = files.next().unwrap().unwrap().path();
+        assert!(files.next().is_none());
+        let decompressed = std::process::Command::new("gzip")
+            .arg("-dc")
+            .arg(&report)
+            .output()
+            .unwrap();
+        assert!(decompressed.status.success());
+        assert_eq!(decompressed.stdout, expected);
+        std::fs::remove_file(report).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn persisted_residence_contributes_to_zero_timestamp_expiration() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let bundle = Bundle {
+            source: Ipn(42, 1),
+            destination: Ipn(43, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 0,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"age",
+        };
+        let base = bundle.encode_with_crc32c();
+        // A type-7 block with number 2, CRC-16, and a CBOR age of 4 ms.
+        let age = [0x86, 7, 2, 0, 1, 0x41, 4, 0x42, 0xc4, 0xbe];
+        let payload_header = [0x86, 1, 1, 0, 2, 0x43];
+        let index = base
+            .windows(payload_header.len())
+            .position(|bytes| bytes == payload_header)
+            .unwrap();
+        let mut frame = vec![4; 16];
+        frame.extend(&base[..index]);
+        frame.extend(age);
+        frame.extend(&base[index..]);
+        assert_eq!(
+            bpsec_bplib_rust::bpsec::bundle_age_ms(&frame[16..]),
+            Ok(Some(4))
+        );
+        store.accept(&frame).unwrap();
+        let received = store.receipt_time_ms(&frame).unwrap().unwrap();
+        store.accept(&frame).unwrap();
+        assert_eq!(store.receipt_time_ms(&frame).unwrap(), Some(received));
+        let forwarded = aged_tcpcl_wire(&store, &frame, received + 6)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bpsec_bplib_rust::bpsec::bundle_age_ms(&forwarded),
+            Ok(Some(10))
+        );
+        assert_eq!(store.oldest().unwrap().as_deref(), Some(frame.as_slice()));
+        assert!(aged_tcpcl_wire(&store, &frame, received + 7).is_err());
+        assert!(!discard_expired(&store, &frame, received + 6, None).unwrap());
+        assert!(discard_expired(&store, &frame, received + 7, None).unwrap());
+        assert!(store.oldest().unwrap().is_none());
+    }
+
+    #[test]
+    fn commands_update_and_reset_state() {
+        assert!(!RustBpNode_Dispatch(1));
+        assert!(!RustBpNode_Dispatch(0));
+        assert!(!RustBpNode_Dispatch(3));
+        assert!(RustBpNode_Dispatch(2));
+        {
+            let counters = COUNTERS.lock().unwrap();
+            assert_eq!((counters.accepted, counters.rejected), (1, 1));
+        }
+        assert!(!RustBpNode_Dispatch(1));
+        let counters = COUNTERS.lock().unwrap();
+        assert_eq!((counters.accepted, counters.rejected), (0, 0));
+    }
+}

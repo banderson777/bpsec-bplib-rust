@@ -740,3 +740,49 @@ before preparing a fresh run.
 The host custody relay supports optional [one-hop Pause Bundles](docs/pause-bundles.md) for storage and ingress congestion.
 
 The [ten-node lunar mission test](examples/lunar/README.md) exercises live video, CFDP file delivery, scheduled orbital and ground contacts, and encrypted Pause Bundles.
+
+### Rust BPNode flight-interface prototype
+
+Run the Software Bus smoke test against the native Linux cFS build for the C BPNode mission. Pass the installed core executable and the generated compiler flags for BPNode.
+
+```sh
+bash examples/check_cfs_bpnode.sh /path/to/core-cpu1 /path/to/bpnode.dir/flags.make
+```
+
+The prototype uses the mission headers for the BPNode command and Node MIB housekeeping packet layouts. The shim owns the cFE lifecycle and Software Bus calls. Rust dispatches no-op, reset-all-counters, and Node MIB counters housekeeping requests. Node MIB housekeeping reports live accepted and rejected directive counts and platform monotonic time. Housekeeping computes the DTN time correlation from cFE TAI and the mission epoch when cFE marks its clock valid. It reports zero for an invalid clock. Bundle counters and persistent time recovery still require integration. The cFE table `RUST_BPNODE.Config` holds one native-endian `uint32` Software Bus receive timeout in milliseconds. It defaults to 250 ms and validates updates against the 10–1000 ms range. Mission BPNode tables and bundle ingress and egress still need implementation.
+
+The native lab can subscribe to a primary ADU message ID by setting `BPNODE_FLAGS` to define `RUST_BPNODE_ADU_MID`, `RUST_BPNODE_SOURCE`, and `RUST_BPNODE_DEST`. It preserves the complete Software Bus packet as the bundle payload, uses IPN service 1 and the Linux wall clock for BP creation time, and persists bundles and source sequence numbers in `rust-bpnode.db` in the core's working directory. The smoke test configures and verifies this path. Storage runs on the application task in this prototype.
+
+Set `RUST_BPNODE_PEER` in the native core environment to a numeric socket address to drain the outbound queue to a Rust `custody_node` sink. The worker retries pending bundles and releases their stored payload after a matching durable acknowledgment. Normal cFE app shutdown joins the worker. This path uses the Rust host custody framing and requires separate interoperability work for C BPNode convergence layers.
+
+For native lab delivery, build with `RUST_BPNODE_DELIVERY_MID` and `RUST_BPNODE_SOURCE`, then set `RUST_BPNODE_LISTEN` to a numeric socket address. Received host custody frames are persisted in `rust-bpnode-in.db`. The app delivers complete Software Bus packets addressed to the local IPN node at service 1 and matching the configured delivery message ID. Keep the delivery and ingress IDs distinct. A Software Bus publish failure leaves the record pending for retry. Restart between publish and queue release can cause redelivery.
+
+The ADU-enabled build registers `RUST_BPNODE.Route` with cFE Table Services. Its payload contains three native-endian `uint64` values in order: local IPN node, primary destination IPN node, and alternate destination IPN node. Regenerate older two-field table files. Define `RUST_BPNODE_ALT_ADU_MID` and `RUST_BPNODE_ALT_DEST` to enable a second ingress route. The build definitions provide startup defaults. Table validation rejects zero node numbers. Updates affect new admissions and local delivery checks. Previously queued outbound bundles retain their encoded destination, so drain pending inbound deliveries before changing the local IPN node.
+
+Set `RUST_BPNODE_ROUTE_FILE=/cf/rust_bp_route.tbl` to load a cFE route table at startup. Generate the file with the `cfs_bpnode_route` target in `examples/Makefile.cfs`. Pass the mission's BPNode `flags.make` as `CFE_FLAGS`, the absolute path to the matching host `elf2cfetbl` as `ELF2CFETBL`, and the node definitions in `BPNODE_FLAGS`. The smoke script accepts the same tool as an optional third argument and verifies that file values override the compiled defaults.
+
+The file-enabled smoke test also sends the cFE Table Services load, validate-inactive, and activate commands over the Software Bus and checks that the replacement route is active.
+
+For native lab TCPCLv4 egress, set both `RUST_BPNODE_TCPCL_LOCAL_EID` and `RUST_BPNODE_TCPCL_PEER_EID` alongside `RUST_BPNODE_PEER`. Each connection sends one BPv7 bundle, checks the peer's advertised node ID, and releases the local payload after the final TCPCL transfer acknowledgment. A TCPCL acknowledgment confirms transport receipt. Peer storage and custody guarantees depend on the receiving application. This profile uses cleartext TCP on a trusted test network.
+
+The same identity pair selects TCPCLv4 for the listener configured by `RUST_BPNODE_LISTEN`. The receiver accepts the supported two-block BPv7 profile, preserves the wire bytes, deduplicates byte-identical retransmissions, and commits the bundle before acknowledging the final segment. Local endpoint and Software Bus message checks run at delivery.
+
+Run `bash examples/check_cfs_bpnode_legacy.sh LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE` to exercise Rust cFS egress against a separate native C BPNode. The test checks TCPCL acknowledgment, outbound queue release, and byte-for-byte C video sink delivery of a fixture staged in the Rust queue. The fixture uses the C demo video application format.
+
+Set `RUST_BPNODE_TCPCL_BCB_KEY_FILE` to a private 32-byte key file to apply the legacy lab BCB policy on TCPCL egress. Each send attempt generates a fresh IV. The local outbound queue stores plaintext.
+
+Set `RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE` to require and authenticate the legacy lab BCB on inbound TCPCL transfers. This lab policy is scoped to BP endpoints `ipn:10.1` and `ipn:50.1`. Plain or unauthenticated inputs receive no final transfer acknowledgment in this mode. The inbox stores authenticated plaintext and recognizes retries even when the sender uses a fresh IV.
+
+Run `bash examples/check_cfs_bpnode_legacy_source.sh LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE` for the reverse protected test. A live C BPNode reads a staged Software Bus packet, adds its BCB, and sends it over TCPCLv4. The Rust receiver authenticates it, serializes the verified application bundle for its local queue without the legacy hop extensions, and delivers the exact packet to a separate cFS subscriber.
+
+The native app checks the lifetime of queued, timestamped bundles before forwarding or local delivery. Expired payloads are released while replay identities are retained. Node MIB housekeeping includes the expired-bundle count. TCPCL data bundles with zero creation timestamps require a valid Bundle Age block. For local delivery the app adds the time since first durable receipt to the advertised age, including time spent queued across restart. The native lab uses the Linux wall clock for the receipt baseline. Older queued zero-timestamp records without a receipt baseline are discarded.
+
+Set `RUST_BPNODE_EXPIRATION_REPORT_NODE` to an IPN collector node to request deletion reports for new locally originated ADUs. The outbound worker replaces an expired subject with its report in one SQLite transaction. Reports use service 0 and the configured outbound next hop, which must reach the collector. The lab data BCB policy does not protect administrative reports.
+
+To collect administrative reports on the Rust BPNode TCPCL listener, set `RUST_BPNODE_REPORT_ARCHIVE_NODE` to the collector's IPN node number. The collector uses service 0 and the existing `RUST_BPSEC_REPORT_DIR`, `RUST_BPSEC_SAVE_REPORTS`, and optional `RUST_BPSEC_REPORT_KEYS` settings. Reports are validated and published to the archive before the TCPCL acknowledgment. Compressed archive output requires `gzip`. Data bundles continue through the normal receive policy.
+
+Set `RUST_BPNODE_ADU_LIFETIME_MS` to a positive integer to override the 300,000 ms default for new ADUs. Run `bash examples/check_cfs_bpnode_expiration.sh CORE_CPU1 BPNODE_FLAGS_MAKE` to exercise expiration while the collector is offline, report transfer after it starts, and exact contents of the compressed archive across two native cFS instances.
+
+TCPCL egress updates the forwarding blocks of queued zero-timestamp bundles just before sending. Each retry starts from the original stored wire and first receipt time, so queue residence is counted once.
+
+Run `bash examples/check_cfs_bpnode_age.sh CORE_CPU1 BPNODE_FLAGS_MAKE` to verify native cFS TCPCL forwarding of a zero-timestamp fixture. The test checks the updated Bundle Age and CRC on the wire, the original SQLite payload before acknowledgment, and queue release afterward.

@@ -295,6 +295,27 @@ pub fn requested_deletion_report(
     .map(Some)
 }
 
+/// Return the advertised age from a checked IPN data bundle.
+pub fn bundle_age_ms(wire: &[u8]) -> Result<Option<u64>, &'static str> {
+    let layout = parse_blocks(wire, true, None)?;
+    let mut age = None;
+    for block in layout.extensions {
+        let mut fields = &block[1..];
+        if decode_uint(&mut fields, 0)? != 7 {
+            continue;
+        }
+        decode_uint(&mut fields, 0)?; // Block number.
+        decode_uint(&mut fields, 0)?; // Flags.
+        Crc::decode(&mut fields, block[0] == 0x86)?;
+        let mut data = bytes(&mut fields)?;
+        let value = decode_uint(&mut data, 0)?;
+        if !data.is_empty() || age.replace(value).is_some() {
+            return Err("invalid or duplicate Bundle Age");
+        }
+    }
+    Ok(age)
+}
+
 /// Rewrites supported forwarding blocks and optionally checks expiration.
 fn rewrite_forwarding(
     wire: &[u8],
@@ -641,6 +662,8 @@ mod tests {
         append_crc_block(&mut wire, 10, 3, 0, Crc::Crc32c, &[0x82, 2, 1]);
         wire.extend_from_slice(&base[primary_end..]);
 
+        assert_eq!(bundle_age_ms(&wire), Ok(Some(4)));
+        assert_eq!(bundle_age_ms(&base), Ok(None));
         let updated = prepare_plain_forwarding(&wire, 40, 6, 123).unwrap();
         let mut expected = base[..primary_end].to_vec();
         append_crc_block(&mut expected, 7, 2, 0, Crc::X25, &[10]);

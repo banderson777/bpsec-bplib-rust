@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Boot the native cFE core and exercise Rust BPNode through the Software Bus.
+set -euo pipefail
+if [[ $# != 2 && $# != 3 ]]; then
+    echo "Usage: bash $0 CORE_CPU1 BPNODE_FLAGS_MAKE [ELF2CFETBL]" >&2
+    exit 2
+fi
+core=$(realpath -e "$1")
+flags=$(realpath -e "$2")
+tool=
+if [[ $# == 3 ]]; then tool=$(realpath -e "$3"); fi
+cd -- "$(dirname -- "$0")/.."
+stage=$(mktemp -d)
+echo "Smoke test directory: $stage"
+make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS="$flags" BPNODE_FLAGS="-DRUST_BPNODE_SMOKE -DRUST_BPNODE_ADU_MID=0x19F0 -DRUST_BPNODE_SOURCE=42 -DRUST_BPNODE_DEST=43 -DRUST_BPNODE_DELIVERY_MID=0x19F1 -DRUST_BPNODE_ALT_ADU_MID=0x19F2 -DRUST_BPNODE_ALT_DEST=44"
+mkdir "$stage/cf"
+route_env=()
+primary=43
+alternate=44
+if [[ -n "$tool" ]]; then
+    make -f examples/Makefile.cfs cfs_bpnode_route CFE_FLAGS="$flags" ELF2CFETBL="$tool" \
+        RUST_TARGET_DIR="$stage" BPNODE_FLAGS="-DRUST_BPNODE_SOURCE=51 -DRUST_BPNODE_DEST=52 -DRUST_BPNODE_ALT_DEST=53"
+    cp "$stage/rust_bp_route.tbl" "$stage/cf/"
+    make -f examples/Makefile.cfs cfs_bpnode_route CFE_FLAGS="$flags" ELF2CFETBL="$tool" \
+        RUST_TARGET_DIR="$stage" BPNODE_FLAGS="-DRUST_BPNODE_SOURCE=61 -DRUST_BPNODE_DEST=62 -DRUST_BPNODE_ALT_DEST=63"
+    cp "$stage/rust_bp_route.tbl" "$stage/cf/bp_update.tbl"
+    primary=52
+    alternate=53
+    route_env=(RUST_BPNODE_ROUTE_FILE=/cf/rust_bp_route.tbl)
+fi
+cp "$core" "$stage/core-cpu1"
+cp target/rust_bpnode_app.so "$stage/cf/"
+cp target/rust_bpnode_app.so "$stage/cf/bp_smoke.so"
+cp examples/cfs_bpnode_app.scr "$stage/cf/cfe_es_startup.scr"
+echo 'CFE_APP, bp_smoke, RustBp_SmokeMain, BP_SMOKE, 60, 65536, 0x0, 0;' >> "$stage/cf/cfe_es_startup.scr"
+address=$(python3 - <<'PYCODE'
+import socket
+
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    print("127.0.0.1:" + str(sock.getsockname()[1]))
+PYCODE
+)
+(cd "$stage" && env "${route_env[@]}" RUST_BPNODE_LISTEN="$address" RUST_BPNODE_PEER="$address" \
+    timeout --kill-after=2s 10s ./core-cpu1 >core.log 2>&1) || test "$?" = 124
+grep -F 'RUST_BPNODE: command pipe ready' "$stage/core.log"
+grep -F 'RUST_BPNODE: Software Bus housekeeping smoke passed' "$stage/core.log"
+grep -F 'RUST_BPNODE: Software Bus delivery smoke passed' "$stage/core.log"
+grep -F 'RUST_BPNODE: route table smoke passed' "$stage/core.log"
+grep -F "RUST_BPNODE: ADU queued for IPN node $primary" "$stage/core.log"
+grep -F "RUST_BPNODE: ADU queued for IPN node $alternate" "$stage/core.log"
+python3 - "$stage" <<'PYCODE'
+from pathlib import Path
+import sqlite3
+import sys
+
+stage = Path(sys.argv[1])
+with sqlite3.connect(stage / "rust-bpnode.db") as db:
+    if db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone() != (3, 0):
+        raise SystemExit("Expected three acknowledged outbound records")
+with sqlite3.connect(stage / "rust-bpnode-in.db") as db:
+    if db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone() != (3, 0):
+        raise SystemExit("Expected three retained inbound identities with no pending payloads")
+print("Verified durable transport, exact Software Bus delivery, and queue release")
+PYCODE

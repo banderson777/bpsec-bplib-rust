@@ -17,3 +17,7 @@ openssl = "0.10.82"
 socket2 = "0.5.7"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
+
+[[example]]
+name = "cfs_bpnode_app"
+crate-type = ["staticlib"]

@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod combined;
 pub mod connection;
 pub mod custody;
+pub mod flight_ingress;
 pub mod host_custody;
 pub mod relay_store;
 pub mod report_archive;

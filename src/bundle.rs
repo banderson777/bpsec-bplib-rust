@@ -155,6 +155,16 @@ impl<'a> Bundle<'a> {
         self.encode_profile(Crc::Crc32c, Crc::Crc32c, &block, 0)
     }
 
+    /// Encode a CRC-32C data bundle requesting a timestamped deletion report.
+    pub fn encode_with_expiration_reporting(&self) -> Vec<u8> {
+        self.encode_profile(
+            Crc::Crc32c,
+            Crc::Crc32c,
+            &[],
+            REPORT_DELETION | REPORT_STATUS_TIME,
+        )
+    }
+
     /// Encodes a legacy custodial bundle requesting a BPv7 deletion report.
     pub fn encode_with_deletion_request(
         &self,

@@ -130,6 +130,11 @@ impl ReportArchive {
     }
 }
 
+/// Identify an administrative bundle by its verified primary block.
+pub fn is_administrative(wire: &[u8]) -> bool {
+    crate::bib::split_signable_primary(wire).is_ok_and(|(primary, _, _)| primary[3] & 2 != 0)
+}
+
 /// Validate the local administrative EID and full report body and return its archive suffix.
 /// With a configured keyring, verify a full-scope BIB from the primary source first.
 /// Return an error for missing keys, invalid signatures or unsupported wire profiles.
