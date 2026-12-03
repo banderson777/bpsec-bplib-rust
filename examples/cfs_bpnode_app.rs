@@ -437,8 +437,8 @@ fn send_tcpcl_frame(
     let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
     let timeout = Duration::from_secs(1);
     let mut socket = TcpStream::connect_timeout(&address, timeout)?;
-    socket.set_read_timeout(Some(timeout))?;
-    socket.set_write_timeout(Some(timeout))?;
+    // Bound all socket I/O for this one-bundle session, including negotiation.
+    let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
     let peer = handshake(
         &mut socket,
         true,
@@ -704,8 +704,8 @@ fn receive_tcpcl(
     use std::io;
 
     let timeout = Duration::from_secs(1);
-    socket.set_read_timeout(Some(timeout))?;
-    socket.set_write_timeout(Some(timeout))?;
+    // Bound all socket I/O for this one-bundle session, including negotiation.
+    let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
     let local = SessionInit {
         keepalive_seconds: 0,
         segment_mru: 4096,
@@ -738,7 +738,7 @@ fn receive_tcpcl(
         }
         let plaintext;
         let wire = if let Some(key) = key {
-            let opened = bpsec_bplib_rust::bpsec::unprotect(key, wire)
+            let opened = bpsec_bplib_rust::bpsec::unprotect_for_delivery(key, wire)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             // The C lab source carries forwarding extensions. The local delivery
             // queue retains the verified application bundle without hop state.
@@ -973,6 +973,35 @@ mod tests {
         );
         assert_eq!(RustBpNode_Correlation(true, 9000, 0, 1900, 366, 0), 0);
         assert_eq!(RustBpNode_Correlation(false, 5000, 2000, 2000, 1, 0), 0);
+    }
+
+    /// A partially received contact header must release the sole ingress worker
+    /// even while the peer continues to make progress between socket reads.
+    #[test]
+    fn tcpcl_ingress_bounds_total_contact_time() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+
+        let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut peer = TcpStream::connect(address).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let sender = thread::spawn(move || {
+            for byte in b"dtn!" {
+                if peer.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(450));
+            }
+        });
+        let error = receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ));
+        sender.join().unwrap();
+        assert!(inbox.oldest().unwrap().is_none());
     }
 
     #[test]

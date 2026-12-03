@@ -106,6 +106,16 @@ pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     unprotect_profile(key, wire, true)
 }
 
+/// Opens a legacy BCB for the local application queue. Consume the validated
+/// hop-local custody block while preserving Bundle Age and the report request.
+pub fn unprotect_for_delivery(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut opened = unprotect(key, wire)?;
+    if let Some((start, end, ..)) = parse(&opened)?.custody {
+        opened.drain(start..end);
+    }
+    Ok(opened)
+}
+
 /// Authenticates the restricted RFC 9173 wire profile and restores a local
 /// plaintext CRC-16 for the lab's downstream bundle decoder.
 pub fn unprotect_rfc9173(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -641,6 +651,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The C source combines hop custody with Bundle Age for a clockless source.
+    #[test]
+    fn protected_local_delivery_preserves_age_and_consumes_custody() {
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(10, 0),
+            creation_time_ms: 0,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"packet",
+        };
+        let base = bundle.encode_with_custody(1, 2, Ipn(10, 0));
+        let offset = 1 + parse(&base).unwrap().primary.len();
+        let mut wire = base[..offset].to_vec();
+        append_crc_block(&mut wire, 7, 3, 0, Crc::X25, &[4]);
+        wire.extend_from_slice(&base[offset..]);
+        let encrypted = protect(&[1; 32], &wire).unwrap();
+        assert!(unprotect_for_delivery(&[2; 32], &encrypted).is_err());
+        let opened = unprotect_for_delivery(&[1; 32], &encrypted).unwrap();
+        assert_eq!(bundle_age_ms(&opened), Ok(Some(4)));
+        assert_eq!(Bundle::decode_legacy_lab(&opened).unwrap(), bundle);
     }
 
     /// Exercise the plain relay profile with a zero creation timestamp and both mutable blocks.
