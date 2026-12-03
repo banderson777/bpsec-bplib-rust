@@ -1,0 +1,138 @@
+//! Contact-plan runner for the local lunar mission scenario.
+//! Each ingress socket represents one configured adjacency and its upstream identity.
+use bpsec_bplib_rust::{
+    bundle::{Bundle, Ipn},
+    host_custody::Store,
+    pause::Policy,
+};
+use std::{
+    env,
+    error::Error,
+    fs, io,
+    net::{SocketAddr, TcpListener},
+    path::Path,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+/// Return Unix milliseconds for the shared simulated contact schedule.
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+struct Route {
+    peer: u64,
+    addr: SocketAddr,
+    windows: Vec<(u64, u64)>,
+    since: Instant,
+    hold: Duration,
+}
+/// Run one durable node until the scenario supervisor terminates it.
+fn serve(dir: &Path, epoch: u64) -> Result<()> {
+    let store = Store::open(&dir.join("store.db"))?;
+    let policy = Policy::load(&dir.join("pause.conf"))?.ok_or("pause policy required")?;
+    let mut inputs = Vec::new();
+    let mut routes = Vec::new();
+    for line in fs::read_to_string(dir.join("links"))?.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match fields.as_slice() {
+            ["in", peer, addr] => {
+                let listener = TcpListener::bind(addr)?;
+                listener.set_nonblocking(true)?;
+                inputs.push((peer.parse::<u64>()?, listener));
+            }
+            ["out", peer, addr, fields @ ..] => {
+                let mut windows = Vec::new();
+                for pair in fields.chunks(2) {
+                    let [period, phase] = pair else {
+                        return Err("incomplete window".into());
+                    };
+                    let period: u64 = period.parse()?;
+                    let phase: u64 = phase.parse()?;
+                    if period < 2 || period % 2 != 0 || phase > 1 {
+                        return Err("invalid contact window".into());
+                    }
+                    windows.push((period, phase));
+                }
+                routes.push(Route {
+                    peer: peer.parse()?,
+                    addr: addr.parse()?,
+                    windows,
+                    since: Instant::now(),
+                    hold: Duration::ZERO,
+                });
+            }
+            _ => return Err("invalid adjacency".into()),
+        }
+    }
+    let timeout = Duration::from_secs(2);
+    let mut interval = Instant::now();
+    let mut ingress = 0;
+    let mut sequence = 0;
+    println!("ready");
+    loop {
+        for (peer, listener) in &inputs {
+            match listener.accept() {
+                Ok((sock, _)) => {
+                    if interval.elapsed() >= Duration::from_secs(1) {
+                        interval = Instant::now();
+                        ingress = 0;
+                    }
+                    let mut p = policy;
+                    p.upstream = *peer;
+                    sequence += 1;
+                    if let Err(e) =
+                        store.receive_controlled(sock, timeout, Some(p), &mut ingress, sequence)
+                    {
+                        eprintln!("receive {peer}: {e}");
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        for r in &mut routes {
+            let Some(t) = now()?.checked_sub(epoch) else {
+                break;
+            };
+            if r.windows
+                .iter()
+                .any(|&(period, phase)| (t % period) / (period / 2) != phase)
+                || r.since.elapsed() < r.hold
+            {
+                continue;
+            }
+            match store.forward_controlled(r.addr, timeout, Some(policy.for_downstream(r.peer))) {
+                Ok((true, hold)) => {
+                    r.since = Instant::now();
+                    r.hold = hold;
+                    println!("sent {t} {} {}", r.peer, hold.as_secs());
+                    break;
+                }
+                Ok((false, _)) => break,
+                Err(e) => {
+                    eprintln!("forward {}: {e}", r.peer);
+                    r.since = Instant::now();
+                    r.hold = Duration::from_millis(100);
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+/// Dispatch node service, BPv7 source encapsulation, or Houston payload extraction.
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice(){
+ ["run",dir,epoch]=>serve(Path::new(dir),epoch.parse()?),
+ ["inject",dir,source,seq,service,file]=>{
+ let src:u64=source.parse()?;let seq:u64=seq.parse()?;let service=service.parse()?;
+ let payload=fs::read(file)?; let b=Bundle{source:Ipn(src,service),destination:Ipn(10,service),report_to:Ipn(0,0),sequence:seq,creation_time_ms:now()? - 946684800000,lifetime_ms:86400000,payload:&payload};
+ let mut frame=src.to_be_bytes().to_vec();frame.extend(seq.to_be_bytes());frame.extend(b.encode_with_crc32c());Store::open(&Path::new(dir).join("store.db"))?.accept(&frame)?;Ok(())}
+ ["extract",file,out]=>{let frame=fs::read(file)?;let b=Bundle::decode(frame.get(16..).ok_or("short frame")?)?;
+ if b.destination!=Ipn(10,b.source.1){return Err("wrong destination".into())}fs::write(out,b.payload)?;println!("{} {} {}",b.source.0,b.sequence,b.source.1);Ok(())}
+ _=>Err("expected run DIR EPOCH_MS | inject DIR SOURCE SEQUENCE SERVICE FILE | extract FRAME OUTPUT".into())}
+}

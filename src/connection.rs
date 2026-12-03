@@ -36,6 +36,11 @@ impl StcpConnection {
         self.transfer(|stream, max_len| read_stcp_frame(stream, max_len))
     }
 
+    /// Limit an incoming control frame before allocating its body.
+    pub fn receive_bounded(&mut self, limit: usize) -> io::Result<Vec<u8>> {
+        self.transfer(|stream, max_len| read_stcp_frame(stream, max_len.min(limit)))
+    }
+
     /// Reuse receive storage while enforcing the complete-frame deadline.
     pub fn receive_into(&mut self, bundle: &mut Vec<u8>) -> io::Result<()> {
         bundle.clear();

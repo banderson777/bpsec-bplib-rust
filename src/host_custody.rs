@@ -84,28 +84,74 @@ impl Store {
     /// A failed send, invalid ACK, or lost connection leaves the row pending.
     /// Only the matching durable acceptance lets this node discard its bytes.
     pub fn forward_one(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
+        Ok(self.forward_controlled(peer, timeout, None)?.0)
+    }
+
+    /// Forward one frame and return an optional post-acceptance pause for this neighbor.
+    pub fn forward_controlled(
+        &self,
+        peer: SocketAddr,
+        timeout: Duration,
+        policy: Option<crate::pause::Policy>,
+    ) -> io::Result<(bool, Duration)> {
         let Some(frame) = self.oldest().map_err(io::Error::other)? else {
-            return Ok(false);
+            return Ok((false, Duration::ZERO));
         };
         let key = id(&frame)?;
         let tcp = TcpStream::connect_timeout(&peer, timeout)?;
         let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
         link.send(&frame)?;
-        let reply = link.receive()?;
+        let reply = link.receive_bounded(20)?;
         if reply.strip_prefix(ACK) != Some(key) {
             return Err(invalid("incorrect custody ACK"));
         }
         self.0
             .execute("UPDATE records SET frame=NULL WHERE id=?", [key])
             .map_err(io::Error::other)?;
-        Ok(true)
+        let delay = if let Some(p) = policy {
+            match link.receive_bounded(256) {
+                Ok(wire) if wire.len() <= 256 => p.delay(&wire, key).unwrap_or_default(),
+                _ => Duration::ZERO,
+            }
+        } else {
+            Duration::ZERO
+        };
+        Ok((true, delay))
     }
 
     /// One transfer per connection gives interrupted frames a clean retry boundary.
     pub fn receive_one(&self, stream: TcpStream, timeout: Duration) -> io::Result<()> {
+        self.receive_controlled(stream, timeout, None, &mut 0, 0)
+    }
+
+    /// Commit and ACK first, then evaluate logical pending storage and the ingress meter.
+    pub fn receive_controlled(
+        &self,
+        stream: TcpStream,
+        timeout: Duration,
+        policy: Option<crate::pause::Policy>,
+        ingress: &mut u64,
+        sequence: u64,
+    ) -> io::Result<()> {
         let mut link = StcpConnection::new(stream, MAX_FRAME, timeout)?;
         let frame = link.receive()?;
         self.accept(&frame)?;
-        link.send(&[ACK, id(&frame)?].concat())
+        let key = id(&frame)?;
+        link.send(&[ACK, key].concat())?;
+        if let Some(p) = policy {
+            *ingress = ingress.saturating_add(frame.len() as u64);
+            let stored = self
+                .0
+                .query_row(
+                    "SELECT COALESCE(SUM(length(frame)),0) FROM records WHERE frame IS NOT NULL",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(io::Error::other)?;
+            if let Some(signal) = p.signal(key, stored, *ingress, sequence)? {
+                link.send(&signal)?;
+            }
+        }
+        Ok(())
     }
 }

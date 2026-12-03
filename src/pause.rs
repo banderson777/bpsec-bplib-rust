@@ -1,0 +1,290 @@
+//! Experimental one-hop congestion notification for the host custody transport.
+use crate::bundle::{Bundle, Ipn};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+/// Site-private service endpoints must agree on the configured adjacent node numbers.
+#[derive(Clone, Copy)]
+pub struct Policy {
+    encryption_key: Option<[u8; 32]>,
+    pub alternate: Option<(std::net::SocketAddr, u64)>,
+    pub local: u64,
+    pub upstream: u64,
+    pub downstream: u64,
+    pub storage_bytes: u64,
+    pub ingress_bytes_per_second: u64,
+    pub storage_percent: u64,
+    pub ingress_percent: u64,
+    pub pause_seconds: u64,
+    pub max_pause_seconds: u64,
+}
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid pause configuration or control bundle",
+    )
+}
+/// Authenticate the profile and decoded routing, creation and freshness fields in network order.
+fn associated_data(b: &Bundle<'_>) -> Vec<u8> {
+    let mut aad = b"DTN-Pause-v2".to_vec();
+    for n in [
+        b.source.0,
+        b.source.1,
+        b.destination.0,
+        b.destination.1,
+        b.report_to.0,
+        b.report_to.1,
+        b.creation_time_ms,
+        b.sequence,
+        b.lifetime_ms,
+    ] {
+        aad.extend(n.to_be_bytes())
+    }
+    aad
+}
+impl Policy {
+    /// Select the expected control sender for a configured alternate route.
+    pub fn for_downstream(self, downstream: u64) -> Self {
+        Self { downstream, ..self }
+    }
+    /// Parse a strict key=value file. Missing configuration disables the extension.
+    pub fn load(path: &Path) -> io::Result<Option<Self>> {
+        let input = fs::read_to_string(path)?;
+        let mut settings = BTreeMap::new();
+        for line in input
+            .lines()
+            .map(|s| s.split('#').next().unwrap().trim())
+            .filter(|s| !s.is_empty())
+        {
+            let (k, v) = line.split_once('=').ok_or_else(invalid)?;
+            if settings.insert(k.trim(), v.trim()).is_some() {
+                return Err(invalid());
+            }
+        }
+        let enabled = settings
+            .remove("enabled")
+            .ok_or_else(invalid)?
+            .parse::<bool>()
+            .map_err(|_| invalid())?;
+        if !enabled && settings.is_empty() {
+            return Ok(None);
+        }
+        let alternate = match (
+            settings.remove("alternate_addr"),
+            settings.remove("alternate_node"),
+        ) {
+            (None, None) => None,
+            (Some(addr), Some(node)) => Some((
+                addr.parse().map_err(|_| invalid())?,
+                node.parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(invalid)?,
+            )),
+            _ => return Err(invalid()),
+        };
+        let encryption_key = settings
+            .remove("encryption_key_file")
+            .map(|name| {
+                let file = path.parent().unwrap_or(Path::new(".")).join(name);
+                fs::read(file)?.try_into().map_err(|_| invalid())
+            })
+            .transpose()?;
+        let seconds =
+            |v: Option<&str>| v.ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid());
+        let pause_seconds = seconds(settings.remove("pause_seconds"))?;
+        let max_pause_seconds = seconds(settings.remove("max_pause_seconds"))?;
+        let mut number = |k| {
+            settings
+                .remove(k)
+                .ok_or_else(invalid)?
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(invalid)
+        };
+        let p = Self {
+            encryption_key,
+            alternate,
+            local: number("local_node")?,
+            upstream: number("upstream_node")?,
+            downstream: number("downstream_node")?,
+            storage_bytes: number("storage_bytes")?,
+            ingress_bytes_per_second: number("ingress_bytes_per_second")?,
+            storage_percent: number("storage_percent")?,
+            ingress_percent: number("ingress_percent")?,
+            pause_seconds,
+            max_pause_seconds,
+        };
+        if !settings.is_empty() || p.storage_percent > 100 || p.ingress_percent > 100 {
+            return Err(invalid());
+        }
+        Ok(enabled.then_some(p))
+    }
+    /// Build a short-lived, CRC-protected BP application bundle bound to the accepted transfer.
+    pub fn signal(
+        &self,
+        key: &[u8],
+        stored: u64,
+        ingress: u64,
+        sequence: u64,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let above = |used: u64, budget: u64, pct: u64| {
+            u128::from(used) * 100 >= u128::from(budget) * u128::from(pct)
+        };
+        let flags = u8::from(above(stored, self.storage_bytes, self.storage_percent))
+            | (u8::from(above(
+                ingress,
+                self.ingress_bytes_per_second,
+                self.ingress_percent,
+            )) << 1);
+        if flags == 0 {
+            return Ok(None);
+        }
+        let mut data = b"DPA2".to_vec();
+        data.push(flags);
+        data.extend(self.pause_seconds.to_be_bytes());
+        data.extend(key);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis() as u64;
+        let mut bundle = Bundle {
+            source: Ipn(self.local, 65000),
+            destination: Ipn(self.upstream, 65000),
+            report_to: Ipn(0, 0),
+            creation_time_ms: now.checked_sub(946684800000).ok_or_else(invalid)?,
+            sequence,
+            lifetime_ms: 60000,
+            payload: &data,
+        };
+        let mut envelope = Vec::new();
+        if let Some(secret) = &self.encryption_key {
+            let mut nonce = [0u8; 12];
+            openssl::rand::rand_bytes(&mut nonce).map_err(io::Error::other)?;
+            let mut tag = [0u8; 16];
+            let ciphertext = openssl::symm::encrypt_aead(
+                openssl::symm::Cipher::aes_256_gcm(),
+                secret,
+                Some(&nonce),
+                &associated_data(&bundle),
+                &data,
+                &mut tag,
+            )
+            .map_err(io::Error::other)?;
+            envelope.extend(nonce);
+            envelope.extend(ciphertext);
+            envelope.extend(tag);
+            bundle.payload = &envelope;
+        }
+        Ok(Some(bundle.encode_with_crc32c()))
+    }
+    /// Accept a fresh signal only on the active downstream connection for this transfer.
+    pub fn delay(&self, wire: &[u8], key: &[u8]) -> io::Result<Duration> {
+        let b = Bundle::decode(wire).map_err(|_| invalid())?;
+        let clear;
+        let p = if let Some(secret) = &self.encryption_key {
+            let e = b.payload;
+            if e.len() != 57 {
+                return Err(invalid());
+            }
+            clear = openssl::symm::decrypt_aead(
+                openssl::symm::Cipher::aes_256_gcm(),
+                secret,
+                Some(&e[..12]),
+                &associated_data(&b),
+                &e[12..41],
+                &e[41..],
+            )
+            .map_err(|_| invalid())?;
+            clear.as_slice()
+        } else {
+            b.payload
+        };
+        if b.source != Ipn(self.downstream, 65000)
+            || b.destination != Ipn(self.local, 65000)
+            || p.len() != 29
+            || &p[..4] != b"DPA2"
+            || !(1..=3).contains(&p[4])
+            || &p[13..] != key
+        {
+            return Err(invalid());
+        }
+        let seconds = u64::from_be_bytes(p[5..13].try_into().unwrap());
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis()
+            .saturating_sub(946684800000);
+        if b.lifetime_ms != 60000
+            || now < u128::from(b.creation_time_ms)
+            || now - u128::from(b.creation_time_ms) >= u128::from(b.lifetime_ms)
+        {
+            return Err(invalid());
+        }
+        Ok(Duration::from_secs(seconds.min(self.max_pause_seconds)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Exercise the threshold boundaries and matching rules with serialized BP bundles.
+    #[test]
+    fn threshold_identity_and_duration() {
+        let rx = Policy {
+            encryption_key: None,
+            alternate: None,
+            local: 2,
+            upstream: 1,
+            downstream: 3,
+            storage_bytes: 100,
+            ingress_bytes_per_second: 1000,
+            storage_percent: 75,
+            ingress_percent: 90,
+            pause_seconds: 2000,
+            max_pause_seconds: 100,
+        };
+        let tx = Policy {
+            local: 1,
+            downstream: 2,
+            ..rx
+        };
+        let id = [7; 16];
+        assert!(rx.signal(&id, 74, 899, 1).unwrap().is_none());
+        for (stored, ingress, reason) in [(75, 0, 1), (0, 900, 2), (80, 999, 3)] {
+            let wire = rx.signal(&id, stored, ingress, 1).unwrap().unwrap();
+            assert_eq!(Bundle::decode(&wire).unwrap().payload[4], reason);
+            assert_eq!(tx.delay(&wire, &id).unwrap(), Duration::from_secs(100));
+            assert!(tx.delay(&wire, &[8; 16]).is_err());
+            assert!(rx.delay(&wire, &id).is_err());
+            for seconds in [0, 864000, u64::MAX] {
+                let a = Policy {
+                    encryption_key: Some([9; 32]),
+                    pause_seconds: seconds,
+                    ..rx
+                };
+                let b = Policy {
+                    encryption_key: a.encryption_key,
+                    max_pause_seconds: u64::MAX,
+                    ..tx
+                };
+                let sealed = a.signal(&id, stored, ingress, 1).unwrap().unwrap();
+                assert_eq!(Bundle::decode(&sealed).unwrap().lifetime_ms, 60000);
+                assert_eq!(b.delay(&sealed, &id).unwrap(), Duration::from_secs(seconds));
+                assert!(tx.delay(&sealed, &id).is_err());
+                assert!(b.delay(&wire, &id).is_err());
+                assert!(Policy {
+                    encryption_key: Some([8; 32]),
+                    ..b
+                }
+                .delay(&sealed, &id)
+                .is_err());
+            }
+        }
+    }
+}

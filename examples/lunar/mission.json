@@ -1,0 +1,13 @@
+{
+  "base_port": 42700,
+  "orbit_period_ms": 2000,
+  "rotation_period_ms": 3000,
+  "video_seconds": 6,
+  "video_chunk_bytes": 3948,
+  "telemetry_bytes": 32768,
+  "science_bytes": 131072,
+  "cfdp_segment_bytes": 4096,
+  "surface_ingress_bytes_per_second": 32000,
+  "pause_seconds": 1,
+  "timeout_seconds": 90
+}

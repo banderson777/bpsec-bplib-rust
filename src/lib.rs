@@ -137,3 +137,4 @@ mod tests {
         assert!(wire.is_empty());
     }
 }
+pub mod pause;

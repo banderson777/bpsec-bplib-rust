@@ -729,3 +729,14 @@ encoder emits the packed form. Existing lab routes use allocator zero.
 Pass `--explicit-ipn` to `check_plain_delivery.py` to test the explicit
 default-allocator form in either native delivery direction. Combined
 BPSec interoperability with explicit primary EIDs remains unverified.
+
+For the Rust cFE five-node source, set `RUST_BPSEC_CHUNK_BYTES` when running
+`examples/check_bpsec_five_node.sh`. The default is 4096 application data
+bytes per chunk and the accepted range is 1 through 4096. Preparation stages
+one ADU per chunk plus a final completion record. The Rust source preserves
+those record boundaries during transmission and replay. Choose the size
+before preparing a fresh run.
+
+The host custody relay supports optional [one-hop Pause Bundles](docs/pause-bundles.md) for storage and ingress congestion.
+
+The [ten-node lunar mission test](examples/lunar/README.md) exercises live video, CFDP file delivery, scheduled orbital and ground contacts, and encrypted Pause Bundles.

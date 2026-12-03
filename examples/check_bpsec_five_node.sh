@@ -18,13 +18,19 @@ fi
 if [[ ! "$base" =~ ^[1-9][0-9]{3,4}$ ]] || (( base < 1024 || base > 65530 )); then
     exit 2
 fi
+chunk=${RUST_BPSEC_CHUNK_BYTES:-4096}
+if [[ ! "$chunk" =~ ^[1-9][0-9]{0,3}$ ]] || (( chunk > 4096 )); then
+    echo 'RUST_BPSEC_CHUNK_BYTES must be 1..4096' >&2
+    exit 2
+fi
 cd -- "$(dirname -- "$0")/.."
 stage=$(mktemp -d "${TMPDIR:-/tmp}/bpsec-five-node.XXXXXX")
 printf 'Evidence directory: %s\n' "$stage"
 make -f examples/Makefile.cfs CFE_FLAGS="$flags" RUST_TARGET_DIR="$stage/target"
 mkdir -p "$stage/segments" "$stage/source/cf"
 printf 'Rust BPSec five-node fixture %s\n' "$(basename "$stage")" >"$stage/segments/segment-000000.ts"
-python3 "$legacy/demo/five_node.py" prepare --build-dir "$build" --run-dir "$stage/run" --segment-dir "$stage/segments"
+python3 "$legacy/demo/five_node.py" prepare --build-dir "$build" --run-dir "$stage/run" --segment-dir "$stage/segments" --chunk-bytes "$chunk"
+record_count=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["records"])' "$stage/run/manifest.json")
 combined=${BPSEC_TEST_COMBINED:-0}
 if [[ "$combined" == 1 ]]; then
     case "$mode" in
@@ -70,7 +76,7 @@ if [[ "$mode" == rust-relay || "$mode" == rust-relay-storage-fail || "$mode" == 
     mkdir "$stage/relay"
     cp -- "$stage/source/core-cpu1" "$stage/relay/"
     cp -r -- "$stage/source/cf" "$stage/relay/"
-    relay_env=(RUST_BPSEC_RELAY_STORE="$stage/relay-store" RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT=2)
+    relay_env=(RUST_BPSEC_RELAY_STORE="$stage/relay-store" RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT="$record_count")
     if [[ "$mode" == restart-rust-relay ]]; then
         legacy_window=130
         source_window=70
@@ -215,7 +221,7 @@ if [[ "$mode" == restart-rust-relay ]]; then
     cp -- "$stage/relay/core-cpu1" "$stage/restarted-relay/"
     cp -r -- "$stage/relay/cf" "$stage/restarted-relay/"
     (cd "$stage/restarted-relay" && exec env RUST_BPSEC_RELAY_STORE="$stage/relay-store" \
-        RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT=2 timeout --kill-after=2s 85s ./core-cpu1) \
+        RUST_BPSEC_PORT_BASE="$base" RUST_BPSEC_RELAY_COUNT="$record_count" timeout --kill-after=2s 85s ./core-cpu1) \
         >"$stage/rust-relay.log" 2>&1 &
     pids[0]=$!
     for ((attempt = 0; attempt < 480; attempt++)); do
@@ -330,7 +336,8 @@ fi
 if [[ "$mode" == observe-custody || "$mode" == reclaim-custody ]]; then
     grep -F 'Legacy relay accepted custody sequence 0' "$stage/source.log"
     grep -F 'Legacy relay accepted custody sequence 1' "$stage/source.log"
-    for sequence in 00000000 00000001; do
+    for ((index=0; index<record_count; index++)); do
+        printf -v sequence "%08d" "$index"
         test -s "$stage/run/node1/protected-outbox/$sequence.accepted"
         if [[ "$mode" == reclaim-custody ]]; then
             test ! -e "$stage/run/node1/protected-outbox/$sequence.cbor"
@@ -362,10 +369,10 @@ if [[ "$mode" == rust-relay || "$mode" == restart-rust-relay ]]; then
     grep -F 'Rust relay closed custody for sequence 0' "$stage/rust-relay.log"
     grep -F 'Rust relay closed custody for sequence 1' "$stage/rust-relay.log"
     grep -F ': Exit Application RUST_STCP_APP Success.' "$stage/rust-relay.log"
-    test "$(find "$stage/relay-store" -name '*.accepted' -type f | wc -l)" = 2
+    test "$(find "$stage/relay-store" -name '*.accepted' -type f | wc -l)" = "$record_count"
     test "$(find "$stage/relay-store" -name '*.pending' -type f | wc -l)" = 0
 fi
 if [[ "$mode" == restart-rust-relay ]]; then
     grep -F 'Restored custody acceptance for sequence 0' "$stage/source.log"
-    grep -F 'Rust cFE source sent 1 protected ADUs' "$stage/source.log"
+    grep -F "Rust cFE source sent $((record_count - 1)) protected ADUs" "$stage/source.log"
 fi
