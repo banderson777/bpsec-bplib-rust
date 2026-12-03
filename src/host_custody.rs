@@ -44,6 +44,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS receipt_times (
                 id BLOB PRIMARY KEY, dtn_ms INTEGER NOT NULL
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS report_handoff (
+                sequence INTEGER PRIMARY KEY, frame BLOB NOT NULL
+            );
             CREATE TRIGGER IF NOT EXISTS records_receipt_time AFTER INSERT ON records
             BEGIN
                 INSERT INTO receipt_times(id, dtn_ms)
@@ -118,6 +121,24 @@ impl Store {
             .optional()
     }
 
+    /// Return the oldest pending frame matching the caller's routing predicate.
+    pub fn oldest_matching(
+        &self,
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> rusqlite::Result<Option<Vec<u8>>> {
+        let mut statement = self.0.prepare_cached(
+            "SELECT frame FROM records WHERE frame IS NOT NULL ORDER BY sequence",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let frame: Vec<u8> = row.get(0)?;
+            if matches(&frame) {
+                return Ok(Some(frame));
+            }
+        }
+        Ok(None)
+    }
+
     /// A failed send, invalid ACK, or lost connection leaves the row pending.
     /// Only the matching durable acceptance lets this node discard its bytes.
     pub fn forward_one(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
@@ -173,6 +194,37 @@ impl Store {
         self.accept(report)?;
         self.release_local(subject)?;
         tx.commit().map_err(io::Error::other)
+    }
+
+    /// Stage an inbound expiration report and retire the subject atomically.
+    pub fn stage_report_handoff(&self, subject: &[u8], report: &[u8]) -> io::Result<()> {
+        id(report)?;
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        tx.execute("INSERT INTO report_handoff(frame) VALUES (?)", [report])
+            .map_err(io::Error::other)?;
+        self.release_local(subject)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// Move one staged report to the outbound queue. A retry after an interrupted
+    /// handoff reuses the same frame ID and bytes and is idempotent.
+    pub fn flush_report_handoff(&self, output: &Store) -> io::Result<()> {
+        let item: Option<(i64, Vec<u8>)> = self
+            .0
+            .query_row(
+                "SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        if let Some((sequence, frame)) = item {
+            output.accept(&frame)?;
+            self.0
+                .execute("DELETE FROM report_handoff WHERE sequence=?", [sequence])
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
     }
 
     /// One transfer per connection gives interrupted frames a clean retry boundary.

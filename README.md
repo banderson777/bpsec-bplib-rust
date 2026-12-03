@@ -786,3 +786,9 @@ Set `RUST_BPNODE_ADU_LIFETIME_MS` to a positive integer to override the 300,000 
 TCPCL egress updates the forwarding blocks of queued zero-timestamp bundles just before sending. Each retry starts from the original stored wire and first receipt time, so queue residence is counted once.
 
 Run `bash examples/check_cfs_bpnode_age.sh CORE_CPU1 BPNODE_FLAGS_MAKE` to verify native cFS TCPCL forwarding of a zero-timestamp fixture. The test checks the updated Bundle Age and CRC on the wire, the original SQLite payload before acknowledgment, and queue release afterward.
+
+Set `RUST_BPNODE_IN_EXPIRATION_SOURCE_NODE` alongside `RUST_BPNODE_EXPIRATION_REPORT_NODE` to allow inbound expiry reports for the selected source at service 1. Only locally addressed bundles that request a deletion report to the configured collector qualify. The inbox stages the report and retires the subject in one transaction. The egress worker hands the report to the outbox using an idempotent frame ID. Configure the outbound next hop to reach the collector.
+
+Pass `inbound` as the third argument to `check_cfs_bpnode_expiration.sh` to test inbound expiry between two native cFS instances. The test injects an expired bundle over TCPCLv4, checks that the subject and handoff queues drain, and compares the archived report against the released outbound record.
+
+For destination-based TCPCL egress, set `RUST_BPNODE_ALT_NEXT_DESTINATION` to the ultimate IPN destination node, `RUST_BPNODE_ALT_PEER` to the next hop's socket address, and `RUST_BPNODE_TCPCL_ALT_PEER_EID` to its session identity. Bundles for that destination use the alternate peer. The primary peer handles other destinations. The worker selects each route independently and preserves queue order within each route. This is a static startup mapping.

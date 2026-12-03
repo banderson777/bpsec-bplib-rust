@@ -142,7 +142,12 @@ fn dtn_now_ms() -> Option<u64> {
 
 /// An explicit report collector enables reporting for locally originated bundles.
 fn expiration_report_node() -> std::io::Result<Option<u64>> {
-    match std::env::var("RUST_BPNODE_EXPIRATION_REPORT_NODE") {
+    configured_node("RUST_BPNODE_EXPIRATION_REPORT_NODE")
+}
+
+/// Parse an optional positive packed IPN node number from the deployment.
+fn configured_node(name: &str) -> std::io::Result<Option<u64>> {
+    match std::env::var(name) {
         Ok(value) => value
             .parse::<u64>()
             .ok()
@@ -160,6 +165,7 @@ fn discard_expired(
     frame: &[u8],
     now_ms: u64,
     report_node: Option<u64>,
+    inbound: Option<(u64, u64, &Store)>,
 ) -> std::io::Result<bool> {
     use bpsec_bplib_rust::{bpsec::requested_expiration_report, status::DeletionReportPolicy};
     use sha2::{Digest, Sha256};
@@ -190,28 +196,52 @@ fn discard_expired(
     }
     let mut reported = false;
     if let Some(node) = report_node.filter(|node| *node == bundle.report_to.0) {
-        let sequence = store.reserve_bundle_sequence().map_err(io::Error::other)?;
+        let (reporter, sequence_store) = match inbound {
+            Some((local, source, output))
+                if bundle.destination == Ipn(local, 1) && bundle.source == Ipn(source, 1) =>
+            {
+                (local, output)
+            }
+            Some(_) => (0, store),
+            None => (bundle.source.0, store),
+        };
+        if reporter == 0 {
+            store.release_local(frame)?;
+            count_expired();
+            return Ok(true);
+        }
+        let sequence = sequence_store
+            .reserve_bundle_sequence()
+            .map_err(io::Error::other)?;
         let policy = DeletionReportPolicy {
             sources: [bundle.source].into(),
             report_to_nodes: [node].into(),
         };
         if let Some(wire) =
-            requested_expiration_report(wire, Ipn(bundle.source.0, 0), now_ms, sequence, &policy)
+            requested_expiration_report(wire, Ipn(reporter, 0), now_ms, sequence, &policy)
                 .map_err(io::Error::other)?
         {
             let mut report = Sha256::digest(&wire)[..16].to_vec();
             report.extend(wire);
-            store.replace_with_report(frame, &report)?;
+            if inbound.is_some() {
+                store.stage_report_handoff(frame, &report)?;
+            } else {
+                store.replace_with_report(frame, &report)?;
+            }
             reported = true;
         }
     }
     if !reported {
         store.release_local(frame)?;
     }
+    count_expired();
+    Ok(true)
+}
+
+fn count_expired() {
     let _ = EXPIRED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
         Some(value.saturating_add(1))
     });
-    Ok(true)
 }
 
 /// Report expired payloads removed from the inbound or outbound queue.
@@ -281,6 +311,7 @@ fn aged_tcpcl_wire(store: &Store, frame: &[u8], now_ms: u64) -> std::io::Result<
 }
 
 /// Send the BPv7 wire bytes on an isolated TCPCLv4 session.
+#[cfg(test)]
 fn forward_tcpcl(
     store: &Store,
     address: std::net::SocketAddr,
@@ -288,12 +319,27 @@ fn forward_tcpcl(
     expected_peer: &str,
     key: Option<&[u8; 32]>,
 ) -> std::io::Result<bool> {
-    use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
-    use std::{io, net::TcpStream};
+    use std::io;
 
     let Some(frame) = store.oldest().map_err(io::Error::other)? else {
         return Ok(false);
     };
+    send_tcpcl_frame(store, &frame, address, local_node, expected_peer, key)?;
+    Ok(true)
+}
+
+/// Send one selected frame and release it only after TCPCL acknowledges it.
+fn send_tcpcl_frame(
+    store: &Store,
+    frame: &[u8],
+    address: std::net::SocketAddr,
+    local_node: &str,
+    expected_peer: &str,
+    key: Option<&[u8; 32]>,
+) -> std::io::Result<()> {
+    use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+    use std::{io, net::TcpStream};
+
     let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
     let timeout = Duration::from_secs(1);
     let mut socket = TcpStream::connect_timeout(&address, timeout)?;
@@ -317,7 +363,7 @@ fn forward_tcpcl(
     }
     let aged = aged_tcpcl_wire(
         store,
-        &frame,
+        frame,
         dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?,
     )?;
     let bundle = aged.as_deref().unwrap_or(bundle);
@@ -330,8 +376,78 @@ fn forward_tcpcl(
         bundle
     };
     send_bundle(&mut socket, &peer, 1, 4096, wire)?;
-    store.release_local(&frame)?;
+    store.release_local(frame)?;
+    Ok(())
+}
+
+struct AlternatePeer {
+    destination: u64,
+    address: std::net::SocketAddr,
+    eid: String,
+}
+
+/// Read an optional second TCPCL path. The primary path remains the default.
+fn alternate_peer() -> std::io::Result<Option<AlternatePeer>> {
+    use std::io;
+
+    match (
+        configured_node("RUST_BPNODE_ALT_NEXT_DESTINATION")?,
+        std::env::var("RUST_BPNODE_ALT_PEER"),
+        std::env::var("RUST_BPNODE_TCPCL_ALT_PEER_EID"),
+    ) {
+        (None, Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => {
+            Ok(None)
+        }
+        (Some(destination), Ok(address), Ok(eid)) if !eid.is_empty() => Ok(Some(AlternatePeer {
+            destination,
+            address: address.parse().map_err(io::Error::other)?,
+            eid,
+        })),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "incomplete alternate TCPCL route",
+        )),
+    }
+}
+
+/// Partition the queue by ultimate BP destination, including administrative reports.
+fn uses_alternate(frame: &[u8], destination: u64) -> bool {
+    frame.get(16..).is_some_and(|wire| {
+        Bundle::decode_legacy_lab(wire)
+            .or_else(|_| Bundle::decode_legacy_admin(wire))
+            .is_ok_and(|bundle| bundle.destination.0 == destination)
+    })
+}
+
+fn forward_tcpcl_route(
+    store: &Store,
+    frame: Option<Vec<u8>>,
+    address: std::net::SocketAddr,
+    local: &str,
+    remote: &str,
+    key: Option<&[u8; 32]>,
+    report_node: Option<u64>,
+) -> std::io::Result<bool> {
+    let Some(frame) = frame else { return Ok(false) };
+    if let Some(now) = dtn_now_ms() {
+        if discard_expired(store, &frame, now, report_node, None)? {
+            return Ok(false);
+        }
+    }
+    send_tcpcl_frame(store, &frame, address, local, remote, key)?;
     Ok(true)
+}
+
+fn note_forward(result: std::io::Result<bool>) {
+    match result {
+        Err(error) => eprintln!("Rust BPNode forward: {error}"),
+        Ok(true) => {
+            let _ = FORWARDED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                Some(value.saturating_add(1))
+            });
+        }
+        Ok(false) => {}
+    }
 }
 
 /// Start the native lab egress worker if a numeric peer address is configured.
@@ -348,6 +464,15 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(tcpcl) = tcpcl_identities() else {
         return false;
     };
+    let Ok(alternate) = alternate_peer() else {
+        return false;
+    };
+    if alternate
+        .as_ref()
+        .is_some_and(|route| route.address == peer || tcpcl.is_none())
+    {
+        return false;
+    }
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
@@ -370,29 +495,59 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             while receiver.recv_timeout(Duration::from_millis(250))
                 == Err(RecvTimeoutError::Timeout)
             {
-                if let (Some(now), Ok(Some(frame))) = (dtn_now_ms(), store.oldest()) {
-                    match discard_expired(&store, &frame, now, report_node) {
-                        Ok(true) => continue,
-                        Ok(false) => {}
-                        Err(error) => {
-                            eprintln!("Rust BPNode expiry: {error}");
-                            continue;
+                if std::path::Path::new(INBOX).is_file() {
+                    let handoff = Store::open(std::path::Path::new(INBOX))
+                        .map_err(std::io::Error::other)
+                        .and_then(|inbox| inbox.flush_report_handoff(&store));
+                    if let Err(error) = handoff {
+                        eprintln!("Rust BPNode report handoff: {error}");
+                    }
+                }
+                if let Some((local, remote)) = &tcpcl {
+                    let primary = match &alternate {
+                        Some(route) => {
+                            store.oldest_matching(|frame| !uses_alternate(frame, route.destination))
                         }
+                        None => store.oldest(),
+                    };
+                    note_forward(primary.map_err(std::io::Error::other).and_then(|frame| {
+                        forward_tcpcl_route(
+                            &store,
+                            frame,
+                            peer,
+                            local,
+                            remote,
+                            key.as_ref(),
+                            report_node,
+                        )
+                    }));
+                    if let Some(route) = &alternate {
+                        let secondary =
+                            store.oldest_matching(|frame| uses_alternate(frame, route.destination));
+                        note_forward(secondary.map_err(std::io::Error::other).and_then(|frame| {
+                            forward_tcpcl_route(
+                                &store,
+                                frame,
+                                route.address,
+                                local,
+                                &route.eid,
+                                key.as_ref(),
+                                report_node,
+                            )
+                        }));
                     }
-                }
-                let result = match &tcpcl {
-                    Some((local, remote)) => {
-                        forward_tcpcl(&store, peer, local, remote, key.as_ref())
-                    }
-                    None => store.forward_one(peer, Duration::from_secs(1)),
-                };
-                if let Err(ref error) = result {
-                    eprintln!("Rust BPNode forward: {error}");
-                }
-                if let Ok(true) = result {
-                    let _ = FORWARDED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                        Some(value.saturating_add(1))
-                    });
+                } else {
+                    let result = (|| {
+                        if let (Some(now), Some(frame)) =
+                            (dtn_now_ms(), store.oldest().map_err(std::io::Error::other)?)
+                        {
+                            if discard_expired(&store, &frame, now, report_node, None)? {
+                                return Ok(false);
+                            }
+                        }
+                        store.forward_one(peer, Duration::from_secs(1))
+                    })();
+                    note_forward(result);
                 }
             }
         })
@@ -469,7 +624,7 @@ fn receive_tcpcl(
             // queue retains the verified application bundle without hop state.
             let bundle = Bundle::decode_legacy_lab(&opened)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            plaintext = if bundle.creation_time_ms == 0 {
+            plaintext = if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 {
                 opened
             } else {
                 bundle.encode_with_crc32c()
@@ -590,7 +745,7 @@ pub extern "C" fn RustBpNode_StopIngress() {
 fn decode_local_data(wire: &[u8]) -> std::io::Result<Bundle<'_>> {
     Bundle::decode(wire)
         .or_else(|original| match Bundle::decode_legacy_lab(wire) {
-            Ok(bundle) if bundle.creation_time_ms == 0 => Ok(bundle),
+            Ok(bundle) if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 => Ok(bundle),
             _ => Err(original),
         })
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
@@ -615,7 +770,21 @@ pub extern "C" fn RustBpNode_Deliver(
         Err(_) => return -1,
     };
     if let Some(now) = dtn_now_ms() {
-        match discard_expired(&store, &frame, now, None) {
+        let inbound_policy = configured_node("RUST_BPNODE_IN_EXPIRATION_SOURCE_NODE")
+            .ok()
+            .flatten()
+            .zip(expiration_report_node().ok().flatten());
+        let output;
+        let (report_node, inbound) = if let Some((source, collector)) = inbound_policy {
+            let Ok(opened) = Store::open(std::path::Path::new("rust-bpnode.db")) else {
+                return -1;
+            };
+            output = opened;
+            (Some(collector), Some((node, source, &output)))
+        } else {
+            (None, None)
+        };
+        match discard_expired(&store, &frame, now, report_node, inbound) {
             Ok(true) => return 0,
             Ok(false) => {}
             Err(_) => return -1,
@@ -791,8 +960,8 @@ mod tests {
         };
         admit(&store, &bundle).unwrap();
         let frame = store.oldest().unwrap().unwrap();
-        assert!(!discard_expired(&store, &frame, 1010, None).unwrap());
-        assert!(discard_expired(&store, &frame, 1011, None).unwrap());
+        assert!(!discard_expired(&store, &frame, 1010, None, None).unwrap());
+        assert!(discard_expired(&store, &frame, 1011, None, None).unwrap());
         admit(&store, &bundle).unwrap();
         assert!(store.oldest().unwrap().is_none());
     }
@@ -811,7 +980,7 @@ mod tests {
         };
         bpsec_bplib_rust::flight_ingress::admit(&store, &bundle).unwrap();
         let subject = store.oldest().unwrap().unwrap();
-        assert!(discard_expired(&store, &subject, 1011, Some(20)).unwrap());
+        assert!(discard_expired(&store, &subject, 1011, Some(20), None).unwrap());
         let report = store.oldest().unwrap().unwrap();
         let report = Bundle::decode_legacy_admin(&report[16..]).unwrap();
         assert_eq!(report.source, Ipn(10, 0));
@@ -836,9 +1005,14 @@ mod tests {
             payload: b"subject",
         };
         admit(&store, &subject).unwrap();
-        assert!(
-            discard_expired(&store, &store.oldest().unwrap().unwrap(), 1011, Some(20)).unwrap()
-        );
+        assert!(discard_expired(
+            &store,
+            &store.oldest().unwrap().unwrap(),
+            1011,
+            Some(20),
+            None
+        )
+        .unwrap());
         let expected = store.oldest().unwrap().unwrap()[16..].to_vec();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -922,9 +1096,121 @@ mod tests {
         );
         assert_eq!(store.oldest().unwrap().as_deref(), Some(frame.as_slice()));
         assert!(aged_tcpcl_wire(&store, &frame, received + 7).is_err());
-        assert!(!discard_expired(&store, &frame, received + 6, None).unwrap());
-        assert!(discard_expired(&store, &frame, received + 7, None).unwrap());
+        assert!(!discard_expired(&store, &frame, received + 6, None, None).unwrap());
+        assert!(discard_expired(&store, &frame, received + 7, None, None).unwrap());
         assert!(store.oldest().unwrap().is_none());
+    }
+
+    #[test]
+    fn inbound_expiration_reports_as_the_receiving_node_and_hands_off_once() {
+        let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let output = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(20, 0),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"subject",
+        };
+        bpsec_bplib_rust::flight_ingress::admit(&inbox, &bundle).unwrap();
+        let subject = inbox.oldest().unwrap().unwrap();
+        assert!(
+            discard_expired(&inbox, &subject, 1011, Some(20), Some((50, 10, &output))).unwrap()
+        );
+        assert!(inbox.oldest().unwrap().is_none());
+        assert!(output.oldest().unwrap().is_none());
+        inbox.flush_report_handoff(&output).unwrap();
+        let report = output.oldest().unwrap().unwrap();
+        let decoded = Bundle::decode_legacy_admin(&report[16..]).unwrap();
+        assert_eq!(decoded.source, Ipn(50, 0));
+        assert_eq!(decoded.destination, Ipn(20, 0));
+        output.release_local(&report).unwrap();
+        inbox.flush_report_handoff(&output).unwrap();
+        assert!(output.oldest().unwrap().is_none());
+    }
+
+    #[test]
+    fn alternate_peer_drains_its_destination_while_primary_is_down() {
+        use bpsec_bplib_rust::{
+            flight_ingress::admit,
+            tcpcl::{handshake, receive_bundle, SessionInit},
+        };
+        use std::net::TcpListener;
+
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut bundle = Bundle {
+            destination: Ipn(20, 1),
+            source: Ipn(10, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"primary",
+        };
+        admit(&store, &bundle).unwrap();
+        bundle.destination = Ipn(30, 1);
+        bundle.sequence = 2;
+        bundle.payload = b"alternate";
+        admit(&store, &bundle).unwrap();
+
+        let offline = TcpListener::bind("127.0.0.1:0").unwrap();
+        let offline_address = offline.local_addr().unwrap();
+        drop(offline);
+        let primary = store
+            .oldest_matching(|frame| !uses_alternate(frame, 30))
+            .unwrap();
+        assert!(forward_tcpcl_route(
+            &store,
+            primary,
+            offline_address,
+            "ipn:10.0",
+            "ipn:20.0",
+            None,
+            None
+        )
+        .is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let local = SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 4096,
+                transfer_mru: 65536,
+                node_id: "ipn:30.0".into(),
+            };
+            handshake(&mut socket, false, &local).unwrap();
+            let (_, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
+            let bundle = Bundle::decode(&wire).unwrap();
+            assert_eq!(bundle.destination, Ipn(30, 1));
+            assert_eq!(bundle.payload, b"alternate");
+        });
+        let alternate = store
+            .oldest_matching(|frame| uses_alternate(frame, 30))
+            .unwrap();
+        assert!(forward_tcpcl_route(
+            &store, alternate, address, "ipn:10.0", "ipn:30.0", None, None
+        )
+        .unwrap());
+        peer.join().unwrap();
+        let remaining = store.oldest().unwrap().unwrap();
+        assert_eq!(
+            Bundle::decode(&remaining[16..]).unwrap().destination,
+            Ipn(20, 1)
+        );
+        assert!(store
+            .oldest_matching(|frame| uses_alternate(frame, 30))
+            .unwrap()
+            .is_none());
     }
 
     #[test]
