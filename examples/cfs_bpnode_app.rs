@@ -251,6 +251,72 @@ pub extern "C" fn RustBpNode_Expired() -> u32 {
 }
 
 static EXPIRED: AtomicU32 = AtomicU32::new(0);
+const PRIMARY_CONTACT: u32 = 1;
+const ALTERNATE_CONTACT: u32 = 2;
+static OPEN_CONTACTS: AtomicU32 = AtomicU32::new(PRIMARY_CONTACT | ALTERNATE_CONTACT);
+
+/// Apply the validated cFE contact table to future dispatch attempts.
+#[no_mangle]
+pub extern "C" fn RustBpNode_SetContacts(mask: u32) {
+    OPEN_CONTACTS.store(mask, Ordering::Release);
+}
+
+#[derive(Clone, Copy)]
+struct ContactWindow {
+    start: u64,
+    end: u64,
+}
+
+impl ContactWindow {
+    const UNRESTRICTED: Self = Self { start: 0, end: 0 };
+
+    fn permits(self, now: Option<u64>) -> bool {
+        (self.start == 0 && self.end == 0)
+            || now.is_some_and(|time| self.start <= time && time < self.end)
+    }
+}
+
+static CONTACT_WINDOWS: Mutex<[ContactWindow; 2]> = Mutex::new([ContactWindow::UNRESTRICTED; 2]);
+
+/// Apply both validated cFE windows together.
+#[no_mangle]
+pub extern "C" fn RustBpNode_SetSchedule(
+    primary_start: u64,
+    primary_end: u64,
+    alternate_start: u64,
+    alternate_end: u64,
+) {
+    *CONTACT_WINDOWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = [
+        ContactWindow {
+            start: primary_start,
+            end: primary_end,
+        },
+        ContactWindow {
+            start: alternate_start,
+            end: alternate_end,
+        },
+    ];
+}
+
+/// Expose the native lab DTN clock to the cFS schedule test.
+#[no_mangle]
+pub extern "C" fn RustBpNode_DtnNow() -> u64 {
+    dtn_now_ms().unwrap_or(0)
+}
+
+fn contact_open(contact: u32) -> bool {
+    if OPEN_CONTACTS.load(Ordering::Acquire) & contact == 0 {
+        return false;
+    }
+    let index = usize::from(contact == ALTERNATE_CONTACT);
+    CONTACT_WINDOWS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())[index]
+        .permits(dtn_now_ms())
+}
+
 static FORWARDED: AtomicU32 = AtomicU32::new(0);
 static EGRESS: Mutex<Option<(Sender<()>, JoinHandle<()>)>> = Mutex::new(None);
 
@@ -328,6 +394,34 @@ fn forward_tcpcl(
     Ok(true)
 }
 
+/// Match only the explicitly allowed transit destination.
+fn transit_destination(wire: &[u8], configured: Option<u64>) -> Option<u64> {
+    configured.filter(|node| {
+        Bundle::decode_legacy_lab(wire).is_ok_and(|bundle| bundle.destination.0 == *node)
+    })
+}
+
+/// Prepare a plain transit bundle once per send attempt, preserving the queued wire.
+fn transit_wire(
+    store: &Store,
+    frame: &[u8],
+    now: u64,
+    destination: u64,
+) -> std::io::Result<Vec<u8>> {
+    use std::io;
+
+    let received = store.receipt_time_ms(frame)?.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "missing transit receipt time")
+    })?;
+    bpsec_bplib_rust::bpsec::prepare_plain_forwarding(
+        &frame[16..],
+        destination,
+        now.saturating_sub(received),
+        now,
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 /// Send one selected frame and release it only after TCPCL acknowledges it.
 fn send_tcpcl_frame(
     store: &Store,
@@ -361,11 +455,12 @@ fn send_tcpcl_frame(
             "unexpected TCPCL peer identity",
         ));
     }
-    let aged = aged_tcpcl_wire(
-        store,
-        frame,
-        dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?,
-    )?;
+    let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+    let transit = transit_destination(bundle, configured_node("RUST_BPNODE_RELAY_NODE")?);
+    let aged = match transit {
+        Some(destination) => Some(transit_wire(store, frame, now, destination)?),
+        None => aged_tcpcl_wire(store, frame, now)?,
+    };
     let bundle = aged.as_deref().unwrap_or(bundle);
     let protected;
     let wire = if let Some(key) = key.filter(|_| Bundle::decode_legacy_admin(bundle).is_err()) {
@@ -427,12 +522,16 @@ fn forward_tcpcl_route(
     remote: &str,
     key: Option<&[u8; 32]>,
     report_node: Option<u64>,
+    contact: u32,
 ) -> std::io::Result<bool> {
     let Some(frame) = frame else { return Ok(false) };
     if let Some(now) = dtn_now_ms() {
         if discard_expired(store, &frame, now, report_node, None)? {
             return Ok(false);
         }
+    }
+    if !contact_open(contact) {
+        return Ok(false);
     }
     send_tcpcl_frame(store, &frame, address, local, remote, key)?;
     Ok(true)
@@ -476,6 +575,12 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
+    let Ok(relay) = configured_node("RUST_BPNODE_RELAY_NODE") else {
+        return false;
+    };
+    if relay.is_some() && (key.is_some() || tcpcl.is_none()) {
+        return false;
+    }
     let Ok(report_node) = expiration_report_node() else {
         return false;
     };
@@ -519,6 +624,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             remote,
                             key.as_ref(),
                             report_node,
+                            PRIMARY_CONTACT,
                         )
                     }));
                     if let Some(route) = &alternate {
@@ -533,6 +639,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 &route.eid,
                                 key.as_ref(),
                                 report_node,
+                                ALTERNATE_CONTACT,
                             )
                         }));
                     }
@@ -545,7 +652,11 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 return Ok(false);
                             }
                         }
-                        store.forward_one(peer, Duration::from_secs(1))
+                        if contact_open(PRIMARY_CONTACT) {
+                            store.forward_one(peer, Duration::from_secs(1))
+                        } else {
+                            Ok(false)
+                        }
                     })();
                     note_forward(result);
                 }
@@ -590,7 +701,6 @@ fn receive_tcpcl(
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle_with_commit, SessionInit};
-    use sha2::{Digest, Sha256};
     use std::io;
 
     let timeout = Duration::from_secs(1);
@@ -615,6 +725,16 @@ fn receive_tcpcl(
         {
             archive.save(wire)?;
             return Ok(());
+        }
+        let relay_node = configured_node("RUST_BPNODE_RELAY_NODE")?;
+        if key.is_none() {
+            if let Some(destination) = transit_destination(wire, relay_node) {
+                let now =
+                    dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+                bpsec_bplib_rust::bpsec::prepare_plain_forwarding(wire, destination, 0, now)
+                    .map_err(io::Error::other)?;
+                return store_incoming_wire(store, wire);
+            }
         }
         let plaintext;
         let wire = if let Some(key) = key {
@@ -644,13 +764,20 @@ fn receive_tcpcl(
                 "zero timestamp requires Bundle Age",
             ));
         }
-        let digest = Sha256::digest(wire);
-        let mut frame = Vec::with_capacity(16 + wire.len());
-        frame.extend_from_slice(&digest[..16]);
-        frame.extend_from_slice(wire);
-        store.accept(&frame)
+        store_incoming_wire(store, wire)
     })?;
     Ok(())
+}
+
+/// Commit wire bytes with a stable replay identity before acknowledgment.
+fn store_incoming_wire(store: &Store, wire: &[u8]) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(wire);
+    let mut frame = Vec::with_capacity(16 + wire.len());
+    frame.extend_from_slice(&digest[..16]);
+    frame.extend_from_slice(wire);
+    store.accept(&frame)
 }
 
 /// Spool incoming host custody frames on a worker so socket reads cannot stall cFE.
@@ -661,12 +788,27 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         Err(std::env::VarError::NotPresent) => return true,
         Err(_) => return false,
     };
-    let Ok(tcpcl) = tcpcl_identities() else {
+    let Ok(mut tcpcl) = tcpcl_identities() else {
         return false;
     };
+    match std::env::var("RUST_BPNODE_TCPCL_IN_PEER_EID") {
+        Ok(peer) if !peer.is_empty() && tcpcl.is_some() => {
+            if let Some((_, remote)) = &mut tcpcl {
+                *remote = peer;
+            }
+        }
+        Err(std::env::VarError::NotPresent) => {}
+        _ => return false,
+    }
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
+    let Ok(relay) = configured_node("RUST_BPNODE_RELAY_NODE") else {
+        return false;
+    };
+    if relay.is_some() && (key.is_some() || tcpcl.is_none()) {
+        return false;
+    }
     let archive = match std::env::var("RUST_BPNODE_REPORT_ARCHIVE_NODE") {
         Ok(value) => {
             let Some(node) = value
@@ -789,6 +931,18 @@ pub extern "C" fn RustBpNode_Deliver(
             Ok(false) => {}
             Err(_) => return -1,
         }
+    }
+    if transit_destination(
+        &frame[16..],
+        configured_node("RUST_BPNODE_RELAY_NODE").ok().flatten(),
+    )
+    .is_some_and(|destination| destination != node)
+    {
+        return if store.stage_transit_handoff(&frame).is_ok() {
+            0
+        } else {
+            -1
+        };
     }
     let result = match decode_local_data(&frame[16..]) {
         Ok(bundle) if bundle.destination == Ipn(node, 1) => {
@@ -1168,7 +1322,8 @@ mod tests {
             "ipn:10.0",
             "ipn:20.0",
             None,
-            None
+            None,
+            PRIMARY_CONTACT
         )
         .is_err());
 
@@ -1198,7 +1353,14 @@ mod tests {
             .oldest_matching(|frame| uses_alternate(frame, 30))
             .unwrap();
         assert!(forward_tcpcl_route(
-            &store, alternate, address, "ipn:10.0", "ipn:30.0", None, None
+            &store,
+            alternate,
+            address,
+            "ipn:10.0",
+            "ipn:30.0",
+            None,
+            None,
+            ALTERNATE_CONTACT
         )
         .unwrap());
         peer.join().unwrap();
@@ -1211,6 +1373,50 @@ mod tests {
             .oldest_matching(|frame| uses_alternate(frame, 30))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn scheduled_contacts_open_at_start_and_close_at_end() {
+        let window = ContactWindow {
+            start: 100,
+            end: 200,
+        };
+        assert!(!window.permits(None));
+        assert!(!window.permits(Some(99)));
+        assert!(window.permits(Some(100)));
+        assert!(window.permits(Some(199)));
+        assert!(!window.permits(Some(200)));
+        assert!(ContactWindow::UNRESTRICTED.permits(None));
+    }
+
+    #[test]
+    fn transit_handoff_keeps_the_wire_and_original_receipt_time() {
+        let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let outbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"transit data",
+        };
+        let wire = bundle.encode_with_crc32c();
+        assert_eq!(transit_destination(&wire, Some(50)), Some(50));
+        assert_eq!(transit_destination(&wire, Some(51)), None);
+        store_incoming_wire(&inbox, &wire).unwrap();
+        let frame = inbox.oldest().unwrap().unwrap();
+        let first_receipt = inbox.receipt_time_ms(&frame).unwrap();
+        inbox.stage_transit_handoff(&frame).unwrap();
+        assert!(inbox.oldest().unwrap().is_none());
+        inbox.flush_report_handoff(&outbox).unwrap();
+        assert_eq!(outbox.oldest().unwrap().as_deref(), Some(frame.as_slice()));
+        assert_eq!(outbox.receipt_time_ms(&frame).unwrap(), first_receipt);
+        let forwarded = transit_wire(&outbox, &frame, dtn_now_ms().unwrap(), 50).unwrap();
+        assert_eq!(Bundle::decode(&forwarded).unwrap(), bundle);
+        store_incoming_wire(&inbox, &wire).unwrap();
+        assert!(inbox.oldest().unwrap().is_none());
     }
 
     #[test]

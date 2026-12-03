@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Exercise a Rust TCPCL source, native Rust cFS relay, and native C BPNode sink.
+set -euo pipefail
+if [[ $# != 4 || ! "$3" =~ ^[1-9][0-9]{3,4}$ ]] || (( $3 < 1024 || $3 > 65530 )); then
+    echo "Usage: bash $0 LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE" >&2
+    exit 2
+fi
+legacy=$(realpath -e "$1")
+build=$(realpath -e "$2")
+base=$3
+flags=$(realpath -e "$4")
+cd -- "$(dirname -- "$0")/.."
+stage=$(mktemp -d)
+echo "Evidence directory: $stage"
+mkdir "$stage/cf"
+python3 "$legacy/demo/five_node.py" prepare-stream --build-dir "$build" --run-dir "$stage/legacy"
+make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS="$flags" \
+    BPNODE_FLAGS="-DRUST_BPNODE_SOURCE=20 -DRUST_BPNODE_DEST=50 -DRUST_BPNODE_DELIVERY_MID=0x19F1"
+cargo build --locked --example tcpcl_probe --example legacy_sink_bundle
+cp "$build/install/cpu1/core-cpu1" "$stage/"
+cp target/rust_bpnode_app.so "$stage/cf/"
+cp examples/cfs_bpnode_app.scr "$stage/cf/cfe_es_startup.scr"
+printf 'Plain application bytes via native Rust cFS relay\n' >"$stage/expected.ts"
+target/debug/examples/legacy_sink_bundle "$stage/legacy/node5/session" "$stage/expected.ts" "$stage/source.cbor"
+(cd "$stage" && exec env RUST_BPNODE_LISTEN="127.0.0.1:$((base + 2))" \
+    RUST_BPNODE_PEER="127.0.0.1:$((base + 5))" RUST_BPNODE_RELAY_NODE=50 \
+    RUST_BPNODE_TCPCL_LOCAL_EID=ipn:20.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:50.0 \
+    RUST_BPNODE_TCPCL_IN_PEER_EID=ipn:10.0 CFE_RAM_MOUNT=/ram2 \
+    timeout --kill-after=2s 22s ./core-cpu1 >relay.log 2>&1) &
+relay_pid=$!
+sink_pid=
+cleanup() {
+    kill "$relay_pid" ${sink_pid:+"$sink_pid"} 2>/dev/null || true
+    wait "$relay_pid" ${sink_pid:+"$sink_pid"} 2>/dev/null || true
+}
+trap cleanup EXIT
+for ((attempt = 0; attempt < 50; attempt++)); do
+    if target/debug/examples/tcpcl_probe "127.0.0.1:$((base + 2))" ipn:20.0 "$stage/source.cbor" >"$stage/source.log" 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
+grep -F 'transfer 1 acknowledged' "$stage/source.log"
+python3 - "$stage/rust-bpnode.db" <<'PYCODE'
+import sqlite3
+import sys
+import time
+
+for _ in range(50):
+    with sqlite3.connect(sys.argv[1]) as db:
+        if db.execute("SELECT COUNT(frame) FROM records").fetchone() == (1,):
+            break
+    time.sleep(0.05)
+else:
+    raise SystemExit("Expected one durable transit bundle while the sink is offline")
+PYCODE
+BPNODE_DEMO_PLAIN_SINK=1 timeout --kill-after=2s 15s python3 "$legacy/demo/five_node.py" node \
+    --run-dir "$stage/legacy" --node 5 --port-base "$base" >"$stage/sink.log" 2>&1 &
+sink_pid=$!
+for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ -f "$stage/legacy/node5/output/ground-000000.ts" ]] && break
+    sleep 0.05
+done
+cmp "$stage/expected.ts" "$stage/legacy/node5/output/ground-000000.ts"
+python3 - "$stage/rust-bpnode.db" <<'PYCODE'
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    if db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone() != (1, 0):
+        raise SystemExit("Transit queue did not release after acknowledgment")
+PYCODE
+echo "Verified native Rust relay retained transit data while the C sink was offline and delivered exact bytes"

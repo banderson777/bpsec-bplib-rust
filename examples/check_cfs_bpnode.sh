@@ -12,7 +12,7 @@ if [[ $# == 3 ]]; then tool=$(realpath -e "$3"); fi
 cd -- "$(dirname -- "$0")/.."
 stage=$(mktemp -d)
 echo "Smoke test directory: $stage"
-make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS="$flags" BPNODE_FLAGS="-DRUST_BPNODE_SMOKE -DRUST_BPNODE_ADU_MID=0x19F0 -DRUST_BPNODE_SOURCE=42 -DRUST_BPNODE_DEST=43 -DRUST_BPNODE_DELIVERY_MID=0x19F1 -DRUST_BPNODE_ALT_ADU_MID=0x19F2 -DRUST_BPNODE_ALT_DEST=44"
+make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS="$flags" BPNODE_FLAGS="-DRUST_BPNODE_SMOKE -DRUST_BPNODE_CONTACT_SMOKE -DRUST_BPNODE_ADU_MID=0x19F0 -DRUST_BPNODE_SOURCE=42 -DRUST_BPNODE_DEST=43 -DRUST_BPNODE_DELIVERY_MID=0x19F1 -DRUST_BPNODE_ALT_ADU_MID=0x19F2 -DRUST_BPNODE_ALT_DEST=44"
 mkdir "$stage/cf"
 route_env=()
 primary=43
@@ -46,6 +46,8 @@ PYCODE
 grep -F 'RUST_BPNODE: command pipe ready' "$stage/core.log"
 grep -F 'RUST_BPNODE: Software Bus housekeeping smoke passed' "$stage/core.log"
 grep -F 'RUST_BPNODE: Software Bus delivery smoke passed' "$stage/core.log"
+grep -F 'RUST_BPNODE: opened previously closed contacts' "$stage/core.log"
+grep -F 'RUST_BPNODE: held traffic before scheduled start' "$stage/core.log"
 grep -F 'RUST_BPNODE: route table smoke passed' "$stage/core.log"
 grep -F "RUST_BPNODE: ADU queued for IPN node $primary" "$stage/core.log"
 grep -F "RUST_BPNODE: ADU queued for IPN node $alternate" "$stage/core.log"

@@ -206,6 +206,12 @@ impl Store {
         tx.commit().map_err(io::Error::other)
     }
 
+    /// Stage a transit frame and retire its inbound copy atomically.
+    /// The frame retains its original ID and receipt baseline across the handoff.
+    pub fn stage_transit_handoff(&self, frame: &[u8]) -> io::Result<()> {
+        self.stage_report_handoff(frame, frame)
+    }
+
     /// Move one staged report to the outbound queue. A retry after an interrupted
     /// handoff reuses the same frame ID and bytes and is idempotent.
     pub fn flush_report_handoff(&self, output: &Store) -> io::Result<()> {
@@ -219,7 +225,17 @@ impl Store {
             .optional()
             .map_err(io::Error::other)?;
         if let Some((sequence, frame)) = item {
+            let transaction = output.0.unchecked_transaction().map_err(io::Error::other)?;
             output.accept(&frame)?;
+            if let Some(received) = self.receipt_time_ms(&frame)? {
+                transaction
+                    .execute(
+                        "UPDATE receipt_times SET dtn_ms=MIN(dtn_ms, ?) WHERE id=?",
+                        params![received, id(&frame)?],
+                    )
+                    .map_err(io::Error::other)?;
+            }
+            transaction.commit().map_err(io::Error::other)?;
             self.0
                 .execute("DELETE FROM report_handoff WHERE sequence=?", [sequence])
                 .map_err(io::Error::other)?;

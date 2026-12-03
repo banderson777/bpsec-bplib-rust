@@ -13,6 +13,12 @@
 #include "cfe_tbl_fcncodes.h"
 #endif
 
+extern void RustBpNode_SetContacts(uint32 mask);
+extern void RustBpNode_SetSchedule(uint64 primary_start, uint64 primary_end,
+                                   uint64 alternate_start, uint64 alternate_end);
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+extern uint64 RustBpNode_DtnNow(void);
+#endif
 extern bool RustBpNode_StartEgress(void);
 extern void RustBpNode_StopEgress(void);
 extern uint32 RustBpNode_Forwarded(void);
@@ -167,14 +173,56 @@ static int32 ValidateConfig(void *data)
     return timeout >= 10 && timeout <= 1000 ? CFE_SUCCESS : -1;
 }
 
-/** Copy the active timeout while holding a cFE table address. */
-static CFE_Status_t ReadTimeout(CFE_TBL_Handle_t table, uint32 *timeout)
+/** Copy a single-word table while holding its cFE table address. */
+static CFE_Status_t ReadTableWord(CFE_TBL_Handle_t table, uint32 *value)
 {
     void *data = NULL;
     CFE_Status_t status = CFE_TBL_GetAddress(&data, table);
     if (status == CFE_SUCCESS || status == CFE_TBL_INFO_UPDATED)
     {
-        *timeout = *(const uint32 *)data;
+        *value = *(const uint32 *)data;
+        return CFE_TBL_ReleaseAddress(table);
+    }
+    return status;
+}
+
+/** Accept only the primary and alternate contact enable bits. */
+static int32 ValidateContacts(void *data)
+{
+    return *(const uint32 *)data <= 3 ? CFE_SUCCESS : -1;
+}
+
+typedef struct
+{
+    uint64 PrimaryStart;
+    uint64 PrimaryEnd;
+    uint64 AlternateStart;
+    uint64 AlternateEnd;
+} RustBpNode_Schedule_t;
+
+/** Accept a bounded DTN-time window or the unrestricted zero pair. */
+static bool ValidWindow(uint64 start, uint64 end)
+{
+    return (start == 0 && end == 0) || start < end;
+}
+
+static int32 ValidateSchedule(void *data)
+{
+    const RustBpNode_Schedule_t *schedule = data;
+    return ValidWindow(schedule->PrimaryStart, schedule->PrimaryEnd) &&
+           ValidWindow(schedule->AlternateStart, schedule->AlternateEnd) ? CFE_SUCCESS : -1;
+}
+
+/** Copy the active schedule into Rust, then release the table buffer. */
+static CFE_Status_t ApplySchedule(CFE_TBL_Handle_t table)
+{
+    void *data = NULL;
+    CFE_Status_t status = CFE_TBL_GetAddress(&data, table);
+    if (status == CFE_SUCCESS || status == CFE_TBL_INFO_UPDATED)
+    {
+        const RustBpNode_Schedule_t *schedule = data;
+        RustBpNode_SetSchedule(schedule->PrimaryStart, schedule->PrimaryEnd,
+                               schedule->AlternateStart, schedule->AlternateEnd);
         return CFE_TBL_ReleaseAddress(table);
     }
     return status;
@@ -189,6 +237,15 @@ void RustBpNode_AppMain(void)
     BPNode_NodeMibCountersHkTlm_t telemetry = {0};
     CFE_TBL_Handle_t table;
     uint32 timeout = 250;
+    CFE_TBL_Handle_t contact_table;
+    CFE_TBL_Handle_t schedule_table;
+    const RustBpNode_Schedule_t default_schedule = {0};
+    uint32 contacts;
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+    const uint32 default_contacts = 0;
+#else
+    const uint32 default_contacts = 3;
+#endif
     const uint32 default_timeout = 250;
 
 #if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
@@ -207,10 +264,18 @@ void RustBpNode_AppMain(void)
     }
 #endif
 
-    if (CFE_TBL_Register(&table, "Config", sizeof(default_timeout), CFE_TBL_OPT_DEFAULT,
+    if (CFE_TBL_Register(&schedule_table, "Schedule", sizeof(default_schedule), CFE_TBL_OPT_DEFAULT,
+                         ValidateSchedule) != CFE_SUCCESS ||
+        CFE_TBL_Load(schedule_table, CFE_TBL_SRC_ADDRESS, &default_schedule) != CFE_SUCCESS ||
+        ApplySchedule(schedule_table) != CFE_SUCCESS ||
+        CFE_TBL_Register(&contact_table, "Contacts", sizeof(default_contacts), CFE_TBL_OPT_DEFAULT,
+                         ValidateContacts) != CFE_SUCCESS ||
+        CFE_TBL_Load(contact_table, CFE_TBL_SRC_ADDRESS, &default_contacts) != CFE_SUCCESS ||
+        ReadTableWord(contact_table, &contacts) != CFE_SUCCESS ||
+        CFE_TBL_Register(&table, "Config", sizeof(default_timeout), CFE_TBL_OPT_DEFAULT,
                          ValidateConfig) != CFE_SUCCESS ||
         CFE_TBL_Load(table, CFE_TBL_SRC_ADDRESS, &default_timeout) != CFE_SUCCESS ||
-        ReadTimeout(table, &timeout) != CFE_SUCCESS ||
+        ReadTableWord(table, &timeout) != CFE_SUCCESS ||
         CFE_SB_CreatePipe(&pipe, 16, "RUST_BPNODE_CMD") != CFE_SUCCESS ||
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_CMD_MID), pipe) != CFE_SUCCESS ||
         CFE_MSG_Init(&telemetry.TelemetryHeader.Msg,
@@ -233,6 +298,7 @@ void RustBpNode_AppMain(void)
         return;
     }
 #endif
+    RustBpNode_SetContacts(contacts);
     if (!RustBpNode_StartEgress())
     {
         CFE_ES_WriteToSysLog("RUST_BPNODE: egress initialization failed\n");
@@ -251,6 +317,15 @@ void RustBpNode_AppMain(void)
     while (CFE_ES_RunLoop(&status))
     {
         CFE_Status_t received;
+        CFE_TBL_Manage(contact_table);
+        CFE_TBL_Manage(schedule_table);
+        if (ReadTableWord(contact_table, &contacts) != CFE_SUCCESS ||
+            ApplySchedule(schedule_table) != CFE_SUCCESS)
+        {
+            status = CFE_ES_RunStatus_APP_ERROR;
+            break;
+        }
+        RustBpNode_SetContacts(contacts);
 #if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
         CFE_TBL_Manage(route_table);
         if (ReadRoute(route_table, &route) != CFE_SUCCESS)
@@ -267,7 +342,7 @@ void RustBpNode_AppMain(void)
         }
 #endif
         CFE_TBL_Manage(table);
-        if (ReadTimeout(table, &timeout) != CFE_SUCCESS)
+        if (ReadTableWord(table, &timeout) != CFE_SUCCESS)
         {
             status = CFE_ES_RunStatus_APP_ERROR;
             break;
@@ -317,6 +392,32 @@ void RustBpNode_AppMain(void)
 #if defined(RUST_BPNODE_SMOKE) && defined(RUST_BPNODE_DELIVERY_MID) && defined(RUST_BPNODE_ADU_MID)
             if (SeedDeliveryFixture(&buffer->Msg, route_table, &route))
             {
+                continue;
+            }
+#endif
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+            CFE_MSG_FcnCode_t contact_code;
+            if (CFE_MSG_GetFcnCode(&buffer->Msg, &contact_code) == CFE_SUCCESS && contact_code == 125)
+            {
+                const uint32 open = 3;
+                const uint64 now = RustBpNode_DtnNow();
+                const RustBpNode_Schedule_t schedule = {now + 1500, now + 9000, now + 1500, now + 9000};
+                if (contacts == 0 && RustBpNode_Forwarded() == 0 && now != 0 &&
+                    CFE_TBL_Load(schedule_table, CFE_TBL_SRC_ADDRESS, &schedule) == CFE_SUCCESS &&
+                    CFE_TBL_Load(contact_table, CFE_TBL_SRC_ADDRESS, &open) == CFE_SUCCESS)
+                {
+                    CFE_ES_WriteToSysLog("RUST_BPNODE: opened previously closed contacts\n");
+                }
+                continue;
+            }
+#endif
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+            if (CFE_MSG_GetFcnCode(&buffer->Msg, &contact_code) == CFE_SUCCESS && contact_code == 124)
+            {
+                if (contacts == 3 && RustBpNode_Forwarded() == 0)
+                {
+                    CFE_ES_WriteToSysLog("RUST_BPNODE: held traffic before scheduled start\n");
+                }
                 continue;
             }
 #endif
@@ -503,7 +604,13 @@ void RustBp_SmokeMain(void)
         {
             status = CFE_ES_RunStatus_APP_EXIT;
         }
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+        else if (OS_TaskDelay(800) == OS_SUCCESS && SendCommand(125) &&
+                 OS_TaskDelay(500) == OS_SUCCESS && SendCommand(124) &&
+                 (getenv("RUST_BPNODE_ROUTE_FILE") == NULL || ActivateRouteFile()) && CheckDelivery())
+#else
         else if ((getenv("RUST_BPNODE_ROUTE_FILE") == NULL || ActivateRouteFile()) && CheckDelivery())
+#endif
         {
             CFE_ES_WriteToSysLog("RUST_BPNODE: Software Bus delivery smoke passed\n");
             status = CFE_ES_RunStatus_APP_EXIT;
