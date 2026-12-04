@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 });
             }
             let mut window=std::time::Instant::now();
+            let mut limiter = bpsec_bplib_rust::pause::PauseLimiter::default();
             let mut ingress=0;
             let mut sequence=0u64;
             for stream in listener.incoming() {
@@ -67,7 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Ok(stream) => {
                         if window.elapsed()>=Duration::from_secs(1){window=std::time::Instant::now();ingress=0;}
                         sequence=sequence.wrapping_add(1);
-                        if let Err(err) = store.receive_controlled(stream, timeout,policy,&mut ingress,sequence) {
+                        if let Err(err) = store.receive_controlled(stream, timeout,policy,&mut ingress,sequence,&mut limiter) {
                             eprintln!("receive: {err}");
                         }
                     }

@@ -2,7 +2,7 @@
 
 ## Deployment and configuration
 
-Run `custody_node run DB LISTEN NEXT_ADDR_OR_sink pause.conf`. Omit the final argument or use a file containing `enabled=false` to disable generation, processing and alternate routing. Configuration is read at startup. Enabled peers use the Rust host custody transport. The cFS/TCPCL flight application and legacy C nodes have no Pause Bundle handler.
+Run `custody_node run DB LISTEN NEXT_ADDR_OR_sink pause.conf`. Omit the final argument or use a file containing `enabled=false` to disable generation, processing and alternate routing. Configuration is read at startup. Enabled peers use the Rust host custody transport. The native Rust cFE custody relay can send a separate TCPCL Pause after upstream CCS acceptance when RUST_BPSEC_RELAY_PAUSE_CONFIG names a policy file. Its correlation field contains the upstream custody sequence ID and number as two big-endian u64 values. Legacy C peers acknowledge TCPCL transfers and have no Pause scheduler.
 
 Example for a relay between nodes 1 and 3:
 
@@ -16,12 +16,15 @@ storage_percent=75
 ingress_bytes_per_second=1048576
 ingress_percent=85
 pause_seconds=2
+# pause_min_interval_seconds=30  # Optional override
 max_pause_seconds=5
 # encryption_key_file=adjacency.key
 # Optional preconfigured second path to the same destination
 # alternate_addr=127.0.0.1:5014
 # alternate_node=4
 ```
+
+Omit `pause_min_interval_seconds` to use the configured `pause_seconds` as the minimum time between notifications to each peer. An explicit override must be positive. A zero pause period with no override allows a notification on every qualifying transfer. Set a positive override to rate-limit that case. Each peer has its own monotonic timer, reserved before sending, including failed attempts. Reconnects preserve the timer and process restart resets it. Normal custody acknowledgments continue throughout suppression.
 
 IDs are positive packed IPN node numbers. Configure the adjacent sender's downstream ID to match the receiver's local ID. Each receiver in v2 has one configured upstream identity. At chain endpoints the unused adjacent ID may be a positive placeholder. Percentages are integers 1–100. Budgets are positive bytes and bytes per second. Pause durations and receiver caps are unsigned 64-bit whole seconds, inclusive of zero and 18446744073709551615. Zero requests no hold. A lease starts upon receipt. Configure both peers with seconds fields when upgrading from the experimental millisecond profile. Configure alternate paths to reach the same destination without loops. The sink retains delivered frames until the application manages storage.
 

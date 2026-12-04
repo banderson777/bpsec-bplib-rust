@@ -285,6 +285,16 @@ fn run_contacts(
     let mut next_index = next_sequence;
     let mut reconnects = 0;
     let mut inbox = DuplexInbox::default();
+    let pause_policy = std::env::var_os("RUST_BPSEC_RELAY_PAUSE_CONFIG")
+        .map(|path| bpsec_bplib_rust::pause::Policy::load(Path::new(&path)))
+        .transpose()?
+        .flatten();
+    if pause_policy.is_some_and(|p| p.local != NODE.0 || p.upstream != 20) {
+        return Err("Pause policy must match the local and upstream contact EIDs".into());
+    }
+    let mut limiter = bpsec_bplib_rust::pause::PauseLimiter::default();
+    let mut ingress_bytes = 0u64;
+    let mut ingress_window = Instant::now();
     let mut remaining = count as u64 - next_sequence;
     let mut reply_id = next_sequence + 1;
     while remaining != 0 {
@@ -378,6 +388,41 @@ fn run_contacts(
                         "upstream custody acknowledgment for {index} failed: {error}"
                     )
                     .into())
+                }
+            }
+        }
+        // A Pause is a separate TCPCL transfer after the ordinary custody signal.
+        if let Some(policy) = pause_policy {
+            let instant = Instant::now();
+            if instant.duration_since(ingress_window) >= Duration::from_secs(1) {
+                ingress_window = instant;
+                ingress_bytes = 0;
+            }
+            ingress_bytes = ingress_bytes.saturating_add(wire.len() as u64);
+            let stored = store.pending()?.iter().map(|r| r.wire.len() as u64).sum();
+            let mut correlation = [0; 16];
+            correlation[..8].copy_from_slice(&record.upstream.sequence_id.to_be_bytes());
+            correlation[8..].copy_from_slice(&record.upstream.sequence_number.to_be_bytes());
+            if let Some(signal) = limiter.signal(
+                policy,
+                &correlation,
+                stored,
+                ingress_bytes,
+                reply_id,
+                instant,
+            )? {
+                let result = inbox.send_reply(
+                    &mut DeadlineStream::new(&mut upstream, WAIT)?,
+                    &local,
+                    &upstream_peer,
+                    17000,
+                    reply_id,
+                    &signal,
+                );
+                reply_id += 1;
+                if let Err(error) = result {
+                    eprintln!("Rust relay Pause transfer failed: {error}");
+                    let _ = upstream.shutdown(std::net::Shutdown::Both);
                 }
             }
         }

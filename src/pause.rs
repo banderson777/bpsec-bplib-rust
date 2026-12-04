@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Site-private service endpoints must agree on the configured adjacent node numbers.
@@ -19,8 +19,36 @@ pub struct Policy {
     pub ingress_bytes_per_second: u64,
     pub storage_percent: u64,
     pub ingress_percent: u64,
+    pub pause_min_interval_seconds: u64,
     pub pause_seconds: u64,
     pub max_pause_seconds: u64,
+}
+/// Tracks the last notification attempt per configured neighbor across contacts.
+#[derive(Default)]
+pub struct PauseLimiter(BTreeMap<u64, Instant>);
+
+impl PauseLimiter {
+    /// Reserve the interval before transmission so an ambiguous send cannot cause a burst.
+    pub fn signal(
+        &mut self,
+        policy: Policy,
+        key: &[u8],
+        stored: u64,
+        ingress: u64,
+        sequence: u64,
+        now: Instant,
+    ) -> io::Result<Option<Vec<u8>>> {
+        if self.0.get(&policy.upstream).is_some_and(|last| {
+            now.duration_since(*last) < Duration::from_secs(policy.pause_min_interval_seconds)
+        }) {
+            return Ok(None);
+        }
+        let signal = policy.signal(key, stored, ingress, sequence)?;
+        if signal.is_some() {
+            self.0.insert(policy.upstream, now);
+        }
+        Ok(signal)
+    }
 }
 fn invalid() -> io::Error {
     io::Error::new(
@@ -98,6 +126,14 @@ impl Policy {
             |v: Option<&str>| v.ok_or_else(invalid)?.parse::<u64>().map_err(|_| invalid());
         let pause_seconds = seconds(settings.remove("pause_seconds"))?;
         let max_pause_seconds = seconds(settings.remove("max_pause_seconds"))?;
+        let pause_min_interval_seconds = match settings.remove("pause_min_interval_seconds") {
+            Some(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(invalid)?,
+            None => pause_seconds,
+        };
         let mut number = |k| {
             settings
                 .remove(k)
@@ -108,6 +144,7 @@ impl Policy {
                 .ok_or_else(invalid)
         };
         let p = Self {
+            pause_min_interval_seconds,
             encryption_key,
             alternate,
             local: number("local_node")?,
@@ -233,10 +270,36 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An omitted resend interval follows the advertised lease, including a zero lease.
+    #[test]
+    fn resend_interval_defaults_to_configured_lease() {
+        let mut random = [0; 8];
+        openssl::rand::rand_bytes(&mut random).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("pause-policy-{}", u64::from_be_bytes(random)));
+        for (lease, setting, expected) in [
+            (72, "", Some(72)),
+            (0, "", Some(0)),
+            (72, "pause_min_interval_seconds=5", Some(5)),
+            (0, "pause_min_interval_seconds=0", None),
+        ] {
+            fs::write(&path, format!("enabled=true\nlocal_node=2\nupstream_node=1\ndownstream_node=3\nstorage_bytes=100\ningress_bytes_per_second=1000\nstorage_percent=75\ningress_percent=90\npause_seconds={lease}\nmax_pause_seconds=10\n{setting}")).unwrap();
+            assert_eq!(
+                Policy::load(&path)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.pause_min_interval_seconds),
+                expected
+            );
+        }
+        fs::remove_file(path).unwrap();
+    }
+
     /// Exercise the threshold boundaries and matching rules with serialized BP bundles.
     #[test]
     fn threshold_identity_and_duration() {
         let rx = Policy {
+            pause_min_interval_seconds: 30,
             encryption_key: None,
             alternate: None,
             local: 2,
@@ -255,6 +318,23 @@ mod tests {
             ..rx
         };
         let id = [7; 16];
+        let mut limiter = PauseLimiter::default();
+        let now = Instant::now();
+        assert!(limiter.signal(rx, &id, 0, 0, 1, now).unwrap().is_none());
+        assert!(limiter.signal(rx, &id, 75, 0, 2, now).unwrap().is_some());
+        assert!(limiter
+            .signal(rx, &id, 75, 0, 3, now + Duration::from_secs(29))
+            .unwrap()
+            .is_none());
+        assert!(limiter
+            .signal(Policy { upstream: 4, ..rx }, &id, 75, 0, 4, now)
+            .unwrap()
+            .is_some());
+        assert!(limiter
+            .signal(rx, &id, 75, 0, 5, now + Duration::from_secs(30))
+            .unwrap()
+            .is_some());
+
         assert!(rx.signal(&id, 74, 899, 1).unwrap().is_none());
         for (stored, ingress, reason) in [(75, 0, 1), (0, 900, 2), (80, 999, 3)] {
             let wire = rx.signal(&id, stored, ingress, 1).unwrap().unwrap();

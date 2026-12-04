@@ -245,7 +245,7 @@ impl Store {
 
     /// One transfer per connection gives interrupted frames a clean retry boundary.
     pub fn receive_one(&self, stream: TcpStream, timeout: Duration) -> io::Result<()> {
-        self.receive_controlled(stream, timeout, None, &mut 0, 0)
+        self.receive_controlled(stream, timeout, None, &mut 0, 0, &mut Default::default())
     }
 
     /// Commit and ACK first, then evaluate logical pending storage and the ingress meter.
@@ -256,6 +256,7 @@ impl Store {
         policy: Option<crate::pause::Policy>,
         ingress: &mut u64,
         sequence: u64,
+        limiter: &mut crate::pause::PauseLimiter,
     ) -> io::Result<()> {
         let mut link = StcpConnection::new(stream, MAX_FRAME, timeout)?;
         let frame = link.receive()?;
@@ -272,7 +273,14 @@ impl Store {
                     |row| row.get(0),
                 )
                 .map_err(io::Error::other)?;
-            if let Some(signal) = p.signal(key, stored, *ingress, sequence)? {
+            if let Some(signal) = limiter.signal(
+                p,
+                key,
+                stored,
+                *ingress,
+                sequence,
+                std::time::Instant::now(),
+            )? {
                 link.send(&signal)?;
             }
         }

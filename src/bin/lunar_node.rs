@@ -70,6 +70,7 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
     }
     let timeout = Duration::from_secs(2);
     let mut interval = Instant::now();
+    let mut limiter = bpsec_bplib_rust::pause::PauseLimiter::default();
     let mut ingress = 0;
     let mut sequence = 0;
     println!("ready");
@@ -84,9 +85,14 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
                     let mut p = policy;
                     p.upstream = *peer;
                     sequence += 1;
-                    if let Err(e) =
-                        store.receive_controlled(sock, timeout, Some(p), &mut ingress, sequence)
-                    {
+                    if let Err(e) = store.receive_controlled(
+                        sock,
+                        timeout,
+                        Some(p),
+                        &mut ingress,
+                        sequence,
+                        &mut limiter,
+                    ) {
                         eprintln!("receive {peer}: {e}");
                     }
                 }
