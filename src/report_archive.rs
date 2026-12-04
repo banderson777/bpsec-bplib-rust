@@ -20,7 +20,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 /// The maximum wire bundle supported by the lab collector.
 pub const REPORT_LIMIT: usize = 17_000;
 
-/// Locally addressed report storage. File names identify receptions rather than subjects.
+/// Locally addressed report storage. Published names identify the exact received wire bytes.
 pub struct ReportArchive {
     directory: PathBuf,
     endpoint: Ipn,
@@ -92,7 +92,9 @@ impl ReportArchive {
         openssl::rand::rand_bytes(&mut random).map_err(io::Error::other)?;
         let id = u128::from_be_bytes(random);
         let temporary = self.directory.join(format!(".report-{id:032x}"));
-        let published = self.directory.join(format!("report-{id:032x}.{suffix}"));
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(wire);
+        let published = self.directory.join(format!("report-{digest:x}.{suffix}"));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -119,7 +121,15 @@ impl ReportArchive {
                 file.write_all(wire)?;
             }
             file.sync_all()?;
-            fs::hard_link(&temporary, &published)?;
+            // Concurrent receptions can publish the same complete report.
+            // Only a regular file at the content-derived name counts as success.
+            if let Err(error) = fs::hard_link(&temporary, &published) {
+                if error.kind() != io::ErrorKind::AlreadyExists
+                    || !fs::symlink_metadata(&published)?.is_file()
+                {
+                    return Err(error);
+                }
+            }
             Ok(())
         })();
         let cleanup = fs::remove_file(&temporary);

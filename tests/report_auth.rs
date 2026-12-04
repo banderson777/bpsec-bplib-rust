@@ -46,7 +46,15 @@ fn verifies_report_source_before_publication() {
     assert_eq!(fs::read_dir(root.join("reports")).unwrap().count(), 0);
     let signed =
         add_payload_bib_with_scope(&wire, &[11; 64], reporter, IntegrityScope::FULL).unwrap();
-    let path = archive.save(&signed).unwrap();
+    let (path, retry) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| archive.save(&signed).unwrap());
+        let second = archive.save(&signed).unwrap();
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(path, retry);
+    let reopened = ReportArchive::open(&root.join("reports"), endpoint).unwrap();
+    assert_eq!(reopened.save(&signed).unwrap(), path);
+    assert_eq!(fs::read_dir(root.join("reports")).unwrap().count(), 1);
     assert!(path.is_file());
     std::env::remove_var("RUST_BPSEC_REPORT_KEYS");
     fs::remove_dir_all(root).unwrap();
