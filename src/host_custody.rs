@@ -203,8 +203,19 @@ impl Store {
         timeout: Duration,
         policy: Option<crate::pause::Policy>,
     ) -> io::Result<(bool, Duration)> {
+        let (sent, delay) = self.forward_measured(peer, timeout, policy)?;
+        Ok((sent.is_some(), delay))
+    }
+
+    /// Return the acknowledged bundle wire length, excluding the host transfer ID.
+    pub fn forward_measured(
+        &self,
+        peer: SocketAddr,
+        timeout: Duration,
+        policy: Option<crate::pause::Policy>,
+    ) -> io::Result<(Option<usize>, Duration)> {
         let Some(frame) = self.oldest().map_err(io::Error::other)? else {
-            return Ok((false, Duration::ZERO));
+            return Ok((None, Duration::ZERO));
         };
         let key = id(&frame)?;
         let tcp = TcpStream::connect_timeout(&peer, timeout)?;
@@ -225,7 +236,7 @@ impl Store {
         } else {
             Duration::ZERO
         };
-        Ok((true, delay))
+        Ok((Some(frame.len() - ID_BYTES), delay))
     }
 
     /// Release a pending frame after local delivery, retaining its replay record.
@@ -296,7 +307,40 @@ impl Store {
 
     /// One transfer per connection gives interrupted frames a clean retry boundary.
     pub fn receive_one(&self, stream: TcpStream, timeout: Duration) -> io::Result<()> {
-        self.receive_controlled(stream, timeout, None, &mut 0, 0, &mut Default::default())
+        self.receive_measured(stream, timeout).map(|_| ())
+    }
+
+    /// Receive and acknowledge a frame, returning its encoded bundle length.
+    pub fn receive_measured(&self, stream: TcpStream, timeout: Duration) -> io::Result<usize> {
+        let (_, frame) = self.receive_and_acknowledge(stream, timeout, |_, _| {})?;
+        Ok(frame.len() - ID_BYTES)
+    }
+
+    /// Observe completed host frames at the admission boundary before acknowledgment.
+    pub fn receive_observed(
+        &self,
+        stream: TcpStream,
+        timeout: Duration,
+        observe: impl FnOnce(usize, bool),
+    ) -> io::Result<()> {
+        self.receive_and_acknowledge(stream, timeout, observe)
+            .map(|_| ())
+    }
+
+    /// Commit a complete host frame before sending its custody ACK.
+    fn receive_and_acknowledge(
+        &self,
+        stream: TcpStream,
+        timeout: Duration,
+        observe: impl FnOnce(usize, bool),
+    ) -> io::Result<(StcpConnection, Vec<u8>)> {
+        let mut link = StcpConnection::new(stream, MAX_FRAME, timeout)?;
+        let frame = link.receive()?;
+        let result = self.accept(&frame);
+        observe(frame.len().saturating_sub(ID_BYTES), result.is_ok());
+        result?;
+        link.send(&[ACK, id(&frame)?].concat())?;
+        Ok((link, frame))
     }
 
     /// Commit and ACK first, then evaluate logical pending storage and the ingress meter.
@@ -309,11 +353,8 @@ impl Store {
         sequence: u64,
         limiter: &mut crate::pause::PauseLimiter,
     ) -> io::Result<()> {
-        let mut link = StcpConnection::new(stream, MAX_FRAME, timeout)?;
-        let frame = link.receive()?;
-        self.accept(&frame)?;
+        let (mut link, frame) = self.receive_and_acknowledge(stream, timeout, |_, _| {})?;
         let key = id(&frame)?;
-        link.send(&[ACK, key].concat())?;
         if let Some(p) = policy {
             *ingress = ingress.saturating_add(frame.len() as u64);
             let stored = self

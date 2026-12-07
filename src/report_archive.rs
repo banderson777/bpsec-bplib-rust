@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -122,12 +122,23 @@ impl ReportArchive {
             }
             file.sync_all()?;
             // Concurrent receptions can publish the same complete report.
-            // Only a regular file at the content-derived name counts as success.
+            // Confirm that the published bytes are intact before acknowledging a retry.
             if let Err(error) = fs::hard_link(&temporary, &published) {
                 if error.kind() != io::ErrorKind::AlreadyExists
                     || !fs::symlink_metadata(&published)?.is_file()
                 {
                     return Err(error);
+                }
+                let expected = fs::read(&temporary)?;
+                let mut existing = Vec::new();
+                File::open(&published)?
+                    .take(expected.len() as u64 + 1)
+                    .read_to_end(&mut existing)?;
+                if existing != expected {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "published report differs from the received report",
+                    ));
                 }
             }
             Ok(())

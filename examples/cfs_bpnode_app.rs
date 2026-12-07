@@ -39,6 +39,7 @@ pub extern "C" fn RustBpNode_Dispatch(command: u32) -> bool {
 /// Reset the worker-owned bundle totals. The cFE task resets its ADU totals.
 fn reset_bundle_counters(counters: &mut Counters) {
     FORWARDED.store(0, Ordering::Relaxed);
+    RECEIVED.store(0, Ordering::Relaxed);
     counters.deleted = 0;
     counters.expired = 0;
 }
@@ -61,6 +62,7 @@ fn reset_counter(counters: &mut Counters, counter: u32) {
         2 => FORWARDED.store(0, Ordering::Relaxed),
         4 => counters.deleted = 0,
         5 => counters.expired = 0,
+        6 => RECEIVED.store(0, Ordering::Relaxed),
         3 => (), // ADU counters are owned by the cFE task.
         _ => {
             counters.rejected = counters.rejected.saturating_add(1);
@@ -599,6 +601,7 @@ fn send_tcpcl_frame(
     };
     send_bundle(&mut socket, &peer, 1, 4096, wire)?;
     store.release_local(frame)?;
+    count_transfer(&EGRESS_TOTALS, wire.len());
     Ok(())
 }
 
@@ -662,6 +665,69 @@ fn forward_tcpcl_route(
     }
     send_tcpcl_frame(store, &frame, address, local, remote, key)?;
     Ok(true)
+}
+
+/// Encoded wire bits and acknowledged transfers since the previous report.
+#[repr(C)]
+pub struct TransferTotals {
+    bits: u64,
+    count: u64,
+}
+
+static EGRESS_TOTALS: Mutex<TransferTotals> = Mutex::new(TransferTotals { bits: 0, count: 0 });
+static INGRESS_TOTALS: Mutex<TransferTotals> = Mutex::new(TransferTotals { bits: 0, count: 0 });
+
+static REJECTED_INGRESS_TOTALS: Mutex<TransferTotals> =
+    Mutex::new(TransferTotals { bits: 0, count: 0 });
+static RECEIVED: AtomicU32 = AtomicU32::new(0);
+
+/// Report accepted inbound bundles since the last bundle-counter reset.
+#[no_mangle]
+pub extern "C" fn RustBpNode_Received() -> u32 {
+    RECEIVED.load(Ordering::Relaxed)
+}
+
+/// Read and reset the interval totals for complete transfers rejected on admission.
+#[no_mangle]
+pub extern "C" fn RustBpNode_TakeRejectedIngressTotals() -> TransferTotals {
+    take_transfer_totals(&REJECTED_INGRESS_TOTALS)
+}
+
+/// Record the admission decision separately from the transport acknowledgment.
+fn record_ingress(bytes: usize, accepted: bool) {
+    if accepted {
+        count_transfer(&INGRESS_TOTALS, bytes);
+        let _ = RECEIVED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            Some(count.saturating_add(1))
+        });
+    } else {
+        count_transfer(&REJECTED_INGRESS_TOTALS, bytes);
+    }
+}
+
+/// Take a consistent egress interval snapshot and clear it for the next report.
+#[no_mangle]
+pub extern "C" fn RustBpNode_TakeEgressTotals() -> TransferTotals {
+    take_transfer_totals(&EGRESS_TOTALS)
+}
+
+/// Take a consistent ingress interval snapshot and clear it for the next report.
+#[no_mangle]
+pub extern "C" fn RustBpNode_TakeIngressTotals() -> TransferTotals {
+    take_transfer_totals(&INGRESS_TOTALS)
+}
+
+/// Snapshot and zero both counters under the same lock.
+fn take_transfer_totals(source: &Mutex<TransferTotals>) -> TransferTotals {
+    let mut totals = source.lock().unwrap_or_else(|error| error.into_inner());
+    std::mem::replace(&mut *totals, TransferTotals { bits: 0, count: 0 })
+}
+
+/// Add the actual encoded bundle length to the current reporting interval.
+fn count_transfer(target: &Mutex<TransferTotals>, bytes: usize) {
+    let mut totals = target.lock().unwrap_or_else(|error| error.into_inner());
+    totals.bits = totals.bits.saturating_add((bytes as u64).saturating_mul(8));
+    totals.count = totals.count.saturating_add(1);
 }
 
 fn note_forward(result: std::io::Result<bool>) {
@@ -780,7 +846,12 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             }
                         }
                         if contact_open(PRIMARY_CONTACT) {
-                            store.forward_one(peer, Duration::from_secs(1))
+                            let (sent, _) =
+                                store.forward_measured(peer, Duration::from_secs(1), None)?;
+                            if let Some(bytes) = sent {
+                                count_transfer(&EGRESS_TOTALS, bytes);
+                            }
+                            Ok(sent.is_some())
                         } else {
                             Ok(false)
                         }
@@ -826,7 +897,7 @@ fn receive_tcpcl(
     expected_peer: &str,
     key: Option<&[u8; 32]>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
-) -> std::io::Result<()> {
+) -> std::io::Result<usize> {
     receive_tcpcl_with_limit(
         store,
         socket,
@@ -835,6 +906,7 @@ fn receive_tcpcl(
         key,
         archive,
         RustBpNode_TcpclBundleLimit(),
+        record_ingress,
     )
 }
 
@@ -847,7 +919,8 @@ fn receive_tcpcl_with_limit(
     key: Option<&[u8; 32]>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
     limit: u32,
-) -> std::io::Result<()> {
+    mut observe_admission: impl FnMut(usize, bool),
+) -> std::io::Result<usize> {
     use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle_with_commit, SessionInit};
     use std::io;
 
@@ -867,54 +940,67 @@ fn receive_tcpcl_with_limit(
             "unexpected TCPCL peer identity",
         ));
     }
-    receive_bundle_with_commit(&mut socket, &local, limit as usize, |wire| {
-        if let Some(archive) =
-            archive.filter(|_| bpsec_bplib_rust::report_archive::is_administrative(wire))
-        {
-            archive.save(wire)?;
-            return Ok(());
-        }
-        let relay_node = configured_node("RUST_BPNODE_RELAY_NODE")?;
-        if key.is_none() {
-            if let Some(destination) = transit_destination(wire, relay_node) {
-                let now =
-                    dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-                bpsec_bplib_rust::bpsec::prepare_plain_forwarding(wire, destination, 0, now)
-                    .map_err(io::Error::other)?;
-                return store_incoming_wire(store, wire);
-            }
-        }
-        let plaintext;
-        let wire = if let Some(key) = key {
-            let opened = bpsec_bplib_rust::bpsec::unprotect_for_delivery(key, wire)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            // The C lab source carries forwarding extensions. The local delivery
-            // queue retains the verified application bundle without hop state.
-            let bundle = Bundle::decode_legacy_lab(&opened)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            plaintext = if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 {
-                opened
-            } else {
-                bundle.encode_with_crc32c()
-            };
-            plaintext.as_slice()
-        } else {
-            wire
-        };
-        let bundle = decode_local_data(wire)?;
-        if bundle.creation_time_ms == 0
-            && bpsec_bplib_rust::bpsec::bundle_age_ms(wire)
-                .map_err(io::Error::other)?
-                .is_none()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "zero timestamp requires Bundle Age",
-            ));
-        }
-        store_incoming_wire(store, wire)
+    let (_, received) = receive_bundle_with_commit(&mut socket, &local, limit as usize, |wire| {
+        let result = admit_tcpcl_wire(store, wire, key, archive);
+        observe_admission(wire.len(), result.is_ok());
+        result
     })?;
-    Ok(())
+    Ok(received.len())
+}
+
+/// Validate and commit a fully received TCPCL wire image before acknowledging it.
+fn admit_tcpcl_wire(
+    store: &Store,
+    wire: &[u8],
+    key: Option<&[u8; 32]>,
+    archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
+) -> std::io::Result<()> {
+    use std::io;
+
+    if let Some(archive) =
+        archive.filter(|_| bpsec_bplib_rust::report_archive::is_administrative(wire))
+    {
+        archive.save(wire)?;
+        return Ok(());
+    }
+    let relay_node = configured_node("RUST_BPNODE_RELAY_NODE")?;
+    if key.is_none() {
+        if let Some(destination) = transit_destination(wire, relay_node) {
+            let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+            bpsec_bplib_rust::bpsec::prepare_plain_forwarding(wire, destination, 0, now)
+                .map_err(io::Error::other)?;
+            return store_incoming_wire(store, wire);
+        }
+    }
+    let plaintext;
+    let wire = if let Some(key) = key {
+        let opened = bpsec_bplib_rust::bpsec::unprotect_for_delivery(key, wire)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        // The C lab source carries forwarding extensions. The local delivery
+        // queue retains the verified application bundle without hop state.
+        let bundle = Bundle::decode_legacy_lab(&opened)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        plaintext = if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 {
+            opened
+        } else {
+            bundle.encode_with_crc32c()
+        };
+        plaintext.as_slice()
+    } else {
+        wire
+    };
+    let bundle = decode_local_data(wire)?;
+    if bundle.creation_time_ms == 0
+        && bpsec_bplib_rust::bpsec::bundle_age_ms(wire)
+            .map_err(io::Error::other)?
+            .is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "zero timestamp requires Bundle Age",
+        ));
+    }
+    store_incoming_wire(store, wire)
 }
 
 /// Commit wire bytes with a stable replay identity before acknowledgment.
@@ -1006,8 +1092,11 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
                             remote,
                             key.as_ref(),
                             archive.as_ref(),
-                        ),
-                        None => store.receive_one(socket, Duration::from_secs(1)),
+                        )
+                        .map(|_| ()),
+                        None => {
+                            store.receive_observed(socket, Duration::from_secs(1), record_ingress)
+                        }
                     };
                     if let Err(error) = result {
                         eprintln!("Rust BPNode receive: {error}");
@@ -1260,10 +1349,19 @@ mod tests {
             let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
             for accepted in [false, true] {
                 let (socket, _) = listener.accept().unwrap();
+                let mut observation = None;
                 let result = receive_tcpcl_with_limit(
-                    &inbox, socket, "ipn:43.0", "ipn:42.0", None, None, limit,
+                    &inbox,
+                    socket,
+                    "ipn:43.0",
+                    "ipn:42.0",
+                    None,
+                    None,
+                    limit,
+                    |bytes, admitted| observation = Some((bytes, admitted)),
                 );
                 assert_eq!(result.is_ok(), accepted);
+                assert_eq!(observation, accepted.then_some((expected.len(), true)));
                 let queued = inbox.oldest().unwrap();
                 assert_eq!(
                     queued.as_deref().map(|frame| &frame[16..]),
@@ -1324,10 +1422,26 @@ mod tests {
             let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
             for attempt in 0..4 {
                 let (socket, _) = listener.accept().unwrap();
-                assert_eq!(
-                    receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", Some(&key), None).is_ok(),
-                    attempt >= 2
+                let mut observation = None;
+                let result = receive_tcpcl_with_limit(
+                    &inbox,
+                    socket,
+                    "ipn:43.0",
+                    "ipn:42.0",
+                    Some(&key),
+                    None,
+                    RustBpNode_TcpclBundleLimit(),
+                    |bytes, admitted| observation = Some((bytes, admitted)),
                 );
+                let accepted = attempt >= 2;
+                assert_eq!(result.is_ok(), accepted);
+                let (bytes, admitted) = observation.expect("complete transfer reached admission");
+                assert_eq!(admitted, accepted);
+                if attempt == 0 {
+                    assert_eq!(bytes, expected.len());
+                } else {
+                    assert!(bytes > expected.len());
+                }
                 if attempt == 2 {
                     let frame = inbox.oldest().unwrap().unwrap();
                     assert_eq!(&frame[16..], expected);

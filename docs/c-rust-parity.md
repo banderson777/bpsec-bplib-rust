@@ -84,3 +84,14 @@ bundle-counter reset, including a restart run with an invalid admission lifetime
 Local delivery increments both the delivered ADU and delivered bundle counters,
 as in C. The native smoke verifies that an individual bundle-delivered reset
 leaves delivered ADUs intact and the bundle-counter reset clears both.
+
+Node MIB Reports also publishes acknowledged bundle egress bits and bundles per
+second. The byte count reflects the transmitted BP wire image, excluding host
+transfer IDs. The native smoke checks the active and idle intervals. C counts
+successful CLA egress, while Rust uses acknowledgment and local queue release.
+
+Native ingress counts complete bundle admission decisions before transport
+acknowledgment, excluding host transfer IDs. Accepted bundles feed the receive
+rate and cumulative count. Complete transfers refused during admission feed
+the rejection rate. Framing and session failures have no complete BP unit to
+count. The native smoke verifies receive counts and independent reset.

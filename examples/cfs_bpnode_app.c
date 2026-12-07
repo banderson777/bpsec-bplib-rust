@@ -27,6 +27,7 @@ extern bool RustBpNode_StartEgress(void);
 extern uint32 RustBpNode_AdvanceBootEra(void);
 extern void RustBpNode_StopEgress(void);
 extern uint32 RustBpNode_Forwarded(void);
+extern uint32 RustBpNode_Received(void);
 extern uint64 RustBpNode_Deletions(void);
 extern void RustBpNode_ResetCounter(uint32 counter);
 extern void RustBpNode_CleanStorage(void);
@@ -39,6 +40,14 @@ typedef struct
     uint32 BundleCount;
 } RustBpNode_StorageUsage_t;
 extern RustBpNode_StorageUsage_t RustBpNode_StorageUsage(void);
+typedef struct
+{
+    uint64 Bits;
+    uint64 Count;
+} RustBpNode_TransferTotals_t;
+extern RustBpNode_TransferTotals_t RustBpNode_TakeEgressTotals(void);
+extern RustBpNode_TransferTotals_t RustBpNode_TakeIngressTotals(void);
+extern RustBpNode_TransferTotals_t RustBpNode_TakeRejectedIngressTotals(void);
 extern bool RustBpNode_Dispatch(uint32 command);
 extern uint64 RustBpNode_Directives(void);
 extern int64 RustBpNode_Correlation(bool valid, int64 host_ms, int64 monotonic_ms,
@@ -344,6 +353,9 @@ static void ResetCounter(const CFE_SB_Buffer_t *buffer, uint32 *nodeCounters)
             case BUNDLE_AGENT_REJECTED_DIRECTIVE_COUNT:
                 RustBpNode_ResetCounter(1);
                 return;
+            case BUNDLE_COUNT_RECEIVED:
+                RustBpNode_ResetCounter(6);
+                return;
             case BUNDLE_COUNT_FORWARDED:
                 RustBpNode_ResetCounter(2);
                 return;
@@ -494,6 +506,15 @@ static bool SendNodeReportsHousekeeping(int64 initializedMs, uint32 bootEra, Adu
                                       uptimeMs > UINT32_MAX ? UINT32_MAX : (uint32)uptimeMs;
     const int64 intervalMs = packet.Payload.MonotonicTime - rates->SinceMs;
     const uint64 elapsed = intervalMs > 0 ? (uint64)intervalMs : 1;
+    const RustBpNode_TransferTotals_t ingress = RustBpNode_TakeIngressTotals();
+    packet.Payload.Rates[BUNDLE_INGRESS_RATE_BITS_PER_SEC] = RatePerSecond(ingress.Bits, elapsed);
+    packet.Payload.Rates[BUNDLE_INGRESS_RATE_BUNDLES_PER_SEC] = RatePerSecond(ingress.Count, elapsed);
+    const RustBpNode_TransferTotals_t rejected = RustBpNode_TakeRejectedIngressTotals();
+    packet.Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BITS_PER_SEC] = RatePerSecond(rejected.Bits, elapsed);
+    packet.Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BUNDLES_PER_SEC] = RatePerSecond(rejected.Count, elapsed);
+    const RustBpNode_TransferTotals_t egress = RustBpNode_TakeEgressTotals();
+    packet.Payload.Rates[BUNDLE_EGRESS_RATE_BITS_PER_SEC] = RatePerSecond(egress.Bits, elapsed);
+    packet.Payload.Rates[BUNDLE_EGRESS_RATE_BUNDLES_PER_SEC] = RatePerSecond(egress.Count, elapsed);
     packet.Payload.Rates[ADU_RECV_RATE_BITS_PER_SEC] = RatePerSecond(rates->Bits, elapsed);
     packet.Payload.Rates[ADU_RECV_RATE_BUNDLES_PER_SEC] = RatePerSecond(rates->Count, elapsed);
     packet.Payload.Rates[ADU_DLVR_RATE_BITS_PER_SEC] = RatePerSecond(rates->DeliveredBits, elapsed);
@@ -934,6 +955,7 @@ void RustBpNode_AppMain(void)
                 ReadHousekeepingTime(&telemetry.Payload.MonotonicTime, &telemetry.Payload.CorrelationFactor);
                 telemetry.Payload.NodeCounters[BUNDLE_AGENT_ACCEPTED_DIRECTIVE_COUNT] = (uint32)(counters >> 32);
                 telemetry.Payload.NodeCounters[BUNDLE_AGENT_REJECTED_DIRECTIVE_COUNT] = (uint32)counters;
+                telemetry.Payload.NodeCounters[BUNDLE_COUNT_RECEIVED] = RustBpNode_Received();
                 telemetry.Payload.NodeCounters[BUNDLE_COUNT_FORWARDED] = RustBpNode_Forwarded();
                 const uint64 deletions = RustBpNode_Deletions();
                 telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELETED_EXPIRED] = (uint32)deletions;
@@ -1133,9 +1155,9 @@ static bool SendBundleLimitCommand(uint64 local, uint32 value, uint64 maxAllocat
 }
 
 #ifdef RUST_BPNODE_CONTACT_SMOKE
-/** Verify the stored bundle count in the C mission telemetry packet. */
+/** Verify storage, uptime, and traffic rates in the C mission telemetry packet. */
 static bool CheckNodeReportsHousekeeping(CFE_SB_PipeId_t pipe, uint32 expected, uint32 expectedEra,
-                                         int64 *initializedMs, uint32 minimumUptimeMs, bool expectAduRate, bool expectDeliveryRate)
+                                         int64 *initializedMs, uint32 minimumUptimeMs, uint64 *previousUptimeMs, bool expectAduRate, bool expectDeliveryRate, bool expectLoopbackRate)
 {
     CFE_SB_Buffer_t *buffer;
     CFE_MSG_Size_t size;
@@ -1148,10 +1170,19 @@ static bool CheckNodeReportsHousekeeping(CFE_SB_PipeId_t pipe, uint32 expected, 
     }
     const BPNode_NodeMibReportsHkTlm_t *packet = (const BPNode_NodeMibReportsHkTlm_t *)buffer;
     const int64 baseline = packet->Payload.MonotonicTime - packet->Payload.SystemNodeUpTime;
+    const uint64 intervalMs = packet->Payload.SystemNodeUpTime - *previousUptimeMs;
+    *previousUptimeMs = packet->Payload.SystemNodeUpTime;
+    /* Two route fixtures leave the node and return. Delivery adds one inbound fixture. */
     if (packet->Payload.BundleCountStored != expected || packet->Payload.NodeStartupCounter != expectedEra ||
         packet->Payload.SystemNodeUpTime < minimumUptimeMs ||
         (packet->Payload.Rates[ADU_RECV_RATE_BITS_PER_SEC] != 0) != expectAduRate ||
         (packet->Payload.Rates[ADU_DLVR_RATE_BITS_PER_SEC] != 0) != expectDeliveryRate ||
+        (packet->Payload.Rates[BUNDLE_EGRESS_RATE_BITS_PER_SEC] != 0) != expectLoopbackRate ||
+        (packet->Payload.Rates[BUNDLE_INGRESS_RATE_BITS_PER_SEC] != 0) != expectLoopbackRate ||
+        packet->Payload.Rates[BUNDLE_EGRESS_RATE_BUNDLES_PER_SEC] != RatePerSecond(expectLoopbackRate ? 2 : 0, intervalMs) ||
+        packet->Payload.Rates[BUNDLE_INGRESS_RATE_BUNDLES_PER_SEC] != RatePerSecond(expectLoopbackRate ? 3 : 0, intervalMs) ||
+        packet->Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BITS_PER_SEC] != 0 ||
+        packet->Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BUNDLES_PER_SEC] != 0 ||
         (*initializedMs != -1 && *initializedMs != baseline))
     {
         return false;
@@ -1276,7 +1307,7 @@ static bool CheckActivatedRoute(CFE_SB_PipeId_t pipe)
 
 #ifdef RUST_BPNODE_CONTACT_SMOKE
 /** Compare the two delivery counters after successful local publication. */
-static bool CheckDeliveryCounters(CFE_SB_PipeId_t pipe, uint32 adus, uint32 bundles)
+static bool CheckDeliveryCounters(CFE_SB_PipeId_t pipe, uint32 adus, uint32 bundles, uint32 received)
 {
     CFE_SB_Buffer_t *buffer;
     CFE_MSG_Size_t size;
@@ -1289,7 +1320,8 @@ static bool CheckDeliveryCounters(CFE_SB_PipeId_t pipe, uint32 adus, uint32 bund
     }
     const BPNode_NodeMibCountersHkTlm_t *packet = (const BPNode_NodeMibCountersHkTlm_t *)buffer;
     return packet->Payload.NodeCounters[ADU_COUNT_DELIVERED] == adus &&
-           packet->Payload.NodeCounters[BUNDLE_COUNT_DELIVERED] == bundles;
+           packet->Payload.NodeCounters[BUNDLE_COUNT_DELIVERED] == bundles &&
+           packet->Payload.NodeCounters[BUNDLE_COUNT_RECEIVED] == received;
 }
 #endif
 
@@ -1335,6 +1367,7 @@ void RustBp_SmokeMain(void)
                        getenv("RUST_BPNODE_TCPCL_PEER_EID") != NULL;
 #ifdef RUST_BPNODE_CONTACT_SMOKE
     int64 reportedInitMs = -1;
+    uint64 previousUptimeMs = 0;
 #endif
     uint64 local = 0;
     uint64 primary = 0;
@@ -1356,7 +1389,7 @@ void RustBp_SmokeMain(void)
     {
         if (CFE_SB_CreatePipe(&pipe, 4, "RUST_BP_SMOKE") == CFE_SUCCESS &&
             CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_REPORTS_HK_TLM_MID), pipe) == CFE_SUCCESS &&
-            CheckNodeReportsHousekeeping(pipe, 0, 2, &reportedInitMs, 0, false, false)
+            CheckNodeReportsHousekeeping(pipe, 0, 2, &reportedInitMs, 0, &previousUptimeMs, false, false, false)
 #ifdef RUST_BPNODE_ADU_MID
             && CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_COUNTERS_HK_TLM_MID), pipe) == CFE_SUCCESS
             && SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ADU_MID))
@@ -1448,8 +1481,8 @@ void RustBp_SmokeMain(void)
         SendCommand(BPNODE_CLEAN_STORAGE_CC) &&
 #if defined(RUST_BPNODE_CONTACT_SMOKE) && defined(RUST_BPNODE_ADU_MID) && defined(RUST_BPNODE_ALT_ADU_MID)
         CheckStorageHousekeeping(pipe, 2) &&
-        CheckNodeReportsHousekeeping(pipe, 2, 1, &reportedInitMs, 0, true, false) &&
-        CheckNodeReportsHousekeeping(pipe, 2, 1, &reportedInitMs, 0, false, false) &&
+        CheckNodeReportsHousekeeping(pipe, 2, 1, &reportedInitMs, 0, &previousUptimeMs, true, false, false) &&
+        CheckNodeReportsHousekeeping(pipe, 2, 1, &reportedInitMs, 0, &previousUptimeMs, false, false, false) &&
 #else
         CheckStorageHousekeeping(pipe, 0) &&
 #endif
@@ -1474,13 +1507,15 @@ void RustBp_SmokeMain(void)
 #ifdef RUST_BPNODE_CONTACT_SMOKE
         else if (OS_TaskDelay(800) == OS_SUCCESS && SendCommand(125) &&
                  OS_TaskDelay(500) == OS_SUCCESS && SendCommand(124) &&
-                 CheckActivatedRoute(pipe) && CheckDelivery() && CheckStorageHousekeeping(pipe, 0) && CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, false, true) &&
-                 CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, false, false) &&
-                 CheckDeliveryCounters(pipe, 1, 1) &&
+                 CheckActivatedRoute(pipe) && CheckDelivery() && CheckStorageHousekeeping(pipe, 0) && CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, &previousUptimeMs, false, true, true) &&
+                 CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, &previousUptimeMs, false, false, false) &&
+                 CheckDeliveryCounters(pipe, 1, 1, 3) &&
                  SendCounterReset(BPLIB_AS_NODE_CNTR_INDICATOR, BUNDLE_COUNT_DELIVERED) &&
-                 CheckDeliveryCounters(pipe, 1, 0) &&
+                 CheckDeliveryCounters(pipe, 1, 0, 3) &&
+                 SendCounterReset(BPLIB_AS_NODE_CNTR_INDICATOR, BUNDLE_COUNT_RECEIVED) &&
+                 CheckDeliveryCounters(pipe, 1, 0, 0) &&
                  SendCommand(BPNODE_RESET_BUNDLE_COUNTERS_CC) &&
-                 CheckDeliveryCounters(pipe, 0, 0))
+                 CheckDeliveryCounters(pipe, 0, 0, 0))
 #else
         else if (CheckActivatedRoute(pipe) && CheckDelivery())
 #endif

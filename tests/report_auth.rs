@@ -55,7 +55,13 @@ fn verifies_report_source_before_publication() {
     let reopened = ReportArchive::open(&root.join("reports"), endpoint).unwrap();
     assert_eq!(reopened.save(&signed).unwrap(), path);
     assert_eq!(fs::read_dir(root.join("reports")).unwrap().count(), 1);
-    assert!(path.is_file());
+    // A truncated publication must not turn a retried report into a successful ACK.
+    fs::write(&path, []).unwrap();
+    assert_eq!(
+        reopened.save(&signed).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read_dir(root.join("reports")).unwrap().count(), 1);
     std::env::remove_var("RUST_BPSEC_REPORT_KEYS");
     fs::remove_dir_all(root).unwrap();
 }

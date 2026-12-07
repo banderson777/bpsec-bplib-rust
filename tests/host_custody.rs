@@ -222,3 +222,38 @@ fn boot_era_advances_across_store_reopen_and_compaction() {
     assert_eq!(Store::open(&path).unwrap().advance_boot_era().unwrap(), 2);
     std::fs::remove_file(path).unwrap();
 }
+
+/// A complete conflicting retry is counted as rejected before any custody ACK.
+#[test]
+fn ingress_observer_reports_accepted_and_rejected_wire_lengths() {
+    use bpsec_bplib_rust::{connection::StcpConnection, host_custody::Store};
+    use std::{
+        net::{TcpListener, TcpStream},
+        path::Path,
+        thread,
+        time::Duration,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let timeout = Duration::from_secs(2);
+    let receiver = thread::spawn(move || {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        for (length, accepted) in [(1, true), (2, false)] {
+            let (socket, _) = listener.accept().unwrap();
+            let mut observed = None;
+            let result =
+                store.receive_observed(socket, timeout, |bytes, ok| observed = Some((bytes, ok)));
+            assert_eq!(observed, Some((length, accepted)));
+            assert_eq!(result.is_ok(), accepted);
+        }
+        assert_eq!(store.oldest().unwrap().unwrap(), vec![7; 17]);
+    });
+    for (frame, accepted) in [(vec![7; 17], true), (vec![7; 18], false)] {
+        let socket = TcpStream::connect(address).unwrap();
+        let mut link = StcpConnection::new(socket, 256, timeout).unwrap();
+        link.send(&frame).unwrap();
+        assert_eq!(link.receive().is_ok(), accepted);
+    }
+    receiver.join().unwrap();
+}
