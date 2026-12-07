@@ -1,0 +1,62 @@
+# C and Rust BPNode and BPLib parity
+
+The comparison uses the C BPNode mission dispatcher and the BPLib sources
+vendored by the native integration build. The Rust comparison covers the native
+BPNode shim, the Rust library, and the separate host and relay examples. A
+capability exercised by an example still needs verification in BPNode itself.
+
+## Remaining BPNode commands
+
+| Area | Commands absent from the Rust flight dispatcher |
+| --- | --- |
+| Applications | Add All Applications, Start All Applications, Add Application, Remove Application, Set Registration State, Start Application, Stop Application |
+| Counter and MIB operations | Reset Source Counters, Add MIB Array Key, Set MIB Item |
+| Storage | Clean Storage |
+| Housekeeping | Send Source MIB Config, Send Source MIB Counters, Send Storage, Send Node MIB Reports |
+
+Remove MIB Array Key and Add and Remove Storage Allocation are accepted
+compatibility no-ops in both flight command paths. Rust logs those directives
+through the cFS system log. C issues BPLib events. Command event IDs and
+diagnostics still require a separate comparison.
+
+Reset Error Counters validates the C source MIB index range and clears the
+rejected-directive total. Source MIB counters and the other C error totals
+remain unimplemented in Rust. The native smoke test checks the index boundary,
+malformed packet rejection, and directive accounting.
+
+Clean Storage uses SQLite VACUUM in both implementations. Rust compacts each
+existing inbound and outbound queue and rejects the directive if either
+compaction fails. Pending payloads and replay history survive compaction.
+
+Storage housekeeping reports queued bundle volume in decimal kilobytes,
+including pending handoffs, and SQLite database page bytes converted to decimal
+kilobytes. C memory-pool statistics remain zero in the Rust packet because
+the equivalent pool is absent.
+
+Node MIB configuration housekeeping reports the active route table's local
+IPN administrative endpoint and mission time fields. Under native TCPCL,
+maximum bundle length reports the receive limit shared by session negotiation
+and parsing. Set MIB Item accepts a matching local administrative EID pattern
+and a length of 1 through 65,536 bytes for new TCPCL sessions. This runtime
+setting resets on app restart. Other policy entries are zero-filled pending implementation.
+
+## Remaining or partially verified capabilities
+
+| Area | Gap and verification required |
+| --- | --- |
+| Application channels | Runtime registration, active and passive behavior, channel lifecycle, binding and dispatch across all configured services. Exercise native commands and exact Software Bus delivery for every state. |
+| Contacts and routing | Runtime provisioning beyond two preconfigured outbound slots, inbound lifecycle, complete route-pattern matching and channel statistics. Verify forwarding and custody at each transition, including contact loss and restart. |
+| Mission configuration | Equivalent C mission table schemas and update rules, source and node policy configuration, and table reload and persistence. Compare valid and invalid update vectors on both builds. |
+| Accounting | Complete Node MIB fields and reset selectors, source MIB data, report counters, storage and application statistics, and time recovery. Compare packet fields and counter transitions on the same workload. |
+| Storage | C storage-set selection and limits, cleanup and retention semantics, and recovery across the supported C storage modes. Compare full queues, quota boundaries, retry, exhaustion, cleanup, and restart outcomes. |
+| Custody | Native Rust BPNode still needs the C-compatible custody state machine for transit and local delivery. The relay example covers selected CCS flows. Verify acceptance, refusal, lost signals, retry with mutable forwarding blocks, and durable handoff between C and Rust. |
+| Bundle processing | Compare endpoint and block profiles, policy outcomes, status and compressed reports, lifetime, hop count, and unknown-block handling across native ingress, transit, and delivery. Fragmentation remains deferred. |
+| Convergence layers | Compare the full C contact configuration and session behavior with Rust's bounded lab TCPCL sessions. Verify persistent duplex traffic, reconnection, and sustained mixed-node workloads. |
+| Security integration | Compare supported BIB and BCB contexts, endpoint and relay policy, combined protection, and key configuration across native deployment paths. Use shared positive and negative vectors. |
+| Platform and library interfaces | Map C public APIs and platform callbacks for memory, time, events, queues, storage, and flight integration. Verify behavioral contracts and resource limits before claiming library equivalence. |
+
+The native smoke test validates compatible command layouts, directive counts,
+contact states and destinations, route activation, and Software Bus delivery.
+Protocol and persistence tests cover individual Rust modules. Full parity also
+requires running equivalent inputs against both implementations and comparing
+observable outputs and recovery behavior.

@@ -177,3 +177,32 @@ fn five_nodes_resume_after_relay_process_restart() {
     drop(sink);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Compaction preserves both pending data and the acknowledged replay identity.
+#[test]
+fn cleanup_preserves_pending_data_and_replay_records() {
+    use bpsec_bplib_rust::host_custody::Store;
+    let mut random = [0; 8];
+    openssl::rand::rand_bytes(&mut random).unwrap();
+    let path = std::env::temp_dir().join(format!("bp-cleanup-{}.db", u64::from_be_bytes(random)));
+    Store::compact_existing(&path).unwrap();
+    assert!(!path.exists());
+    {
+        let store = Store::open(&path).unwrap();
+        let pending = [1; 17];
+        let released = [2; 17];
+        store.accept(&released).unwrap();
+        store.release_local(&released).unwrap();
+        store.accept(&pending).unwrap();
+        assert_eq!(Store::storage_usage(&path).unwrap().1, 1);
+        Store::compact_existing(&path).unwrap();
+        assert_eq!(Store::storage_usage(&path).unwrap().1, 1);
+        assert!(Store::storage_usage(&path).unwrap().0 >= 4096);
+        store.accept(&released).unwrap();
+        assert_eq!(store.oldest().unwrap().as_deref(), Some(pending.as_slice()));
+        store.stage_transit_handoff(&pending).unwrap();
+        assert!(store.oldest().unwrap().is_none());
+        assert_eq!(Store::storage_usage(&path).unwrap().1, 1);
+    }
+    std::fs::remove_file(path).unwrap();
+}

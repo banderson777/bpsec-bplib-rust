@@ -1,3 +1,5 @@
+#include "bplib_cla.h"
+#include <stddef.h>
 /* Keep mission packet types and cFE Software Bus calls on the C side of the ABI. */
 #include "cfe.h"
 #include "cfs_bpnode_route.h"
@@ -7,6 +9,8 @@
 #include "bpnode_msgids.h"
 #include "bpnode_fcncodes.h"
 #ifdef RUST_BPNODE_SMOKE
+/* Runtime smoke route uses IPN allocator 7, node 63. */
+#define SMOKE_UPDATED_ALTERNATE ((UINT64_C(7) << 32) | UINT64_C(63))
 #include <stdio.h>
 #include "cfe_tbl_msg.h"
 #include "cfe_tbl_msgids.h"
@@ -22,7 +26,17 @@ extern uint64 RustBpNode_DtnNow(void);
 extern bool RustBpNode_StartEgress(void);
 extern void RustBpNode_StopEgress(void);
 extern uint32 RustBpNode_Forwarded(void);
-extern uint32 RustBpNode_Expired(void);
+extern uint64 RustBpNode_Deletions(void);
+extern void RustBpNode_ResetCounter(uint32 counter);
+extern void RustBpNode_CleanStorage(void);
+extern uint32 RustBpNode_TcpclBundleLimit(void);
+extern bool RustBpNode_SetTcpclBundleLimit(uint32 limit);
+typedef struct
+{
+    int64 DatabaseKb;
+    int64 BundleKb;
+} RustBpNode_StorageUsage_t;
+extern RustBpNode_StorageUsage_t RustBpNode_StorageUsage(void);
 extern bool RustBpNode_Dispatch(uint32 command);
 extern uint64 RustBpNode_Directives(void);
 extern int64 RustBpNode_Correlation(bool valid, int64 host_ms, int64 monotonic_ms,
@@ -118,7 +132,7 @@ static bool SeedDeliveryFixture(const CFE_MSG_Message_t *message, CFE_TBL_Handle
         return false;
     }
     if (getenv("RUST_BPNODE_ROUTE_FILE") != NULL &&
-        (before.LocalNode != 61 || before.DestinationNode != 62 || before.AlternateDestinationNode != 63))
+        (before.LocalNode != 61 || before.DestinationNode != 62 || before.AlternateDestinationNode != SMOKE_UPDATED_ALTERNATE))
     {
         CFE_ES_WriteToSysLog("RUST_BPNODE: commanded route file was not activated\n");
         return true;
@@ -143,6 +157,52 @@ static bool SeedDeliveryFixture(const CFE_MSG_Message_t *message, CFE_TBL_Handle
 }
 #endif
 
+/* The two native outbound routes start provisioned. The table controls which
+ * routes may transmit and operator commands independently gate each route. */
+typedef enum {
+    CONTACT_TORN_DOWN = BPLIB_CLA_TORNDOWN,
+    CONTACT_SETUP = BPLIB_CLA_SETUP,
+    CONTACT_STARTED = BPLIB_CLA_STARTED,
+    CONTACT_STOPPED = BPLIB_CLA_STOPPED
+} ContactState;
+
+static bool ChangeContact(ContactState states[2], uint32 id, CFE_MSG_FcnCode_t code)
+{
+    if (id >= 2)
+    {
+        return false;
+    }
+    ContactState state = states[id];
+    switch (code)
+    {
+        case BPNODE_CONTACT_SETUP_CC:
+            if (state != CONTACT_TORN_DOWN && state != CONTACT_SETUP) return false;
+            states[id] = CONTACT_SETUP;
+            return true;
+        case BPNODE_CONTACT_START_CC:
+            if (state == CONTACT_TORN_DOWN) return false;
+            states[id] = CONTACT_STARTED;
+            return true;
+        case BPNODE_CONTACT_STOP_CC:
+            if (state != CONTACT_STARTED && state != CONTACT_STOPPED) return false;
+            states[id] = CONTACT_STOPPED;
+            return true;
+        case BPNODE_CONTACT_TEARDOWN_CC:
+            if (state == CONTACT_STARTED) return false;
+            states[id] = CONTACT_TORN_DOWN;
+            return true;
+        default:
+            return false;
+    }
+}
+
+/** Intersect operator contact state with the active Contacts table. */
+static uint32 EffectiveContacts(uint32 configured, const ContactState states[2])
+{
+    return configured & ((states[0] == CONTACT_STARTED ? 1u : 0u) |
+                         (states[1] == CONTACT_STARTED ? 2u : 0u));
+}
+
 /** Map a validated mission packet to the Rust command interface. */
 static uint32 Classify(const CFE_MSG_Message_t *message)
 {
@@ -161,8 +221,221 @@ static uint32 Classify(const CFE_MSG_Message_t *message)
             return size == sizeof(BPNode_ResetAllCountersCmd_t) ? 1 : 3;
         case BPNODE_SEND_NODE_MIB_COUNTERS_HK_CC:
             return size == sizeof(BPNode_SendNodeMibCountersHkCmd_t) ? 2 : 3;
+        case BPNODE_RESET_BUNDLE_COUNTERS_CC:
+            return size == sizeof(BPNode_ResetBundleCountersCmd_t) ? 4 : 3;
+        case BPNODE_RESET_COUNTER_CC:
+            return size == sizeof(BPNode_ResetCounterCmd_t) ? 5 : 3;
+        case BPNODE_VERIFY_BUNDLE_STORAGE_CC:
+            return size == sizeof(BPNode_VerifyBundleStorageCmd_t) ? 6 : 3;
+        case BPNODE_INIT_BUNDLE_STORAGE_CC:
+            return size == sizeof(BPNode_InitBundleStorageCmd_t) ? 6 : 3;
+        case BPNODE_VERIFY_BUNDLE_METADATA_CC:
+            return size == sizeof(BPNode_VerifyBundleMetadataCmd_t) ? 6 : 3;
+        case BPNODE_REBUILD_BUNDLE_METADATA_CC:
+            return size == sizeof(BPNode_RebuildBundleMetadataCmd_t) ? 6 : 3;
+        case BPNODE_CLEAR_VOLATILE_CC:
+            return size == sizeof(BPNode_ClearVolatileCmd_t) ? 6 : 3;
+        case BPNODE_RELOAD_SAVED_DATA_CC:
+            return size == sizeof(BPNode_ReloadSavedDataCmd_t) ? 6 : 3;
+        case BPNODE_ADD_LATENCY_CC:
+            return size == sizeof(BPNode_AddLatencyCmd_t) ? 6 : 3;
+        case BPNODE_REMOVE_LATENCY_CC:
+            return size == sizeof(BPNode_RemoveLatencyCmd_t) ? 6 : 3;
+        case BPNODE_PERFORM_SELF_TEST_CC:
+            return size == sizeof(BPNode_PerformSelfTestCmd_t) ? 6 : 3;
+        case BPNODE_ADD_AUTH_SOURCES_CC:
+            return size == sizeof(BPNode_AddAuthSourcesCmd_t) ? 6 : 3;
+        case BPNODE_REMOVE_AUTH_SOURCES_CC:
+            return size == sizeof(BPNode_RemoveAuthSourcesCmd_t) ? 6 : 3;
+        case BPNODE_ADD_AUTH_CUSTODY_SOURCES_CC:
+            return size == sizeof(BPNode_AddAuthCustodySourcesCmd_t) ? 6 : 3;
+        case BPNODE_REMOVE_AUTH_CUSTODY_SOURCES_CC:
+            return size == sizeof(BPNode_RemoveAuthCustodySourcesCmd_t) ? 6 : 3;
+        case BPNODE_ADD_AUTH_CUSTODIANS_CC:
+            return size == sizeof(BPNode_AddAuthCustodiansCmd_t) ? 6 : 3;
+        case BPNODE_REMOVE_AUTH_CUSTODIANS_CC:
+            return size == sizeof(BPNode_RemoveAuthCustodiansCmd_t) ? 6 : 3;
+        case BPNODE_ADD_AUTH_REPORT_TO_EID_CC:
+            return size == sizeof(BPNode_AddAuthReportToEidCmd_t) ? 6 : 3;
+        case BPNODE_REMOVE_AUTH_REPORT_TO_EID_CC:
+            return size == sizeof(BPNode_RemoveAuthReportToEidCmd_t) ? 6 : 3;
+        case BPNODE_CONTACT_SETUP_CC:
+            return size == sizeof(BPNode_ContactSetupCmd_t) ? 7 : 3;
+        case BPNODE_CONTACT_START_CC:
+            return size == sizeof(BPNode_ContactStartCmd_t) ? 7 : 3;
+        case BPNODE_CONTACT_STOP_CC:
+            return size == sizeof(BPNode_ContactStopCmd_t) ? 7 : 3;
+        case BPNODE_CONTACT_TEARDOWN_CC:
+            return size == sizeof(BPNode_ContactTeardownCmd_t) ? 7 : 3;
+        case BPNODE_SEND_CHANNEL_CONTACT_STAT_HK_CC:
+            return size == sizeof(BPNode_SendChannelContactStatHkCmd_t) ? 8 : 3;
+        case BPNODE_REMOVE_MIB_ARRAY_KEY_CC:
+            return size == sizeof(BPNode_RemoveMibArrayKeyCmd_t) ? 6 : 3;
+        case BPNODE_ADD_STORAGE_ALLOCATION_CC:
+            return size == sizeof(BPNode_AddStorageAllocationCmd_t) ? 6 : 3;
+        case BPNODE_REMOVE_STORAGE_ALLOCATION_CC:
+            return size == sizeof(BPNode_RemoveStorageAllocationCmd_t) ? 6 : 3;
+        case BPNODE_RESET_ERROR_COUNTERS_CC:
+            return size == sizeof(BPNode_ResetErrorCountersCmd_t) ? 9 : 3;
+        case BPNODE_CLEAN_STORAGE_CC:
+            return size == sizeof(BPNode_CleanStorageCmd_t) ? 10 : 3;
+        case BPNODE_SEND_STORAGE_HK_CC:
+            return size == sizeof(BPNode_SendStorageHkCmd_t) ? 11 : 3;
+        case BPNODE_SEND_NODE_MIB_CONFIG_HK_CC:
+            return size == sizeof(BPNode_SendNodeMibConfigHkCmd_t) ? 12 : 3;
+        case BPNODE_SET_MIB_ITEM_CC:
+            return size == sizeof(BPNode_SetMibItemCmd_t) ? 13 : 3;
         default:
             return 3;
+    }
+}
+
+/** Reset an implemented node counter using the mission's counter identifiers. */
+static void ResetCounter(const CFE_SB_Buffer_t *buffer, uint32 *nodeCounters)
+{
+    const BPNode_ResetCounterCmd_t *command = (const BPNode_ResetCounterCmd_t *)buffer;
+    if (command->Payload.MibArrayIndex == BPLIB_AS_NODE_CNTR_INDICATOR)
+    {
+        switch (command->Payload.Counter)
+        {
+            case BUNDLE_AGENT_ACCEPTED_DIRECTIVE_COUNT:
+                RustBpNode_ResetCounter(0);
+                return;
+            case BUNDLE_AGENT_REJECTED_DIRECTIVE_COUNT:
+                RustBpNode_ResetCounter(1);
+                return;
+            case BUNDLE_COUNT_FORWARDED:
+                RustBpNode_ResetCounter(2);
+                return;
+            case BUNDLE_COUNT_DELETED:
+                RustBpNode_ResetCounter(4);
+                return;
+            case BUNDLE_COUNT_DELETED_EXPIRED:
+                RustBpNode_ResetCounter(5);
+                return;
+            case ADU_COUNT_RECEIVED:
+            case ADU_COUNT_DELIVERED:
+                nodeCounters[command->Payload.Counter] = 0;
+                RustBpNode_ResetCounter(3);
+                return;
+        }
+    }
+    RustBpNode_Dispatch(3);
+}
+
+/** Read the common mission housekeeping time fields. */
+static void ReadHousekeepingTime(int64 *monotonic, int64 *correlation)
+{
+    const CFE_TIME_SysTime_t tai = CFE_TIME_GetTAI();
+    const bool clock_valid = CFE_TIME_GetClockState() == CFE_TIME_ClockState_VALID;
+    const int64 epoch_time_ms = ((CFE_MISSION_TIME_EPOCH_HOUR * 60 +
+        CFE_MISSION_TIME_EPOCH_MINUTE) * 60 + CFE_MISSION_TIME_EPOCH_SECOND) * 1000 +
+        CFE_MISSION_TIME_EPOCH_MICROS / 1000;
+    OS_time_t now;
+    CFE_PSP_GetTime(&now);
+    *monotonic = (int64)OS_TimeGetTotalMilliseconds(now);
+    *correlation = RustBpNode_Correlation(
+        clock_valid, (int64)tai.Seconds * 1000 + CFE_TIME_Sub2MicroSecs(tai.Subseconds) / 1000,
+        *monotonic, CFE_MISSION_TIME_EPOCH_YEAR,
+        CFE_MISSION_TIME_EPOCH_DAY, epoch_time_ms);
+}
+
+/** Describe the route table's service-1 destination in mission EID fields. */
+static BPLib_EID_Pattern_t ContactDestination(uint64 destination)
+{
+    BPLib_EID_Pattern_t pattern = {0};
+    if (destination != 0)
+    {
+        pattern.Scheme = BPLIB_EID_SCHEME_IPN;
+        pattern.MinAllocator = pattern.MaxAllocator = destination >> 32;
+        pattern.IpnSspFormat = pattern.MinAllocator == 0 ? BPLIB_EID_IPN_SSP_FORMAT_TWO_DIGIT :
+                                                          BPLIB_EID_IPN_SSP_FORMAT_THREE_DIGIT;
+        pattern.MinNode = pattern.MaxNode = (uint32)destination;
+        pattern.MinService = pattern.MaxService = 1;
+    }
+    return pattern;
+}
+
+/** Match the command pattern against the configured IPN administrative EID. */
+static bool IsLocalMibPattern(const BPLib_EID_Pattern_t *pattern, uint64 local)
+{
+    const uint64 allocator = local >> 32;
+    const uint64 node = (uint32)local;
+    return local != 0 && pattern->Scheme == BPLIB_EID_SCHEME_IPN &&
+           pattern->IpnSspFormat == (allocator == 0 ? BPLIB_EID_IPN_SSP_FORMAT_TWO_DIGIT :
+                                                    BPLIB_EID_IPN_SSP_FORMAT_THREE_DIGIT) &&
+           pattern->MinAllocator <= allocator && allocator <= pattern->MaxAllocator &&
+           pattern->MinNode <= node && node <= pattern->MaxNode && pattern->MinService == 0;
+}
+
+/** Publish the active node's administrative EID in the mission MIB packet. */
+static bool SendNodeConfigHousekeeping(uint64 local)
+{
+    BPNode_NodeMibConfigHkTlm_t packet = {0};
+    if (CFE_MSG_Init(&packet.TelemetryHeader.Msg,
+                     CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_CONFIG_HK_TLM_MID),
+                     sizeof(packet)) != CFE_SUCCESS)
+    {
+        return false;
+    }
+    if (local != 0)
+    {
+        BPLib_EID_t *eid = &packet.Payload.Values.InstanceEID;
+        eid->Scheme = BPLIB_EID_SCHEME_IPN;
+        eid->Allocator = local >> 32;
+        eid->Node = (uint32)local;
+        eid->IpnSspFormat = eid->Allocator == 0 ? BPLIB_EID_IPN_SSP_FORMAT_TWO_DIGIT :
+                                                  BPLIB_EID_IPN_SSP_FORMAT_THREE_DIGIT;
+    }
+    /* Both configured EIDs select the native TCPCL profile. */
+    if (getenv("RUST_BPNODE_TCPCL_LOCAL_EID") != NULL &&
+        getenv("RUST_BPNODE_TCPCL_PEER_EID") != NULL)
+    {
+        packet.Payload.Values.Configs[PARAM_SET_MAX_BUNDLE_LENGTH] = RustBpNode_TcpclBundleLimit();
+    }
+    ReadHousekeepingTime(&packet.Payload.MonotonicTime, &packet.Payload.CorrelationFactor);
+    CFE_SB_TimeStampMsg(&packet.TelemetryHeader.Msg);
+    return CFE_SB_TransmitMsg(&packet.TelemetryHeader.Msg, true) == CFE_SUCCESS;
+}
+
+/** Report live queued bundle storage in the C mission packet format. */
+static bool SendStorageHousekeeping(void)
+{
+    BPNode_StorageHkTlm_t packet = {0};
+    const RustBpNode_StorageUsage_t stored = RustBpNode_StorageUsage();
+    if (stored.DatabaseKb < 0 ||
+        CFE_MSG_Init(&packet.TelemetryHeader.Msg, CFE_SB_ValueToMsgId(BPNODE_STORAGE_HK_TLM_MID),
+                     sizeof(packet)) != CFE_SUCCESS)
+    {
+        return false;
+    }
+    packet.Payload.KbStorageInUse = (size_t)stored.DatabaseKb;
+    packet.Payload.KbBundlesInStor = (size_t)stored.BundleKb;
+    ReadHousekeepingTime(&packet.Payload.MonotonicTime, &packet.Payload.CorrelationFactor);
+    CFE_SB_TimeStampMsg(&packet.TelemetryHeader.Msg);
+    return CFE_SB_TransmitMsg(&packet.TelemetryHeader.Msg, true) == CFE_SUCCESS;
+}
+
+/** Publish the operator lifecycle state of the two native outbound contacts. */
+static void SendContactHousekeeping(const ContactState states[2], uint64 primary, uint64 alternate)
+{
+    static BPNode_ChannelContactStatHkTlm_t packet;
+    if (CFE_MSG_Init(&packet.TelemetryHeader.Msg,
+                     CFE_SB_ValueToMsgId(BPNODE_CHANNEL_CONTACT_STAT_HK_TLM_MID),
+                     sizeof(packet)) != CFE_SUCCESS)
+    {
+        CFE_ES_WriteToSysLog("RUST_BPNODE: contact housekeeping initialization failed\n");
+        return;
+    }
+    packet.Payload.ContactStatus[0].State = states[0];
+    packet.Payload.ContactStatus[1].State = states[1];
+    packet.Payload.ContactStatus[0].DestEIDs[0] = ContactDestination(primary);
+    packet.Payload.ContactStatus[1].DestEIDs[0] = ContactDestination(alternate);
+    ReadHousekeepingTime(&packet.Payload.MonotonicTime, &packet.Payload.CorrelationFactor);
+    CFE_SB_TimeStampMsg(&packet.TelemetryHeader.Msg);
+    if (CFE_SB_TransmitMsg(&packet.TelemetryHeader.Msg, true) != CFE_SUCCESS)
+    {
+        CFE_ES_WriteToSysLog("RUST_BPNODE: contact housekeeping transmit failed\n");
     }
 }
 
@@ -241,6 +514,7 @@ void RustBpNode_AppMain(void)
     CFE_TBL_Handle_t schedule_table;
     const RustBpNode_Schedule_t default_schedule = {0};
     uint32 contacts;
+    ContactState contactStates[2] = {CONTACT_STARTED, CONTACT_STARTED};
 #ifdef RUST_BPNODE_CONTACT_SMOKE
     const uint32 default_contacts = 0;
 #else
@@ -298,7 +572,7 @@ void RustBpNode_AppMain(void)
         return;
     }
 #endif
-    RustBpNode_SetContacts(contacts);
+    RustBpNode_SetContacts(EffectiveContacts(contacts, contactStates));
     if (!RustBpNode_StartEgress())
     {
         CFE_ES_WriteToSysLog("RUST_BPNODE: egress initialization failed\n");
@@ -325,7 +599,7 @@ void RustBpNode_AppMain(void)
             status = CFE_ES_RunStatus_APP_ERROR;
             break;
         }
-        RustBpNode_SetContacts(contacts);
+        RustBpNode_SetContacts(EffectiveContacts(contacts, contactStates));
 #if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
         CFE_TBL_Manage(route_table);
         if (ReadRoute(route_table, &route) != CFE_SUCCESS)
@@ -370,7 +644,7 @@ void RustBpNode_AppMain(void)
             {
                 CFE_MSG_Size_t size;
                 if (CFE_MSG_GetSize(&buffer->Msg, &size) == CFE_SUCCESS &&
-                    size <= sizeof(*buffer) &&
+                    size <= CFE_MISSION_SB_MAX_SB_MSG_SIZE &&
                     RustBpNode_Admit((const uint8 *)buffer, size, route.LocalNode, destination))
                 {
 #ifdef RUST_BPNODE_SMOKE
@@ -422,7 +696,101 @@ void RustBpNode_AppMain(void)
             }
 #endif
             uint32 command = Classify(&buffer->Msg);
-            if (command == 1)
+            if (command == 13)
+            {
+                const BPNode_SetMibItemCmd_t *set = (const BPNode_SetMibItemCmd_t *)buffer;
+                uint64 local = 0;
+#if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
+                local = route.LocalNode;
+#endif
+                const bool accepted = set->Payload.MibItem == PARAM_SET_MAX_BUNDLE_LENGTH &&
+                    getenv("RUST_BPNODE_TCPCL_LOCAL_EID") != NULL &&
+                    getenv("RUST_BPNODE_TCPCL_PEER_EID") != NULL &&
+                    IsLocalMibPattern(&set->Payload.EidPattern, local) &&
+                    RustBpNode_SetTcpclBundleLimit(set->Payload.Value);
+                RustBpNode_Dispatch(accepted ? 0 : 3);
+                continue;
+            }
+            if (command == 12)
+            {
+                uint64 local = 0;
+#if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
+                local = route.LocalNode;
+#endif
+                if (!SendNodeConfigHousekeeping(local))
+                {
+                    RustBpNode_Dispatch(3);
+                }
+                continue;
+            }
+            if (command == 11)
+            {
+                if (!SendStorageHousekeeping())
+                {
+                    RustBpNode_Dispatch(3);
+                }
+                continue;
+            }
+            if (command == 10)
+            {
+                RustBpNode_CleanStorage();
+                continue;
+            }
+            if (command == 9)
+            {
+                const BPNode_ResetErrorCountersCmd_t *reset = (const BPNode_ResetErrorCountersCmd_t *)buffer;
+                if (reset->Payload.MibArrayIndex < BPLIB_MAX_NUM_MIB_SETS)
+                {
+                    /* Rejected directives are the only currently tracked error counter
+                     * in the C error-reset set. Deletion and expiry totals are outside it. */
+                    RustBpNode_ResetCounter(1);
+                }
+                else
+                {
+                    RustBpNode_Dispatch(3);
+                }
+                continue;
+            }
+            if (command == 8)
+            {
+#if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
+                SendContactHousekeeping(contactStates, route.DestinationNode, route.AlternateDestinationNode);
+#else
+                SendContactHousekeeping(contactStates, 0, 0);
+#endif
+                continue;
+            }
+            if (command == 7)
+            {
+                /* All four mission contact packets carry the same ContactId payload. */
+                CFE_MSG_FcnCode_t code = 0;
+                uint32 id;
+                memcpy(&id, (const unsigned char *)buffer + offsetof(BPNode_ContactSetupCmd_t, Payload.ContactId), sizeof(id));
+                CFE_MSG_GetFcnCode(&buffer->Msg, &code);
+                if (ChangeContact(contactStates, id, code))
+                {
+                    RustBpNode_SetContacts(EffectiveContacts(contacts, contactStates));
+                    RustBpNode_Dispatch(0);
+                }
+                else
+                {
+                    RustBpNode_Dispatch(3);
+                }
+                continue;
+            }
+            if (command == 6)
+            {
+                CFE_MSG_FcnCode_t code = 0;
+                CFE_MSG_GetFcnCode(&buffer->Msg, &code);
+                CFE_ES_WriteToSysLog("RUST_BPNODE: directive %u is a compatibility no-op\n",
+                                     (unsigned)code);
+            }
+            if (command == 5)
+            {
+                ResetCounter(buffer, telemetry.Payload.NodeCounters);
+                continue;
+            }
+            if (command == 1 || command == 4)
             {
                 telemetry.Payload.NodeCounters[ADU_COUNT_RECEIVED] = 0;
                 telemetry.Payload.NodeCounters[ADU_COUNT_DELIVERED] = 0;
@@ -430,24 +798,13 @@ void RustBpNode_AppMain(void)
             if (RustBpNode_Dispatch(command))
             {
                 const uint64 counters = RustBpNode_Directives();
-                const CFE_TIME_SysTime_t tai = CFE_TIME_GetTAI();
-                const bool clock_valid = CFE_TIME_GetClockState() == CFE_TIME_ClockState_VALID;
-                const int64 epoch_time_ms = ((CFE_MISSION_TIME_EPOCH_HOUR * 60 +
-                    CFE_MISSION_TIME_EPOCH_MINUTE) * 60 + CFE_MISSION_TIME_EPOCH_SECOND) * 1000 +
-                    CFE_MISSION_TIME_EPOCH_MICROS / 1000;
-                OS_time_t now;
-                CFE_PSP_GetTime(&now);
-                telemetry.Payload.MonotonicTime = (int64)OS_TimeGetTotalMilliseconds(now);
-                telemetry.Payload.CorrelationFactor = RustBpNode_Correlation(
-                    clock_valid, (int64)tai.Seconds * 1000 + CFE_TIME_Sub2MicroSecs(tai.Subseconds) / 1000,
-                    telemetry.Payload.MonotonicTime, CFE_MISSION_TIME_EPOCH_YEAR,
-                    CFE_MISSION_TIME_EPOCH_DAY, epoch_time_ms);
+                ReadHousekeepingTime(&telemetry.Payload.MonotonicTime, &telemetry.Payload.CorrelationFactor);
                 telemetry.Payload.NodeCounters[BUNDLE_AGENT_ACCEPTED_DIRECTIVE_COUNT] = (uint32)(counters >> 32);
                 telemetry.Payload.NodeCounters[BUNDLE_AGENT_REJECTED_DIRECTIVE_COUNT] = (uint32)counters;
                 telemetry.Payload.NodeCounters[BUNDLE_COUNT_FORWARDED] = RustBpNode_Forwarded();
-                telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELETED_EXPIRED] = RustBpNode_Expired();
-                telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELETED] =
-                    telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELETED_EXPIRED];
+                const uint64 deletions = RustBpNode_Deletions();
+                telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELETED_EXPIRED] = (uint32)deletions;
+                telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELETED] = (uint32)(deletions >> 32);
                 CFE_SB_TimeStampMsg(&telemetry.TelemetryHeader.Msg);
                 if (CFE_SB_TransmitMsg(&telemetry.TelemetryHeader.Msg, true) != CFE_SUCCESS)
                 {
@@ -477,6 +834,170 @@ static bool SendCommand(CFE_MSG_FcnCode_t code)
            CFE_SB_TransmitMsg(&command.Msg, true) == CFE_SUCCESS;
 }
 
+/** Send a mission individual-counter reset from the native smoke task. */
+static bool SendCounterReset(uint16 index, uint32 counter)
+{
+    BPNode_ResetCounterCmd_t command = {0};
+    if (CFE_MSG_Init(&command.CommandHeader.Msg, CFE_SB_ValueToMsgId(BPNODE_CMD_MID), sizeof(command)) != CFE_SUCCESS ||
+        CFE_MSG_SetFcnCode(&command.CommandHeader.Msg, BPNODE_RESET_COUNTER_CC) != CFE_SUCCESS)
+    {
+        return false;
+    }
+    command.Payload.MibArrayIndex = index;
+    command.Payload.Counter = counter;
+    return CFE_SB_TransmitMsg(&command.CommandHeader.Msg, true) == CFE_SUCCESS;
+}
+
+/** Send representative authorization packets using their generated mission layouts. */
+static bool SendAuthorizationCompatibilityCommands(void)
+{
+    BPNode_AddAuthSourcesCmd_t add = {0};
+    BPNode_RemoveAuthReportToEidCmd_t remove = {0};
+    const CFE_SB_MsgId_t mid = CFE_SB_ValueToMsgId(BPNODE_CMD_MID);
+    return CFE_MSG_Init(&add.CommandHeader.Msg, mid, sizeof(add)) == CFE_SUCCESS &&
+           CFE_MSG_SetFcnCode(&add.CommandHeader.Msg, BPNODE_ADD_AUTH_SOURCES_CC) == CFE_SUCCESS &&
+           CFE_SB_TransmitMsg(&add.CommandHeader.Msg, true) == CFE_SUCCESS &&
+           CFE_MSG_Init(&remove.CommandHeader.Msg, mid, sizeof(remove)) == CFE_SUCCESS &&
+           CFE_MSG_SetFcnCode(&remove.CommandHeader.Msg, BPNODE_REMOVE_AUTH_REPORT_TO_EID_CC) == CFE_SUCCESS &&
+           CFE_SB_TransmitMsg(&remove.CommandHeader.Msg, true) == CFE_SUCCESS;
+}
+
+/** Send the shared mission contact command layout from the smoke task. */
+static bool SendContactCommand(CFE_MSG_FcnCode_t code, uint32 id)
+{
+    BPNode_ContactSetupCmd_t command = {0};
+    if (CFE_MSG_Init(&command.CommandHeader.Msg, CFE_SB_ValueToMsgId(BPNODE_CMD_MID), sizeof(command)) != CFE_SUCCESS ||
+        CFE_MSG_SetFcnCode(&command.CommandHeader.Msg, code) != CFE_SUCCESS)
+    {
+        return false;
+    }
+    command.Payload.ContactId = id;
+    return CFE_SB_TransmitMsg(&command.CommandHeader.Msg, true) == CFE_SUCCESS;
+}
+
+/** Verify the wire representation of a configured contact destination. */
+static bool MatchesContactDestination(const BPLib_EID_Pattern_t *pattern, uint64 destination)
+{
+    if (destination == 0)
+    {
+        const BPLib_EID_Pattern_t empty = {0};
+        return memcmp(pattern, &empty, sizeof(empty)) == 0;
+    }
+    const uint64 allocator = destination >> 32;
+    return pattern->Scheme == BPLIB_EID_SCHEME_IPN &&
+           pattern->IpnSspFormat == (allocator == 0 ? BPLIB_EID_IPN_SSP_FORMAT_TWO_DIGIT :
+                                                    BPLIB_EID_IPN_SSP_FORMAT_THREE_DIGIT) &&
+           pattern->MinAllocator == allocator && pattern->MaxAllocator == allocator &&
+           pattern->MinNode == (uint32)destination && pattern->MaxNode == (uint32)destination &&
+           pattern->MinService == 1 && pattern->MaxService == 1;
+}
+
+/** Check mission contact telemetry after a lifecycle command. */
+static bool CheckContactHousekeeping(CFE_SB_PipeId_t pipe, ContactState expected, uint64 primary, uint64 alternate)
+{
+    CFE_SB_Buffer_t *buffer;
+    CFE_MSG_Size_t size;
+    const BPNode_ChannelContactStatHkTlm_t *packet;
+    if (!SendCommand(BPNODE_SEND_CHANNEL_CONTACT_STAT_HK_CC) ||
+        CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+        CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS || size != sizeof(*packet))
+    {
+        return false;
+    }
+    packet = (const BPNode_ChannelContactStatHkTlm_t *)buffer;
+    return packet->Payload.ContactStatus[0].State == expected &&
+           packet->Payload.ContactStatus[1].State == CONTACT_STARTED &&
+           MatchesContactDestination(&packet->Payload.ContactStatus[0].DestEIDs[0], primary) &&
+           MatchesContactDestination(&packet->Payload.ContactStatus[1].DestEIDs[0], alternate);
+}
+
+/** Send a sized no-op mission directive with a zeroed example payload. */
+static bool SendPlaceholderCommand(CFE_MSG_CommandHeader_t *header, size_t size, CFE_MSG_FcnCode_t code)
+{
+    return CFE_MSG_Init(&header->Msg, CFE_SB_ValueToMsgId(BPNODE_CMD_MID), size) == CFE_SUCCESS &&
+           CFE_MSG_SetFcnCode(&header->Msg, code) == CFE_SUCCESS &&
+           CFE_SB_TransmitMsg(&header->Msg, true) == CFE_SUCCESS;
+}
+
+/** Exercise all three compatibility placeholders over the Software Bus. */
+static bool SendStorageCompatibilityCommands(void)
+{
+    BPNode_RemoveMibArrayKeyCmd_t key = {0};
+    BPNode_AddStorageAllocationCmd_t add = {0};
+    BPNode_RemoveStorageAllocationCmd_t remove = {0};
+    return SendPlaceholderCommand(&key.CommandHeader, sizeof(key), BPNODE_REMOVE_MIB_ARRAY_KEY_CC) &&
+           SendPlaceholderCommand(&add.CommandHeader, sizeof(add), BPNODE_ADD_STORAGE_ALLOCATION_CC) &&
+           SendPlaceholderCommand(&remove.CommandHeader, sizeof(remove), BPNODE_REMOVE_STORAGE_ALLOCATION_CC);
+}
+
+/** Send a correctly sized error-counter reset with the requested MIB index. */
+static bool SendErrorCounterReset(uint16 index)
+{
+    BPNode_ResetErrorCountersCmd_t command = {0};
+    if (CFE_MSG_Init(&command.CommandHeader.Msg, CFE_SB_ValueToMsgId(BPNODE_CMD_MID), sizeof(command)) != CFE_SUCCESS ||
+        CFE_MSG_SetFcnCode(&command.CommandHeader.Msg, BPNODE_RESET_ERROR_COUNTERS_CC) != CFE_SUCCESS)
+    {
+        return false;
+    }
+    command.Payload.MibArrayIndex = index;
+    return CFE_SB_TransmitMsg(&command.CommandHeader.Msg, true) == CFE_SUCCESS;
+}
+
+/** Confirm that the native app publishes the mission storage packet. */
+static bool CheckStorageHousekeeping(CFE_SB_PipeId_t pipe, size_t expectedBundles)
+{
+    CFE_SB_Buffer_t *buffer;
+    CFE_MSG_Size_t size;
+    if (!SendCommand(BPNODE_SEND_STORAGE_HK_CC) ||
+        CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+        CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS ||
+        size != sizeof(BPNode_StorageHkTlm_t))
+    {
+        return false;
+    }
+    const BPNode_StorageHkTlm_t *packet = (const BPNode_StorageHkTlm_t *)buffer;
+    return packet->Payload.KbBundlesInStor == expectedBundles &&
+           packet->Payload.KbStorageInUse >= expectedBundles &&
+           (expectedBundles == 0 || packet->Payload.KbStorageInUse != 0);
+}
+
+/** Check the mission instance EID after a route table activation. */
+static bool CheckNodeConfigHousekeeping(CFE_SB_PipeId_t pipe, uint64 local, uint32 expectedLimit)
+{
+    CFE_SB_Buffer_t *buffer;
+    CFE_MSG_Size_t size;
+    if (!SendCommand(BPNODE_SEND_NODE_MIB_CONFIG_HK_CC) ||
+        CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+        CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS ||
+        size != sizeof(BPNode_NodeMibConfigHkTlm_t))
+    {
+        return false;
+    }
+    const BPNode_NodeMibConfigHkTlm_t *packet = (const BPNode_NodeMibConfigHkTlm_t *)buffer;
+    const BPLib_EID_t *eid = &packet->Payload.Values.InstanceEID;
+    return eid->Scheme == BPLIB_EID_SCHEME_IPN && eid->Allocator == 0 &&
+           eid->IpnSspFormat == BPLIB_EID_IPN_SSP_FORMAT_TWO_DIGIT &&
+           eid->Node == local && eid->Service == 0 &&
+           packet->Payload.Values.Configs[PARAM_SET_MAX_BUNDLE_LENGTH] ==
+               expectedLimit;
+}
+
+/** Send a local-node bundle length command using the C mission packet. */
+static bool SendBundleLimitCommand(uint64 local, uint32 value)
+{
+    BPNode_SetMibItemCmd_t command = {0};
+    if (CFE_MSG_Init(&command.CommandHeader.Msg, CFE_SB_ValueToMsgId(BPNODE_CMD_MID), sizeof(command)) != CFE_SUCCESS ||
+        CFE_MSG_SetFcnCode(&command.CommandHeader.Msg, BPNODE_SET_MIB_ITEM_CC) != CFE_SUCCESS)
+    {
+        return false;
+    }
+    command.Payload.EidPattern = ContactDestination(local);
+    command.Payload.EidPattern.MinService = command.Payload.EidPattern.MaxService = 0;
+    command.Payload.MibItem = PARAM_SET_MAX_BUNDLE_LENGTH;
+    command.Payload.Value = value;
+    return CFE_SB_TransmitMsg(&command.CommandHeader.Msg, true) == CFE_SUCCESS;
+}
+
 /** Check both directive counters in the received mission telemetry packet. */
 static bool CheckHousekeeping(CFE_SB_PipeId_t pipe, uint32 accepted, uint32 rejected)
 {
@@ -499,9 +1020,17 @@ static bool CheckHousekeeping(CFE_SB_PipeId_t pipe, uint32 accepted, uint32 reje
 /** Send a minimal Software Bus ADU through the configured ingress subscription. */
 static bool SendAdu(CFE_SB_MsgId_t mid)
 {
-    CFE_MSG_CommandHeader_t adu = {0};
-    return CFE_MSG_Init(&adu.Msg, mid, sizeof(adu)) == CFE_SUCCESS &&
-           CFE_SB_TransmitMsg(&adu.Msg, true) == CFE_SUCCESS;
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+    struct
+    {
+        CFE_MSG_CommandHeader_t Header;
+        uint8 Payload[1100];
+    } adu = {0};
+#else
+    struct { CFE_MSG_CommandHeader_t Header; } adu = {0};
+#endif
+    return CFE_MSG_Init(&adu.Header.Msg, mid, sizeof(adu)) == CFE_SUCCESS &&
+           CFE_SB_TransmitMsg(&adu.Header.Msg, true) == CFE_SUCCESS;
 }
 #endif
 
@@ -545,6 +1074,22 @@ static bool ActivateRouteFile(void)
     return true;
 }
 
+/** Activate the replacement table and verify both advertised destination patterns. */
+static bool CheckActivatedRoute(CFE_SB_PipeId_t pipe)
+{
+    if (getenv("RUST_BPNODE_ROUTE_FILE") == NULL)
+    {
+        return true;
+    }
+    if (!ActivateRouteFile() || !CheckContactHousekeeping(pipe, CONTACT_STARTED, 62, SMOKE_UPDATED_ALTERNATE) ||
+        !CheckNodeConfigHousekeeping(pipe, 61, 0))
+    {
+        return false;
+    }
+    CFE_ES_WriteToSysLog("RUST_BPNODE: activated route contact telemetry passed\n");
+    return true;
+}
+
 /** Publish the expected packet as a fixture for the external C source to ingest. */
 static bool WriteLegacyFixture(const CFE_MSG_CommandHeader_t *adu)
 {
@@ -583,20 +1128,98 @@ void RustBp_SmokeMain(void)
     CFE_SB_PipeId_t pipe;
     uint32 status = CFE_ES_RunStatus_APP_ERROR;
 
+    const bool tcpcl = getenv("RUST_BPNODE_TCPCL_LOCAL_EID") != NULL &&
+                       getenv("RUST_BPNODE_TCPCL_PEER_EID") != NULL;
+    uint64 local = 0;
+    uint64 primary = 0;
+    uint64 alternate = 0;
+#if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
+    local = RUST_BPNODE_SOURCE;
+    primary = RUST_BPNODE_DEST;
+    alternate = RUST_BPNODE_ALT_DEST;
+    if (getenv("RUST_BPNODE_ROUTE_FILE") != NULL)
+    {
+        local = 51;
+        primary = 52;
+        alternate = 53;
+    }
+#endif
     CFE_ES_WaitForStartupSync(5000);
     if (CFE_SB_CreatePipe(&pipe, 4, "RUST_BP_SMOKE") == CFE_SUCCESS &&
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_COUNTERS_HK_TLM_MID), pipe) == CFE_SUCCESS &&
+        CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_CHANNEL_CONTACT_STAT_HK_TLM_MID), pipe) == CFE_SUCCESS &&
+        CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_STORAGE_HK_TLM_MID), pipe) == CFE_SUCCESS &&
+        CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_CONFIG_HK_TLM_MID), pipe) == CFE_SUCCESS &&
 #ifdef RUST_BPNODE_ADU_MID
         SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ADU_MID)) &&
 #ifdef RUST_BPNODE_ALT_ADU_MID
         SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ALT_ADU_MID)) &&
 #endif
 #endif
+        (local == 0 || CheckNodeConfigHousekeeping(pipe, local, tcpcl ? 65536u : 0u)) &&
         SendCommand(BPNODE_NOOP_CC) &&
         SendCommand(127) &&
         CheckHousekeeping(pipe, 1, 1) &&
+        SendCommand(BPNODE_RESET_BUNDLE_COUNTERS_CC) &&
+        CheckHousekeeping(pipe, 2, 1) &&
+        SendCounterReset(BPLIB_AS_NODE_CNTR_INDICATOR, BUNDLE_AGENT_REJECTED_DIRECTIVE_COUNT) &&
+        CheckHousekeeping(pipe, 3, 0) &&
+        SendCounterReset(0, BUNDLE_AGENT_ACCEPTED_DIRECTIVE_COUNT) &&
+        CheckHousekeeping(pipe, 3, 1) &&
+        SendCounterReset(BPLIB_AS_NODE_CNTR_INDICATOR, BUNDLE_AGENT_ACCEPTED_DIRECTIVE_COUNT) &&
+        CheckHousekeeping(pipe, 0, 1) &&
+        SendCommand(BPNODE_VERIFY_BUNDLE_STORAGE_CC) &&
+        SendCommand(BPNODE_INIT_BUNDLE_STORAGE_CC) &&
+        CheckHousekeeping(pipe, 2, 1) &&
+        SendCommand(BPNODE_VERIFY_BUNDLE_METADATA_CC) &&
+        SendCommand(BPNODE_REBUILD_BUNDLE_METADATA_CC) &&
+        CheckHousekeeping(pipe, 4, 1) &&
+        SendCommand(BPNODE_CLEAR_VOLATILE_CC) &&
+        SendCommand(BPNODE_RELOAD_SAVED_DATA_CC) &&
+        CheckHousekeeping(pipe, 6, 1) &&
+        SendCommand(BPNODE_PERFORM_SELF_TEST_CC) &&
+        SendCommand(BPNODE_ADD_LATENCY_CC) && /* Header-only packet must be rejected. */
+        CheckHousekeeping(pipe, 7, 2) &&
+        SendAuthorizationCompatibilityCommands() &&
+        SendCommand(BPNODE_ADD_AUTH_SOURCES_CC) && /* Missing the mission payload. */
+        CheckHousekeeping(pipe, 9, 3) &&
+        SendContactCommand(BPNODE_CONTACT_TEARDOWN_CC, 0) &&
+        SendContactCommand(BPNODE_CONTACT_STOP_CC, 0) &&
+        CheckContactHousekeeping(pipe, CONTACT_STOPPED, primary, alternate) &&
+        CheckHousekeeping(pipe, 10, 4) &&
+        SendContactCommand(BPNODE_CONTACT_TEARDOWN_CC, 0) &&
+        CheckContactHousekeeping(pipe, CONTACT_TORN_DOWN, primary, alternate) &&
+        SendContactCommand(BPNODE_CONTACT_START_CC, 0) &&
+        CheckHousekeeping(pipe, 11, 5) &&
+        SendContactCommand(BPNODE_CONTACT_SETUP_CC, 0) &&
+        CheckContactHousekeeping(pipe, CONTACT_SETUP, primary, alternate) &&
+        SendContactCommand(BPNODE_CONTACT_START_CC, 0) &&
+        CheckContactHousekeeping(pipe, CONTACT_STARTED, primary, alternate) &&
+        SendContactCommand(BPNODE_CONTACT_STOP_CC, 2) &&
+        CheckHousekeeping(pipe, 13, 6) &&
+        SendStorageCompatibilityCommands() &&
+        CheckHousekeeping(pipe, 16, 6) &&
+        SendCommand(BPNODE_REMOVE_STORAGE_ALLOCATION_CC) &&
+        CheckHousekeeping(pipe, 16, 7) &&
+        SendErrorCounterReset(BPLIB_MAX_NUM_MIB_SETS) &&
+        SendCommand(BPNODE_RESET_ERROR_COUNTERS_CC) &&
+        CheckHousekeeping(pipe, 16, 9) &&
+        SendErrorCounterReset(BPLIB_MAX_NUM_MIB_SETS - 1) &&
+        CheckHousekeeping(pipe, 17, 0) &&
+        SendCommand(BPNODE_CLEAN_STORAGE_CC) &&
+#if defined(RUST_BPNODE_CONTACT_SMOKE) && defined(RUST_BPNODE_ADU_MID) && defined(RUST_BPNODE_ALT_ADU_MID)
+        CheckStorageHousekeeping(pipe, 2) &&
+#else
+        CheckStorageHousekeeping(pipe, 0) &&
+#endif
+        CheckHousekeeping(pipe, 18, 0) &&
         SendCommand(BPNODE_RESET_ALL_COUNTERS_CC) &&
-        CheckHousekeeping(pipe, 0, 0))
+        CheckHousekeeping(pipe, 0, 0) &&
+        (!tcpcl || (SendBundleLimitCommand(local, 8192) &&
+                    CheckNodeConfigHousekeeping(pipe, local, 8192) &&
+                    SendBundleLimitCommand(local, 65537) &&
+                    CheckNodeConfigHousekeeping(pipe, local, 8192) &&
+                    CheckHousekeeping(pipe, 1, 1))))
     {
         CFE_ES_WriteToSysLog("RUST_BPNODE: Software Bus housekeeping smoke passed\n");
 #if defined(RUST_BPNODE_DELIVERY_MID) && defined(RUST_BPNODE_ADU_MID)
@@ -607,9 +1230,9 @@ void RustBp_SmokeMain(void)
 #ifdef RUST_BPNODE_CONTACT_SMOKE
         else if (OS_TaskDelay(800) == OS_SUCCESS && SendCommand(125) &&
                  OS_TaskDelay(500) == OS_SUCCESS && SendCommand(124) &&
-                 (getenv("RUST_BPNODE_ROUTE_FILE") == NULL || ActivateRouteFile()) && CheckDelivery())
+                 CheckActivatedRoute(pipe) && CheckDelivery() && CheckStorageHousekeeping(pipe, 0))
 #else
-        else if ((getenv("RUST_BPNODE_ROUTE_FILE") == NULL || ActivateRouteFile()) && CheckDelivery())
+        else if (CheckActivatedRoute(pipe) && CheckDelivery())
 #endif
         {
             CFE_ES_WriteToSysLog("RUST_BPNODE: Software Bus delivery smoke passed\n");

@@ -22,7 +22,7 @@ if [[ -n "$tool" ]]; then
         RUST_TARGET_DIR="$stage" BPNODE_FLAGS="-DRUST_BPNODE_SOURCE=51 -DRUST_BPNODE_DEST=52 -DRUST_BPNODE_ALT_DEST=53"
     cp "$stage/rust_bp_route.tbl" "$stage/cf/"
     make -f examples/Makefile.cfs cfs_bpnode_route CFE_FLAGS="$flags" ELF2CFETBL="$tool" \
-        RUST_TARGET_DIR="$stage" BPNODE_FLAGS="-DRUST_BPNODE_SOURCE=61 -DRUST_BPNODE_DEST=62 -DRUST_BPNODE_ALT_DEST=63"
+        RUST_TARGET_DIR="$stage" BPNODE_FLAGS="-DRUST_BPNODE_SOURCE=61 -DRUST_BPNODE_DEST=62 -DRUST_BPNODE_ALT_DEST=30064771135ULL"
     cp "$stage/rust_bp_route.tbl" "$stage/cf/bp_update.tbl"
     primary=52
     alternate=53
@@ -49,6 +49,9 @@ grep -F 'RUST_BPNODE: Software Bus delivery smoke passed' "$stage/core.log"
 grep -F 'RUST_BPNODE: opened previously closed contacts' "$stage/core.log"
 grep -F 'RUST_BPNODE: held traffic before scheduled start' "$stage/core.log"
 grep -F 'RUST_BPNODE: route table smoke passed' "$stage/core.log"
+if [[ -n "$tool" ]]; then
+    grep -F 'RUST_BPNODE: activated route contact telemetry passed' "$stage/core.log"
+fi
 grep -F "RUST_BPNODE: ADU queued for IPN node $primary" "$stage/core.log"
 grep -F "RUST_BPNODE: ADU queued for IPN node $alternate" "$stage/core.log"
 python3 - "$stage" <<'PYCODE'

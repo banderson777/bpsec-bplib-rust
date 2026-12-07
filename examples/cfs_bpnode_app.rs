@@ -5,11 +5,15 @@ use std::sync::Mutex;
 struct Counters {
     accepted: u32,
     rejected: u32,
+    deleted: u32,
+    expired: u32,
 }
 
 static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
     accepted: 0,
     rejected: 0,
+    deleted: 0,
+    expired: 0,
 });
 
 /// Apply a command classified by the cFE shim. Return true for a housekeeping request.
@@ -17,16 +21,119 @@ static COUNTERS: Mutex<Counters> = Mutex::new(Counters {
 pub extern "C" fn RustBpNode_Dispatch(command: u32) -> bool {
     let mut counters = COUNTERS.lock().unwrap_or_else(|error| error.into_inner());
     match command {
-        0 => counters.accepted = counters.accepted.saturating_add(1),
+        0 | 6 => counters.accepted = counters.accepted.saturating_add(1),
         1 => {
             *counters = Counters::default();
-            FORWARDED.store(0, Ordering::Relaxed);
-            EXPIRED.store(0, Ordering::Relaxed);
+            reset_bundle_counters(&mut counters);
         }
         2 => return true,
+        4 => {
+            reset_bundle_counters(&mut counters);
+            counters.accepted = counters.accepted.saturating_add(1);
+        }
         _ => counters.rejected = counters.rejected.saturating_add(1),
     }
     false
+}
+
+/// Reset the worker-owned bundle totals. The cFE task resets its ADU totals.
+fn reset_bundle_counters(counters: &mut Counters) {
+    FORWARDED.store(0, Ordering::Relaxed);
+    counters.deleted = 0;
+    counters.expired = 0;
+}
+
+/// Apply a validated individual node-counter reset from the cFE shim.
+#[no_mangle]
+pub extern "C" fn RustBpNode_ResetCounter(counter: u32) {
+    let mut counters = COUNTERS.lock().unwrap_or_else(|error| error.into_inner());
+    reset_counter(&mut counters, counter);
+}
+
+/// Reset one counter while preserving the C directive accounting rules.
+fn reset_counter(counters: &mut Counters, counter: u32) {
+    match counter {
+        0 => {
+            counters.accepted = 0;
+            return;
+        }
+        1 => counters.rejected = 0,
+        2 => FORWARDED.store(0, Ordering::Relaxed),
+        4 => counters.deleted = 0,
+        5 => counters.expired = 0,
+        3 => (), // ADU counters are owned by the cFE task.
+        _ => {
+            counters.rejected = counters.rejected.saturating_add(1);
+            return;
+        }
+    }
+    counters.accepted = counters.accepted.saturating_add(1);
+}
+
+/// Compact the provisioned native queues and account for the mission directive.
+#[no_mangle]
+pub extern "C" fn RustBpNode_CleanStorage() {
+    let mut success = true;
+    for path in ["rust-bpnode.db", INBOX] {
+        if let Err(error) = Store::compact_existing(std::path::Path::new(path)) {
+            eprintln!("Rust BPNode storage cleanup {path}: {error}");
+            success = false;
+        }
+    }
+    RustBpNode_Dispatch(if success { 0 } else { 3 });
+}
+
+/// Maximum encoded bundle size for native TCPCL ingress, in bytes.
+const TCPCL_BUNDLE_LIMIT: u32 = 65_536;
+static TCPCL_RECEIVE_LIMIT: AtomicU32 = AtomicU32::new(TCPCL_BUNDLE_LIMIT);
+
+/// Set the maximum encoded size for subsequent native TCPCL receive sessions.
+#[no_mangle]
+pub extern "C" fn RustBpNode_SetTcpclBundleLimit(limit: u32) -> bool {
+    if !(1..=TCPCL_BUNDLE_LIMIT).contains(&limit) {
+        return false;
+    }
+    TCPCL_RECEIVE_LIMIT.store(limit, Ordering::Relaxed);
+    true
+}
+
+/// Expose the enforced TCPCL bundle limit to mission housekeeping.
+#[no_mangle]
+pub extern "C" fn RustBpNode_TcpclBundleLimit() -> u32 {
+    TCPCL_RECEIVE_LIMIT.load(Ordering::Relaxed)
+}
+
+/// Native C ABI for the two supported storage housekeeping measurements.
+#[repr(C)]
+pub struct StorageUsage {
+    database_kb: i64,
+    bundle_kb: i64,
+}
+
+/// Return decimal kilobytes for all existing queues. Negative fields signal an error.
+#[no_mangle]
+pub extern "C" fn RustBpNode_StorageUsage() -> StorageUsage {
+    let mut database = 0u64;
+    let mut bundles = 0u64;
+    for path in ["rust-bpnode.db", INBOX] {
+        match Store::storage_usage(std::path::Path::new(path)) {
+            Ok((db_bytes, bundle_bytes)) => {
+                database = database.saturating_add(db_bytes);
+                bundles = bundles.saturating_add(bundle_bytes);
+            }
+            Err(error) => {
+                eprintln!("Rust BPNode storage housekeeping {path}: {error}");
+                return StorageUsage {
+                    database_kb: -1,
+                    bundle_kb: -1,
+                };
+            }
+        }
+    }
+    StorageUsage {
+        database_kb: (database / 1000) as i64,
+        bundle_kb: (bundles / 1000) as i64,
+    }
 }
 
 /// Return a consistent snapshot with accepted in the upper half and rejected in the lower half.
@@ -238,19 +345,20 @@ fn discard_expired(
     Ok(true)
 }
 
+/// Count one expired bundle in both the total and reason-specific counters.
 fn count_expired() {
-    let _ = EXPIRED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_add(1))
-    });
+    let mut counters = COUNTERS.lock().unwrap_or_else(|error| error.into_inner());
+    counters.deleted = counters.deleted.saturating_add(1);
+    counters.expired = counters.expired.saturating_add(1);
 }
 
-/// Report expired payloads removed from the inbound or outbound queue.
+/// Return the total deletions in the upper half and expirations in the lower half.
 #[no_mangle]
-pub extern "C" fn RustBpNode_Expired() -> u32 {
-    EXPIRED.load(Ordering::Relaxed)
+pub extern "C" fn RustBpNode_Deletions() -> u64 {
+    let counters = COUNTERS.lock().unwrap_or_else(|error| error.into_inner());
+    (u64::from(counters.deleted) << 32) | u64::from(counters.expired)
 }
 
-static EXPIRED: AtomicU32 = AtomicU32::new(0);
 const PRIMARY_CONTACT: u32 = 1;
 const ALTERNATE_CONTACT: u32 = 2;
 static OPEN_CONTACTS: AtomicU32 = AtomicU32::new(PRIMARY_CONTACT | ALTERNATE_CONTACT);
@@ -445,7 +553,7 @@ fn send_tcpcl_frame(
         &SessionInit {
             keepalive_seconds: 0,
             segment_mru: 4096,
-            transfer_mru: 65536,
+            transfer_mru: u64::from(TCPCL_BUNDLE_LIMIT),
             node_id: local_node.to_owned(),
         },
     )?;
@@ -706,10 +814,11 @@ fn receive_tcpcl(
     let timeout = Duration::from_secs(1);
     // Bound all socket I/O for this one-bundle session, including negotiation.
     let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
+    let limit = RustBpNode_TcpclBundleLimit();
     let local = SessionInit {
         keepalive_seconds: 0,
         segment_mru: 4096,
-        transfer_mru: 65536,
+        transfer_mru: u64::from(limit),
         node_id: local_node.to_owned(),
     };
     let peer = handshake(&mut socket, false, &local)?;
@@ -719,7 +828,7 @@ fn receive_tcpcl(
             "unexpected TCPCL peer identity",
         ));
     }
-    receive_bundle_with_commit(&mut socket, &local, 65536, |wire| {
+    receive_bundle_with_commit(&mut socket, &local, limit as usize, |wire| {
         if let Some(archive) =
             archive.filter(|_| bpsec_bplib_rust::report_archive::is_administrative(wire))
         {
@@ -1446,6 +1555,22 @@ mod tests {
         assert_eq!(Bundle::decode(&forwarded).unwrap(), bundle);
         store_incoming_wire(&inbox, &wire).unwrap();
         assert!(inbox.oldest().unwrap().is_none());
+    }
+
+    /// Total and expiration deletions are independently resettable.
+    #[test]
+    fn deletion_counter_resets_are_independent() {
+        let mut counters = Counters {
+            deleted: 7,
+            expired: 4,
+            ..Counters::default()
+        };
+        reset_counter(&mut counters, 4);
+        assert_eq!((counters.deleted, counters.expired), (0, 4));
+        counters.deleted = 2;
+        reset_counter(&mut counters, 5);
+        assert_eq!((counters.deleted, counters.expired), (2, 0));
+        assert_eq!((counters.accepted, counters.rejected), (2, 0));
     }
 
     #[test]

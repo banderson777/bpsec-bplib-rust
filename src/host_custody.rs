@@ -57,6 +57,40 @@ impl Store {
         Ok(Self(db))
     }
 
+    /// Compact an existing queue database without changing logical records.
+    /// Missing queues have nothing to compact. Never create a queue here.
+    pub fn compact_existing(path: &Path) -> io::Result<()> {
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(io::Error::other)?;
+        connection
+            .busy_timeout(Duration::from_secs(10))
+            .map_err(io::Error::other)?;
+        connection.execute_batch("VACUUM").map_err(io::Error::other)
+    }
+
+    /// Return SQLite page bytes and retained bundle wire bytes, including pending handoffs.
+    /// Transport IDs and replay-only rows do not occupy bundle storage.
+    pub fn storage_usage(path: &Path) -> io::Result<(u64, u64)> {
+        if !path.try_exists()? {
+            return Ok((0, 0));
+        }
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(io::Error::other)?;
+        db.query_row(
+            "SELECT (SELECT page_count FROM pragma_page_count) * (SELECT page_size FROM pragma_page_size),
+                    COALESCE(SUM(length(frame) - ?1), 0) FROM
+                (SELECT frame FROM records WHERE frame IS NOT NULL
+                 UNION ALL SELECT frame FROM report_handoff)",
+            [ID_BYTES],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(io::Error::other)
+    }
+
     /// Return the first durable receipt time, when available for the stored frame.
     pub fn receipt_time_ms(&self, frame: &[u8]) -> io::Result<Option<u64>> {
         self.0
