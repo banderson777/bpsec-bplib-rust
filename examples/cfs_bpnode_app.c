@@ -355,6 +355,7 @@ static void ResetCounter(const CFE_SB_Buffer_t *buffer, uint32 *nodeCounters)
                 return;
             case ADU_COUNT_RECEIVED:
             case ADU_COUNT_DELIVERED:
+            case BUNDLE_COUNT_DELIVERED:
             case BUNDLE_COUNT_GENERATED_ACCEPTED:
             case BUNDLE_COUNT_GENERATED_REJECTED:
                 nodeCounters[command->Payload.Counter] = 0;
@@ -733,6 +734,7 @@ void RustBpNode_AppMain(void)
         {
             CountAdu(&rates.DeliveredBits, &rates.DeliveredCount, (size_t)delivered);
             IncrementNodeCounter(&telemetry.Payload.NodeCounters[ADU_COUNT_DELIVERED]);
+            IncrementNodeCounter(&telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELIVERED]);
         }
 #endif
         CFE_TBL_Manage(table);
@@ -922,6 +924,7 @@ void RustBpNode_AppMain(void)
             {
                 telemetry.Payload.NodeCounters[ADU_COUNT_RECEIVED] = 0;
                 telemetry.Payload.NodeCounters[ADU_COUNT_DELIVERED] = 0;
+                telemetry.Payload.NodeCounters[BUNDLE_COUNT_DELIVERED] = 0;
                 telemetry.Payload.NodeCounters[BUNDLE_COUNT_GENERATED_ACCEPTED] = 0;
                 telemetry.Payload.NodeCounters[BUNDLE_COUNT_GENERATED_REJECTED] = 0;
             }
@@ -1271,6 +1274,25 @@ static bool CheckActivatedRoute(CFE_SB_PipeId_t pipe)
     return true;
 }
 
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+/** Compare the two delivery counters after successful local publication. */
+static bool CheckDeliveryCounters(CFE_SB_PipeId_t pipe, uint32 adus, uint32 bundles)
+{
+    CFE_SB_Buffer_t *buffer;
+    CFE_MSG_Size_t size;
+    if (!SendCommand(BPNODE_SEND_NODE_MIB_COUNTERS_HK_CC) ||
+        CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+        CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS ||
+        size != sizeof(BPNode_NodeMibCountersHkTlm_t))
+    {
+        return false;
+    }
+    const BPNode_NodeMibCountersHkTlm_t *packet = (const BPNode_NodeMibCountersHkTlm_t *)buffer;
+    return packet->Payload.NodeCounters[ADU_COUNT_DELIVERED] == adus &&
+           packet->Payload.NodeCounters[BUNDLE_COUNT_DELIVERED] == bundles;
+}
+#endif
+
 /** Publish the expected packet as a fixture for the external C source to ingest. */
 static bool WriteLegacyFixture(const DeliveryFixture *adu)
 {
@@ -1453,7 +1475,12 @@ void RustBp_SmokeMain(void)
         else if (OS_TaskDelay(800) == OS_SUCCESS && SendCommand(125) &&
                  OS_TaskDelay(500) == OS_SUCCESS && SendCommand(124) &&
                  CheckActivatedRoute(pipe) && CheckDelivery() && CheckStorageHousekeeping(pipe, 0) && CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, false, true) &&
-                 CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, false, false))
+                 CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, false, false) &&
+                 CheckDeliveryCounters(pipe, 1, 1) &&
+                 SendCounterReset(BPLIB_AS_NODE_CNTR_INDICATOR, BUNDLE_COUNT_DELIVERED) &&
+                 CheckDeliveryCounters(pipe, 1, 0) &&
+                 SendCommand(BPNODE_RESET_BUNDLE_COUNTERS_CC) &&
+                 CheckDeliveryCounters(pipe, 0, 0))
 #else
         else if (CheckActivatedRoute(pipe) && CheckDelivery())
 #endif

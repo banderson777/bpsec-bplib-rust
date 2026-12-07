@@ -80,3 +80,7 @@ observable outputs and recovery behavior.
 Node MIB counters distinguish ADUs received from bundles generated successfully
 or rejected during admission. The native smoke checks both outcomes and the
 bundle-counter reset, including a restart run with an invalid admission lifetime.
+
+Local delivery increments both the delivered ADU and delivered bundle counters,
+as in C. The native smoke verifies that an individual bundle-delivered reset
+leaves delivered ADUs intact and the bundle-counter reset clears both.
