@@ -37,11 +37,39 @@ cleanup() {
     wait "$rust_pid" ${legacy_pid:+"$legacy_pid"} 2>/dev/null || true
 }
 trap cleanup EXIT
-if (( ${#rejection_env[@]} )); then
-    for ((attempt = 0; attempt < 80; attempt++)); do
-        grep -Fq 'Software Bus housekeeping smoke passed' "$stage/core.log" && break
+# Stop waiting promptly if the native core exits and show its failure log.
+wait_for_core_log() {
+    local marker=$1
+    local attempts=$2
+    for ((check = 0; check < attempts; check++)); do
+        if grep -Fq "$marker" "$stage/core.log"; then
+            return 0
+        fi
+        kill -0 "$rust_pid" 2>/dev/null || break
         sleep 0.05
     done
+    echo "Did not observe '$marker'. See $stage/core.log and $stage/legacy.log" >&2
+    return 1
+}
+
+# A rejected transfer creates no row. A delivered transfer retains only its replay identity.
+check_inbox() {
+    python3 - "$stage/rust-bpnode-in.db" "$1" <<'PYCODE'
+from pathlib import Path
+import sqlite3
+import sys
+
+database = Path(sys.argv[1]).resolve().as_uri()
+expected = (int(sys.argv[2]), 0)
+with sqlite3.connect(database + "?mode=ro", uri=True) as connection:
+    actual = connection.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone()
+if actual != expected:
+    raise SystemExit(f"Expected inbox identity and pending counts {expected}, got {actual}")
+PYCODE
+}
+
+wait_for_core_log 'Software Bus housekeeping smoke passed' 100
+if (( ${#rejection_env[@]} )); then
     # Offer a complete non-BP wire image on each session.
     # Multiple refusals keep integer bundles/second observable over the startup interval.
     printf 'invalid bundle fixture' >"$stage/rejected.bundle"
@@ -53,31 +81,25 @@ if (( ${#rejection_env[@]} )); then
         fi
         grep -Fq 'TCPCLv4 established with ipn:20.0' "$stage/rejection.log"
     done
-    for ((attempt = 0; attempt < 80; attempt++)); do
-        if grep -F 'RUST_BPNODE: TCPCL rejection telemetry passed' "$stage/core.log"; then
-            exit 0
-        fi
-        sleep 0.05
-    done
-    echo "Rejection telemetry not observed. See $stage/core.log" >&2
-    exit 1
+    wait_for_core_log 'TCPCL rejection telemetry passed' 80
+    check_inbox 0
+    echo "TCPCL rejection telemetry passed and the inbox stayed empty"
+    exit 0
 fi
 for ((attempt = 0; attempt < 80; attempt++)); do
     [[ -s "$stage/legacy-fixture.adu" ]] && break
     kill -0 "$rust_pid" 2>/dev/null || break
     sleep 0.05
 done
+if [[ ! -s "$stage/legacy-fixture.adu" ]]; then
+    echo "The Rust smoke task did not publish an ADU fixture. See $stage/core.log" >&2
+    exit 1
+fi
 cp "$stage/legacy-fixture.adu" "$stage/legacy/node1/input/00000000.adu"
 touch "$stage/legacy/node1/input/eof"
 timeout --kill-after=2s 12s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$stage/legacy" --node 1 --port-base "$base" >"$stage/legacy.log" 2>&1 &
 legacy_pid=$!
-for ((attempt = 0; attempt < 100; attempt++)); do
-    if grep -F 'RUST_BPNODE: Software Bus delivery smoke passed' "$stage/core.log"; then
-        echo "C BPNode protected the exact packet delivered to a Rust cFS subscriber"
-        exit 0
-    fi
-    sleep 0.05
-done
-echo "Protected delivery not observed. See $stage/core.log and $stage/legacy.log" >&2
-exit 1
+wait_for_core_log 'Software Bus delivery smoke passed' 180
+check_inbox 1
+echo "C BPNode protected the exact packet delivered to Rust cFS and the inbox retained its replay identity"

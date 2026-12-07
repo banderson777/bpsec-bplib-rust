@@ -101,3 +101,8 @@ verify the TCPCL rejection path independently of legacy delivery. The probe
 checks the session identity and submits complete transfers that admission
 rejects. The native Software Bus test checks both rejection rates, unchanged
 accepted ingress, and zero rejection rates in the next interval.
+
+The live legacy-source smoke waits for Rust housekeeping before starting
+traffic. After exact Software Bus delivery it checks that Rust retains one
+replay identity and no pending payload. In rejection mode it checks that
+the inbox contains neither an identity nor a pending payload.
