@@ -106,3 +106,8 @@ The live legacy-source smoke waits for Rust housekeeping before starting
 traffic. After exact Software Bus delivery it checks that Rust retains one
 replay identity and no pending payload. In rejection mode it checks that
 the inbox contains neither an identity nor a pending payload.
+
+The Rust-to-C native smoke starts the Rust sender before the legacy sink.
+It verifies a failed contact preserves the exact outbound frame, then starts
+the C node and checks that TCPCL acknowledgment releases the queued payload
+and that the C output matches the original bytes.

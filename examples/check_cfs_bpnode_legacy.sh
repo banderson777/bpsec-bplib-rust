@@ -27,22 +27,58 @@ printf 'Protected Rust cFS interoperability fixture\n' >"$stage/expected.ts"
     "$stage/expected.ts" "$stage/fixture.cbor"
 "$stage/target/debug/custody_node" enqueue "$stage/rust-bpnode.db" \
     00000000000000000000000000000001 "$stage/fixture.cbor"
+(cd "$stage" && exec env RUST_BPNODE_PEER="127.0.0.1:$((base + 5))" \
+    RUST_BPNODE_TCPCL_BCB_KEY_FILE="$stage/legacy/node5/video.key" \
+    RUST_BPNODE_TCPCL_LOCAL_EID=ipn:10.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:50.0 \
+    timeout --kill-after=2s 12s ./core-cpu1 >core.log 2>&1) &
+rust_pid=$!
+legacy_pid=
+cleanup() {
+    kill "$rust_pid" ${legacy_pid:+"$legacy_pid"} 2>/dev/null || true
+    wait "$rust_pid" ${legacy_pid:+"$legacy_pid"} 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# A failed contact must leave the exact fixture in the durable outbound queue.
+for ((attempt = 0; attempt < 100; attempt++)); do
+    grep -Fq 'Rust BPNode forward:' "$stage/core.log" && break
+    kill -0 "$rust_pid" 2>/dev/null || break
+    sleep 0.05
+done
+grep -F 'Rust BPNode forward:' "$stage/core.log"
+python3 - "$stage" <<'PY'
+from pathlib import Path
+import sqlite3
+import sys
+
+stage = Path(sys.argv[1])
+identity = bytes(15) + bytes([1])
+with sqlite3.connect((stage / "rust-bpnode.db").as_uri() + "?mode=ro", uri=True) as db:
+    row = db.execute("SELECT frame FROM records WHERE id = ?", (identity,)).fetchone()
+if row != (identity + (stage / "fixture.cbor").read_bytes(),):
+    raise SystemExit("Rust did not retain the exact queued fixture after contact failure")
+PY
 timeout --kill-after=2s 18s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$stage/legacy" --node 5 --port-base "$base" >"$stage/legacy.log" 2>&1 &
 legacy_pid=$!
-trap 'kill "$legacy_pid" 2>/dev/null || true; wait "$legacy_pid" 2>/dev/null || true' EXIT
-(cd "$stage" && RUST_BPNODE_PEER="127.0.0.1:$((base + 5))" \
-    RUST_BPNODE_TCPCL_BCB_KEY_FILE="$stage/legacy/node5/video.key" \
-    RUST_BPNODE_TCPCL_LOCAL_EID=ipn:10.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:50.0 \
-    timeout --kill-after=2s 12s ./core-cpu1 >core.log 2>&1) || test "$?" = 124
+# Wait for publication after the late C sink comes online.
+for ((attempt = 0; attempt < 180; attempt++)); do
+    [[ -s "$stage/legacy/node5/output/ground-000000.ts" ]] && break
+    kill -0 "$rust_pid" 2>/dev/null && kill -0 "$legacy_pid" 2>/dev/null || break
+    sleep 0.05
+done
 grep -F 'RUST_BPNODE: Software Bus housekeeping smoke passed' "$stage/core.log"
 python3 - "$stage/rust-bpnode.db" <<'PY'
 import sqlite3
 import sys
+import time
 
 with sqlite3.connect(sys.argv[1]) as db:
-    if db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone() != (2, 0):
-        raise SystemExit("C BPNode did not acknowledge the queued TCPCL transfer")
+    deadline = time.monotonic() + 2
+    while db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone() != (2, 0):
+        if time.monotonic() >= deadline:
+            raise SystemExit("C BPNode did not acknowledge the queued TCPCL transfer")
+        time.sleep(0.05)
 print("C BPNode acknowledged the Rust cFS node's TCPCL transfer")
 PY
 cmp "$stage/expected.ts" "$stage/legacy/node5/output/ground-000000.ts"
