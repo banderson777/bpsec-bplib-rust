@@ -21,7 +21,12 @@ cp target/rust_bpnode_app.so "$stage/cf/"
 cp target/rust_bpnode_app.so "$stage/cf/bp_smoke.so"
 cp examples/cfs_bpnode_app.scr "$stage/cf/cfe_es_startup.scr"
 echo 'CFE_APP, bp_smoke, RustBp_SmokeMain, BP_SMOKE, 60, 65536, 0x0, 0;' >> "$stage/cf/cfe_es_startup.scr"
-(cd "$stage" && exec env RUST_BPNODE_LISTEN="127.0.0.1:$((base + 2))" \
+rejection_env=()
+if [[ ${RUST_BPNODE_SMOKE_REJECTION:-0} == 1 ]]; then
+    cargo build --quiet --example tcpcl_probe
+    rejection_env=(RUST_BPNODE_SMOKE_REJECTION=1)
+fi
+(cd "$stage" && exec env "${rejection_env[@]}" RUST_BPNODE_LISTEN="127.0.0.1:$((base + 2))" \
     RUST_BPNODE_TCPCL_LOCAL_EID=ipn:20.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:10.0 \
     RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE="$stage/legacy/node1/video.key" \
     RUST_BPNODE_SMOKE_LEGACY_SOURCE=1 timeout --kill-after=2s 14s ./core-cpu1 >core.log 2>&1) &
@@ -32,6 +37,31 @@ cleanup() {
     wait "$rust_pid" ${legacy_pid:+"$legacy_pid"} 2>/dev/null || true
 }
 trap cleanup EXIT
+if (( ${#rejection_env[@]} )); then
+    for ((attempt = 0; attempt < 80; attempt++)); do
+        grep -Fq 'Software Bus housekeeping smoke passed' "$stage/core.log" && break
+        sleep 0.05
+    done
+    # Offer a complete non-BP wire image on each session.
+    # Multiple refusals keep integer bundles/second observable over the startup interval.
+    printf 'invalid bundle fixture' >"$stage/rejected.bundle"
+    for ((attempt = 0; attempt < 8; attempt++)); do
+        if target/debug/examples/tcpcl_probe "127.0.0.1:$((base + 2))" ipn:20.0 \
+            "$stage/rejected.bundle" >"$stage/rejection.log" 2>&1; then
+            echo "Unexpected acknowledgment for the rejected fixture" >&2
+            exit 1
+        fi
+        grep -Fq 'TCPCLv4 established with ipn:20.0' "$stage/rejection.log"
+    done
+    for ((attempt = 0; attempt < 80; attempt++)); do
+        if grep -F 'RUST_BPNODE: TCPCL rejection telemetry passed' "$stage/core.log"; then
+            exit 0
+        fi
+        sleep 0.05
+    done
+    echo "Rejection telemetry not observed. See $stage/core.log" >&2
+    exit 1
+fi
 for ((attempt = 0; attempt < 80; attempt++)); do
     [[ -s "$stage/legacy-fixture.adu" ]] && break
     kill -0 "$rust_pid" 2>/dev/null || break

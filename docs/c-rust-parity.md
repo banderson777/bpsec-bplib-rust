@@ -95,3 +95,9 @@ acknowledgment, excluding host transfer IDs. Accepted bundles feed the receive
 rate and cumulative count. Complete transfers refused during admission feed
 the rejection rate. Framing and session failures have no complete BP unit to
 count. The native smoke verifies receive counts and independent reset.
+
+Run the legacy-source smoke script with `RUST_BPNODE_SMOKE_REJECTION=1` to
+verify the TCPCL rejection path independently of legacy delivery. The probe
+checks the session identity and submits complete transfers that admission
+rejects. The native Software Bus test checks both rejection rates, unchanged
+accepted ingress, and zero rejection rates in the next interval.

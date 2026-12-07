@@ -1357,6 +1357,37 @@ static bool CheckDelivery(void)
 }
 #endif
 
+#if defined(RUST_BPNODE_DELIVERY_MID) && defined(RUST_BPNODE_ADU_MID) && !defined(RUST_BPNODE_CONTACT_SMOKE)
+/** Verify rejected traffic is reported once without increasing accepted ingress. */
+static bool CheckTcpclRejectionRates(CFE_SB_PipeId_t pipe)
+{
+    for (unsigned interval = 0; interval < 2; ++interval)
+    {
+        CFE_SB_Buffer_t *buffer;
+        CFE_MSG_Size_t size;
+        if (!SendCommand(BPNODE_SEND_NODE_MIB_REPORTS_HK_CC) ||
+            CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+            CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS ||
+            size != sizeof(BPNode_NodeMibReportsHkTlm_t))
+        {
+            return false;
+        }
+        const BPNode_NodeMibReportsHkTlm_t *packet = (const BPNode_NodeMibReportsHkTlm_t *)buffer;
+        const bool active = interval == 0;
+        if ((packet->Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BITS_PER_SEC] != 0) != active ||
+            (packet->Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BUNDLES_PER_SEC] != 0) != active ||
+            packet->Payload.Rates[BUNDLE_INGRESS_RATE_BITS_PER_SEC] != 0 ||
+            packet->Payload.Rates[BUNDLE_INGRESS_RATE_BUNDLES_PER_SEC] != 0 ||
+            RustBpNode_Received() != 0)
+        {
+            return false;
+        }
+    }
+    CFE_ES_WriteToSysLog("RUST_BPNODE: TCPCL rejection telemetry passed\n");
+    return true;
+}
+#endif
+
 /** Exercise the flight packet interface from a separate cFE application task. */
 void RustBp_SmokeMain(void)
 {
@@ -1517,6 +1548,13 @@ void RustBp_SmokeMain(void)
                  SendCommand(BPNODE_RESET_BUNDLE_COUNTERS_CC) &&
                  CheckDeliveryCounters(pipe, 0, 0, 0))
 #else
+        else if (getenv("RUST_BPNODE_SMOKE_REJECTION") != NULL)
+        {
+            if (OS_TaskDelay(1500) == OS_SUCCESS && CheckTcpclRejectionRates(pipe))
+            {
+                status = CFE_ES_RunStatus_APP_EXIT;
+            }
+        }
         else if (CheckActivatedRoute(pipe) && CheckDelivery())
 #endif
         {
