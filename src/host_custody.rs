@@ -336,10 +336,11 @@ impl Store {
     ) -> io::Result<(StcpConnection, Vec<u8>)> {
         let mut link = StcpConnection::new(stream, MAX_FRAME, timeout)?;
         let frame = link.receive()?;
+        let key = id(&frame)?;
         let result = self.accept(&frame);
-        observe(frame.len().saturating_sub(ID_BYTES), result.is_ok());
+        observe(frame.len() - ID_BYTES, result.is_ok());
         result?;
-        link.send(&[ACK, id(&frame)?].concat())?;
+        link.send(&[ACK, key].concat())?;
         Ok((link, frame))
     }
 

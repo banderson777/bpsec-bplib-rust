@@ -695,13 +695,30 @@ pub extern "C" fn RustBpNode_TakeRejectedIngressTotals() -> TransferTotals {
 
 /// Record the admission decision separately from the transport acknowledgment.
 fn record_ingress(bytes: usize, accepted: bool) {
+    account_ingress(
+        bytes,
+        accepted,
+        &INGRESS_TOTALS,
+        &REJECTED_INGRESS_TOTALS,
+        &RECEIVED,
+    );
+}
+
+/// Route one complete transfer to its interval counters and track accepted bundles.
+fn account_ingress(
+    bytes: usize,
+    accepted: bool,
+    ingress: &Mutex<TransferTotals>,
+    rejected: &Mutex<TransferTotals>,
+    received: &AtomicU32,
+) {
     if accepted {
-        count_transfer(&INGRESS_TOTALS, bytes);
-        let _ = RECEIVED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        count_transfer(ingress, bytes);
+        let _ = received.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             Some(count.saturating_add(1))
         });
     } else {
-        count_transfer(&REJECTED_INGRESS_TOTALS, bytes);
+        count_transfer(rejected, bytes);
     }
 }
 
@@ -1420,6 +1437,9 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let receiver = thread::spawn(move || {
             let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            let ingress = Mutex::new(TransferTotals { bits: 0, count: 0 });
+            let rejected = Mutex::new(TransferTotals { bits: 0, count: 0 });
+            let received = AtomicU32::new(0);
             for attempt in 0..4 {
                 let (socket, _) = listener.accept().unwrap();
                 let mut observation = None;
@@ -1431,7 +1451,10 @@ mod tests {
                     Some(&key),
                     None,
                     RustBpNode_TcpclBundleLimit(),
-                    |bytes, admitted| observation = Some((bytes, admitted)),
+                    |bytes, admitted| {
+                        observation = Some((bytes, admitted));
+                        account_ingress(bytes, admitted, &ingress, &rejected, &received);
+                    },
                 );
                 let accepted = attempt >= 2;
                 assert_eq!(result.is_ok(), accepted);
@@ -1442,6 +1465,24 @@ mod tests {
                 } else {
                     assert!(bytes > expected.len());
                 }
+                let accepted_interval = take_transfer_totals(&ingress);
+                let rejected_interval = take_transfer_totals(&rejected);
+                assert_eq!(accepted_interval.count, u64::from(accepted));
+                assert_eq!(rejected_interval.count, u64::from(!accepted));
+                assert_eq!(
+                    accepted_interval.bits,
+                    if accepted { bytes as u64 * 8 } else { 0 }
+                );
+                assert_eq!(
+                    rejected_interval.bits,
+                    if accepted { 0 } else { bytes as u64 * 8 }
+                );
+                assert_eq!(
+                    received.load(Ordering::Relaxed),
+                    (attempt as u32).saturating_sub(1)
+                );
+                let idle = take_transfer_totals(&rejected);
+                assert_eq!((idle.bits, idle.count), (0, 0));
                 if attempt == 2 {
                     let frame = inbox.oldest().unwrap().unwrap();
                     assert_eq!(&frame[16..], expected);

@@ -257,3 +257,37 @@ fn ingress_observer_reports_accepted_and_rejected_wire_lengths() {
     }
     receiver.join().unwrap();
 }
+
+/// Transport failures and host envelopes without bundle bytes never reach admission.
+#[test]
+fn ingress_observer_ignores_invalid_transport_envelopes() {
+    use std::{io::Write, net::TcpStream, path::Path};
+
+    let timeout = Duration::from_secs(2);
+    for (declared, body) in [
+        (16u32, &[7; 16][..]),
+        (17, &[7; 16][..]),
+        (MAX_FRAME as u32 + 1, &[][..]),
+    ] {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        sender.write_all(&declared.to_be_bytes()).unwrap();
+        sender.write_all(body).unwrap();
+        sender.shutdown(std::net::Shutdown::Write).unwrap();
+
+        let (receiver, _) = listener.accept().unwrap();
+        let result = store.receive_observed(receiver, timeout, |_, _| {
+            panic!("an invalid transport envelope reached bundle admission");
+        });
+        assert!(
+            result.is_err(),
+            "accepted frame with declared length {declared}"
+        );
+        assert!(store.oldest().unwrap().is_none());
+        assert!(StcpConnection::new(sender, 256, timeout)
+            .unwrap()
+            .receive()
+            .is_err());
+    }
+}
