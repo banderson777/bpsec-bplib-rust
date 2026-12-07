@@ -20,9 +20,11 @@ through the cFS system log. C issues BPLib events. Command event IDs and
 diagnostics still require a separate comparison.
 
 Reset Error Counters validates the C source MIB index range and clears the
-rejected-directive total. Source MIB counters and the other C error totals
+rejected-directive and bundle generation rejection totals. Source MIB counters and the other C error totals
 remain unimplemented in Rust. The native smoke test checks the index boundary,
-malformed packet rejection, and directive accounting.
+malformed packet rejection, and directive accounting. It also verifies that
+a valid error reset clears generation failures while preserving ADU receipt
+counts and that an invalid index leaves generation failures intact.
 
 Clean Storage uses SQLite VACUUM in both implementations. Rust compacts each
 existing inbound and outbound queue and rejects the directive if either
@@ -37,8 +39,20 @@ Node MIB configuration housekeeping reports the active route table's local
 IPN administrative endpoint and mission time fields. Under native TCPCL,
 maximum bundle length reports the receive limit shared by session negotiation
 and parsing. Set MIB Item accepts a matching local administrative EID pattern
-and a length of 1 through 65,536 bytes for new TCPCL sessions. This runtime
+and a length of 1 through 65,536 bytes for new TCPCL sessions. As in C,
+two-component IPN patterns require both allocator bounds to be zero. This runtime
 setting resets on app restart. Other policy entries are zero-filled pending implementation.
+
+Node MIB Reports housekeeping publishes retained bundle count and mission time.
+Pending handoffs count as stored rows. Replay-only records are excluded.
+The uptime field uses elapsed monotonic milliseconds, matching the C calculation. Rust saturates at the mission field width. The startup count advances in the
+outbound SQLite store on app initialization and survives reopen and compaction.
+The native smoke restarts cFS against the same databases and checks that the
+startup counter advances from one to two in the Software Bus packet.
+Recovery of C-style boot-era clock correlation history remains open. Node MIB Reports includes local ADU admission and delivery bits and bundles per second over
+the interval since the previous report. Bundle transport rates,
+custody counts, and capacity remain open. The C baseline leaves the active
+endpoint list unused.
 
 ## Remaining or partially verified capabilities
 
@@ -57,6 +71,12 @@ setting resets on app restart. Other policy entries are zero-filled pending impl
 
 The native smoke test validates compatible command layouts, directive counts,
 contact states and destinations, route activation, and Software Bus delivery.
+The native smoke verifies exact Software Bus delivery of a packet with a
+1,100-byte payload. Both admission and delivery use the mission message limit.
 Protocol and persistence tests cover individual Rust modules. Full parity also
 requires running equivalent inputs against both implementations and comparing
 observable outputs and recovery behavior.
+
+Node MIB counters distinguish ADUs received from bundles generated successfully
+or rejected during admission. The native smoke checks both outcomes and the
+bundle-counter reset, including a restart run with an invalid admission lifetime.

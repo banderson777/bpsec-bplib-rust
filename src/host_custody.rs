@@ -57,6 +57,22 @@ impl Store {
         Ok(Self(db))
     }
 
+    /// Reserve the next durable BPNode startup counter. Older queues begin at one.
+    pub fn advance_boot_era(&self) -> rusqlite::Result<u32> {
+        self.0.execute_batch(
+            "CREATE TABLE IF NOT EXISTS node_boot_era (
+                id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL
+            );",
+        )?;
+        self.0.query_row(
+            "INSERT INTO node_boot_era VALUES (1, 1)
+             ON CONFLICT(id) DO UPDATE SET value = MIN(value + 1, 4294967295)
+             RETURNING value",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     /// Compact an existing queue database without changing logical records.
     /// Missing queues have nothing to compact. Never create a queue here.
     pub fn compact_existing(path: &Path) -> io::Result<()> {
@@ -72,21 +88,22 @@ impl Store {
         connection.execute_batch("VACUUM").map_err(io::Error::other)
     }
 
-    /// Return SQLite page bytes and retained bundle wire bytes, including pending handoffs.
+    /// Return SQLite page bytes, retained bundle wire bytes, and retained row count.
+    /// Pending handoffs count as stored bundles.
     /// Transport IDs and replay-only rows do not occupy bundle storage.
-    pub fn storage_usage(path: &Path) -> io::Result<(u64, u64)> {
+    pub fn storage_usage(path: &Path) -> io::Result<(u64, u64, u64)> {
         if !path.try_exists()? {
-            return Ok((0, 0));
+            return Ok((0, 0, 0));
         }
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(io::Error::other)?;
         db.query_row(
             "SELECT (SELECT page_count FROM pragma_page_count) * (SELECT page_size FROM pragma_page_size),
-                    COALESCE(SUM(length(frame) - ?1), 0) FROM
+                    COALESCE(SUM(length(frame) - ?1), 0), COUNT(*) FROM
                 (SELECT frame FROM records WHERE frame IS NOT NULL
                  UNION ALL SELECT frame FROM report_handoff)",
             [ID_BYTES],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(io::Error::other)
     }

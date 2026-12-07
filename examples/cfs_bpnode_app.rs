@@ -70,6 +70,20 @@ fn reset_counter(counters: &mut Counters, counter: u32) {
     counters.accepted = counters.accepted.saturating_add(1);
 }
 
+/// Persist one startup counter increment using the native outbound database.
+#[no_mangle]
+pub extern "C" fn RustBpNode_AdvanceBootEra() -> u32 {
+    match Store::open(std::path::Path::new("rust-bpnode.db"))
+        .and_then(|store| store.advance_boot_era())
+    {
+        Ok(era) => era,
+        Err(error) => {
+            eprintln!("Rust BPNode startup counter: {error}");
+            0
+        }
+    }
+}
+
 /// Compact the provisioned native queues and account for the mission directive.
 #[no_mangle]
 pub extern "C" fn RustBpNode_CleanStorage() {
@@ -108,6 +122,7 @@ pub extern "C" fn RustBpNode_TcpclBundleLimit() -> u32 {
 pub struct StorageUsage {
     database_kb: i64,
     bundle_kb: i64,
+    bundle_count: u32,
 }
 
 /// Return decimal kilobytes for all existing queues. Negative fields signal an error.
@@ -115,17 +130,20 @@ pub struct StorageUsage {
 pub extern "C" fn RustBpNode_StorageUsage() -> StorageUsage {
     let mut database = 0u64;
     let mut bundles = 0u64;
+    let mut count = 0u32;
     for path in ["rust-bpnode.db", INBOX] {
         match Store::storage_usage(std::path::Path::new(path)) {
-            Ok((db_bytes, bundle_bytes)) => {
+            Ok((db_bytes, bundle_bytes, rows)) => {
                 database = database.saturating_add(db_bytes);
                 bundles = bundles.saturating_add(bundle_bytes);
+                count = count.saturating_add(u32::try_from(rows).unwrap_or(u32::MAX));
             }
             Err(error) => {
                 eprintln!("Rust BPNode storage housekeeping {path}: {error}");
                 return StorageUsage {
                     database_kb: -1,
                     bundle_kb: -1,
+                    bundle_count: 0,
                 };
             }
         }
@@ -133,6 +151,7 @@ pub extern "C" fn RustBpNode_StorageUsage() -> StorageUsage {
     StorageUsage {
         database_kb: (database / 1000) as i64,
         bundle_kb: (bundles / 1000) as i64,
+        bundle_count: count,
     }
 }
 
@@ -802,11 +821,32 @@ static INGRESS: Mutex<Option<(Sender<()>, JoinHandle<()>)>> = Mutex::new(None);
 /// Accept a supported BPv7 bundle and commit the exact wire bytes before the final ACK.
 fn receive_tcpcl(
     store: &Store,
+    socket: std::net::TcpStream,
+    local_node: &str,
+    expected_peer: &str,
+    key: Option<&[u8; 32]>,
+    archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
+) -> std::io::Result<()> {
+    receive_tcpcl_with_limit(
+        store,
+        socket,
+        local_node,
+        expected_peer,
+        key,
+        archive,
+        RustBpNode_TcpclBundleLimit(),
+    )
+}
+
+/// Receive one bundle using a single limit snapshot for negotiation and validation.
+fn receive_tcpcl_with_limit(
+    store: &Store,
     mut socket: std::net::TcpStream,
     local_node: &str,
     expected_peer: &str,
     key: Option<&[u8; 32]>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
+    limit: u32,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle_with_commit, SessionInit};
     use std::io;
@@ -814,10 +854,9 @@ fn receive_tcpcl(
     let timeout = Duration::from_secs(1);
     // Bound all socket I/O for this one-bundle session, including negotiation.
     let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
-    let limit = RustBpNode_TcpclBundleLimit();
     let local = SessionInit {
         keepalive_seconds: 0,
-        segment_mru: 4096,
+        segment_mru: u64::from(limit.min(4096)),
         transfer_mru: u64::from(limit),
         node_id: local_node.to_owned(),
     };
@@ -1003,7 +1042,7 @@ fn decode_local_data(wire: &[u8]) -> std::io::Result<Bundle<'_>> {
 }
 
 /// Deliver one queued bundle on the cFE application task and release it on success.
-/// The callback returns -1 for a permanently invalid ADU, 0 for retry, and 1 for delivery.
+/// The callback returns -1 for a permanently invalid ADU, 0 for retry, and the positive published byte count for delivery.
 #[no_mangle]
 pub extern "C" fn RustBpNode_Deliver(
     node: u64,
@@ -1188,6 +1227,77 @@ mod tests {
         assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).is_err());
         outbound.release_local(&invalid).unwrap();
         assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).unwrap());
+        receiver.join().unwrap();
+    }
+
+    /// Exercise both sides of the native receive limit over TCPCL.
+    #[test]
+    fn tcpcl_receiver_enforces_advertised_bundle_limit() {
+        use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+        use std::net::{TcpListener, TcpStream};
+
+        let bundle = Bundle {
+            destination: Ipn(43, 1),
+            source: Ipn(42, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 300_000,
+            payload: &[1; 200],
+        };
+        let exact = bundle.encode_with_crc32c();
+        let limit = exact.len() as u32;
+        let oversized = Bundle {
+            payload: &[1; 201],
+            ..bundle
+        }
+        .encode_with_crc32c();
+        assert_eq!(oversized.len(), exact.len() + 1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let expected = exact.clone();
+        let receiver = thread::spawn(move || {
+            let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            for accepted in [false, true] {
+                let (socket, _) = listener.accept().unwrap();
+                let result = receive_tcpcl_with_limit(
+                    &inbox, socket, "ipn:43.0", "ipn:42.0", None, None, limit,
+                );
+                assert_eq!(result.is_ok(), accepted);
+                let queued = inbox.oldest().unwrap();
+                assert_eq!(
+                    queued.as_deref().map(|frame| &frame[16..]),
+                    accepted.then_some(expected.as_slice())
+                );
+            }
+        });
+        for (wire, accepted) in [(&oversized, false), (&exact, true)] {
+            let mut socket = TcpStream::connect(address).unwrap();
+            let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
+                &mut socket,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            let mut peer = handshake(
+                &mut socket,
+                true,
+                &SessionInit {
+                    keepalive_seconds: 0,
+                    segment_mru: 4096,
+                    transfer_mru: 65536,
+                    node_id: "ipn:42.0".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(peer.transfer_mru, u64::from(limit));
+            assert_eq!(peer.segment_mru, u64::from(limit));
+            // Simulate a sender that exceeds the advertised transfer MRU.
+            peer.transfer_mru += 1;
+            assert_eq!(
+                send_bundle(&mut socket, &peer, 1, 128, wire).is_ok(),
+                accepted
+            );
+        }
         receiver.join().unwrap();
     }
 

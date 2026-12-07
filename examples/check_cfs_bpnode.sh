@@ -54,6 +54,10 @@ if [[ -n "$tool" ]]; then
 fi
 grep -F "RUST_BPNODE: ADU queued for IPN node $primary" "$stage/core.log"
 grep -F "RUST_BPNODE: ADU queued for IPN node $alternate" "$stage/core.log"
+# Reuse both databases and verify the increment through the native telemetry packet.
+(cd "$stage" && env "${route_env[@]}" RUST_BPNODE_SMOKE_RESTART=1 RUST_BPNODE_ADU_LIFETIME_MS=0 \
+    timeout --kill-after=2s 5s ./core-cpu1 >restart.log 2>&1) || test "$?" = 124
+grep -F 'RUST_BPNODE: restart counter telemetry passed' "$stage/restart.log"
 python3 - "$stage" <<'PYCODE'
 from pathlib import Path
 import sqlite3
@@ -61,6 +65,8 @@ import sys
 
 stage = Path(sys.argv[1])
 with sqlite3.connect(stage / "rust-bpnode.db") as db:
+    if db.execute("SELECT value FROM node_boot_era WHERE id = 1").fetchone() != (2,):
+        raise SystemExit("Expected the second boot era to be durable")
     if db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone() != (3, 0):
         raise SystemExit("Expected three acknowledged outbound records")
 with sqlite3.connect(stage / "rust-bpnode-in.db") as db:

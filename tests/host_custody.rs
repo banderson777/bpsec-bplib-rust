@@ -194,15 +194,31 @@ fn cleanup_preserves_pending_data_and_replay_records() {
         store.accept(&released).unwrap();
         store.release_local(&released).unwrap();
         store.accept(&pending).unwrap();
-        assert_eq!(Store::storage_usage(&path).unwrap().1, 1);
+        let (_, bytes, count) = Store::storage_usage(&path).unwrap();
+        assert_eq!((bytes, count), (1, 1));
         Store::compact_existing(&path).unwrap();
-        assert_eq!(Store::storage_usage(&path).unwrap().1, 1);
+        let (_, bytes, count) = Store::storage_usage(&path).unwrap();
+        assert_eq!((bytes, count), (1, 1));
         assert!(Store::storage_usage(&path).unwrap().0 >= 4096);
         store.accept(&released).unwrap();
         assert_eq!(store.oldest().unwrap().as_deref(), Some(pending.as_slice()));
         store.stage_transit_handoff(&pending).unwrap();
         assert!(store.oldest().unwrap().is_none());
-        assert_eq!(Store::storage_usage(&path).unwrap().1, 1);
+        let (_, bytes, count) = Store::storage_usage(&path).unwrap();
+        assert_eq!((bytes, count), (1, 1));
     }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A fresh application connection advances the durable startup counter.
+#[test]
+fn boot_era_advances_across_store_reopen_and_compaction() {
+    use bpsec_bplib_rust::host_custody::Store;
+    let mut random = [0; 8];
+    openssl::rand::rand_bytes(&mut random).unwrap();
+    let path = std::env::temp_dir().join(format!("bp-boot-era-{}.db", u64::from_be_bytes(random)));
+    assert_eq!(Store::open(&path).unwrap().advance_boot_era().unwrap(), 1);
+    Store::compact_existing(&path).unwrap();
+    assert_eq!(Store::open(&path).unwrap().advance_boot_era().unwrap(), 2);
     std::fs::remove_file(path).unwrap();
 }

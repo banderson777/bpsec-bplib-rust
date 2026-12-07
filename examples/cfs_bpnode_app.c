@@ -24,6 +24,7 @@ extern void RustBpNode_SetSchedule(uint64 primary_start, uint64 primary_end,
 extern uint64 RustBpNode_DtnNow(void);
 #endif
 extern bool RustBpNode_StartEgress(void);
+extern uint32 RustBpNode_AdvanceBootEra(void);
 extern void RustBpNode_StopEgress(void);
 extern uint32 RustBpNode_Forwarded(void);
 extern uint64 RustBpNode_Deletions(void);
@@ -35,6 +36,7 @@ typedef struct
 {
     int64 DatabaseKb;
     int64 BundleKb;
+    uint32 BundleCount;
 } RustBpNode_StorageUsage_t;
 extern RustBpNode_StorageUsage_t RustBpNode_StorageUsage(void);
 extern bool RustBpNode_Dispatch(uint32 command);
@@ -54,21 +56,27 @@ extern int32 RustBpNode_Deliver(uint64 node, int32 (*publish)(const uint8 *, siz
 /** Publish only complete Software Bus packets with the configured delivery message ID. */
 static int32 PublishAdu(const uint8 *data, size_t length)
 {
-    CFE_SB_Buffer_t buffer = {0};
+    /* The bus buffer type is a header view. Supply aligned backing storage for
+     * the full mission packet. Only the BPNode application task calls here. */
+    static union
+    {
+        CFE_SB_Buffer_t Header;
+        uint8 Bytes[CFE_MISSION_SB_MAX_SB_MSG_SIZE];
+    } buffer;
     CFE_MSG_Size_t size;
     CFE_SB_MsgId_t mid;
-    if (length < sizeof(CFE_MSG_Message_t) || length > sizeof(buffer))
+    if (length < sizeof(CFE_MSG_Message_t) || length > sizeof(buffer.Bytes))
     {
         return -1;
     }
     memcpy(&buffer, data, length);
-    if (CFE_MSG_GetSize(&buffer.Msg, &size) != CFE_SUCCESS || size != length ||
-        CFE_MSG_GetMsgId(&buffer.Msg, &mid) != CFE_SUCCESS ||
+    if (CFE_MSG_GetSize(&buffer.Header.Msg, &size) != CFE_SUCCESS || size != length ||
+        CFE_MSG_GetMsgId(&buffer.Header.Msg, &mid) != CFE_SUCCESS ||
         !CFE_SB_MsgId_Equal(mid, CFE_SB_ValueToMsgId(RUST_BPNODE_DELIVERY_MID)))
     {
         return -1;
     }
-    return CFE_SB_TransmitMsg(&buffer.Msg, false) == CFE_SUCCESS ? 1 : 0;
+    return CFE_SB_TransmitMsg(&buffer.Header.Msg, false) == CFE_SUCCESS ? (int32)length : 0;
 }
 #endif
 
@@ -112,18 +120,36 @@ static CFE_Status_t ReadRoute(CFE_TBL_Handle_t table, RustBpNode_Route_t *route)
 #endif
 
 #if defined(RUST_BPNODE_SMOKE) && defined(RUST_BPNODE_DELIVERY_MID) && defined(RUST_BPNODE_ADU_MID)
-/** Build the exact inbound packet expected by the smoke subscriber. */
-static bool BuildDeliveryFixture(CFE_MSG_CommandHeader_t *adu)
+typedef struct
 {
-    return CFE_MSG_Init(&adu->Msg, CFE_SB_ValueToMsgId(RUST_BPNODE_DELIVERY_MID), sizeof(*adu)) == CFE_SUCCESS &&
-           CFE_MSG_SetFcnCode(&adu->Msg, 17) == CFE_SUCCESS;
+    CFE_MSG_CommandHeader_t Header;
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+    uint8 Payload[1100];
+#endif
+} DeliveryFixture;
+
+/** Build the exact inbound packet expected by the smoke subscriber. */
+static bool BuildDeliveryFixture(DeliveryFixture *adu)
+{
+    if (CFE_MSG_Init(&adu->Header.Msg, CFE_SB_ValueToMsgId(RUST_BPNODE_DELIVERY_MID), sizeof(*adu)) != CFE_SUCCESS ||
+        CFE_MSG_SetFcnCode(&adu->Header.Msg, 17) != CFE_SUCCESS)
+    {
+        return false;
+    }
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+    for (size_t i = 0; i < sizeof(adu->Payload); ++i)
+    {
+        adu->Payload[i] = (uint8)i;
+    }
+#endif
+    return true;
 }
 
 /** Exercise table replacement before seeding a bundle addressed to the new local node. */
 static bool SeedDeliveryFixture(const CFE_MSG_Message_t *message, CFE_TBL_Handle_t table, RustBpNode_Route_t *route)
 {
     CFE_MSG_FcnCode_t code;
-    CFE_MSG_CommandHeader_t adu = {0};
+    DeliveryFixture adu = {0};
     const RustBpNode_Route_t before = *route;
     const RustBpNode_Route_t invalid = {0, 78, before.AlternateDestinationNode};
     const RustBpNode_Route_t replacement = {77, 78, before.AlternateDestinationNode};
@@ -285,10 +311,24 @@ static uint32 Classify(const CFE_MSG_Message_t *message)
             return size == sizeof(BPNode_SendNodeMibConfigHkCmd_t) ? 12 : 3;
         case BPNODE_SET_MIB_ITEM_CC:
             return size == sizeof(BPNode_SetMibItemCmd_t) ? 13 : 3;
+        case BPNODE_SEND_NODE_MIB_REPORTS_HK_CC:
+            return size == sizeof(BPNode_SendNodeMibReportsHkCmd_t) ? 14 : 3;
         default:
             return 3;
     }
 }
+
+#if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
+/** Keep node housekeeping totals within the mission counter width. */
+static void IncrementNodeCounter(uint32 *counter)
+{
+    if (*counter != UINT32_MAX)
+    {
+        ++*counter;
+    }
+}
+
+#endif
 
 /** Reset an implemented node counter using the mission's counter identifiers. */
 static void ResetCounter(const CFE_SB_Buffer_t *buffer, uint32 *nodeCounters)
@@ -315,6 +355,8 @@ static void ResetCounter(const CFE_SB_Buffer_t *buffer, uint32 *nodeCounters)
                 return;
             case ADU_COUNT_RECEIVED:
             case ADU_COUNT_DELIVERED:
+            case BUNDLE_COUNT_GENERATED_ACCEPTED:
+            case BUNDLE_COUNT_GENERATED_REJECTED:
                 nodeCounters[command->Payload.Counter] = 0;
                 RustBpNode_ResetCounter(3);
                 return;
@@ -364,7 +406,9 @@ static bool IsLocalMibPattern(const BPLib_EID_Pattern_t *pattern, uint64 local)
     return local != 0 && pattern->Scheme == BPLIB_EID_SCHEME_IPN &&
            pattern->IpnSspFormat == (allocator == 0 ? BPLIB_EID_IPN_SSP_FORMAT_TWO_DIGIT :
                                                     BPLIB_EID_IPN_SSP_FORMAT_THREE_DIGIT) &&
-           pattern->MinAllocator <= allocator && allocator <= pattern->MaxAllocator &&
+           (allocator == 0 ? pattern->MinAllocator == 0 && pattern->MaxAllocator == 0 :
+                             pattern->MinAllocator <= allocator && allocator <= pattern->MaxAllocator) &&
+           pattern->MaxNode != 0 &&
            pattern->MinNode <= node && node <= pattern->MaxNode && pattern->MinService == 0;
 }
 
@@ -396,6 +440,67 @@ static bool SendNodeConfigHousekeeping(uint64 local)
     ReadHousekeepingTime(&packet.Payload.MonotonicTime, &packet.Payload.CorrelationFactor);
     CFE_SB_TimeStampMsg(&packet.TelemetryHeader.Msg);
     return CFE_SB_TransmitMsg(&packet.TelemetryHeader.Msg, true) == CFE_SUCCESS;
+}
+
+/** Track successful ADU ingress and delivery between reports on the cFE task. */
+typedef struct
+{
+    int64 SinceMs;
+    uint64 Bits;
+    uint64 Count;
+    uint64 DeliveredBits;
+    uint64 DeliveredCount;
+} AduRates;
+
+#if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
+/** Add one ADU to an interval without overflowing its totals. */
+static void CountAdu(uint64 *bits, uint64 *count, size_t length)
+{
+    const uint64 added = (uint64)length * 8;
+    *bits += added <= UINT64_MAX - *bits ? added : UINT64_MAX - *bits;
+    if (*count != UINT64_MAX)
+    {
+        ++*count;
+    }
+}
+
+#endif
+
+/** Convert interval totals to whole units per second using milliseconds. */
+static uint64 RatePerSecond(uint64 total, uint64 intervalMs)
+{
+    const uint64 scaled = total > UINT64_MAX / 1000 ? UINT64_MAX : total * 1000;
+    return scaled / (intervalMs == 0 ? 1 : intervalMs);
+}
+
+/** Publish retained bundle count and elapsed time since node initialization. */
+static bool SendNodeReportsHousekeeping(int64 initializedMs, uint32 bootEra, AduRates *rates)
+{
+    BPNode_NodeMibReportsHkTlm_t packet = {0};
+    const RustBpNode_StorageUsage_t stored = RustBpNode_StorageUsage();
+    if (stored.DatabaseKb < 0 ||
+        CFE_MSG_Init(&packet.TelemetryHeader.Msg, CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_REPORTS_HK_TLM_MID),
+                     sizeof(packet)) != CFE_SUCCESS)
+    {
+        return false;
+    }
+    packet.Payload.BundleCountStored = stored.BundleCount;
+    packet.Payload.NodeStartupCounter = bootEra;
+    ReadHousekeepingTime(&packet.Payload.MonotonicTime, &packet.Payload.CorrelationFactor);
+    /* The C reference puts elapsed monotonic milliseconds in this field. */
+    const int64 uptimeMs = packet.Payload.MonotonicTime - initializedMs;
+    packet.Payload.SystemNodeUpTime = uptimeMs <= 0 ? 0 :
+                                      uptimeMs > UINT32_MAX ? UINT32_MAX : (uint32)uptimeMs;
+    const int64 intervalMs = packet.Payload.MonotonicTime - rates->SinceMs;
+    const uint64 elapsed = intervalMs > 0 ? (uint64)intervalMs : 1;
+    packet.Payload.Rates[ADU_RECV_RATE_BITS_PER_SEC] = RatePerSecond(rates->Bits, elapsed);
+    packet.Payload.Rates[ADU_RECV_RATE_BUNDLES_PER_SEC] = RatePerSecond(rates->Count, elapsed);
+    packet.Payload.Rates[ADU_DLVR_RATE_BITS_PER_SEC] = RatePerSecond(rates->DeliveredBits, elapsed);
+    packet.Payload.Rates[ADU_DLVR_RATE_BUNDLES_PER_SEC] = RatePerSecond(rates->DeliveredCount, elapsed);
+    CFE_SB_TimeStampMsg(&packet.TelemetryHeader.Msg);
+    const bool sent = CFE_SB_TransmitMsg(&packet.TelemetryHeader.Msg, true) == CFE_SUCCESS;
+    *rates = (AduRates){.SinceMs = packet.Payload.MonotonicTime};
+    return sent;
 }
 
 /** Report live queued bundle storage in the C mission packet format. */
@@ -587,6 +692,20 @@ void RustBpNode_AppMain(void)
         return;
     }
 #endif
+    const uint32 bootEra = RustBpNode_AdvanceBootEra();
+    if (bootEra == 0)
+    {
+#ifdef RUST_BPNODE_DELIVERY_MID
+        RustBpNode_StopIngress();
+#endif
+        RustBpNode_StopEgress();
+        CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
+        return;
+    }
+    OS_time_t initialized;
+    CFE_PSP_GetTime(&initialized);
+    const int64 initializedMs = (int64)OS_TimeGetTotalMilliseconds(initialized);
+    AduRates rates = {.SinceMs = initializedMs};
     CFE_ES_WriteToSysLog("RUST_BPNODE: command pipe ready\n");
     while (CFE_ES_RunLoop(&status))
     {
@@ -609,10 +728,11 @@ void RustBpNode_AppMain(void)
         }
 #endif
 #ifdef RUST_BPNODE_DELIVERY_MID
-        if (RustBpNode_Deliver(route.LocalNode, PublishAdu) == 1 &&
-            telemetry.Payload.NodeCounters[ADU_COUNT_DELIVERED] != UINT32_MAX)
+        const int32 delivered = RustBpNode_Deliver(route.LocalNode, PublishAdu);
+        if (delivered > 0)
         {
-            ++telemetry.Payload.NodeCounters[ADU_COUNT_DELIVERED];
+            CountAdu(&rates.DeliveredBits, &rates.DeliveredCount, (size_t)delivered);
+            IncrementNodeCounter(&telemetry.Payload.NodeCounters[ADU_COUNT_DELIVERED]);
         }
 #endif
         CFE_TBL_Manage(table);
@@ -643,6 +763,7 @@ void RustBpNode_AppMain(void)
             if (destination != 0)
             {
                 CFE_MSG_Size_t size;
+                IncrementNodeCounter(&telemetry.Payload.NodeCounters[ADU_COUNT_RECEIVED]);
                 if (CFE_MSG_GetSize(&buffer->Msg, &size) == CFE_SUCCESS &&
                     size <= CFE_MISSION_SB_MAX_SB_MSG_SIZE &&
                     RustBpNode_Admit((const uint8 *)buffer, size, route.LocalNode, destination))
@@ -651,13 +772,12 @@ void RustBpNode_AppMain(void)
                     CFE_ES_WriteToSysLog("RUST_BPNODE: ADU queued for IPN node %llu\n",
                                          (unsigned long long)destination);
 #endif
-                    if (telemetry.Payload.NodeCounters[ADU_COUNT_RECEIVED] != UINT32_MAX)
-                    {
-                        ++telemetry.Payload.NodeCounters[ADU_COUNT_RECEIVED];
-                    }
+                    CountAdu(&rates.Bits, &rates.Count, size);
+                    IncrementNodeCounter(&telemetry.Payload.NodeCounters[BUNDLE_COUNT_GENERATED_ACCEPTED]);
                 }
                 else
                 {
+                    IncrementNodeCounter(&telemetry.Payload.NodeCounters[BUNDLE_COUNT_GENERATED_REJECTED]);
                     CFE_ES_WriteToSysLog("RUST_BPNODE: ADU queue admission failed\n");
                 }
                 continue;
@@ -696,6 +816,14 @@ void RustBpNode_AppMain(void)
             }
 #endif
             uint32 command = Classify(&buffer->Msg);
+            if (command == 14)
+            {
+                if (!SendNodeReportsHousekeeping(initializedMs, bootEra, &rates))
+                {
+                    RustBpNode_Dispatch(3);
+                }
+                continue;
+            }
             if (command == 13)
             {
                 const BPNode_SetMibItemCmd_t *set = (const BPNode_SetMibItemCmd_t *)buffer;
@@ -741,8 +869,8 @@ void RustBpNode_AppMain(void)
                 const BPNode_ResetErrorCountersCmd_t *reset = (const BPNode_ResetErrorCountersCmd_t *)buffer;
                 if (reset->Payload.MibArrayIndex < BPLIB_MAX_NUM_MIB_SETS)
                 {
-                    /* Rejected directives are the only currently tracked error counter
-                     * in the C error-reset set. Deletion and expiry totals are outside it. */
+                    /* Clear the implemented members of the C error-reset set. */
+                    telemetry.Payload.NodeCounters[BUNDLE_COUNT_GENERATED_REJECTED] = 0;
                     RustBpNode_ResetCounter(1);
                 }
                 else
@@ -794,6 +922,8 @@ void RustBpNode_AppMain(void)
             {
                 telemetry.Payload.NodeCounters[ADU_COUNT_RECEIVED] = 0;
                 telemetry.Payload.NodeCounters[ADU_COUNT_DELIVERED] = 0;
+                telemetry.Payload.NodeCounters[BUNDLE_COUNT_GENERATED_ACCEPTED] = 0;
+                telemetry.Payload.NodeCounters[BUNDLE_COUNT_GENERATED_REJECTED] = 0;
             }
             if (RustBpNode_Dispatch(command))
             {
@@ -983,7 +1113,7 @@ static bool CheckNodeConfigHousekeeping(CFE_SB_PipeId_t pipe, uint64 local, uint
 }
 
 /** Send a local-node bundle length command using the C mission packet. */
-static bool SendBundleLimitCommand(uint64 local, uint32 value)
+static bool SendBundleLimitCommand(uint64 local, uint32 value, uint64 maxAllocator)
 {
     BPNode_SetMibItemCmd_t command = {0};
     if (CFE_MSG_Init(&command.CommandHeader.Msg, CFE_SB_ValueToMsgId(BPNODE_CMD_MID), sizeof(command)) != CFE_SUCCESS ||
@@ -993,10 +1123,41 @@ static bool SendBundleLimitCommand(uint64 local, uint32 value)
     }
     command.Payload.EidPattern = ContactDestination(local);
     command.Payload.EidPattern.MinService = command.Payload.EidPattern.MaxService = 0;
+    command.Payload.EidPattern.MaxAllocator = maxAllocator;
     command.Payload.MibItem = PARAM_SET_MAX_BUNDLE_LENGTH;
     command.Payload.Value = value;
     return CFE_SB_TransmitMsg(&command.CommandHeader.Msg, true) == CFE_SUCCESS;
 }
+
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+/** Verify the stored bundle count in the C mission telemetry packet. */
+static bool CheckNodeReportsHousekeeping(CFE_SB_PipeId_t pipe, uint32 expected, uint32 expectedEra,
+                                         int64 *initializedMs, uint32 minimumUptimeMs, bool expectAduRate, bool expectDeliveryRate)
+{
+    CFE_SB_Buffer_t *buffer;
+    CFE_MSG_Size_t size;
+    if (!SendCommand(BPNODE_SEND_NODE_MIB_REPORTS_HK_CC) ||
+        CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+        CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS ||
+        size != sizeof(BPNode_NodeMibReportsHkTlm_t))
+    {
+        return false;
+    }
+    const BPNode_NodeMibReportsHkTlm_t *packet = (const BPNode_NodeMibReportsHkTlm_t *)buffer;
+    const int64 baseline = packet->Payload.MonotonicTime - packet->Payload.SystemNodeUpTime;
+    if (packet->Payload.BundleCountStored != expected || packet->Payload.NodeStartupCounter != expectedEra ||
+        packet->Payload.SystemNodeUpTime < minimumUptimeMs ||
+        (packet->Payload.Rates[ADU_RECV_RATE_BITS_PER_SEC] != 0) != expectAduRate ||
+        (packet->Payload.Rates[ADU_DLVR_RATE_BITS_PER_SEC] != 0) != expectDeliveryRate ||
+        (*initializedMs != -1 && *initializedMs != baseline))
+    {
+        return false;
+    }
+    *initializedMs = baseline;
+    return true;
+}
+
+#endif
 
 /** Check both directive counters in the received mission telemetry packet. */
 static bool CheckHousekeeping(CFE_SB_PipeId_t pipe, uint32 accepted, uint32 rejected)
@@ -1015,6 +1176,26 @@ static bool CheckHousekeeping(CFE_SB_PipeId_t pipe, uint32 accepted, uint32 reje
     return telemetry->Payload.NodeCounters[BUNDLE_AGENT_ACCEPTED_DIRECTIVE_COUNT] == accepted &&
            telemetry->Payload.NodeCounters[BUNDLE_AGENT_REJECTED_DIRECTIVE_COUNT] == rejected;
 }
+
+#if defined(RUST_BPNODE_CONTACT_SMOKE) && defined(RUST_BPNODE_ADU_MID)
+/** Verify successful and refused ADUs in the mission Node MIB counters. */
+static bool CheckGenerationCounters(CFE_SB_PipeId_t pipe, uint32 received, uint32 accepted, uint32 rejected)
+{
+    CFE_SB_Buffer_t *buffer;
+    CFE_MSG_Size_t size;
+    if (!SendCommand(BPNODE_SEND_NODE_MIB_COUNTERS_HK_CC) ||
+        CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+        CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS ||
+        size != sizeof(BPNode_NodeMibCountersHkTlm_t))
+    {
+        return false;
+    }
+    const BPNode_NodeMibCountersHkTlm_t *packet = (const BPNode_NodeMibCountersHkTlm_t *)buffer;
+    return packet->Payload.NodeCounters[ADU_COUNT_RECEIVED] == received &&
+           packet->Payload.NodeCounters[BUNDLE_COUNT_GENERATED_ACCEPTED] == accepted &&
+           packet->Payload.NodeCounters[BUNDLE_COUNT_GENERATED_REJECTED] == rejected;
+}
+#endif
 
 #ifdef RUST_BPNODE_ADU_MID
 /** Send a minimal Software Bus ADU through the configured ingress subscription. */
@@ -1091,7 +1272,7 @@ static bool CheckActivatedRoute(CFE_SB_PipeId_t pipe)
 }
 
 /** Publish the expected packet as a fixture for the external C source to ingest. */
-static bool WriteLegacyFixture(const CFE_MSG_CommandHeader_t *adu)
+static bool WriteLegacyFixture(const DeliveryFixture *adu)
 {
     FILE *file = fopen("legacy-fixture.adu", "wb");
     bool written;
@@ -1109,7 +1290,7 @@ static bool CheckDelivery(void)
     CFE_SB_PipeId_t pipe;
     CFE_SB_Buffer_t *buffer;
     CFE_MSG_Size_t size;
-    CFE_MSG_CommandHeader_t adu = {0};
+    DeliveryFixture adu = {0};
     const CFE_SB_MsgId_t mid = CFE_SB_ValueToMsgId(RUST_BPNODE_DELIVERY_MID);
 
     return CFE_SB_CreatePipe(&pipe, 4, "RUST_BP_DELIVERY") == CFE_SUCCESS &&
@@ -1130,6 +1311,9 @@ void RustBp_SmokeMain(void)
 
     const bool tcpcl = getenv("RUST_BPNODE_TCPCL_LOCAL_EID") != NULL &&
                        getenv("RUST_BPNODE_TCPCL_PEER_EID") != NULL;
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+    int64 reportedInitMs = -1;
+#endif
     uint64 local = 0;
     uint64 primary = 0;
     uint64 alternate = 0;
@@ -1145,16 +1329,49 @@ void RustBp_SmokeMain(void)
     }
 #endif
     CFE_ES_WaitForStartupSync(5000);
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+    if (getenv("RUST_BPNODE_SMOKE_RESTART") != NULL)
+    {
+        if (CFE_SB_CreatePipe(&pipe, 4, "RUST_BP_SMOKE") == CFE_SUCCESS &&
+            CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_REPORTS_HK_TLM_MID), pipe) == CFE_SUCCESS &&
+            CheckNodeReportsHousekeeping(pipe, 0, 2, &reportedInitMs, 0, false, false)
+#ifdef RUST_BPNODE_ADU_MID
+            && CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_COUNTERS_HK_TLM_MID), pipe) == CFE_SUCCESS
+            && SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ADU_MID))
+            && CheckGenerationCounters(pipe, 1, 0, 1)
+            && SendErrorCounterReset(BPLIB_MAX_NUM_MIB_SETS)
+            && CheckGenerationCounters(pipe, 1, 0, 1)
+            && SendErrorCounterReset(0)
+            && CheckGenerationCounters(pipe, 1, 0, 0)
+            && CheckHousekeeping(pipe, 1, 0)
+            && SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ADU_MID))
+            && CheckGenerationCounters(pipe, 2, 0, 1)
+            && SendCommand(BPNODE_RESET_BUNDLE_COUNTERS_CC)
+            && CheckGenerationCounters(pipe, 0, 0, 0)
+#endif
+            )
+        {
+            CFE_ES_WriteToSysLog("RUST_BPNODE: restart counter telemetry passed\n");
+            status = CFE_ES_RunStatus_APP_EXIT;
+        }
+        CFE_ES_ExitApp(status);
+        return;
+    }
+#endif
     if (CFE_SB_CreatePipe(&pipe, 4, "RUST_BP_SMOKE") == CFE_SUCCESS &&
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_COUNTERS_HK_TLM_MID), pipe) == CFE_SUCCESS &&
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_CHANNEL_CONTACT_STAT_HK_TLM_MID), pipe) == CFE_SUCCESS &&
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_STORAGE_HK_TLM_MID), pipe) == CFE_SUCCESS &&
+        CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_REPORTS_HK_TLM_MID), pipe) == CFE_SUCCESS &&
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_CONFIG_HK_TLM_MID), pipe) == CFE_SUCCESS &&
 #ifdef RUST_BPNODE_ADU_MID
         SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ADU_MID)) &&
 #ifdef RUST_BPNODE_ALT_ADU_MID
         SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ALT_ADU_MID)) &&
 #endif
+#endif
+#if defined(RUST_BPNODE_CONTACT_SMOKE) && defined(RUST_BPNODE_ADU_MID) && defined(RUST_BPNODE_ALT_ADU_MID)
+        CheckGenerationCounters(pipe, 2, 2, 0) &&
 #endif
         (local == 0 || CheckNodeConfigHousekeeping(pipe, local, tcpcl ? 65536u : 0u)) &&
         SendCommand(BPNODE_NOOP_CC) &&
@@ -1209,17 +1426,22 @@ void RustBp_SmokeMain(void)
         SendCommand(BPNODE_CLEAN_STORAGE_CC) &&
 #if defined(RUST_BPNODE_CONTACT_SMOKE) && defined(RUST_BPNODE_ADU_MID) && defined(RUST_BPNODE_ALT_ADU_MID)
         CheckStorageHousekeeping(pipe, 2) &&
+        CheckNodeReportsHousekeeping(pipe, 2, 1, &reportedInitMs, 0, true, false) &&
+        CheckNodeReportsHousekeeping(pipe, 2, 1, &reportedInitMs, 0, false, false) &&
 #else
         CheckStorageHousekeeping(pipe, 0) &&
 #endif
         CheckHousekeeping(pipe, 18, 0) &&
         SendCommand(BPNODE_RESET_ALL_COUNTERS_CC) &&
         CheckHousekeeping(pipe, 0, 0) &&
-        (!tcpcl || (SendBundleLimitCommand(local, 8192) &&
+        (!tcpcl || (SendBundleLimitCommand(local, 8192, local >> 32) &&
                     CheckNodeConfigHousekeeping(pipe, local, 8192) &&
-                    SendBundleLimitCommand(local, 65537) &&
+                    SendBundleLimitCommand(local, 65537, local >> 32) &&
                     CheckNodeConfigHousekeeping(pipe, local, 8192) &&
-                    CheckHousekeeping(pipe, 1, 1))))
+                    CheckHousekeeping(pipe, 1, 1) &&
+                    SendBundleLimitCommand(local, 4096, 1) &&
+                    CheckNodeConfigHousekeeping(pipe, local, 8192) &&
+                    CheckHousekeeping(pipe, 1, 2))))
     {
         CFE_ES_WriteToSysLog("RUST_BPNODE: Software Bus housekeeping smoke passed\n");
 #if defined(RUST_BPNODE_DELIVERY_MID) && defined(RUST_BPNODE_ADU_MID)
@@ -1230,7 +1452,8 @@ void RustBp_SmokeMain(void)
 #ifdef RUST_BPNODE_CONTACT_SMOKE
         else if (OS_TaskDelay(800) == OS_SUCCESS && SendCommand(125) &&
                  OS_TaskDelay(500) == OS_SUCCESS && SendCommand(124) &&
-                 CheckActivatedRoute(pipe) && CheckDelivery() && CheckStorageHousekeeping(pipe, 0))
+                 CheckActivatedRoute(pipe) && CheckDelivery() && CheckStorageHousekeeping(pipe, 0) && CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, false, true) &&
+                 CheckNodeReportsHousekeeping(pipe, 0, 1, &reportedInitMs, 1000, false, false))
 #else
         else if (CheckActivatedRoute(pipe) && CheckDelivery())
 #endif
