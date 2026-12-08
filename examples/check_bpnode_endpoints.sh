@@ -26,7 +26,8 @@ timeout --kill-after=2s 20s python3 "$legacy/demo/five_node.py" node \
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 "$stage/target/debug/examples/tcpcl_legacy_source" "$((base + 2))" \
-    "$run/node1/input/00000000.adu" "$stage/legacy-protected.cbor" "$run/node1/video.key" | tee "$stage/source.log"
+    "$run/node1/input/00000000.adu" "$stage/legacy-protected.cbor" "$run/node1/video.key" \
+    "$run/node1/bplib-storage.db" | tee "$stage/source.log"
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 

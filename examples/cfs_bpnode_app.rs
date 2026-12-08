@@ -997,7 +997,7 @@ fn receive_tcpcl_with_limit(
         ));
     }
     let (_, received) = receive_bundle_with_commit(&mut socket, &local, limit as usize, |wire| {
-        let result = admit_tcpcl_wire(store, wire, key, archive);
+        let result = admit_tcpcl_wire(store, wire, key, archive, local_node, expected_peer);
         observe_admission(wire.len(), result.is_ok());
         result
     })?;
@@ -1010,6 +1010,8 @@ fn admit_tcpcl_wire(
     wire: &[u8],
     key: Option<&[u8; 32]>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
+    local_node: &str,
+    expected_peer: &str,
 ) -> std::io::Result<()> {
     use std::io;
 
@@ -1028,12 +1030,16 @@ fn admit_tcpcl_wire(
             return store_incoming_wire(store, wire);
         }
     }
+    let mut custody = None;
     let plaintext;
     let wire = if let Some(key) = key {
         let opened = bpsec_bplib_rust::bpsec::unprotect_for_delivery(key, wire)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         // The C lab source carries forwarding extensions. The local delivery
         // queue retains the verified application bundle without hop state.
+        if std::env::var_os("RUST_BPNODE_ACCEPT_LOCAL_CUSTODY").is_some_and(|value| value == "1") {
+            custody = bpsec_bplib_rust::bpsec::custody_transfer(wire).map_err(io::Error::other)?;
+        }
         let bundle = Bundle::decode_legacy_lab(&opened)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         plaintext = if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 {
@@ -1056,18 +1062,101 @@ fn admit_tcpcl_wire(
             "zero timestamp requires Bundle Age",
         ));
     }
+    if let Some(transfer) = custody {
+        let local = local_node
+            .strip_prefix("ipn:")
+            .and_then(|value| value.strip_suffix(".0"))
+            .and_then(|node| node.parse::<u64>().ok())
+            .filter(|node| *node != 0)
+            .ok_or_else(|| io::Error::other("custody requires a local IPN administrative EID"))?;
+        let alternate = alternate_peer()?
+            .ok_or_else(|| io::Error::other("custody requires an upstream return route"))?;
+        if bundle.destination != Ipn(local, 1)
+            || transfer.admin.1 != 0
+            || transfer.admin.0 == 0
+            || expected_peer != format!("ipn:{}.0", transfer.admin.0)
+            || alternate.destination != transfer.admin.0
+            || alternate.eid != expected_peer
+        {
+            return Err(io::Error::other(
+                "custody endpoints do not match the local delivery and return route",
+            ));
+        }
+        let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+        return stage_custody_reply(store, wire, Ipn(local, 0), transfer, now);
+    }
     store_incoming_wire(store, wire)
 }
 
 /// Commit wire bytes with a stable replay identity before acknowledgment.
 fn store_incoming_wire(store: &Store, wire: &[u8]) -> std::io::Result<()> {
+    store.accept(&incoming_frame(wire))
+}
+
+/// Prefix the wire bytes with their stable local replay identity.
+fn incoming_frame(wire: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
 
     let digest = Sha256::digest(wire);
-    let mut frame = Vec::with_capacity(16 + wire.len());
-    frame.extend_from_slice(&digest[..16]);
-    frame.extend_from_slice(wire);
-    store.accept(&frame)
+    [digest[..16].as_ref(), wire].concat()
+}
+
+/// Stage a durable custody disposition for the validated upstream transfer.
+fn stage_custody_reply(
+    store: &Store,
+    wire: &[u8],
+    local: Ipn,
+    transfer: bpsec_bplib_rust::custody::CustodyTransfer,
+    now: u64,
+) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io;
+
+    let subject = incoming_frame(wire);
+    let mut identity = Sha256::new();
+    identity.update(&subject[..16]);
+    for value in [
+        local.0,
+        transfer.admin.0,
+        transfer.sequence_id,
+        transfer.sequence_number,
+    ] {
+        identity.update(value.to_be_bytes());
+    }
+    let identity = identity.finalize();
+    let sequence = u64::from_be_bytes(identity[..8].try_into().expect("eight-byte sequence"));
+    let bundle = decode_local_data(wire)?;
+    let age = if bundle.creation_time_ms == 0 {
+        bpsec_bplib_rust::bpsec::bundle_age_ms(wire)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::other("custody subject is missing Bundle Age"))?
+            .saturating_add(now.saturating_sub(store.receipt_time_ms(&subject)?.unwrap_or(now)))
+    } else {
+        now.saturating_sub(bundle.creation_time_ms)
+    };
+    let accepted = age <= bundle.lifetime_ms;
+    let signal = if accepted {
+        bpsec_bplib_rust::custody::encode_acceptance(local, transfer, now, sequence)
+    } else {
+        bpsec_bplib_rust::custody::encode_refusal(local, transfer, now, sequence)
+    }
+    .map_err(io::Error::other)?;
+    let custody_id = identity[..16].try_into().expect("16-byte custody identity");
+    store.stage_custody_disposition(
+        &subject,
+        &incoming_frame(&signal),
+        &custody_id,
+        now,
+        accepted,
+    )?;
+    if accepted {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cannot accept custody of an expired bundle",
+        ))
+    }
 }
 
 /// Spool incoming host custody frames on a worker so socket reads cannot stall cFE.
@@ -1253,6 +1342,241 @@ pub extern "C" fn RustBpNode_Deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lost TCPCL acknowledgment and a restart must leave one recoverable CCS.
+    #[test]
+    fn local_custody_reply_survives_restart_and_duplicate_admission() {
+        use bpsec_bplib_rust::custody::{
+            decode_ccs_bundle, CustodyTransfer, ACCEPTANCE_LIFETIME_MS,
+        };
+
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "bpnode-custody-{:032x}.db",
+            u128::from_be_bytes(suffix)
+        ));
+        let local = Ipn(50, 0);
+        let upstream = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 7,
+            sequence_number: 19,
+        };
+        let now = dtn_now_ms().unwrap();
+        let wire = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: now,
+            sequence: 1,
+            lifetime_ms: 180_000,
+            payload: b"local custody",
+        }
+        .encode_with_crc32c();
+        {
+            let store = Store::open(&path).unwrap();
+            stage_custody_reply(&store, &wire, local, upstream, now).unwrap();
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            stage_custody_reply(&store, &wire, local, upstream, now).unwrap();
+            assert_eq!(store.oldest().unwrap().unwrap(), incoming_frame(&wire));
+            let outbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            store.flush_report_handoff(&outbox).unwrap();
+            let reply = outbox.oldest().unwrap().unwrap();
+            let signals = decode_ccs_bundle(&reply[16..], local, upstream.admin).unwrap();
+            assert_eq!(signals.len(), 1);
+            assert!(signals[0].accepted);
+            assert_eq!(signals[0].sequence_id, 7);
+            assert_eq!(signals[0].ranges, [19..=19]);
+            outbox.release_local(&reply).unwrap();
+            store.flush_report_handoff(&outbox).unwrap();
+            assert!(outbox.oldest().unwrap().is_none());
+            store.release_local(&incoming_frame(&wire)).unwrap();
+
+            let expiration = now + ACCEPTANCE_LIFETIME_MS;
+            stage_custody_reply(&store, &wire, local, upstream, expiration).unwrap();
+            store.flush_report_handoff(&outbox).unwrap();
+            assert!(outbox.oldest().unwrap().is_none());
+
+            stage_custody_reply(&store, &wire, local, upstream, expiration + 1).unwrap();
+            store.flush_report_handoff(&outbox).unwrap();
+            let refreshed = outbox.oldest().unwrap().unwrap();
+            assert_ne!(&refreshed[..16], &reply[..16]);
+            assert_eq!(
+                Bundle::decode_legacy_admin(&refreshed[16..])
+                    .unwrap()
+                    .creation_time_ms,
+                expiration + 1
+            );
+            assert_eq!(
+                decode_ccs_bundle(&refreshed[16..], local, upstream.admin).unwrap(),
+                signals
+            );
+            assert!(store.oldest().unwrap().is_none());
+            outbox.release_local(&refreshed).unwrap();
+            assert!(stage_custody_reply(&store, &wire, local, upstream, now + 180_001).is_err());
+            store.flush_report_handoff(&outbox).unwrap();
+            assert!(outbox.oldest().unwrap().is_none());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Drive production custody admission over TCPCL with isolated startup configuration.
+    #[test]
+    fn tcpcl_local_custody_acceptance_and_refusal() {
+        use bpsec_bplib_rust::{
+            bpsec::protect,
+            custody::{decode_ccs_bundle, CustodyTransfer},
+            tcpcl::{handshake, send_bundle, SessionInit},
+        };
+        use std::net::{TcpListener, TcpStream};
+        use std::path::Path;
+
+        // Re-execute this test so deployment environment changes cannot affect other tests.
+        if std::env::var_os("BPNODE_CUSTODY_TEST_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::tcpcl_local_custody_acceptance_and_refusal",
+                ])
+                .env("BPNODE_CUSTODY_TEST_CHILD", "1")
+                .env("RUST_BPNODE_ACCEPT_LOCAL_CUSTODY", "1")
+                .env("RUST_BPNODE_ALT_NEXT_DESTINATION", "10")
+                .env("RUST_BPNODE_ALT_PEER", "127.0.0.1:1")
+                .env("RUST_BPNODE_TCPCL_ALT_PEER_EID", "ipn:10.0")
+                .env_remove("RUST_BPNODE_RELAY_NODE")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let key = [42; 32];
+        let now = dtn_now_ms().unwrap();
+        for (sequence, upstream, created, signing_key, disposition) in [
+            (1, Ipn(10, 0), now, key, Some(true)),
+            (2, Ipn(10, 0), now - 90_000, key, Some(false)),
+            (3, Ipn(11, 0), now, key, None),
+            (4, Ipn(10, 0), now, [41; 32], None),
+        ] {
+            let request = CustodyTransfer {
+                admin: upstream,
+                sequence_id: 7,
+                sequence_number: sequence,
+            };
+            let bundle = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: Ipn(0, 0),
+                creation_time_ms: created,
+                sequence,
+                lifetime_ms: 60_000,
+                payload: b"authenticated custody request",
+            };
+            let wire = protect(&signing_key, &bundle.encode_with_custody_crc32c(request)).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let accepted = disposition == Some(true);
+            let receiver = thread::spawn(move || {
+                let inbox = Store::open(Path::new(":memory:")).unwrap();
+                let (socket, _) = listener.accept().unwrap();
+                assert_eq!(
+                    receive_tcpcl(&inbox, socket, "ipn:50.0", "ipn:10.0", Some(&key), None).is_ok(),
+                    accepted
+                );
+                assert_eq!(inbox.oldest().unwrap().is_some(), accepted);
+                let outbox = Store::open(Path::new(":memory:")).unwrap();
+                inbox.flush_report_handoff(&outbox).unwrap();
+                let reply = outbox.oldest().unwrap();
+                if let Some(accepted) = disposition {
+                    let frame = reply.unwrap();
+                    let signals = decode_ccs_bundle(&frame[16..], Ipn(50, 0), upstream).unwrap();
+                    assert_eq!(signals.len(), 1);
+                    assert_eq!(signals[0].accepted, accepted);
+                    assert_eq!(signals[0].sequence_id, request.sequence_id);
+                    assert_eq!(signals[0].ranges, [sequence..=sequence]);
+                } else {
+                    assert!(reply.is_none());
+                }
+            });
+            let mut socket = TcpStream::connect(address).unwrap();
+            let timeout = Duration::from_secs(2);
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            socket.set_write_timeout(Some(timeout)).unwrap();
+            let peer = handshake(
+                &mut socket,
+                true,
+                &SessionInit {
+                    keepalive_seconds: 0,
+                    segment_mru: 4096,
+                    transfer_mru: 65_536,
+                    node_id: "ipn:10.0".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                send_bundle(&mut socket, &peer, 1, 4096, &wire).is_ok(),
+                accepted
+            );
+            receiver.join().unwrap();
+        }
+    }
+
+    /// Expired requests stage one durable refusal and never enter local delivery.
+    #[test]
+    fn expired_local_custody_stages_one_refusal_without_admission() {
+        use bpsec_bplib_rust::custody::{decode_ccs_bundle, CustodyTransfer};
+
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "bpnode-refusal-{:032x}.db",
+            u128::from_be_bytes(suffix)
+        ));
+        let local = Ipn(50, 0);
+        let peer = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 8,
+            sequence_number: 20,
+        };
+        let wire = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 100,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"expired",
+        }
+        .encode_with_crc32c();
+
+        for now in [111, 112] {
+            let inbox = Store::open(&path).unwrap();
+            let error = stage_custody_reply(&inbox, &wire, local, peer, now).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            assert!(inbox.oldest().unwrap().is_none());
+            assert!(inbox
+                .receipt_time_ms(&incoming_frame(&wire))
+                .unwrap()
+                .is_none());
+        }
+        {
+            let inbox = Store::open(&path).unwrap();
+            let outbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            inbox.flush_report_handoff(&outbox).unwrap();
+            let frame = outbox.oldest().unwrap().unwrap();
+            let signals = decode_ccs_bundle(&frame[16..], local, peer.admin).unwrap();
+            assert_eq!(signals.len(), 1);
+            assert!(!signals[0].accepted);
+            assert_eq!(signals[0].sequence_id, 8);
+            assert_eq!(signals[0].ranges, [20..=20]);
+            outbox.release_local(&frame).unwrap();
+            inbox.flush_report_handoff(&outbox).unwrap();
+            assert!(outbox.oldest().unwrap().is_none());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn worker_sleep_config_accepts_only_supported_milliseconds() {

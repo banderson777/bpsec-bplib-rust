@@ -254,3 +254,33 @@ fn finds_original_assignment_for_pending_and_accepted_retries() {
     );
     assert!(store.pending().unwrap().is_empty());
 }
+
+/// A downstream refusal keeps the exact pending bundle recoverable until acceptance.
+#[test]
+fn downstream_refusal_preserves_custody_across_restart() {
+    use bpsec_bplib_rust::custody::{decode_ccs_bundle, encode_acceptance, encode_refusal};
+
+    let temp = TestDirectory::new();
+    let path = temp.0.join("queue");
+    let store = RelayStore::open(&path).unwrap();
+    let record = store.accept(&protected(), DOWNSTREAM).unwrap();
+    let peer = Ipn(40, 0);
+    let refusal = encode_refusal(peer, DOWNSTREAM, 1234, 1).unwrap();
+    let signals = decode_ccs_bundle(&refusal, peer, DOWNSTREAM.admin).unwrap();
+    assert_eq!(signals.len(), 1);
+    assert!(!signals[0].accepted);
+    assert_eq!(signals[0].sequence_id, DOWNSTREAM.sequence_id);
+    assert_eq!(signals[0].ranges, [4..=4]);
+    assert!(!store.acknowledge(&record, &signals).unwrap());
+    drop(store);
+
+    let reopened = RelayStore::open(&path).unwrap();
+    assert_eq!(
+        reopened.pending().unwrap().as_slice(),
+        std::slice::from_ref(&record)
+    );
+    let acceptance = encode_acceptance(peer, DOWNSTREAM, 1235, 2).unwrap();
+    let signals = decode_ccs_bundle(&acceptance, peer, DOWNSTREAM.admin).unwrap();
+    assert!(reopened.acknowledge(&record, &signals).unwrap());
+    assert!(reopened.pending().unwrap().is_empty());
+}

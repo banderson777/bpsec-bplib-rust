@@ -135,3 +135,45 @@ bounded slices so shutdown stays responsive. Rust uses the same unsigned 32-bit 
 slice for ingress and egress polling. A stop signal wakes the Rust workers
 immediately. Invalid settings fail startup. Protocol deadlines are
 configured independently.
+
+Native protected local delivery can opt into legacy CCS acceptance with
+`RUST_BPNODE_ACCEPT_LOCAL_CUSTODY=1`. Configure the existing inbound BCB key,
+a TCPCL egress worker, and an alternate return route to the expected ingress
+peer's administrative IPN EID. The bundle must target local service 1. The
+alternate contact must be open for transmission. The inbox commits the
+authenticated payload and stages its CCS in one SQLite transaction before
+sending the final TCPCL acknowledgment. TCPCL retries before the CCS is sent
+preserve one staged acceptance. This profile uses the existing 60-second
+CCS lifetime and separate outbound TCPCL sessions for return traffic.
+
+If the upstream retries after the 60-second CCS lifetime, the inbox can
+stage a fresh acceptance with a new administrative creation time while
+the subject is still valid. The replay identity prevents redelivery of the
+application payload. The acceptance window survives a restart.
+
+Native relay custody rewriting and downstream retention until CCS remain open. The local custody
+restart test uses the production stores and codec. C peer receipt of the CCS
+requires a separate live interoperability run.
+
+The Rust CCS codec can encode a legacy refusal using BPLib's disposition
+value of -1. The relay-store regression verifies a decoded refusal leaves
+the pending protected frame intact across restart and a later matching
+acceptance releases it. With local custody enabled, native BPNode stages a refusal for an expired
+authenticated request with a valid return route and rejects the TCPCL
+transfer. The payload is never queued. A duplicate request within the
+signal lifetime preserves one staged refusal, and an expired replay of
+a previously accepted payload cannot reverse that acceptance. Other
+refusal causes and live C peer handling remain open.
+
+The native local custody TCPCL regression exercises protected acceptance,
+expired authenticated refusal, a custodian EID mismatch, and a BCB
+authentication failure over loopback sessions. It checks the transfer
+acknowledgment outcome, the local delivery queue, and the decoded staged
+CCS. It uses a Rust TCPCL peer.
+
+The live endpoint smoke (`examples/check_bpnode_endpoints.sh`) sends Rust
+CCS refusal and acceptance over the native C source's existing duplex TCPCL
+contact. It reads the C storage database to verify that the first queued
+bundle remains pending after refusal and leaves pending custody after
+acceptance. The fixture uses the Rust codec and duplex TCPCL probe. Native
+Rust BPNode's separate outbound CCS return route is a different path.

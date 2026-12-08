@@ -106,6 +106,11 @@ pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     unprotect_profile(key, wire, true)
 }
 
+/// Decode hop-local custody metadata from a structurally validated bundle.
+pub fn custody_transfer(wire: &[u8]) -> Result<Option<CustodyTransfer>, &'static str> {
+    Ok(parse(wire)?.custody.map(|location| location.5))
+}
+
 /// Opens a legacy BCB for the local application queue. Consume the validated
 /// hop-local custody block while preserving Bundle Age and the report request.
 pub fn unprotect_for_delivery(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {

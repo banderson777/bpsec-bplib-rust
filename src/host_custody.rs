@@ -47,6 +47,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS report_handoff (
                 sequence INTEGER PRIMARY KEY, frame BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS custody_reply_windows (
+                id BLOB PRIMARY KEY, expires_ms INTEGER NOT NULL
+            ) WITHOUT ROWID;
             CREATE TRIGGER IF NOT EXISTS records_receipt_time AFTER INSERT ON records
             BEGIN
                 INSERT INTO receipt_times(id, dtn_ms)
@@ -255,6 +258,44 @@ impl Store {
         let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
         self.accept(report)?;
         self.release_local(subject)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// Stage a custody disposition atomically with local admission on acceptance.
+    /// Refusals leave the subject out of the delivery queue.
+    /// Allow a fresh reply only after the previous signal's lifetime has elapsed.
+    pub fn stage_custody_disposition(
+        &self,
+        subject: &[u8],
+        reply: &[u8],
+        custody_id: &[u8; ID_BYTES],
+        now_ms: u64,
+        accepted: bool,
+    ) -> io::Result<()> {
+        id(reply)?;
+        let expires_ms = now_ms
+            .checked_add(crate::custody::ACCEPTANCE_LIFETIME_MS)
+            .and_then(|value| i64::try_from(value).ok())
+            .ok_or_else(|| invalid("custody reply expiration exceeds database range"))?;
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        if accepted {
+            self.accept(subject)?;
+        } else if self.receipt_time_ms(subject)?.is_some() {
+            // An expired retry must not reverse an earlier acceptance.
+            return Ok(());
+        }
+        let updated = tx
+            .execute(
+                "INSERT INTO custody_reply_windows(id, expires_ms) VALUES (?, ?)
+                 ON CONFLICT(id) DO UPDATE SET expires_ms = excluded.expires_ms
+                 WHERE custody_reply_windows.expires_ms < ?",
+                params![custody_id.as_slice(), expires_ms, now_ms],
+            )
+            .map_err(io::Error::other)?;
+        if updated != 0 {
+            tx.execute("INSERT INTO report_handoff(frame) VALUES (?)", [reply])
+                .map_err(io::Error::other)?;
+        }
         tx.commit().map_err(io::Error::other)
     }
 

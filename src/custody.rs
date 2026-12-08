@@ -61,6 +61,9 @@ pub struct CustodySignal {
     pub ranges: Vec<RangeInclusive<u64>>,
 }
 
+/// Lifetime of a generated legacy custody signal, in milliseconds.
+pub const ACCEPTANCE_LIFETIME_MS: u64 = 60_000;
+
 /// Creates a legacy CCS accepting one upstream bundle. Call only after the
 /// relay has durably stored the protected bundle and forwarding metadata.
 /// The caller supplies its administrative bundle timestamp and sequence.
@@ -70,10 +73,32 @@ pub fn encode_acceptance(
     creation_time_ms: u64,
     admin_sequence: u64,
 ) -> Result<Vec<u8>, &'static str> {
+    encode_disposition(relay, transfer, creation_time_ms, admin_sequence, 1)
+}
+
+/// Creates a legacy CCS refusing one upstream bundle without accepting custody.
+pub fn encode_refusal(
+    relay: Ipn,
+    transfer: CustodyTransfer,
+    creation_time_ms: u64,
+    admin_sequence: u64,
+) -> Result<Vec<u8>, &'static str> {
+    // CBOR negative integer -1 is the legacy BPLib refusal disposition.
+    encode_disposition(relay, transfer, creation_time_ms, admin_sequence, 0x20)
+}
+
+/// Encode a single legacy custody disposition using the shared CCS layout.
+fn encode_disposition(
+    relay: Ipn,
+    transfer: CustodyTransfer,
+    creation_time_ms: u64,
+    admin_sequence: u64,
+    disposition: u8,
+) -> Result<Vec<u8>, &'static str> {
     if creation_time_ms == 0 {
         return Err("CCS encoder requires a nonzero creation timestamp");
     }
-    let mut payload = vec![0x82, 13, 0xa1, 1, 0x83];
+    let mut payload = vec![0x82, 13, 0xa1, disposition, 0x83];
     encode_uint(&mut payload, 0, transfer.sequence_id);
     encode_uint(&mut payload, 0, transfer.sequence_number);
     payload.extend([0x81, 1]);
@@ -83,7 +108,7 @@ pub fn encode_acceptance(
         report_to: Ipn(0, 0),
         creation_time_ms,
         sequence: admin_sequence,
-        lifetime_ms: 60_000,
+        lifetime_ms: ACCEPTANCE_LIFETIME_MS,
         payload: &payload,
     }
     .encode_admin())
