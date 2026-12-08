@@ -272,19 +272,35 @@ impl Store {
         now_ms: u64,
         accepted: bool,
     ) -> io::Result<()> {
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        self.stage_custody_disposition_in_transaction(
+            subject, reply, custody_id, now_ms, accepted,
+        )?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// Stage a signal inside the caller's transaction.
+    fn stage_custody_disposition_in_transaction(
+        &self,
+        subject: &[u8],
+        reply: &[u8],
+        custody_id: &[u8; ID_BYTES],
+        now_ms: u64,
+        accepted: bool,
+    ) -> io::Result<()> {
         id(reply)?;
         let expires_ms = now_ms
             .checked_add(crate::custody::ACCEPTANCE_LIFETIME_MS)
             .and_then(|value| i64::try_from(value).ok())
             .ok_or_else(|| invalid("custody reply expiration exceeds database range"))?;
-        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
         if accepted {
             self.accept(subject)?;
         } else if self.receipt_time_ms(subject)?.is_some() {
             // An expired retry must not reverse an earlier acceptance.
             return Ok(());
         }
-        let updated = tx
+        let updated = self
+            .0
             .execute(
                 "INSERT INTO custody_reply_windows(id, expires_ms) VALUES (?, ?)
                  ON CONFLICT(id) DO UPDATE SET expires_ms = excluded.expires_ms
@@ -293,8 +309,34 @@ impl Store {
             )
             .map_err(io::Error::other)?;
         if updated != 0 {
-            tx.execute("INSERT INTO report_handoff(frame) VALUES (?)", [reply])
+            self.0
+                .execute("INSERT INTO report_handoff(frame) VALUES (?)", [reply])
                 .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    /// Atomically accept transit custody, stage the upstream signal, and queue forwarding.
+    /// The inbound replay row keeps its original receipt time after the handoff.
+    pub fn stage_transit_custody(
+        &self,
+        frame: &[u8],
+        reply: Option<&[u8]>,
+        custody_id: &[u8; ID_BYTES],
+        now_ms: u64,
+    ) -> io::Result<()> {
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        let already_admitted = self.receipt_time_ms(frame)?.is_some();
+        if let Some(reply) = reply {
+            self.stage_custody_disposition_in_transaction(frame, reply, custody_id, now_ms, true)?;
+        } else {
+            self.accept(frame)?;
+        }
+        if !already_admitted {
+            self.0
+                .execute("INSERT INTO report_handoff(frame) VALUES (?)", [frame])
+                .map_err(io::Error::other)?;
+            self.release_local(frame)?;
         }
         tx.commit().map_err(io::Error::other)
     }

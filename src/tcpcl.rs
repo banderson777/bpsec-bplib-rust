@@ -179,13 +179,33 @@ impl DuplexInbox {
         id: u64,
         bundle: &[u8],
     ) -> io::Result<()> {
+        self.send_reply_with_commit(stream, local, peer, limit, id, bundle, &mut |_| Ok(()))
+    }
+
+    /// Commit concurrent inbound bundles before acknowledging them during a reply.
+    pub fn send_reply_with_commit(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        local: &SessionInit,
+        peer: &SessionInit,
+        limit: usize,
+        id: u64,
+        bundle: &[u8],
+        commit: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         if bundle.is_empty() || bundle.len() as u64 > peer.segment_mru.min(peer.transfer_mru) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "reply exceeds single-segment limits",
             ));
         }
-        send_segments(stream, id, bundle, bundle.len(), Some((self, local, limit)))
+        send_segments(
+            stream,
+            id,
+            bundle,
+            bundle.len(),
+            Some((self, local, limit, commit)),
+        )
     }
 }
 
@@ -195,7 +215,12 @@ fn send_segments(
     transfer_id: u64,
     bundle: &[u8],
     cap: usize,
-    mut inbound: Option<(&mut DuplexInbox, &SessionInit, usize)>,
+    mut inbound: Option<(
+        &mut DuplexInbox,
+        &SessionInit,
+        usize,
+        &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    )>,
 ) -> io::Result<()> {
     let id = transfer_id.to_be_bytes();
     let mut sent = 0;
@@ -219,7 +244,7 @@ fn send_segments(
             if prefix[0] != 1 {
                 break;
             }
-            let Some((inbox, local, limit)) = inbound.as_mut() else {
+            let Some((inbox, local, limit, commit)) = inbound.as_mut() else {
                 break;
             };
             if inbox.ready.len() >= 8 {
@@ -228,14 +253,10 @@ fn send_segments(
                     "TCPCL receive queue is full",
                 ));
             }
-            if let Some(bundle) = inbox.transfer.read_segment(
-                stream,
-                prefix,
-                local,
-                *limit,
-                false,
-                &mut |_| Ok(()),
-            )? {
+            if let Some(bundle) = inbox
+                .transfer
+                .read_segment(stream, prefix, local, *limit, false, commit)?
+            {
                 inbox.ready.push_back(bundle);
             }
         }

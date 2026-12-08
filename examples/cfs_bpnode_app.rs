@@ -300,8 +300,7 @@ fn discard_expired(
     use std::io;
 
     let wire = &frame[16..];
-    let Ok(bundle) = Bundle::decode_legacy_lab(wire).or_else(|_| Bundle::decode_legacy_admin(wire))
-    else {
+    let Ok(bundle) = transit_metadata(wire).or_else(|_| Bundle::decode_legacy_admin(wire)) else {
         return Ok(false);
     };
     let age = if bundle.creation_time_ms == 0 {
@@ -331,7 +330,13 @@ fn discard_expired(
                 (local, output)
             }
             Some(_) => (0, store),
-            None => (bundle.source.0, store),
+            None => {
+                let reporter = bpsec_bplib_rust::bpsec::custody_transfer(wire)
+                    .ok()
+                    .flatten()
+                    .map_or(bundle.source.0, |transfer| transfer.admin.0);
+                (reporter, store)
+            }
         };
         if reporter == 0 {
             store.release_local(frame)?;
@@ -523,11 +528,16 @@ fn forward_tcpcl(
     Ok(true)
 }
 
+/// Read routing and lifetime metadata for plain or protected transit traffic.
+fn transit_metadata(wire: &[u8]) -> Result<Bundle<'_>, &'static str> {
+    Bundle::decode_legacy_lab(wire)
+        .or_else(|_| bpsec_bplib_rust::bpsec::protected_custody_metadata(wire))
+}
+
 /// Match only the explicitly allowed transit destination.
 fn transit_destination(wire: &[u8], configured: Option<u64>) -> Option<u64> {
-    configured.filter(|node| {
-        Bundle::decode_legacy_lab(wire).is_ok_and(|bundle| bundle.destination.0 == *node)
-    })
+    configured
+        .filter(|node| transit_metadata(wire).is_ok_and(|bundle| bundle.destination.0 == *node))
 }
 
 /// Prepare a plain transit bundle once per send attempt, preserving the queued wire.
@@ -573,7 +583,7 @@ fn send_tcpcl_frame(
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{
         bpsec::custody_transfer,
-        custody::{confirms_acceptance, decode_ccs_bundle},
+        custody::confirms_acceptance,
         tcpcl::{handshake, receive_bundle_with_commit, send_bundle, SessionInit},
     };
     use std::{io, net::TcpStream};
@@ -622,7 +632,9 @@ fn send_tcpcl_frame(
         })
         .transpose()?;
     let protected;
-    let wire = if let Some(key) = key.filter(|_| !administrative) {
+    let wire = if let Some(key) =
+        key.filter(|_| !administrative && !(transit.is_some() && custody.is_some()))
+    {
         protected = bpsec_bplib_rust::bpsec::protect(key, bundle)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         protected.as_slice()
@@ -634,17 +646,8 @@ fn send_tcpcl_frame(
     if let Some((transfer, local_admin, downstream)) = custodians {
         let mut accepted = false;
         receive_bundle_with_commit(&mut socket, &local, 17_000, |signal| {
-            let signals =
-                decode_ccs_bundle(signal, downstream, local_admin).map_err(io::Error::other)?;
-            let envelope = Bundle::decode_legacy_admin(signal).map_err(io::Error::other)?;
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-            if envelope.creation_time_ms == 0
-                || now.saturating_sub(envelope.creation_time_ms) > envelope.lifetime_ms
-            {
-                return Err(io::Error::other(
-                    "invalid downstream custody signal lifetime",
-                ));
-            }
+            let signals = current_custody_signals(signal, downstream, local_admin, now)?;
             if confirms_acceptance(&signals, transfer) {
                 store.release_local(frame)?;
                 accepted = true;
@@ -658,6 +661,59 @@ fn send_tcpcl_frame(
         }
     } else {
         store.release_local(frame)?;
+    }
+    Ok(())
+}
+
+/// Validate the source, destination, and lifetime before acting on a custody signal.
+fn current_custody_signals(
+    wire: &[u8],
+    downstream: Ipn,
+    local: Ipn,
+    now: u64,
+) -> std::io::Result<Vec<bpsec_bplib_rust::custody::CustodySignal>> {
+    use bpsec_bplib_rust::custody::decode_ccs_bundle;
+    use std::io;
+    let signals = decode_ccs_bundle(wire, downstream, local).map_err(io::Error::other)?;
+    let envelope = Bundle::decode_legacy_admin(wire).map_err(io::Error::other)?;
+    let age = if envelope.creation_time_ms == 0 {
+        bpsec_bplib_rust::custody::clockless_ccs_age(wire).map_err(io::Error::other)?
+    } else {
+        now.saturating_sub(envelope.creation_time_ms)
+    };
+    if age > envelope.lifetime_ms {
+        return Err(io::Error::other(
+            "invalid downstream custody signal lifetime",
+        ));
+    }
+    Ok(signals)
+}
+
+/// Apply accepted custody ranges to transit records on the primary route.
+fn apply_transit_ccs(
+    store: &Store,
+    wire: &[u8],
+    local: Ipn,
+    downstream: Ipn,
+    destination: u64,
+    now: u64,
+) -> std::io::Result<()> {
+    use bpsec_bplib_rust::{bpsec::custody_transfer, custody::confirms_acceptance};
+    use std::io;
+
+    let signals = current_custody_signals(wire, downstream, local, now)?;
+    while let Some(frame) = store
+        .oldest_matching(|frame| {
+            transit_destination(&frame[16..], Some(destination)).is_some()
+                && custody_transfer(&frame[16..]).is_ok_and(|transfer| {
+                    transfer.is_some_and(|transfer| {
+                        transfer.admin == local && confirms_acceptance(&signals, transfer)
+                    })
+                })
+        })
+        .map_err(io::Error::other)?
+    {
+        store.release_local(&frame)?;
     }
     Ok(())
 }
@@ -695,7 +751,7 @@ fn alternate_peer() -> std::io::Result<Option<AlternatePeer>> {
 /// Partition the queue by ultimate BP destination, including administrative reports.
 fn uses_alternate(frame: &[u8], destination: u64) -> bool {
     frame.get(16..).is_some_and(|wire| {
-        Bundle::decode_legacy_lab(wire)
+        transit_metadata(wire)
             .or_else(|_| Bundle::decode_legacy_admin(wire))
             .is_ok_and(|bundle| bundle.destination.0 == destination)
     })
@@ -865,7 +921,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             Ok(peer) => peer,
             Err(_) => return false,
         },
-        Err(std::env::VarError::NotPresent) => return true,
+        Err(std::env::VarError::NotPresent) => return !transit_custody_enabled(),
         Err(_) => return false,
     };
     let Ok(tcpcl) = tcpcl_identities() else {
@@ -878,6 +934,12 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         .as_ref()
         .is_some_and(|route| route.address == peer || tcpcl.is_none())
     {
+        return false;
+    }
+    if transit_custody_enabled()
+        && (tcpcl.is_none() || (!transit_duplex_ccs() && alternate.is_none()))
+    {
+        eprintln!("transit custody requires a primary TCPCL route and a configured return path");
         return false;
     }
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcpcl.is_some()) else {
@@ -1047,17 +1109,82 @@ fn receive_tcpcl_with_limit(
         node_id: local_node.to_owned(),
     };
     let peer = handshake(&mut socket, false, &local)?;
-    if peer.node_id != expected_peer {
+    let downstream = if peer.node_id != expected_peer && transit_custody_enabled() {
+        tcpcl_identities()?.filter(|(configured_local, primary)| {
+            configured_local == local_node && primary == &peer.node_id
+        })
+    } else {
+        None
+    };
+    if peer.node_id != expected_peer && downstream.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected TCPCL peer identity",
         ));
     }
+    let mut duplex_reply = None;
     let (_, received) = receive_bundle_with_commit(&mut socket, &local, limit as usize, |wire| {
-        let result = admit_tcpcl_wire(store, wire, key, archive, local_node, expected_peer);
+        let result = if downstream.is_some() {
+            let destination = configured_node("RUST_BPNODE_RELAY_NODE")?
+                .ok_or_else(|| io::Error::other("missing transit destination"))?;
+            let outbox =
+                Store::open(std::path::Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
+            let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+            apply_transit_ccs(
+                &outbox,
+                wire,
+                tcpcl_admin_eid(local_node)?,
+                tcpcl_admin_eid(&peer.node_id)?,
+                destination,
+                now,
+            )
+        } else {
+            admit_tcpcl_wire(
+                store,
+                wire,
+                key,
+                archive,
+                local_node,
+                expected_peer,
+                &mut duplex_reply,
+            )
+        };
         observe_admission(wire.len(), result.is_ok());
         result
     })?;
+    if let Some(reply) = duplex_reply {
+        let mut duplex = bpsec_bplib_rust::tcpcl::DuplexInbox::default();
+        let mut replies = std::collections::VecDeque::from([reply]);
+        let mut id = 1;
+        while let Some(reply) = replies.pop_front() {
+            duplex.send_reply_with_commit(
+                &mut socket,
+                &local,
+                &peer,
+                limit as usize,
+                id,
+                &reply,
+                &mut |wire| {
+                    let mut response = None;
+                    let result = admit_tcpcl_wire(
+                        store,
+                        wire,
+                        key,
+                        archive,
+                        local_node,
+                        expected_peer,
+                        &mut response,
+                    );
+                    observe_admission(wire.len(), result.is_ok());
+                    if let Some(response) = response {
+                        replies.push_back(response);
+                    }
+                    result
+                },
+            )?;
+            id += 1;
+        }
+    }
     Ok(received.len())
 }
 
@@ -1069,6 +1196,7 @@ fn admit_tcpcl_wire(
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
     local_node: &str,
     expected_peer: &str,
+    duplex_reply: &mut Option<Vec<u8>>,
 ) -> std::io::Result<()> {
     use std::io;
 
@@ -1082,6 +1210,25 @@ fn admit_tcpcl_wire(
     if key.is_none() {
         if let Some(destination) = transit_destination(wire, relay_node) {
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+            if transit_custody_enabled()
+                && bpsec_bplib_rust::bpsec::custody_transfer(wire)
+                    .is_ok_and(|value| value.is_some())
+            {
+                let local = tcpcl_admin_eid(local_node)?;
+                let upstream = tcpcl_admin_eid(expected_peer)?;
+                let duplex = transit_duplex_ccs();
+                if local.0 == destination
+                    || upstream.0 == destination
+                    || (!duplex
+                        && !alternate_peer()?.is_some_and(|route| {
+                            route.destination == upstream.0 && route.eid == expected_peer
+                        }))
+                {
+                    return Err(io::Error::other("invalid transit custody return route"));
+                }
+                *duplex_reply = stage_transit_custody(store, wire, local, upstream, now, duplex)?;
+                return Ok(());
+            }
             bpsec_bplib_rust::bpsec::prepare_plain_forwarding(wire, destination, 0, now)
                 .map_err(io::Error::other)?;
             return store_incoming_wire(store, wire);
@@ -1138,6 +1285,72 @@ fn admit_tcpcl_wire(
         return stage_custody_reply(store, wire, Ipn(local, 0), transfer, now);
     }
     store_incoming_wire(store, wire)
+}
+
+/// Enable keyless custody only for explicitly provisioned trusted relay contacts.
+fn transit_custody_enabled() -> bool {
+    std::env::var_os("RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY").is_some_and(|value| value == "1")
+}
+
+/// Select the existing upstream TCPCL session as the custody return path.
+fn transit_duplex_ccs() -> bool {
+    std::env::var_os("RUST_BPNODE_TRANSIT_DUPLEX_CCS").is_some_and(|value| value == "1")
+}
+
+/// Assign stable downstream custody and stage both the upstream reply and forwarding.
+fn stage_transit_custody(
+    store: &Store,
+    wire: &[u8],
+    local: Ipn,
+    upstream: Ipn,
+    now: u64,
+    duplex: bool,
+) -> std::io::Result<Option<Vec<u8>>> {
+    use bpsec_bplib_rust::{
+        bpsec::{custody_transfer, prepare_forwarding, replace_custody, validate_reception},
+        custody::{encode_acceptance, CustodyTransfer},
+    };
+    use sha2::{Digest, Sha256};
+    use std::io;
+
+    validate_reception(wire).map_err(io::Error::other)?;
+    let transfer = custody_transfer(wire)
+        .map_err(io::Error::other)?
+        .filter(|transfer| transfer.admin == upstream)
+        .ok_or_else(|| io::Error::other("custody block does not name the upstream contact"))?;
+    let mut hash = Sha256::new();
+    hash.update(b"native-transit-custody");
+    for value in [
+        local.0,
+        upstream.0,
+        transfer.sequence_id,
+        transfer.sequence_number,
+    ] {
+        hash.update(value.to_be_bytes());
+    }
+    let identity = hash.finalize();
+    let frame_id: [u8; 16] = identity[..16].try_into().expect("16-byte transit identity");
+    let sequence_id = u64::from_be_bytes(identity[16..24].try_into().expect("eight-byte sequence"));
+    let (_, forwarded) = replace_custody(
+        wire,
+        CustodyTransfer {
+            admin: local,
+            sequence_id,
+            sequence_number: 1,
+        },
+    )
+    .map_err(io::Error::other)?;
+    let frame = [frame_id.as_ref(), &forwarded].concat();
+    let received = store.receipt_time_ms(&frame)?.unwrap_or(now);
+    prepare_forwarding(&forwarded, now.saturating_sub(received), now).map_err(io::Error::other)?;
+    let reply = encode_acceptance(local, transfer, now, sequence_id).map_err(io::Error::other)?;
+    if duplex {
+        store.stage_transit_custody(&frame, None, &frame_id, now)?;
+        Ok(Some(reply))
+    } else {
+        store.stage_transit_custody(&frame, Some(&incoming_frame(&reply)), &frame_id, now)?;
+        Ok(None)
+    }
 }
 
 /// Commit wire bytes with a stable replay identity before acknowledgment.
@@ -1839,6 +2052,82 @@ mod tests {
         ));
         sender.join().unwrap();
         assert!(inbox.oldest().unwrap().is_none());
+    }
+
+    /// Persist native protected transit ownership and reconcile a separate downstream CCS.
+    #[test]
+    fn native_transit_custody_handoff_and_separate_acceptance_survive_restart() {
+        use bpsec_bplib_rust::{
+            bpsec::{custody_transfer, protect, unprotect},
+            custody::{decode_ccs_bundle, encode_acceptance, encode_refusal, CustodyTransfer},
+        };
+
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "native-transit-{:032x}",
+            u128::from_be_bytes(suffix)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let local = Ipn(20, 0);
+        let downstream = Ipn(50, 0);
+        let upstream = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 7,
+            sequence_number: 19,
+        };
+        let now = dtn_now_ms().unwrap();
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: now,
+            sequence: 1,
+            lifetime_ms: 120_000,
+            payload: b"protected native transit",
+        };
+        let key = [42; 32];
+        let wire = protect(&key, &bundle.encode_with_custody_crc32c(upstream)).unwrap();
+        {
+            let inbox = Store::open(&root.join("in.db")).unwrap();
+            stage_transit_custody(&inbox, &wire, local, upstream.admin, now, false).unwrap();
+            assert!(inbox.oldest().unwrap().is_none());
+        }
+        let assigned;
+        {
+            let inbox = Store::open(&root.join("in.db")).unwrap();
+            let outbox = Store::open(&root.join("out.db")).unwrap();
+            stage_transit_custody(&inbox, &wire, local, upstream.admin, now + 1, false).unwrap();
+            inbox.flush_report_handoff(&outbox).unwrap();
+            let reply = outbox.oldest().unwrap().unwrap();
+            let signals = decode_ccs_bundle(&reply[16..], local, upstream.admin).unwrap();
+            assert!(bpsec_bplib_rust::custody::confirms_acceptance(
+                &signals, upstream
+            ));
+            outbox.release_local(&reply).unwrap();
+            inbox.flush_report_handoff(&outbox).unwrap();
+            let forwarded = outbox.oldest().unwrap().unwrap();
+            assert_eq!(transit_destination(&forwarded[16..], Some(50)), Some(50));
+            assigned = custody_transfer(&forwarded[16..]).unwrap().unwrap();
+            assert_eq!(assigned.admin, local);
+            let plaintext = unprotect(&key, &forwarded[16..]).unwrap();
+            assert_eq!(Bundle::decode_legacy_lab(&plaintext).unwrap(), bundle);
+            inbox.flush_report_handoff(&outbox).unwrap();
+        }
+        {
+            let outbox = Store::open(&root.join("out.db")).unwrap();
+            let refusal = encode_refusal(downstream, assigned, now, 1).unwrap();
+            apply_transit_ccs(&outbox, &refusal, local, downstream, 50, now).unwrap();
+            assert!(outbox.oldest().unwrap().is_some());
+            let wrong_peer = encode_acceptance(Ipn(51, 0), assigned, now, 2).unwrap();
+            assert!(apply_transit_ccs(&outbox, &wrong_peer, local, downstream, 50, now).is_err());
+            assert!(outbox.oldest().unwrap().is_some());
+            let acceptance = encode_acceptance(downstream, assigned, now, 3).unwrap();
+            apply_transit_ccs(&outbox, &acceptance, local, downstream, 50, now).unwrap();
+            apply_transit_ccs(&outbox, &acceptance, local, downstream, 50, now).unwrap();
+            assert!(outbox.oldest().unwrap().is_none());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Transport ACK, refusal, and unrelated acceptance leave custody with the sender.

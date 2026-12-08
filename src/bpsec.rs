@@ -106,6 +106,23 @@ pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     unprotect_profile(key, wire, true)
 }
 
+/// Read primary metadata from a checked protected custody bundle without opening its payload.
+pub fn protected_custody_metadata(wire: &[u8]) -> Result<Bundle<'_>, &'static str> {
+    let layout = parse_relay(wire)?;
+    if layout.custody.is_none() || (layout.security.is_none() && !layout.combined) {
+        return Err("expected a protected custody bundle");
+    }
+    Ok(Bundle {
+        source: layout.subject.source,
+        destination: layout.destination,
+        report_to: layout.subject.report_to,
+        creation_time_ms: layout.subject.creation_time_ms,
+        sequence: layout.subject.sequence,
+        lifetime_ms: layout.lifetime_ms,
+        payload: &[],
+    })
+}
+
 /// Decode hop-local custody metadata from a structurally validated bundle.
 pub fn custody_transfer(wire: &[u8]) -> Result<Option<CustodyTransfer>, &'static str> {
     Ok(parse_relay(wire)?.custody.map(|location| location.5))
@@ -357,7 +374,7 @@ pub fn requested_deletion_report(
 
 /// Return the advertised age from a checked IPN data bundle.
 pub fn bundle_age_ms(wire: &[u8]) -> Result<Option<u64>, &'static str> {
-    let layout = parse_blocks(wire, true, None)?;
+    let layout = parse_blocks(wire, true, None).or_else(|_| parse_relay(wire))?;
     let mut age = None;
     for block in layout.extensions {
         let mut fields = &block[1..];

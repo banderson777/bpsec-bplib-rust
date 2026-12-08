@@ -63,7 +63,7 @@ endpoint list unused.
 | Mission configuration | Equivalent C mission table schemas and update rules, source and node policy configuration, and table reload and persistence. Compare valid and invalid update vectors on both builds. |
 | Accounting | Complete Node MIB fields and reset selectors, source MIB data, report counters, storage and application statistics, and time recovery. Compare packet fields and counter transitions on the same workload. |
 | Storage | C storage-set selection and limits, cleanup and retention semantics, and recovery across the supported C storage modes. Compare full queues, quota boundaries, retry, exhaustion, cleanup, and restart outcomes. |
-| Custody | Native Rust supports protected local custody dispositions and retains bundles with an assigned local custody block until matching CCS or expiration. Native transit admission, assignment of downstream custody sequences, separate return sessions, and live mixed-node verification of the full lifecycle remain open. |
+| Custody | Native Rust supports protected local custody dispositions and retains bundles with an assigned local custody block until matching CCS or expiration. Opt-in native protected transit supports downstream assignment and separate TCPCL custody signals. Live mixed-node verification and general custody profiles remain open. |
 | Bundle processing | Compare endpoint and block profiles, policy outcomes, status and compressed reports, lifetime, hop count, and unknown-block handling across native ingress, transit, and delivery. Fragmentation remains deferred. |
 | Convergence layers | Compare the full C contact configuration and session behavior with Rust's bounded lab TCPCL sessions. Verify persistent duplex traffic, reconnection, and sustained mixed-node workloads. |
 | Security integration | Compare supported BIB and BCB contexts, endpoint and relay policy, combined protection, and key configuration across native deployment paths. Use shared positive and negative vectors. |
@@ -151,7 +151,7 @@ stage a fresh acceptance with a new administrative creation time while
 the subject is still valid. The replay identity prevents redelivery of the
 application payload. The acceptance window survives a restart.
 
-Native relay custody rewriting and downstream retention until CCS remain open. The local custody
+The opt-in native protected transit profile below implements custody rewriting and downstream retention. The local custody
 restart test uses the production stores and codec. C peer receipt of the CCS
 requires a separate live interoperability run.
 
@@ -184,6 +184,39 @@ legacy CCS from the configured downstream administrative EID must accept
 the matching custody sequence before egress releases the payload. Refusal,
 unrelated signals, and a lost reply leave it queued. Bundle lifetime
 expiration continues to retire pending payloads independently. This path
-requires a trusted contact and a preassigned local custody block. Native
-relay admission and downstream custody assignment, separate return
-sessions for downstream signals, and mixed C live validation remain open.
+requires a trusted contact and a preassigned local custody block. The opt-in transit profile supplies that assignment and allows signals on
+separate sessions. Mixed C live validation remains open.
+
+Set `RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY=1` for protected keyless transit
+on trusted contacts. Configure `RUST_BPNODE_RELAY_NODE` for the transit
+destination, the primary TCPCL peer for downstream traffic,
+`RUST_BPNODE_TCPCL_IN_PEER_EID` for the upstream peer, and either the alternate
+TCPCL route back to the upstream administrative EID or duplex replies. Leave the inbound
+BCB key unset at the relay. The downstream endpoint remains responsible
+for authenticating the protected payload. Upstream and downstream TCPCL
+identities must differ. The relay durably stages a rewritten transit
+bundle and upstream acceptance in one SQLite transaction before TCPCL ACK.
+Downstream CCS can arrive on the egress session or in a separate session
+advertising the configured primary peer's EID. The separate path accepts
+CCS only and applies matching acceptance to the configured transit route.
+
+The regression reopens both SQLite stores, verifies a stable assignment and
+unchanged endpoint authentication after rewriting, and checks that refusal,
+wrong-peer CCS, and duplicate acceptance produce the correct queue outcomes.
+Exact upstream retries are supported in this native profile. Changes to
+mutable upstream blocks, additional native refusal causes, and a live C to
+Rust to C run with protected custody traffic still require verification.
+
+For a C upstream peer that expects a reply on its existing contact, set
+`RUST_BPNODE_TRANSIT_DUPLEX_CCS=1` on the Rust relay. It replies after the
+transit record commits, and commits concurrent inbound data before
+acknowledging it. If the upstream retries after contact loss, the durable
+transit identity lets the relay regenerate the acceptance. The downstream
+signal's Bundle Age supplies its lifetime clock when the C peer uses a
+zero creation timestamp. A missing or malformed Bundle Age still causes
+a clockless signal to be rejected.
+
+A live protected C source → native Rust relay → C sink run with duplex
+upstream replies delivered the exact payload and left zero pending
+custody records at the source and relay. The relay retained both replay
+identities for the data and end-of-stream bundles.

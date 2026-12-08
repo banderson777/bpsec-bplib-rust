@@ -153,6 +153,20 @@ pub fn decode_ccs_bundle(
     decode_ccs(bundle.payload)
 }
 
+/// Read the age of a checked administrative bundle from a clockless sender.
+pub fn clockless_ccs_age(wire: &[u8]) -> Result<u64, &'static str> {
+    Bundle::decode_legacy_admin(wire)?;
+    let (_, mut blocks, _) = crate::bib::split_signable_primary(wire)?;
+    expect(&mut blocks, &[0x86, 7, 2, 0])?;
+    Crc::decode(&mut blocks, true)?;
+    let mut age_data = crate::bpsec::bytes(&mut blocks)?;
+    let age = decode_uint(&mut age_data, 0)?;
+    if !age_data.is_empty() {
+        return Err("invalid custody signal Bundle Age");
+    }
+    Ok(age)
+}
+
 /// Decodes a legacy CCS administrative payload.
 /// The caller must independently validate the containing bundle and peer
 /// identity before acting on any disposition.
@@ -207,4 +221,33 @@ pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
         return Err("trailing CCS bytes");
     }
     Ok(signals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_bundle_age_from_a_clockless_custody_signal() {
+        let bundle = Bundle {
+            source: Ipn(50, 0),
+            destination: Ipn(40, 0),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 0,
+            sequence: 3,
+            lifetime_ms: 60_000,
+            payload: &[0x82, 13, 0xa1, 1, 0x83, 7, 1, 0x81, 1],
+        };
+        let wire = bundle.encode_admin();
+        assert!(clockless_ccs_age(&wire).is_err());
+
+        let (primary, payload, _) = crate::bib::split_signable_primary(&wire).unwrap();
+        let mut age = vec![0x86, 7, 2, 0, 1, 0x42, 0x18, 25];
+        Crc::X25.append(&mut age, 0);
+        let aged = [primary, &age, payload].concat();
+        assert_eq!(clockless_ccs_age(&aged), Ok(25));
+        let signals = decode_ccs_bundle(&aged, bundle.source, bundle.destination).unwrap();
+        assert!(signals[0].accepted);
+        assert_eq!(signals[0].ranges, [1..=1]);
+    }
 }
