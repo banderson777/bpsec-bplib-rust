@@ -22,12 +22,15 @@ cp target/rust_bpnode_app.so "$stage/cf/"
 cp examples/cfs_bpnode_app.scr "$stage/cf/cfe_es_startup.scr"
 printf 'Plain application bytes via native Rust cFS relay\n' >"$stage/expected.ts"
 target/debug/examples/legacy_sink_bundle "$stage/legacy/node5/session" "$stage/expected.ts" "$stage/source.cbor"
-(cd "$stage" && exec env RUST_BPNODE_LISTEN="127.0.0.1:$((base + 2))" \
-    RUST_BPNODE_PEER="127.0.0.1:$((base + 5))" RUST_BPNODE_RELAY_NODE=50 \
-    RUST_BPNODE_TCPCL_LOCAL_EID=ipn:20.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:50.0 \
-    RUST_BPNODE_TCPCL_IN_PEER_EID=ipn:10.0 CFE_RAM_MOUNT=/ram2 \
-    timeout --kill-after=2s 22s ./core-cpu1 >relay.log 2>&1) &
-relay_pid=$!
+start_relay() {
+    (cd "$stage" && exec env RUST_BPNODE_LISTEN="127.0.0.1:$((base + 2))" \
+        RUST_BPNODE_PEER="127.0.0.1:$((base + 5))" RUST_BPNODE_RELAY_NODE=50 \
+        RUST_BPNODE_TCPCL_LOCAL_EID=ipn:20.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:50.0 \
+        RUST_BPNODE_TCPCL_IN_PEER_EID=ipn:10.0 CFE_RAM_MOUNT=/ram2 \
+        timeout --kill-after=2s 22s ./core-cpu1 >>relay.log 2>&1) &
+    relay_pid=$!
+}
+start_relay
 sink_pid=
 cleanup() {
     kill "$relay_pid" ${sink_pid:+"$sink_pid"} 2>/dev/null || true
@@ -41,19 +44,49 @@ for ((attempt = 0; attempt < 50; attempt++)); do
     sleep 0.1
 done
 grep -F 'transfer 1 acknowledged' "$stage/source.log"
-python3 - "$stage/rust-bpnode.db" <<'PYCODE'
+# Check both durable stores while the relay hands off the acknowledged bundle.
+check_queues() {
+    python3 - "$stage" "$1" <<'PYCODE'
+from pathlib import Path
 import sqlite3
 import sys
 import time
 
-for _ in range(50):
-    with sqlite3.connect(sys.argv[1]) as db:
-        if db.execute("SELECT COUNT(frame) FROM records").fetchone() == (1,):
-            break
+directory = Path(sys.argv[1])
+pending = int(sys.argv[2])
+expected_wire = (directory / "source.cbor").read_bytes()
+deadline = time.monotonic() + 4
+
+while True:
+    counts = []
+    for filename in ("rust-bpnode-in.db", "rust-bpnode.db"):
+        with sqlite3.connect((directory / filename).as_uri() + "?mode=ro", uri=True) as db:
+            counts.append(db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone())
+            if filename == "rust-bpnode.db" and counts[-1] == (1, 1):
+                (frame,) = db.execute("SELECT frame FROM records").fetchone()
+                if frame[16:] != expected_wire:
+                    raise SystemExit("The queued transit wire changed")
+    if counts == [(1, 0), (1, pending)]:
+        break
+    if time.monotonic() >= deadline:
+        raise SystemExit(f"Unexpected inbox/outbox counts {counts}, expected pending={pending}")
     time.sleep(0.05)
-else:
-    raise SystemExit("Expected one durable transit bundle while the sink is offline")
 PYCODE
+}
+
+check_queues 1
+# Stop the first core before starting a second core against the same stores.
+kill "$relay_pid"
+wait "$relay_pid" || true
+start_relay
+for ((attempt = 0; attempt < 50; attempt++)); do
+    if target/debug/examples/tcpcl_probe "127.0.0.1:$((base + 2))" ipn:20.0 "$stage/source.cbor" >"$stage/replay.log" 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
+grep -F 'transfer 1 acknowledged' "$stage/replay.log"
+check_queues 1
 BPNODE_DEMO_PLAIN_SINK=1 timeout --kill-after=2s 15s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$stage/legacy" --node 5 --port-base "$base" >"$stage/sink.log" 2>&1 &
 sink_pid=$!
@@ -62,12 +95,5 @@ for ((attempt = 0; attempt < 100; attempt++)); do
     sleep 0.05
 done
 cmp "$stage/expected.ts" "$stage/legacy/node5/output/ground-000000.ts"
-python3 - "$stage/rust-bpnode.db" <<'PYCODE'
-import sqlite3
-import sys
-
-with sqlite3.connect(sys.argv[1]) as db:
-    if db.execute("SELECT COUNT(*), COUNT(frame) FROM records").fetchone() != (1, 0):
-        raise SystemExit("Transit queue did not release after acknowledgment")
-PYCODE
-echo "Verified native Rust relay retained transit data while the C sink was offline and delivered exact bytes"
+check_queues 0
+echo "Verified exact Rust transit data survived restart and replay, then reached the C sink"

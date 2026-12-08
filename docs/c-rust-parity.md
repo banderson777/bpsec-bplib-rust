@@ -111,3 +111,8 @@ The Rust-to-C native smoke starts the Rust sender before the legacy sink.
 It verifies a failed contact preserves the exact outbound frame, then starts
 the C node and checks that TCPCL acknowledgment releases the queued payload
 and that the C output matches the original bytes.
+
+The native transit smoke restarts the Rust relay with the C sink offline.
+It verifies that the outbound wire bytes survive restart, that a replay
+receives a TCPCL acknowledgment and leaves one queued copy, and that the
+C sink receives the exact payload while both Rust queues release it.
