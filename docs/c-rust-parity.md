@@ -116,3 +116,8 @@ The native transit smoke restarts the Rust relay with the C sink offline.
 It verifies that the outbound wire bytes survive restart, that a replay
 receives a TCPCL acknowledgment and leaves one queued copy, and that the
 C sink receives the exact payload while both Rust queues release it.
+
+After the C sink acknowledges delivery, the transit smoke takes the sink
+offline and replays the same bundle before and after another relay restart.
+Both TCPCL transfers must be acknowledged while the inbox and outbox each
+retain one replay identity and no pending payload.

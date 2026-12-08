@@ -79,13 +79,18 @@ check_queues 1
 kill "$relay_pid"
 wait "$relay_pid" || true
 start_relay
-for ((attempt = 0; attempt < 50; attempt++)); do
-    if target/debug/examples/tcpcl_probe "127.0.0.1:$((base + 2))" ipn:20.0 "$stage/source.cbor" >"$stage/replay.log" 2>&1; then
-        break
-    fi
-    sleep 0.1
-done
-grep -F 'transfer 1 acknowledged' "$stage/replay.log"
+replay_bundle() {
+    local log=$1
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        if target/debug/examples/tcpcl_probe "127.0.0.1:$((base + 2))" ipn:20.0 "$stage/source.cbor" >"$log" 2>&1; then
+            break
+        fi
+        kill -0 "$relay_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    grep -F 'transfer 1 acknowledged' "$log"
+}
+replay_bundle "$stage/replay.log"
 check_queues 1
 BPNODE_DEMO_PLAIN_SINK=1 timeout --kill-after=2s 15s python3 "$legacy/demo/five_node.py" node \
     --run-dir "$stage/legacy" --node 5 --port-base "$base" >"$stage/sink.log" 2>&1 &
@@ -96,4 +101,18 @@ for ((attempt = 0; attempt < 100; attempt++)); do
 done
 cmp "$stage/expected.ts" "$stage/legacy/node5/output/ground-000000.ts"
 check_queues 0
-echo "Verified exact Rust transit data survived restart and replay, then reached the C sink"
+# Keep the sink offline so an incorrectly resurrected payload cannot drain unnoticed.
+kill "$sink_pid"
+wait "$sink_pid" || true
+sink_pid=
+replay_bundle "$stage/post-delivery-replay.log"
+check_queues 0
+
+# Verify that a new relay process also honors the released replay identities.
+kill "$relay_pid"
+wait "$relay_pid" || true
+start_relay
+replay_bundle "$stage/post-delivery-restart-replay.log"
+check_queues 0
+cmp "$stage/expected.ts" "$stage/legacy/node5/output/ground-000000.ts"
+echo "Verified native relay replays after delivery and restart did not requeue the payload"
