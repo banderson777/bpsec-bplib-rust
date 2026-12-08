@@ -121,3 +121,9 @@ After the C sink acknowledges delivery, the transit smoke takes the sink
 offline and replays the same bundle before and after another relay restart.
 Both TCPCL transfers must be acknowledged while the inbox and outbox each
 retain one replay identity and no pending payload.
+
+The same scenario then sends a distinct second segment with the sink still
+offline. The relay acknowledges and queues the new wire image. After the
+C sink restarts, the test compares both output segments byte for byte and
+verifies both replay identities remain in each Rust queue with no pending
+payloads.
