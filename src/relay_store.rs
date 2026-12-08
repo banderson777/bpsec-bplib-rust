@@ -1,7 +1,10 @@
 //! Durable forwarding records for the keyless legacy-lab relay.
 
-use crate::custody::{CustodySignal, CustodyTransfer};
-use crate::{bpsec::replace_custody, bundle::Bundle};
+use crate::custody::{confirms_acceptance, CustodySignal, CustodyTransfer};
+use crate::{
+    bpsec::{matches_custody_retry, replace_custody},
+    bundle::Bundle,
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -77,7 +80,7 @@ impl RelayStore {
         Ok(record)
     }
 
-    /// Locate an exact retransmission by its upstream custody identity.
+    /// Locate a compatible retransmission by its upstream custody identity.
     /// Return the original assignment and whether downstream already accepted it.
     /// A conflicting wire bundle is rejected before it can consume another ordinal.
     pub fn find_retry(
@@ -96,7 +99,9 @@ impl RelayStore {
             let record = decode_record(&bytes)?;
             let (original, rewritten) =
                 replace_custody(wire, record.downstream).map_err(invalid_data)?;
-            if original != record.upstream || rewritten != record.wire {
+            if original != record.upstream
+                || !matches_custody_retry(&record.wire, &rewritten).map_err(invalid_data)?
+            {
                 return Err(invalid_data("conflicting relay custody retransmission"));
             }
             return Ok(Some((record, accepted)));
@@ -107,17 +112,10 @@ impl RelayStore {
     /// Durably records matched downstream acceptance.
     ///
     /// The caller must validate the CCS envelope and trust the contact first.
-    /// Returns false for refusal or a signal outside this record's sequence.
+    /// Returns false for refusal, conflicting dispositions, or an unrelated sequence.
     /// Accepted records retain the wire bytes for duplicate detection.
     pub fn acknowledge(&self, record: &RelayRecord, signals: &[CustodySignal]) -> io::Result<bool> {
-        if !signals.iter().any(|signal| {
-            signal.accepted
-                && signal.sequence_id == record.downstream.sequence_id
-                && signal
-                    .ranges
-                    .iter()
-                    .any(|range| range.contains(&record.downstream.sequence_number))
-        }) {
+        if !confirms_acceptance(signals, record.downstream) {
             return Ok(false);
         }
         let pending = self.directory.join(record_name(record.upstream));

@@ -63,7 +63,7 @@ endpoint list unused.
 | Mission configuration | Equivalent C mission table schemas and update rules, source and node policy configuration, and table reload and persistence. Compare valid and invalid update vectors on both builds. |
 | Accounting | Complete Node MIB fields and reset selectors, source MIB data, report counters, storage and application statistics, and time recovery. Compare packet fields and counter transitions on the same workload. |
 | Storage | C storage-set selection and limits, cleanup and retention semantics, and recovery across the supported C storage modes. Compare full queues, quota boundaries, retry, exhaustion, cleanup, and restart outcomes. |
-| Custody | Native Rust BPNode still needs the C-compatible custody state machine for transit and local delivery. The relay example covers selected CCS flows. Verify acceptance, refusal, lost signals, retry with mutable forwarding blocks, and durable handoff between C and Rust. |
+| Custody | Native Rust supports protected local custody dispositions and retains bundles with an assigned local custody block until matching CCS or expiration. Native transit admission, assignment of downstream custody sequences, separate return sessions, and live mixed-node verification of the full lifecycle remain open. |
 | Bundle processing | Compare endpoint and block profiles, policy outcomes, status and compressed reports, lifetime, hop count, and unknown-block handling across native ingress, transit, and delivery. Fragmentation remains deferred. |
 | Convergence layers | Compare the full C contact configuration and session behavior with Rust's bounded lab TCPCL sessions. Verify persistent duplex traffic, reconnection, and sustained mixed-node workloads. |
 | Security integration | Compare supported BIB and BCB contexts, endpoint and relay policy, combined protection, and key configuration across native deployment paths. Use shared positive and negative vectors. |
@@ -177,3 +177,13 @@ contact. It reads the C storage database to verify that the first queued
 bundle remains pending after refusal and leaves pending custody after
 acceptance. The fixture uses the Rust codec and duplex TCPCL probe. Native
 Rust BPNode's separate outbound CCS return route is a different path.
+
+Native TCPCL egress retains a queued bundle with a locally assigned custody
+block after the transfer acknowledgment. On the same session, a current
+legacy CCS from the configured downstream administrative EID must accept
+the matching custody sequence before egress releases the payload. Refusal,
+unrelated signals, and a lost reply leave it queued. Bundle lifetime
+expiration continues to retire pending payloads independently. This path
+requires a trusted contact and a preassigned local custody block. Native
+relay admission and downstream custody assignment, separate return
+sessions for downstream signals, and mixed C live validation remain open.

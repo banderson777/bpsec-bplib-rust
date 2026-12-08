@@ -61,6 +61,24 @@ pub struct CustodySignal {
     pub ranges: Vec<RangeInclusive<u64>>,
 }
 
+/// Match an unambiguous acceptance to a locally assigned downstream transfer.
+pub fn confirms_acceptance(signals: &[CustodySignal], transfer: CustodyTransfer) -> bool {
+    let mut accepted = false;
+    for signal in signals.iter().filter(|signal| {
+        signal.sequence_id == transfer.sequence_id
+            && signal
+                .ranges
+                .iter()
+                .any(|range| range.contains(&transfer.sequence_number))
+    }) {
+        if !signal.accepted {
+            return false;
+        }
+        accepted = true;
+    }
+    accepted
+}
+
 /// Lifetime of a generated legacy custody signal, in milliseconds.
 pub const ACCEPTANCE_LIFETIME_MS: u64 = 60_000;
 

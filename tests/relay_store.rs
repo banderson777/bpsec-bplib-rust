@@ -272,6 +272,14 @@ fn downstream_refusal_preserves_custody_across_restart() {
     assert_eq!(signals[0].sequence_id, DOWNSTREAM.sequence_id);
     assert_eq!(signals[0].ranges, [4..=4]);
     assert!(!store.acknowledge(&record, &signals).unwrap());
+
+    // A single CCS can contain both dispositions, but overlapping claims
+    // must not release a record that the same CCS also refuses.
+    let contradictory = bpsec_bplib_rust::custody::decode_ccs(&[
+        0x82, 13, 0xa2, 1, 0x83, 0x18, 99, 4, 0x81, 1, 0x20, 0x83, 0x18, 99, 3, 0x81, 2,
+    ])
+    .unwrap();
+    assert!(!store.acknowledge(&record, &contradictory).unwrap());
     drop(store);
 
     let reopened = RelayStore::open(&path).unwrap();

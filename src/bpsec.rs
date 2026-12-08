@@ -108,7 +108,7 @@ pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
 
 /// Decode hop-local custody metadata from a structurally validated bundle.
 pub fn custody_transfer(wire: &[u8]) -> Result<Option<CustodyTransfer>, &'static str> {
-    Ok(parse(wire)?.custody.map(|location| location.5))
+    Ok(parse_relay(wire)?.custody.map(|location| location.5))
 }
 
 /// Opens a legacy BCB for the local application queue. Consume the validated
@@ -208,6 +208,51 @@ pub fn replace_custody(
     out.extend(block);
     out.extend(&wire[end..]);
     Ok((previous, out))
+}
+
+/// Compare retry bytes while allowing Bundle Age increases on timestamped bundles.
+pub(crate) fn matches_custody_retry(original: &[u8], retry: &[u8]) -> Result<bool, &'static str> {
+    if original == retry {
+        return Ok(true);
+    }
+    let Some((original, original_age)) = normalize_retry_age(original)? else {
+        return Ok(false);
+    };
+    let Some((retry, retry_age)) = normalize_retry_age(retry)? else {
+        return Ok(false);
+    };
+    Ok(retry_age >= original_age && retry == original)
+}
+
+/// Canonicalize only the value of a single Bundle Age block for retry comparison.
+/// Clockless bundles retain exact matching because Bundle Age drives expiration.
+fn normalize_retry_age(wire: &[u8]) -> Result<Option<(Vec<u8>, u64)>, &'static str> {
+    let layout = parse_relay(wire)?;
+    if layout.subject.creation_time_ms == 0 {
+        return Ok(None);
+    }
+    let mut result = None;
+    for block in layout.extensions {
+        let mut fields = &block[1..];
+        let kind = decode_uint(&mut fields, 0)?;
+        if kind != 7 {
+            continue;
+        }
+        let number = decode_uint(&mut fields, 0)?;
+        let flags = decode_uint(&mut fields, 0)?;
+        let crc = Crc::decode(&mut fields, block[0] == 0x86)?;
+        let mut data = bytes(&mut fields)?;
+        let age = decode_uint(&mut data, 0)?;
+        if !data.is_empty() || result.is_some() {
+            return Err("invalid or duplicate Bundle Age");
+        }
+        let start = block.as_ptr() as usize - wire.as_ptr() as usize;
+        let mut canonical = wire[..start].to_vec();
+        append_crc_block(&mut canonical, kind, number, flags, crc, &[0]);
+        canonical.extend_from_slice(&wire[start + block.len()..]);
+        result = Some((canonical, age));
+    }
+    Ok(result)
 }
 
 /// Applies BPv7 forwarding rules to mutable blocks in the supported BCB
@@ -680,6 +725,55 @@ mod tests {
         let opened = unprotect_for_delivery(&[1; 32], &encrypted).unwrap();
         assert_eq!(bundle_age_ms(&opened), Ok(Some(4)));
         assert_eq!(Bundle::decode_legacy_lab(&opened).unwrap(), bundle);
+    }
+
+    /// A timestamped retry may advance age without changing the protected bytes.
+    #[test]
+    fn relay_custody_retry_preserves_original_assignment_when_age_advances() {
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "relay-age-retry-{:032x}",
+            u128::from_be_bytes(suffix)
+        ));
+        let store = crate::relay_store::RelayStore::open(&path).unwrap();
+        let downstream = CustodyTransfer {
+            sequence_id: 8,
+            sequence_number: 3,
+            admin: Ipn(20, 0),
+        };
+        for creation_time_ms in [0, 1234] {
+            let bundle = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: Ipn(10, 0),
+                creation_time_ms,
+                sequence: 1,
+                lifetime_ms: 60_000,
+                payload: b"retry",
+            };
+            let base = bundle.encode_with_custody(7, creation_time_ms, Ipn(10, 0));
+            let offset = 1 + parse(&base).unwrap().primary.len();
+            let mut wire = base[..offset].to_vec();
+            append_crc_block(&mut wire, 7, 3, 0, Crc::X25, &[4]);
+            wire.extend_from_slice(&base[offset..]);
+            let wire = protect(&[1; 32], &wire).unwrap();
+            let record = store.accept(&wire, downstream).unwrap();
+            let retry = update_forwarding_blocks(&wire, 250).unwrap();
+            let candidate = CustodyTransfer {
+                sequence_number: 4,
+                ..downstream
+            };
+            if creation_time_ms == 0 {
+                assert!(store.find_retry(&retry, candidate).is_err());
+            } else {
+                let (recovered, accepted) = store.find_retry(&retry, candidate).unwrap().unwrap();
+                assert!(!accepted);
+                assert_eq!(recovered, record);
+                assert!(!matches_custody_retry(&retry, &wire).unwrap());
+            }
+        }
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     /// Exercise the plain relay profile with a zero creation timestamp and both mutable blocks.

@@ -542,16 +542,27 @@ fn transit_wire(
     let received = store.receipt_time_ms(frame)?.ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing transit receipt time")
     })?;
-    bpsec_bplib_rust::bpsec::prepare_plain_forwarding(
-        &frame[16..],
-        destination,
-        now.saturating_sub(received),
-        now,
-    )
-    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    let wire = &frame[16..];
+    let residence = now.saturating_sub(received);
+    let forwarded = match bpsec_bplib_rust::bpsec::custody_transfer(wire) {
+        Ok(Some(_)) => bpsec_bplib_rust::bpsec::prepare_forwarding(wire, residence, now),
+        _ => bpsec_bplib_rust::bpsec::prepare_plain_forwarding(wire, destination, residence, now),
+    };
+    forwarded.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Send one selected frame and release it only after TCPCL acknowledges it.
+/// Read a two-component IPN administrative EID for the configured custody contact.
+fn tcpcl_admin_eid(value: &str) -> std::io::Result<Ipn> {
+    value
+        .strip_prefix("ipn:")
+        .and_then(|value| value.strip_suffix(".0"))
+        .and_then(|node| node.parse::<u64>().ok())
+        .filter(|node| *node != 0)
+        .map(|node| Ipn(node, 0))
+        .ok_or_else(|| std::io::Error::other("custody requires an IPN administrative EID"))
+}
+
+/// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 fn send_tcpcl_frame(
     store: &Store,
     frame: &[u8],
@@ -560,7 +571,11 @@ fn send_tcpcl_frame(
     expected_peer: &str,
     key: Option<&[u8; 32]>,
 ) -> std::io::Result<()> {
-    use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+    use bpsec_bplib_rust::{
+        bpsec::custody_transfer,
+        custody::{confirms_acceptance, decode_ccs_bundle},
+        tcpcl::{handshake, receive_bundle_with_commit, send_bundle, SessionInit},
+    };
     use std::{io, net::TcpStream};
 
     let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
@@ -568,16 +583,13 @@ fn send_tcpcl_frame(
     let mut socket = TcpStream::connect_timeout(&address, timeout)?;
     // Bound all socket I/O for this one-bundle session, including negotiation.
     let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
-    let peer = handshake(
-        &mut socket,
-        true,
-        &SessionInit {
-            keepalive_seconds: 0,
-            segment_mru: 4096,
-            transfer_mru: u64::from(TCPCL_BUNDLE_LIMIT),
-            node_id: local_node.to_owned(),
-        },
-    )?;
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 4096,
+        transfer_mru: u64::from(TCPCL_BUNDLE_LIMIT),
+        node_id: local_node.to_owned(),
+    };
+    let peer = handshake(&mut socket, true, &local)?;
     if peer.node_id != expected_peer {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -591,8 +603,26 @@ fn send_tcpcl_frame(
         None => aged_tcpcl_wire(store, frame, now)?,
     };
     let bundle = aged.as_deref().unwrap_or(bundle);
+    let administrative = Bundle::decode_legacy_admin(bundle).is_ok();
+    let custody = if administrative {
+        None
+    } else {
+        custody_transfer(bundle).map_err(io::Error::other)?
+    };
+    let custodians = custody
+        .map(|transfer| {
+            let local_admin = tcpcl_admin_eid(local_node)?;
+            let downstream = tcpcl_admin_eid(expected_peer)?;
+            if transfer.admin != local_admin {
+                return Err(io::Error::other(
+                    "custody transfer belongs to a different custodian",
+                ));
+            }
+            Ok((transfer, local_admin, downstream))
+        })
+        .transpose()?;
     let protected;
-    let wire = if let Some(key) = key.filter(|_| Bundle::decode_legacy_admin(bundle).is_err()) {
+    let wire = if let Some(key) = key.filter(|_| !administrative) {
         protected = bpsec_bplib_rust::bpsec::protect(key, bundle)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         protected.as_slice()
@@ -600,8 +630,35 @@ fn send_tcpcl_frame(
         bundle
     };
     send_bundle(&mut socket, &peer, 1, 4096, wire)?;
-    store.release_local(frame)?;
     count_transfer(&EGRESS_TOTALS, wire.len());
+    if let Some((transfer, local_admin, downstream)) = custodians {
+        let mut accepted = false;
+        receive_bundle_with_commit(&mut socket, &local, 17_000, |signal| {
+            let signals =
+                decode_ccs_bundle(signal, downstream, local_admin).map_err(io::Error::other)?;
+            let envelope = Bundle::decode_legacy_admin(signal).map_err(io::Error::other)?;
+            let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+            if envelope.creation_time_ms == 0
+                || now.saturating_sub(envelope.creation_time_ms) > envelope.lifetime_ms
+            {
+                return Err(io::Error::other(
+                    "invalid downstream custody signal lifetime",
+                ));
+            }
+            if confirms_acceptance(&signals, transfer) {
+                store.release_local(frame)?;
+                accepted = true;
+            }
+            Ok(())
+        })?;
+        if !accepted {
+            return Err(io::Error::other(
+                "no matching downstream custody acceptance",
+            ));
+        }
+    } else {
+        store.release_local(frame)?;
+    }
     Ok(())
 }
 
@@ -1063,12 +1120,7 @@ fn admit_tcpcl_wire(
         ));
     }
     if let Some(transfer) = custody {
-        let local = local_node
-            .strip_prefix("ipn:")
-            .and_then(|value| value.strip_suffix(".0"))
-            .and_then(|node| node.parse::<u64>().ok())
-            .filter(|node| *node != 0)
-            .ok_or_else(|| io::Error::other("custody requires a local IPN administrative EID"))?;
+        let local = tcpcl_admin_eid(local_node)?.0;
         let alternate = alternate_peer()?
             .ok_or_else(|| io::Error::other("custody requires an upstream return route"))?;
         if bundle.destination != Ipn(local, 1)
@@ -1523,6 +1575,127 @@ mod tests {
         }
     }
 
+    /// Retry native CCS egress over a separate TCPCL session after a peer mismatch and a lost final ACK.
+    #[test]
+    fn native_custody_return_retries_until_tcpcl_ack() {
+        use bpsec_bplib_rust::{
+            custody::{decode_ccs_bundle, CustodyTransfer},
+            tcpcl::{handshake, receive_bundle_with_commit, SessionInit},
+        };
+        use std::io::{self, Read};
+        use std::net::TcpListener;
+        use std::path::Path;
+
+        let local = Ipn(50, 0);
+        let upstream = Ipn(10, 0);
+        let transfer = CustodyTransfer {
+            admin: upstream,
+            sequence_id: 7,
+            sequence_number: 19,
+        };
+        let now = dtn_now_ms().unwrap();
+        let wire = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: now,
+            sequence: 1,
+            lifetime_ms: 60_000,
+            payload: b"return route fixture",
+        }
+        .encode_with_crc32c();
+        let inbox = Store::open(Path::new(":memory:")).unwrap();
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "bpnode-custody-egress-{:032x}.db",
+            u128::from_be_bytes(suffix)
+        ));
+        let outbox = Store::open(&path).unwrap();
+        stage_custody_reply(&inbox, &wire, local, transfer, now).unwrap();
+        inbox.flush_report_handoff(&outbox).unwrap();
+        let frame = outbox.oldest().unwrap().unwrap();
+        assert!(uses_alternate(&frame, upstream.0));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let expected = frame[16..].to_vec();
+        let receiver = thread::spawn(move || {
+            let mut session = SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 4096,
+                transfer_mru: 65536,
+                node_id: "ipn:10.0".into(),
+            };
+            for (node_id, ack) in [("ipn:11.0", false), ("ipn:10.0", false), ("ipn:10.0", true)] {
+                session.node_id = node_id.into();
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
+                    &mut socket,
+                    Duration::from_secs(2),
+                )
+                .unwrap();
+                assert_eq!(
+                    handshake(&mut socket, false, &session).unwrap().node_id,
+                    "ipn:50.0"
+                );
+                if node_id != "ipn:10.0" {
+                    let mut prefix = [0; 1];
+                    assert_eq!(socket.read(&mut prefix).unwrap(), 0);
+                    continue;
+                }
+                let result = receive_bundle_with_commit(&mut socket, &session, 65536, |wire| {
+                    // Administrative CCS stays readable even with an outbound BCB key configured.
+                    assert_eq!(wire, expected);
+                    let signals = decode_ccs_bundle(wire, local, upstream).unwrap();
+                    assert!(signals[0].accepted);
+                    assert_eq!(signals[0].sequence_id, transfer.sequence_id);
+                    assert_eq!(signals[0].ranges, [19..=19]);
+                    if ack {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("withhold final ACK"))
+                    }
+                });
+                assert_eq!(result.is_ok(), ack);
+            }
+        });
+
+        for mismatch in [true, false] {
+            let error = send_tcpcl_frame(
+                &outbox,
+                &frame,
+                address,
+                "ipn:50.0",
+                "ipn:10.0",
+                Some(&[42; 32]),
+            )
+            .unwrap_err();
+            if mismatch {
+                assert_eq!(error.to_string(), "unexpected TCPCL peer identity");
+            }
+            assert_eq!(outbox.oldest().unwrap().as_deref(), Some(frame.as_slice()));
+        }
+        drop(outbox);
+        let outbox = Store::open(&path).unwrap();
+        let recovered = outbox.oldest().unwrap().unwrap();
+        assert_eq!(recovered, frame);
+        send_tcpcl_frame(
+            &outbox,
+            &recovered,
+            address,
+            "ipn:50.0",
+            "ipn:10.0",
+            Some(&[42; 32]),
+        )
+        .unwrap();
+        assert!(outbox.oldest().unwrap().is_none());
+        receiver.join().unwrap();
+        drop(outbox);
+        assert!(Store::open(&path).unwrap().oldest().unwrap().is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// Expired requests stage one durable refusal and never enter local delivery.
     #[test]
     fn expired_local_custody_stages_one_refusal_without_admission() {
@@ -1668,6 +1841,100 @@ mod tests {
         assert!(inbox.oldest().unwrap().is_none());
     }
 
+    /// Transport ACK, refusal, and unrelated acceptance leave custody with the sender.
+    #[test]
+    fn tcpcl_retains_custody_until_matching_downstream_acceptance() {
+        use bpsec_bplib_rust::{
+            custody::{encode_acceptance, encode_refusal, CustodyTransfer},
+            tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
+        };
+        use std::net::TcpListener;
+        use std::path::Path;
+
+        let now = dtn_now_ms().unwrap();
+        let transfer = CustodyTransfer {
+            admin: Ipn(42, 0),
+            sequence_id: 7,
+            sequence_number: 9,
+        };
+        let wire = Bundle {
+            source: Ipn(42, 1),
+            destination: Ipn(43, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: now,
+            sequence: 1,
+            lifetime_ms: 60_000,
+            payload: b"retain until custody acceptance",
+        }
+        .encode_with_custody_crc32c(transfer);
+        let frame = incoming_frame(&wire);
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store.accept(&frame).unwrap();
+        assert_eq!(transit_wire(&store, &frame, now, 43).unwrap(), wire);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = thread::spawn(move || {
+            let admin = Ipn(43, 0);
+            let mut replies = [
+                None,
+                Some(encode_refusal(admin, transfer, now, 1).unwrap()),
+                Some(
+                    encode_acceptance(
+                        admin,
+                        CustodyTransfer {
+                            sequence_number: 10,
+                            ..transfer
+                        },
+                        now,
+                        2,
+                    )
+                    .unwrap(),
+                ),
+                Some(encode_acceptance(admin, transfer, now - 90_000, 3).unwrap()),
+                Some(encode_acceptance(admin, transfer, now, 4).unwrap()),
+            ];
+            let local = SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 4096,
+                transfer_mru: 65536,
+                node_id: "ipn:43.0".into(),
+            };
+            for (index, reply) in replies.iter_mut().enumerate() {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
+                    &mut socket,
+                    Duration::from_secs(2),
+                )
+                .unwrap();
+                let peer = handshake(&mut socket, false, &local).unwrap();
+                assert_eq!(receive_bundle(&mut socket, &local, 65536).unwrap().1, wire);
+                if let Some(reply) = reply.take() {
+                    assert_eq!(
+                        send_bundle(&mut socket, &peer, 2, 4096, &reply).is_ok(),
+                        index != 3
+                    );
+                }
+            }
+        });
+        for _ in 0..4 {
+            assert!(
+                send_tcpcl_frame(&store, &frame, address, "ipn:42.0", "ipn:43.0", None).is_err()
+            );
+            assert_eq!(store.oldest().unwrap().as_deref(), Some(frame.as_slice()));
+        }
+
+        // Expiration works independently of any downstream signal.
+        let expiry_store = Store::open(Path::new(":memory:")).unwrap();
+        expiry_store.accept(&frame).unwrap();
+        assert!(!discard_expired(&expiry_store, &frame, now + 60_000, None, None).unwrap());
+        assert!(discard_expired(&expiry_store, &frame, now + 60_001, None, None).unwrap());
+        assert!(expiry_store.oldest().unwrap().is_none());
+
+        send_tcpcl_frame(&store, &frame, address, "ipn:42.0", "ipn:43.0", None).unwrap();
+        assert!(store.oldest().unwrap().is_none());
+        receiver.join().unwrap();
+    }
+
     #[test]
     fn tcpcl_releases_only_after_transfer_acknowledgment() {
         use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle, SessionInit};
@@ -1675,7 +1942,17 @@ mod tests {
 
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
         let mut frame = vec![7; 16];
-        frame.extend([3; 5000]);
+        let wire = Bundle {
+            source: Ipn(42, 1),
+            destination: Ipn(43, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 60_000,
+            payload: &[3; 5000],
+        }
+        .encode_with_crc32c();
+        frame.extend(&wire);
         store.accept(&frame).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -1696,9 +1973,9 @@ mod tests {
                     .unwrap();
                 handshake(&mut socket, false, &local).unwrap();
                 if acknowledge {
-                    let (id, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
+                    let (id, received) = receive_bundle(&mut socket, &local, 65536).unwrap();
                     assert_eq!(id, 1);
-                    assert_eq!(wire, vec![3; 5000]);
+                    assert_eq!(received, wire);
                 }
             }
         });
