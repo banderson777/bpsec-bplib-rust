@@ -759,9 +759,50 @@ fn note_forward(result: std::io::Result<bool>) {
     }
 }
 
+/// Read the shared BPNode worker pacing setting at startup.
+fn worker_sleep() -> Option<Duration> {
+    match std::env::var("BPNODE_WORKER_SLEEP_MS") {
+        Ok(value) => parse_worker_sleep(&value),
+        Err(std::env::VarError::NotPresent) => Some(Duration::from_millis(1)),
+        Err(_) => None,
+    }
+    .or_else(|| {
+        eprintln!("BPNODE_WORKER_SLEEP_MS must be an unsigned 32-bit integer in milliseconds");
+        None
+    })
+}
+
+/// Parse decimal milliseconds in the same range as C OSAL pacing.
+fn parse_worker_sleep(value: &str) -> Option<Duration> {
+    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let ms: u32 = value.parse().ok()?;
+    Some(Duration::from_millis(u64::from(ms)))
+}
+
+/// Wait between worker iterations, waking immediately when shutdown is requested.
+fn wait_for_worker_cycle(stop: &mpsc::Receiver<()>, mut delay: Duration) -> bool {
+    const MAX_SLICE: Duration = Duration::from_millis(100);
+
+    loop {
+        let slice = delay.min(MAX_SLICE);
+        if stop.recv_timeout(slice) != Err(RecvTimeoutError::Timeout) {
+            return false;
+        }
+        delay -= slice;
+        if delay.is_zero() {
+            return true;
+        }
+    }
+}
+
 /// Start the native lab egress worker if a numeric peer address is configured.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartEgress() -> bool {
+    let Some(pacing) = worker_sleep() else {
+        return false;
+    };
     let peer = match std::env::var("RUST_BPNODE_PEER") {
         Ok(value) => match value.parse::<std::net::SocketAddr>() {
             Ok(peer) => peer,
@@ -807,9 +848,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(handle) = thread::Builder::new()
         .name("bpnode-egress".into())
         .spawn(move || {
-            while receiver.recv_timeout(Duration::from_millis(250))
-                == Err(RecvTimeoutError::Timeout)
-            {
+            while wait_for_worker_cycle(&receiver, pacing) {
                 if std::path::Path::new(INBOX).is_file() {
                     let handoff = Store::open(std::path::Path::new(INBOX))
                         .map_err(std::io::Error::other)
@@ -1034,6 +1073,9 @@ fn store_incoming_wire(store: &Store, wire: &[u8]) -> std::io::Result<()> {
 /// Spool incoming host custody frames on a worker so socket reads cannot stall cFE.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartIngress() -> bool {
+    let Some(pacing) = worker_sleep() else {
+        return false;
+    };
     let address = match std::env::var("RUST_BPNODE_LISTEN") {
         Ok(address) => address,
         Err(std::env::VarError::NotPresent) => return true,
@@ -1097,9 +1139,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(handle) = thread::Builder::new()
         .name("bpnode-ingress".into())
         .spawn(move || {
-            while receiver.recv_timeout(Duration::from_millis(100))
-                == Err(RecvTimeoutError::Timeout)
-            {
+            while wait_for_worker_cycle(&receiver, pacing) {
                 if let Ok((socket, _)) = listener.accept() {
                     let result = match &tcpcl {
                         Some((local, remote)) => receive_tcpcl(
@@ -1213,6 +1253,52 @@ pub extern "C" fn RustBpNode_Deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_sleep_config_accepts_only_supported_milliseconds() {
+        for (value, ms) in [
+            ("0", 0),
+            ("001", 1),
+            ("250", 250),
+            ("4294967295", u64::from(u32::MAX)),
+        ] {
+            assert_eq!(parse_worker_sleep(value), Some(Duration::from_millis(ms)));
+        }
+        for value in ["", "-1", "+1", "1.5", " 1", "4294967296"] {
+            assert_eq!(parse_worker_sleep(value), None);
+        }
+    }
+
+    #[test]
+    fn worker_shutdown_interrupts_maximum_sleep() {
+        let (stop, receiver) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            ready.send(()).unwrap();
+            let delay = parse_worker_sleep("4294967295").unwrap();
+            finished
+                .send(wait_for_worker_cycle(&receiver, delay))
+                .unwrap();
+        });
+
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            result.recv_timeout(Duration::from_millis(20)),
+            Err(RecvTimeoutError::Timeout)
+        );
+        stop.send(()).unwrap();
+        assert!(!result.recv_timeout(Duration::from_secs(1)).unwrap());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn zero_worker_sleep_still_checks_for_shutdown() {
+        let (stop, receiver) = mpsc::channel();
+        assert!(wait_for_worker_cycle(&receiver, Duration::ZERO));
+        stop.send(()).unwrap();
+        assert!(!wait_for_worker_cycle(&receiver, Duration::ZERO));
+    }
 
     #[test]
     fn correlates_valid_clocks_to_the_dtn_epoch() {

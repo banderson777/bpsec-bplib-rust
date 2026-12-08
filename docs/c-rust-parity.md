@@ -127,3 +127,11 @@ offline. The relay acknowledges and queues the new wire image. After the
 C sink restarts, the test compares both output segments byte for byte and
 verifies both replay identities remain in each Rust queue with no pending
 payloads.
+
+Native C and Rust BPNode read `BPNODE_WORKER_SLEEP_MS` at startup and
+default to 1 ms. A value of 0 disables worker pacing. C accepts the full
+unsigned 32-bit OSAL millisecond range and paces child work cycles using
+bounded slices so shutdown stays responsive. Rust uses the same unsigned 32-bit range and at most 100 ms per wait
+slice for ingress and egress polling. A stop signal wakes the Rust workers
+immediately. Invalid settings fail startup. Protocol deadlines are
+configured independently.
