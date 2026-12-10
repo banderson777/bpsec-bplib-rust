@@ -100,7 +100,7 @@ pub extern "C" fn RustBpNode_CleanStorage() {
 }
 
 /// Maximum encoded bundle size for native TCPCL ingress, in bytes.
-const TCPCL_BUNDLE_LIMIT: u32 = 65_536;
+const TCPCL_BUNDLE_LIMIT: u32 = bpsec_bplib_rust::bundle::CCSDS_BUNDLE_LIMIT as u32;
 static TCPCL_RECEIVE_LIMIT: AtomicU32 = AtomicU32::new(TCPCL_BUNDLE_LIMIT);
 
 /// Set the maximum encoded size for subsequent native TCPCL receive sessions.
@@ -198,13 +198,41 @@ pub extern "C" fn RustBpNode_Correlation(
         .unwrap_or(0)
 }
 
-/// Queue the full cFE message as an ADU using a durable BP sequence.
+/// Queue the complete cFE message. Existing ABI callers may ignore its identity.
+///
+/// # Safety
+/// The input pointer must name a readable buffer of at least `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn RustBpNode_Admit(
     data: *const u8,
     len: usize,
     source: u64,
     dest: u64,
+) -> bool {
+    unsafe { RustBpNode_AdmitWithIdentity(data, len, source, dest, std::ptr::null_mut()) }
+}
+
+/// Native representation shared with cfs_bpnode_indication.h.
+#[repr(C)]
+pub struct BundleIdentity {
+    source_node: u64,
+    source_service: u64,
+    creation_time_ms: u64,
+    sequence: u64,
+}
+
+/// Return the assigned BP identity only after the queue transaction succeeds.
+///
+/// # Safety
+/// The input must name `len` readable bytes. A non-null output must be aligned
+/// and writable for one BundleIdentity and must not overlap the input.
+#[no_mangle]
+pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
+    data: *const u8,
+    len: usize,
+    source: u64,
+    dest: u64,
+    identity: *mut BundleIdentity,
 ) -> bool {
     use bpsec_bplib_rust::{
         bundle::{Bundle, Ipn},
@@ -236,7 +264,7 @@ pub unsafe extern "C" fn RustBpNode_Admit(
         Err(std::env::VarError::NotPresent) => 300_000,
         Err(_) => return false,
     };
-    flight_ingress::admit(
+    let accepted = flight_ingress::admit(
         &store,
         &Bundle {
             destination: Ipn(dest, 1),
@@ -248,7 +276,18 @@ pub unsafe extern "C" fn RustBpNode_Admit(
             payload: unsafe { std::slice::from_raw_parts(data, len) },
         },
     )
-    .is_ok()
+    .is_ok();
+    if accepted && !identity.is_null() {
+        unsafe {
+            identity.write(BundleIdentity {
+                source_node: source,
+                source_service: 1,
+                creation_time_ms,
+                sequence,
+            });
+        }
+    }
+    accepted
 }
 
 use std::{
@@ -563,13 +602,147 @@ fn transit_wire(
 
 /// Read a two-component IPN administrative EID for the configured custody contact.
 fn tcpcl_admin_eid(value: &str) -> std::io::Result<Ipn> {
-    value
-        .strip_prefix("ipn:")
-        .and_then(|value| value.strip_suffix(".0"))
-        .and_then(|node| node.parse::<u64>().ok())
-        .filter(|node| *node != 0)
-        .map(|node| Ipn(node, 0))
+    Ipn::administrative_uri(value)
         .ok_or_else(|| std::io::Error::other("custody requires an IPN administrative EID"))
+}
+
+/// Read the deployment's matched LUN/MOC BCB policy. Invalid settings fail closed.
+fn lunar_pair() -> std::io::Result<bpsec_bplib_rust::bpsec::LunarPair> {
+    use bpsec_bplib_rust::bpsec::LunarPair;
+    match std::env::var("RUST_BPNODE_LUNAR_PAIR") {
+        Err(std::env::VarError::NotPresent) => Ok(LunarPair::DEFAULT),
+        Ok(value) => LunarPair::new(value.parse().map_err(std::io::Error::other)?)
+            .map_err(std::io::Error::other),
+        Err(error) => Err(std::io::Error::other(error)),
+    }
+}
+
+/// Resolve the inbound peer override for either direction of TCPCL contact establishment.
+fn inbound_identities() -> std::io::Result<Option<(String, String)>> {
+    let mut ids = tcpcl_identities()?;
+    match std::env::var("RUST_BPNODE_TCPCL_IN_PEER_EID") {
+        Ok(peer) => {
+            let (_, remote) = ids.as_mut().ok_or(std::io::ErrorKind::InvalidInput)?;
+            if peer.is_empty() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            *remote = peer;
+        }
+        Err(std::env::VarError::NotPresent) => {}
+        Err(e) => return Err(std::io::Error::other(e)),
+    }
+    Ok(ids)
+}
+
+/// Resolve the report receiver shared by inbound and outbound contacts.
+fn inbound_archive(
+    tcpcl: bool,
+) -> std::io::Result<Option<bpsec_bplib_rust::report_archive::ReportArchive>> {
+    let Some(node) = configured_node("RUST_BPNODE_REPORT_ARCHIVE_NODE")? else {
+        return Ok(None);
+    };
+    if !tcpcl {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    bpsec_bplib_rust::report_archive::ReportArchive::from_environment(Ipn(node, 0))
+}
+
+/// Apply the normal ingress peer, key, archive and durable admission policy to
+/// application data arriving on a connection opened by the egress worker.
+fn admit_reverse_transfer(
+    wire: &[u8],
+    local: &str,
+    peer: &str,
+    reply: &mut Option<Vec<u8>>,
+) -> std::io::Result<()> {
+    use std::io;
+    if std::env::var_os("RUST_BPNODE_LISTEN").is_none()
+        || !inbound_identities()?.is_some_and(|(l, p)| l == local && p == peer)
+    {
+        return Err(io::Error::other("peer is not configured for data ingress"));
+    }
+    let key = tcpcl_bcb_key("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", true)?;
+    let archive = inbound_archive(true)?;
+    let inbox = Store::open(std::path::Path::new(INBOX)).map_err(io::Error::other)?;
+    admit_tcpcl_wire(
+        &inbox,
+        wire,
+        key.as_ref(),
+        archive.as_ref(),
+        local,
+        peer,
+        reply,
+    )
+}
+
+/// Set the total TCPCL contact budget independently of bundle lifetime. Slow
+/// links carrying full-size CCSDS bundles can use a longer mission-specific budget.
+fn tcpcl_timeout() -> std::io::Result<Duration> {
+    let delay = configured_node("RUST_BPNODE_TCPCL_TIMEOUT_MS")?.unwrap_or(1000);
+    let ms = u32::try_from(delay).map_err(std::io::Error::other)?;
+    Ok(Duration::from_millis(ms.into()))
+}
+
+/// Load mission TLS credentials as a complete set. A missing file or a
+/// peer without TLS fails a protected contact before any bundle is sent.
+fn tcpcl_tls_context() -> std::io::Result<Option<bpsec_bplib_rust::tcpcl_tls::Credentials>> {
+    use std::env::var_os;
+    match (
+        var_os("RUST_BPNODE_TCPCL_TLS_CA"),
+        var_os("RUST_BPNODE_TCPCL_TLS_CERT"),
+        var_os("RUST_BPNODE_TCPCL_TLS_KEY"),
+    ) {
+        (None, None, None) => Ok(None),
+        (Some(ca), Some(cert), Some(key)) => {
+            bpsec_bplib_rust::tcpcl_tls::credentials(ca.as_ref(), cert.as_ref(), key.as_ref())
+                .map(Some)
+        }
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "TCPCL TLS requires CA, certificate chain and key",
+        )),
+    }
+}
+
+/// Select the published CCSDS collection by default. The legacy setting
+/// preserves the direct sequence layout of existing C BPNode contacts.
+fn legacy_ccs() -> std::io::Result<bool> {
+    match std::env::var("RUST_BPNODE_CCS_FORMAT").as_deref() {
+        Ok("ccsds") | Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok("legacy") => Ok(true),
+        _ => Err(std::io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+/// Build a custody reply using the configured peer wire profile.
+fn custody_reply(
+    local: Ipn,
+    transfer: bpsec_bplib_rust::custody::CustodyTransfer,
+    destination: Ipn,
+    now: u64,
+    sequence: u64,
+    accepted: bool,
+) -> std::io::Result<Vec<u8>> {
+    use bpsec_bplib_rust::custody::{encode_acceptance, encode_ccsds_signal, encode_refusal};
+    if legacy_ccs()? {
+        (if accepted {
+            encode_acceptance
+        } else {
+            encode_refusal
+        })(local, transfer, now, sequence)
+    } else {
+        encode_ccsds_signal(local, transfer, destination, now, sequence, accepted)
+    }
+    .map_err(std::io::Error::other)
+}
+
+/// Read the custody retry period in milliseconds. One second is the lab default.
+fn custody_retry_ms() -> std::io::Result<u64> {
+    let delay = configured_node("RUST_BPNODE_CUSTODY_RETRY_MS")?.unwrap_or(1000);
+    if delay > u64::from(u32::MAX) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(delay)
 }
 
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
@@ -583,23 +756,30 @@ fn send_tcpcl_frame(
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{
         bpsec::custody_transfer,
-        custody::confirms_acceptance,
-        tcpcl::{handshake, receive_bundle_with_commit, send_bundle, SessionInit},
+        custody::confirms_acceptance_at,
+        tcpcl::{DuplexInbox, SessionInit},
     };
     use std::{io, net::TcpStream};
 
     let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
-    let timeout = Duration::from_secs(1);
+    let timeout = tcpcl_timeout()?;
     let mut socket = TcpStream::connect_timeout(&address, timeout)?;
     // Bound all socket I/O for this one-bundle session, including negotiation.
-    let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
+    socket.set_nodelay(true)?;
+    let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
+    let limit = RustBpNode_TcpclBundleLimit();
     let local = SessionInit {
         keepalive_seconds: 0,
-        segment_mru: 4096,
-        transfer_mru: u64::from(TCPCL_BUNDLE_LIMIT),
+        segment_mru: u64::from(limit.min(65536)),
+        transfer_mru: u64::from(limit),
         node_id: local_node.to_owned(),
     };
-    let peer = handshake(&mut socket, true, &local)?;
+    let (mut socket, peer) = bpsec_bplib_rust::tcpcl_tls::negotiate(
+        socket,
+        true,
+        &local,
+        tcpcl_tls_context()?.as_ref(),
+    )?;
     if peer.node_id != expected_peer {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -635,32 +815,95 @@ fn send_tcpcl_frame(
     let wire = if let Some(key) =
         key.filter(|_| !administrative && !(transit.is_some() && custody.is_some()))
     {
-        protected = bpsec_bplib_rust::bpsec::protect(key, bundle)
+        protected = bpsec_bplib_rust::bpsec::protect_for_pair(key, bundle, lunar_pair()?)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         protected.as_slice()
     } else {
         bundle
     };
-    send_bundle(&mut socket, &peer, 1, 4096, wire)?;
-    count_transfer(&EGRESS_TOTALS, wire.len());
-    if let Some((transfer, local_admin, downstream)) = custodians {
-        let mut accepted = false;
-        receive_bundle_with_commit(&mut socket, &local, 17_000, |signal| {
-            let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-            let signals = current_custody_signals(signal, downstream, local_admin, now)?;
-            if confirms_acceptance(&signals, transfer) {
-                store.release_local(frame)?;
-                accepted = true;
+    let accepted = std::cell::Cell::new(false);
+    let refused = std::cell::Cell::new(false);
+    let replies = std::cell::RefCell::new(std::collections::VecDeque::new());
+    let mut duplex = DuplexInbox::default();
+    if custodians.is_some() {
+        // The aged wire already includes residence time. Wake for expiry even
+        // when the configured retry period exceeds the remaining lifetime.
+        let subject = transit_metadata(bundle).map_err(io::Error::other)?;
+        let expiry = if subject.creation_time_ms == 0 {
+            let age = bpsec_bplib_rust::bpsec::bundle_age_ms(bundle)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing Bundle Age"))?;
+            now.saturating_add(subject.lifetime_ms.saturating_sub(age))
+        } else {
+            subject.creation_time_ms.saturating_add(subject.lifetime_ms)
+        };
+        let due = now
+            .saturating_add(custody_retry_ms()?)
+            .min(expiry.saturating_add(1));
+        store.arm_custody_retry(frame, now, due)?;
+    }
+    let mut commit = |incoming: &[u8]| -> io::Result<()> {
+        if Bundle::decode_legacy_admin(incoming).is_ok_and(|b| b.payload.starts_with(&[0x82, 13])) {
+            let time =
+                dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+            let local_admin = tcpcl_admin_eid(local_node)?;
+            let remote = tcpcl_admin_eid(expected_peer)?;
+            let signals = current_custody_signals(incoming, remote, local_admin, time)?;
+            if let Some((transfer, _, _)) = custodians {
+                let destination = Some(
+                    transit_metadata(bundle)
+                        .map_err(io::Error::other)?
+                        .destination,
+                );
+                if confirms_acceptance_at(&signals, transfer, destination) {
+                    store.release_local(frame)?;
+                    accepted.set(true);
+                } else if signals
+                    .iter()
+                    .any(|s| !s.accepted && s.covers(transfer, destination))
+                {
+                    refused.set(true);
+                }
             }
-            Ok(())
-        })?;
-        if !accepted {
-            return Err(io::Error::other(
-                "no matching downstream custody acceptance",
-            ));
+            if transit_custody_enabled()
+                && tcpcl_identities()?.is_some_and(|(l, r)| l == local_node && r == expected_peer)
+            {
+                if let Some(dest) = configured_node("RUST_BPNODE_RELAY_NODE")? {
+                    apply_transit_ccs(store, incoming, local_admin, remote, dest, time)?;
+                }
+            }
+            return Ok(());
         }
-    } else {
+        if replies.borrow().len() >= 8 {
+            return Err(io::Error::other("TCPCL reply queue full"));
+        }
+        let mut reply = None;
+        let result = admit_reverse_transfer(incoming, local_node, expected_peer, &mut reply);
+        record_ingress(incoming.len(), result.is_ok());
+        result?;
+        if let Some(reply) = reply {
+            replies.borrow_mut().push_back(reply);
+        }
+        Ok(())
+    };
+    duplex.send_with_commit(&mut socket, &local, &peer, 1, 65536, wire, &mut commit)?;
+    count_transfer(&EGRESS_TOTALS, wire.len());
+    if custodians.is_none() {
         store.release_local(frame)?;
+    }
+    let mut id = 1;
+    loop {
+        let reply = replies.borrow_mut().pop_front();
+        if let Some(reply) = reply {
+            id += 1;
+            duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
+        } else if custodians.is_none() || accepted.get() {
+            break;
+        } else if refused.get() {
+            return Err(io::Error::other("downstream refused custody"));
+        } else {
+            duplex.receive_with_commit(&mut socket, &local, &mut commit)?;
+        }
     }
     Ok(())
 }
@@ -698,7 +941,7 @@ fn apply_transit_ccs(
     destination: u64,
     now: u64,
 ) -> std::io::Result<()> {
-    use bpsec_bplib_rust::{bpsec::custody_transfer, custody::confirms_acceptance};
+    use bpsec_bplib_rust::{bpsec::custody_transfer, custody::confirms_acceptance_at};
     use std::io;
 
     let signals = current_custody_signals(wire, downstream, local, now)?;
@@ -707,7 +950,12 @@ fn apply_transit_ccs(
             transit_destination(&frame[16..], Some(destination)).is_some()
                 && custody_transfer(&frame[16..]).is_ok_and(|transfer| {
                     transfer.is_some_and(|transfer| {
-                        transfer.admin == local && confirms_acceptance(&signals, transfer)
+                        transfer.admin == local
+                            && confirms_acceptance_at(
+                                &signals,
+                                transfer,
+                                transit_metadata(&frame[16..]).ok().map(|b| b.destination),
+                            )
                     })
                 })
         })
@@ -913,6 +1161,13 @@ fn wait_for_worker_cycle(stop: &mpsc::Receiver<()>, mut delay: Duration) -> bool
 /// Start the native lab egress worker if a numeric peer address is configured.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartEgress() -> bool {
+    if legacy_ccs().is_err()
+        || tcpcl_timeout().is_err()
+        || custody_retry_ms().is_err()
+        || lunar_pair().is_err()
+    {
+        return false;
+    }
     let Some(pacing) = worker_sleep() else {
         return false;
     };
@@ -977,12 +1232,14 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     }
                 }
                 if let Some((local, remote)) = &tcpcl {
-                    let primary = match &alternate {
-                        Some(route) => {
-                            store.oldest_matching(|frame| !uses_alternate(frame, route.destination))
-                        }
-                        None => store.oldest(),
+                    let Some(now) = dtn_now_ms() else {
+                        continue;
                     };
+                    let primary = store.oldest_eligible(now, |frame| {
+                        !alternate
+                            .as_ref()
+                            .is_some_and(|route| uses_alternate(frame, route.destination))
+                    });
                     note_forward(primary.map_err(std::io::Error::other).and_then(|frame| {
                         forward_tcpcl_route(
                             &store,
@@ -996,8 +1253,8 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         )
                     }));
                     if let Some(route) = &alternate {
-                        let secondary =
-                            store.oldest_matching(|frame| uses_alternate(frame, route.destination));
+                        let secondary = store
+                            .oldest_eligible(now, |frame| uses_alternate(frame, route.destination));
                         note_forward(secondary.map_err(std::io::Error::other).and_then(|frame| {
                             forward_tcpcl_route(
                                 &store,
@@ -1096,19 +1353,25 @@ fn receive_tcpcl_with_limit(
     limit: u32,
     mut observe_admission: impl FnMut(usize, bool),
 ) -> std::io::Result<usize> {
-    use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle_with_commit, SessionInit};
+    use bpsec_bplib_rust::tcpcl::{receive_bundle_with_commit, SessionInit};
     use std::io;
 
-    let timeout = Duration::from_secs(1);
+    let timeout = tcpcl_timeout()?;
     // Bound all socket I/O for this one-bundle session, including negotiation.
-    let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
+    socket.set_nodelay(true)?;
+    let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
     let local = SessionInit {
         keepalive_seconds: 0,
-        segment_mru: u64::from(limit.min(4096)),
+        segment_mru: u64::from(limit.min(65536)),
         transfer_mru: u64::from(limit),
         node_id: local_node.to_owned(),
     };
-    let peer = handshake(&mut socket, false, &local)?;
+    let (mut socket, peer) = bpsec_bplib_rust::tcpcl_tls::negotiate(
+        socket,
+        false,
+        &local,
+        tcpcl_tls_context()?.as_ref(),
+    )?;
     let downstream = if peer.node_id != expected_peer && transit_custody_enabled() {
         tcpcl_identities()?.filter(|(configured_local, primary)| {
             configured_local == local_node && primary == &peer.node_id
@@ -1157,31 +1420,26 @@ fn receive_tcpcl_with_limit(
         let mut replies = std::collections::VecDeque::from([reply]);
         let mut id = 1;
         while let Some(reply) = replies.pop_front() {
-            duplex.send_reply_with_commit(
-                &mut socket,
-                &local,
-                &peer,
-                limit as usize,
-                id,
-                &reply,
-                &mut |wire| {
-                    let mut response = None;
-                    let result = admit_tcpcl_wire(
-                        store,
-                        wire,
-                        key,
-                        archive,
-                        local_node,
-                        expected_peer,
-                        &mut response,
-                    );
-                    observe_admission(wire.len(), result.is_ok());
-                    if let Some(response) = response {
-                        replies.push_back(response);
-                    }
-                    result
-                },
-            )?;
+            duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut |wire| {
+                if replies.len() >= 8 {
+                    return Err(io::Error::other("TCPCL reply queue full"));
+                }
+                let mut response = None;
+                let result = admit_tcpcl_wire(
+                    store,
+                    wire,
+                    key,
+                    archive,
+                    local_node,
+                    expected_peer,
+                    &mut response,
+                );
+                observe_admission(wire.len(), result.is_ok());
+                if let Some(response) = response {
+                    replies.push_back(response);
+                }
+                result
+            })?;
             id += 1;
         }
     }
@@ -1226,7 +1484,16 @@ fn admit_tcpcl_wire(
                 {
                     return Err(io::Error::other("invalid transit custody return route"));
                 }
-                *duplex_reply = stage_transit_custody(store, wire, local, upstream, now, duplex)?;
+                let retry_key = tcpcl_bcb_key("RUST_BPNODE_TRANSIT_RETRY_BCB_KEY_FILE", true)?;
+                *duplex_reply = stage_transit_custody(
+                    store,
+                    wire,
+                    local,
+                    upstream,
+                    now,
+                    duplex,
+                    retry_key.as_ref(),
+                )?;
                 return Ok(());
             }
             bpsec_bplib_rust::bpsec::prepare_plain_forwarding(wire, destination, 0, now)
@@ -1234,16 +1501,26 @@ fn admit_tcpcl_wire(
             return store_incoming_wire(store, wire);
         }
     }
-    let mut custody = None;
+    let custody = if key.is_some() {
+        bpsec_bplib_rust::bpsec::custody_transfer(wire).map_err(io::Error::other)?
+    } else {
+        Bundle::decode_local_with_custody(wire)
+            .map_err(io::Error::other)?
+            .1
+    };
+    let local_ct = std::env::var_os("RUST_BPNODE_ACCEPT_LOCAL_CUSTODY").is_some_and(|v| v == "1");
+    if custody.is_some() && (!local_ct || key.is_none()) && !legacy_ccs()? {
+        return Err(io::Error::other(
+            "custodial delivery requires authorized local acceptance",
+        ));
+    }
+    let custody = custody.filter(|_| key.is_some() && local_ct);
     let plaintext;
     let wire = if let Some(key) = key {
-        let opened = bpsec_bplib_rust::bpsec::unprotect_for_delivery(key, wire)
+        let opened = bpsec_bplib_rust::bpsec::unprotect_for_pair_delivery(key, wire, lunar_pair()?)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         // The C lab source carries forwarding extensions. The local delivery
         // queue retains the verified application bundle without hop state.
-        if std::env::var_os("RUST_BPNODE_ACCEPT_LOCAL_CUSTODY").is_some_and(|value| value == "1") {
-            custody = bpsec_bplib_rust::bpsec::custody_transfer(wire).map_err(io::Error::other)?;
-        }
         let bundle = Bundle::decode_legacy_lab(&opened)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         plaintext = if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 {
@@ -1305,15 +1582,21 @@ fn stage_transit_custody(
     upstream: Ipn,
     now: u64,
     duplex: bool,
+    retry_key: Option<&[u8; 32]>,
 ) -> std::io::Result<Option<Vec<u8>>> {
     use bpsec_bplib_rust::{
         bpsec::{custody_transfer, prepare_forwarding, replace_custody, validate_reception},
-        custody::{encode_acceptance, CustodyTransfer},
+        custody::CustodyTransfer,
     };
     use sha2::{Digest, Sha256};
     use std::io;
 
     validate_reception(wire).map_err(io::Error::other)?;
+    let pair = lunar_pair()?;
+    let fingerprint = retry_key
+        .map(|key| bpsec_bplib_rust::bpsec::transit_retry_fingerprint_for_pair(key, wire, pair))
+        .transpose()
+        .map_err(io::Error::other)?;
     let transfer = custody_transfer(wire)
         .map_err(io::Error::other)?
         .filter(|transfer| transfer.admin == upstream)
@@ -1328,29 +1611,55 @@ fn stage_transit_custody(
     ] {
         hash.update(value.to_be_bytes());
     }
+    if transfer.sequence_id == 0 {
+        let dest = transit_metadata(wire)
+            .map_err(io::Error::other)?
+            .destination;
+        hash.update(dest.0.to_be_bytes());
+        hash.update(dest.1.to_be_bytes());
+    }
     let identity = hash.finalize();
     let frame_id: [u8; 16] = identity[..16].try_into().expect("16-byte transit identity");
-    let sequence_id = u64::from_be_bytes(identity[16..24].try_into().expect("eight-byte sequence"));
-    let (_, forwarded) = replace_custody(
-        wire,
-        CustodyTransfer {
-            admin: local,
-            sequence_id,
-            sequence_number: 1,
-        },
-    )
-    .map_err(io::Error::other)?;
-    let frame = [frame_id.as_ref(), &forwarded].concat();
-    let received = store.receipt_time_ms(&frame)?.unwrap_or(now);
-    prepare_forwarding(&forwarded, now.saturating_sub(received), now).map_err(io::Error::other)?;
-    let reply = encode_acceptance(local, transfer, now, sequence_id).map_err(io::Error::other)?;
-    if duplex {
-        store.stage_transit_custody(&frame, None, &frame_id, now)?;
-        Ok(Some(reply))
-    } else {
-        store.stage_transit_custody(&frame, Some(&incoming_frame(&reply)), &frame_id, now)?;
-        Ok(None)
-    }
+    let admin_sequence =
+        u64::from_be_bytes(identity[16..24].try_into().expect("eight-byte sequence"));
+    store.with_transit_sequence(&frame_id, admin_sequence, |sequence_id, sequence_number| {
+        let (_, forwarded) = replace_custody(
+            wire,
+            CustodyTransfer {
+                admin: local,
+                sequence_id,
+                sequence_number,
+            },
+        )
+        .map_err(io::Error::other)?;
+        let frame = [frame_id.as_ref(), &forwarded].concat();
+        let received = store.receipt_time_ms(&frame)?.unwrap_or(now);
+        prepare_forwarding(&forwarded, now.saturating_sub(received), now)
+            .map_err(io::Error::other)?;
+        let reply = custody_reply(
+            local,
+            transfer,
+            transit_metadata(wire)
+                .map_err(io::Error::other)?
+                .destination,
+            now,
+            admin_sequence,
+            true,
+        )?;
+        if duplex {
+            store.stage_transit_custody(&frame, None, &frame_id, now, fingerprint.as_ref())?;
+            Ok(Some(reply))
+        } else {
+            store.stage_transit_custody(
+                &frame,
+                Some(&incoming_frame(&reply)),
+                &frame_id,
+                now,
+                fingerprint.as_ref(),
+            )?;
+            Ok(None)
+        }
+    })
 }
 
 /// Commit wire bytes with a stable replay identity before acknowledgment.
@@ -1400,12 +1709,7 @@ fn stage_custody_reply(
         now.saturating_sub(bundle.creation_time_ms)
     };
     let accepted = age <= bundle.lifetime_ms;
-    let signal = if accepted {
-        bpsec_bplib_rust::custody::encode_acceptance(local, transfer, now, sequence)
-    } else {
-        bpsec_bplib_rust::custody::encode_refusal(local, transfer, now, sequence)
-    }
-    .map_err(io::Error::other)?;
+    let signal = custody_reply(local, transfer, bundle.destination, now, sequence, accepted)?;
     let custody_id = identity[..16].try_into().expect("16-byte custody identity");
     store.stage_custody_disposition(
         &subject,
@@ -1427,6 +1731,13 @@ fn stage_custody_reply(
 /// Spool incoming host custody frames on a worker so socket reads cannot stall cFE.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartIngress() -> bool {
+    if tcpcl_tls_context().is_err()
+        || legacy_ccs().is_err()
+        || tcpcl_timeout().is_err()
+        || lunar_pair().is_err()
+    {
+        return false;
+    }
     let Some(pacing) = worker_sleep() else {
         return false;
     };
@@ -1435,18 +1746,9 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         Err(std::env::VarError::NotPresent) => return true,
         Err(_) => return false,
     };
-    let Ok(mut tcpcl) = tcpcl_identities() else {
+    let Ok(tcpcl) = inbound_identities() else {
         return false;
     };
-    match std::env::var("RUST_BPNODE_TCPCL_IN_PEER_EID") {
-        Ok(peer) if !peer.is_empty() && tcpcl.is_some() => {
-            if let Some((_, remote)) = &mut tcpcl {
-                *remote = peer;
-            }
-        }
-        Err(std::env::VarError::NotPresent) => {}
-        _ => return false,
-    }
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
@@ -1456,22 +1758,8 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     if relay.is_some() && (key.is_some() || tcpcl.is_none()) {
         return false;
     }
-    let archive = match std::env::var("RUST_BPNODE_REPORT_ARCHIVE_NODE") {
-        Ok(value) => {
-            let Some(node) = value
-                .parse::<u64>()
-                .ok()
-                .filter(|node| *node > 0 && tcpcl.is_some())
-            else {
-                return false;
-            };
-            match bpsec_bplib_rust::report_archive::ReportArchive::from_environment(Ipn(node, 0)) {
-                Ok(archive) => archive,
-                Err(_) => return false,
-            }
-        }
-        Err(std::env::VarError::NotPresent) => None,
-        Err(_) => return false,
+    let Ok(archive) = inbound_archive(tcpcl.is_some()) else {
+        return false;
     };
     let mut worker = INGRESS.lock().unwrap_or_else(|e| e.into_inner());
     if worker.is_some() {
@@ -1533,12 +1821,14 @@ pub extern "C" fn RustBpNode_StopIngress() {
 
 /// Accept the ordinary profile and zero-timestamp lab bundles carrying extensions.
 fn decode_local_data(wire: &[u8]) -> std::io::Result<Bundle<'_>> {
-    Bundle::decode(wire)
-        .or_else(|original| match Bundle::decode_legacy_lab(wire) {
-            Ok(bundle) if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 => Ok(bundle),
-            _ => Err(original),
-        })
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    let (bundle, custody) = Bundle::decode_local_with_custody(wire)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    if custody.is_some() && !legacy_ccs()? {
+        return Err(std::io::Error::other(
+            "local delivery requires completed custody processing",
+        ));
+    }
+    Ok(bundle)
 }
 
 /// Deliver one queued bundle on the cFE application task and release it on success.
@@ -1611,9 +1901,7 @@ mod tests {
     /// A lost TCPCL acknowledgment and a restart must leave one recoverable CCS.
     #[test]
     fn local_custody_reply_survives_restart_and_duplicate_admission() {
-        use bpsec_bplib_rust::custody::{
-            decode_ccs_bundle, CustodyTransfer, ACCEPTANCE_LIFETIME_MS,
-        };
+        use bpsec_bplib_rust::custody::{decode_ccs_bundle, CustodyTransfer};
 
         let mut suffix = [0; 16];
         openssl::rand::rand_bytes(&mut suffix).unwrap();
@@ -1659,10 +1947,18 @@ mod tests {
             assert!(outbox.oldest().unwrap().is_none());
             store.release_local(&incoming_frame(&wire)).unwrap();
 
-            let expiration = now + ACCEPTANCE_LIFETIME_MS;
+            // Even a retry one millisecond after the first signal was sent
+            // must receive a fresh acceptance without re-delivery.
+            let expiration = now + 1;
             stage_custody_reply(&store, &wire, local, upstream, expiration).unwrap();
             store.flush_report_handoff(&outbox).unwrap();
-            assert!(outbox.oldest().unwrap().is_none());
+            let retry = outbox.oldest().unwrap().unwrap();
+            assert_ne!(retry, reply);
+            assert_eq!(
+                decode_ccs_bundle(&retry[16..], local, upstream.admin).unwrap(),
+                signals
+            );
+            outbox.release_local(&retry).unwrap();
 
             stage_custody_reply(&store, &wire, local, upstream, expiration + 1).unwrap();
             store.flush_report_handoff(&outbox).unwrap();
@@ -2054,6 +2350,114 @@ mod tests {
         assert!(inbox.oldest().unwrap().is_none());
     }
 
+    /// Losing the first reply and reopening the store must not assign custody twice.
+    #[test]
+    fn native_transit_retries_with_a_fresh_bcb_iv_after_restart() {
+        use bpsec_bplib_rust::{
+            bpsec::{custody_transfer, protect},
+            custody::{confirms_acceptance, decode_ccs_bundle, CustodyTransfer},
+        };
+
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "native-fresh-iv-retry-{:032x}.db",
+            u128::from_be_bytes(suffix)
+        ));
+        let local = Ipn(40, 0);
+        let upstream = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 3,
+            sequence_number: 5,
+        };
+        let now = dtn_now_ms().unwrap();
+        let mut bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: now,
+            sequence: 1,
+            lifetime_ms: 60_000,
+            payload: b"original protected payload",
+        };
+        let key = [42; 32];
+        let plaintext = bundle.encode_with_custody_crc32c(upstream);
+        let original = protect(&key, &plaintext).unwrap();
+        let retry = protect(&key, &plaintext).unwrap();
+        assert_ne!(retry, original);
+        {
+            let inbox = Store::open(&path).unwrap();
+            let lost_reply = stage_transit_custody(
+                &inbox,
+                &original,
+                local,
+                upstream.admin,
+                now,
+                true,
+                Some(&key),
+            )
+            .unwrap();
+            assert!(lost_reply.is_some());
+        }
+        let inbox = Store::open(&path).unwrap();
+        assert!(
+            stage_transit_custody(&inbox, &retry, local, upstream.admin, now + 1, true, None,)
+                .is_err()
+        );
+        let response = stage_transit_custody(
+            &inbox,
+            &retry,
+            local,
+            upstream.admin,
+            now + 1,
+            true,
+            Some(&key),
+        )
+        .unwrap()
+        .unwrap();
+        let signals = decode_ccs_bundle(&response, local, upstream.admin).unwrap();
+        assert!(confirms_acceptance(&signals, upstream));
+
+        bundle.payload = b"different protected payload";
+        let conflict = protect(&key, &bundle.encode_with_custody_crc32c(upstream)).unwrap();
+        assert!(stage_transit_custody(
+            &inbox,
+            &conflict,
+            local,
+            upstream.admin,
+            now + 2,
+            true,
+            Some(&key),
+        )
+        .is_err());
+        assert!(stage_transit_custody(
+            &inbox,
+            &retry,
+            local,
+            upstream.admin,
+            now + 60_001,
+            true,
+            Some(&key),
+        )
+        .is_err());
+
+        let outbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+        inbox.flush_report_handoff(&outbox).unwrap();
+        let frame = outbox.oldest().unwrap().unwrap();
+        let assigned = custody_transfer(&frame[16..]).unwrap().unwrap();
+        let (_, expected) = bpsec_bplib_rust::bpsec::replace_custody(&original, assigned).unwrap();
+        assert_eq!(&frame[16..], expected);
+        assert_eq!(
+            inbox.receipt_time_ms(&frame).unwrap(),
+            outbox.receipt_time_ms(&frame).unwrap()
+        );
+        outbox.release_local(&frame).unwrap();
+        inbox.flush_report_handoff(&outbox).unwrap();
+        assert!(outbox.oldest().unwrap().is_none());
+        drop(inbox);
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// Persist native protected transit ownership and reconcile a separate downstream CCS.
     #[test]
     fn native_transit_custody_handoff_and_separate_acceptance_survive_restart() {
@@ -2090,14 +2494,15 @@ mod tests {
         let wire = protect(&key, &bundle.encode_with_custody_crc32c(upstream)).unwrap();
         {
             let inbox = Store::open(&root.join("in.db")).unwrap();
-            stage_transit_custody(&inbox, &wire, local, upstream.admin, now, false).unwrap();
+            stage_transit_custody(&inbox, &wire, local, upstream.admin, now, false, None).unwrap();
             assert!(inbox.oldest().unwrap().is_none());
         }
         let assigned;
         {
             let inbox = Store::open(&root.join("in.db")).unwrap();
             let outbox = Store::open(&root.join("out.db")).unwrap();
-            stage_transit_custody(&inbox, &wire, local, upstream.admin, now + 1, false).unwrap();
+            stage_transit_custody(&inbox, &wire, local, upstream.admin, now + 1, false, None)
+                .unwrap();
             inbox.flush_report_handoff(&outbox).unwrap();
             let reply = outbox.oldest().unwrap().unwrap();
             let signals = decode_ccs_bundle(&reply[16..], local, upstream.admin).unwrap();
@@ -2128,6 +2533,95 @@ mod tests {
             assert!(outbox.oldest().unwrap().is_none());
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Exercise the egress worker's normal data-ingress policy in a private
+    /// directory. A peer waits for durable receipt before sending the outbound ACK.
+    #[test]
+    fn inbound_data_commits_while_outbound_ack_is_pending() {
+        use bpsec_bplib_rust::tcpcl::{
+            handshake, receive_bundle_with_commit, send_bundle, SessionInit,
+        };
+        use std::{net::TcpListener, path::Path};
+        if std::env::var_os("BPNODE_DUPLEX_TEST").is_none() {
+            let root = std::env::temp_dir().join(format!("bpnode-duplex-{}", std::process::id()));
+            std::fs::create_dir(&root).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::inbound_data_commits_while_outbound_ack_is_pending",
+                ])
+                .current_dir(&root)
+                .env("BPNODE_DUPLEX_TEST", "1")
+                .env("RUST_BPNODE_LISTEN", "127.0.0.1:0")
+                .env("RUST_BPNODE_TCPCL_LOCAL_EID", "ipn:50.0")
+                .env("RUST_BPNODE_TCPCL_PEER_EID", "ipn:10.0")
+                .env("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", "aes")
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let key = [43; 32];
+        std::fs::write("aes", key).unwrap();
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"reverse application data",
+        };
+        let incoming =
+            bpsec_bplib_rust::bpsec::protect(&key, &bundle.encode_with_crc32c()).unwrap();
+        let original = Bundle {
+            source: Ipn(50, 1),
+            destination: Ipn(10, 1),
+            payload: b"original outbound transfer",
+            ..bundle
+        }
+        .encode_with_crc32c();
+        let frame = incoming_frame(&original);
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store.accept(&frame).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::scope(|scope| {
+            let peer = scope.spawn(|| {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let local = SessionInit {
+                    node_id: "ipn:10.0".into(),
+                    keepalive_seconds: 0,
+                    segment_mru: 256,
+                    transfer_mru: 17000,
+                };
+                let remote = handshake(&mut socket, false, &local).unwrap();
+                let mut reverse = socket.try_clone().unwrap();
+                let (_, actual) = receive_bundle_with_commit(&mut socket, &local, 17000, |_| {
+                    send_bundle(&mut reverse, &remote, 7, 64, &incoming)?;
+                    let durable = Store::open(Path::new(INBOX))
+                        .unwrap()
+                        .oldest()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(Bundle::decode(&durable[16..]).unwrap(), bundle);
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(actual, original);
+            });
+            send_tcpcl_frame(&store, &frame, address, "ipn:50.0", "ipn:10.0", None).unwrap();
+            peer.join().unwrap();
+        });
+        assert!(store.oldest().unwrap().is_none());
     }
 
     /// Transport ACK, refusal, and unrelated acceptance leave custody with the sender.
@@ -2190,12 +2684,30 @@ mod tests {
             };
             for (index, reply) in replies.iter_mut().enumerate() {
                 let (mut socket, _) = listener.accept().unwrap();
+                let mut reverse = socket.try_clone().unwrap();
+                reverse
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
                     &mut socket,
                     Duration::from_secs(2),
                 )
                 .unwrap();
                 let peer = handshake(&mut socket, false, &local).unwrap();
+                if index == 4 {
+                    // Send the matching segmented CCS before acknowledging the
+                    // subject. An ACK-only transmit worker deadlocks here.
+                    let ccs = reply.take().unwrap();
+                    let received = bpsec_bplib_rust::tcpcl::receive_bundle_with_commit(
+                        &mut socket,
+                        &local,
+                        65536,
+                        |_| send_bundle(&mut reverse, &peer, 2, 8, &ccs),
+                    )
+                    .unwrap();
+                    assert_eq!(received.1, wire);
+                    continue;
+                }
                 assert_eq!(receive_bundle(&mut socket, &local, 65536).unwrap().1, wire);
                 if let Some(reply) = reply.take() {
                     assert_eq!(

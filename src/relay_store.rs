@@ -1,6 +1,6 @@
 //! Durable forwarding records for the keyless legacy-lab relay.
 
-use crate::custody::{confirms_acceptance, CustodySignal, CustodyTransfer};
+use crate::custody::{confirms_acceptance_at, CustodySignal, CustodyTransfer};
 use crate::{
     bpsec::{matches_custody_retry, replace_custody},
     bundle::Bundle,
@@ -13,7 +13,7 @@ use std::{
 };
 
 const HEADER: usize = 68;
-const LIMIT: usize = 17_000;
+use crate::bundle::CCSDS_BUNDLE_LIMIT as LIMIT;
 type ExpiredRecord = (CustodyTransfer, CustodyTransfer, Option<Vec<u8>>);
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -115,7 +115,14 @@ impl RelayStore {
     /// Returns false for refusal, conflicting dispositions, or an unrelated sequence.
     /// Accepted records retain the wire bytes for duplicate detection.
     pub fn acknowledge(&self, record: &RelayRecord, signals: &[CustodySignal]) -> io::Result<bool> {
-        if !confirms_acceptance(signals, record.downstream) {
+        let destination = if record.downstream.sequence_id == 0 {
+            crate::bpsec::protected_custody_metadata(&record.wire)
+                .ok()
+                .map(|b| b.destination)
+        } else {
+            None
+        };
+        if !confirms_acceptance_at(signals, record.downstream, destination) {
             return Ok(false);
         }
         let pending = self.directory.join(record_name(record.upstream));

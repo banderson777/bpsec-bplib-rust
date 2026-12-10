@@ -1,5 +1,8 @@
 # DTN implementation review, December 1, 2026
 
+Use the [controlling CCSDS profile and current regression evidence](CONFORMANCE.md#controlling-profile-and-evidence) when interpreting the historical inventory below.
+
+
 ## Decision and baseline
 
 The native lab supports a bounded interoperability claim. Mission-wide functional completeness and performance acceptance are open. The C baseline is c29da79 and the Rust baseline is a81debf. Local report-viewer sources and a separate Rust cFS review snapshot were inspected. Fragmentation remains deferred. The companion CSV inventories line-leading NASA DIG identifiers by document level and candidate PDF page. Page text extraction includes cross-references and tables. A Matrix entry or an ID reference is not proof of compliance.

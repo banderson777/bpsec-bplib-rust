@@ -99,6 +99,7 @@ fn acceptance_survives_restart_without_requeuing_upstream_retries() {
     let store = RelayStore::open(&path).unwrap();
     let record = store.accept(&wire, DOWNSTREAM).unwrap();
     let mut signal = CustodySignal {
+        destination: None,
         sequence_id: DOWNSTREAM.sequence_id,
         accepted: false,
         ranges: std::iter::once(4..=4).collect(),
@@ -198,6 +199,7 @@ fn restores_combined_c_bundle_and_releases_matched_custody() {
         .acknowledge(
             &record,
             &[CustodySignal {
+                destination: None,
                 accepted: true,
                 sequence_id: DOWNSTREAM.sequence_id,
                 ranges: std::iter::once(DOWNSTREAM.sequence_number..=DOWNSTREAM.sequence_number)
@@ -242,6 +244,7 @@ fn finds_original_assignment_for_pending_and_accepted_retries() {
         .acknowledge(
             &record,
             &[CustodySignal {
+                destination: None,
                 sequence_id: DOWNSTREAM.sequence_id,
                 accepted: true,
                 ranges: std::iter::once(4..=4).collect(),

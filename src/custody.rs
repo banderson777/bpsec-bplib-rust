@@ -22,7 +22,7 @@ impl CustodyTransfer {
         for value in [self.admin.0, self.admin.1] {
             encode_uint(&mut data, 0, value);
         }
-        let mut block = vec![0x86, 13];
+        let mut block = vec![if crc == Crc::None { 0x85 } else { 0x86 }, 13];
         for value in [number, flags, crc as u64] {
             encode_uint(&mut block, 0, value);
         }
@@ -37,8 +37,7 @@ impl CustodyTransfer {
         expect(&mut data, &[0x83])?;
         let sequence_number = decode_uint(&mut data, 0)?;
         let sequence_id = decode_uint(&mut data, 0)?;
-        expect(&mut data, &[0x82, 2, 0x82])?;
-        let admin = Ipn(decode_uint(&mut data, 0)?, decode_uint(&mut data, 0)?);
+        let admin = crate::bundle::decode_ipn(&mut data)?;
         if !data.is_empty() {
             return Err("trailing custody block bytes");
         }
@@ -53,6 +52,8 @@ impl CustodyTransfer {
 /// A custody disposition for an identified sequence set.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CustodySignal {
+    /// Destination that scopes sequence numbers when the CCS uses an EID identifier.
+    pub destination: Option<Ipn>,
     /// The contact's custody sequence identifier.
     pub sequence_id: u64,
     /// Whether the peer accepted, rather than refused, the covered sequences.
@@ -63,20 +64,40 @@ pub struct CustodySignal {
 
 /// Match an unambiguous acceptance to a locally assigned downstream transfer.
 pub fn confirms_acceptance(signals: &[CustodySignal], transfer: CustodyTransfer) -> bool {
+    confirms_acceptance_at(signals, transfer, None)
+}
+
+/// Resolve CCSDS destination-scoped sequences only when the stored subject
+/// supplies that exact EID. A refusal covering the same transfer wins.
+pub fn confirms_acceptance_at(
+    signals: &[CustodySignal],
+    transfer: CustodyTransfer,
+    destination: Option<Ipn>,
+) -> bool {
     let mut accepted = false;
-    for signal in signals.iter().filter(|signal| {
-        signal.sequence_id == transfer.sequence_id
-            && signal
-                .ranges
-                .iter()
-                .any(|range| range.contains(&transfer.sequence_number))
-    }) {
+    for signal in signals.iter().filter(|s| s.covers(transfer, destination)) {
         if !signal.accepted {
             return false;
         }
         accepted = true;
     }
     accepted
+}
+
+impl CustodySignal {
+    /// Match the sequence authority and number without expanding a reported range.
+    pub fn covers(&self, transfer: CustodyTransfer, destination: Option<Ipn>) -> bool {
+        self.sequence_id == transfer.sequence_id
+            && (if transfer.sequence_id == 0 {
+                self.destination.is_some() && self.destination == destination
+            } else {
+                self.destination.is_none()
+            })
+            && self
+                .ranges
+                .iter()
+                .any(|r| r.contains(&transfer.sequence_number))
+    }
 }
 
 /// Lifetime of a generated legacy custody signal, in milliseconds.
@@ -91,7 +112,7 @@ pub fn encode_acceptance(
     creation_time_ms: u64,
     admin_sequence: u64,
 ) -> Result<Vec<u8>, &'static str> {
-    encode_disposition(relay, transfer, creation_time_ms, admin_sequence, 1)
+    encode_disposition(relay, transfer, creation_time_ms, admin_sequence, 1, None)
 }
 
 /// Creates a legacy CCS refusing one upstream bundle without accepting custody.
@@ -102,7 +123,34 @@ pub fn encode_refusal(
     admin_sequence: u64,
 ) -> Result<Vec<u8>, &'static str> {
     // CBOR negative integer -1 is the legacy BPLib refusal disposition.
-    encode_disposition(relay, transfer, creation_time_ms, admin_sequence, 0x20)
+    encode_disposition(
+        relay,
+        transfer,
+        creation_time_ms,
+        admin_sequence,
+        0x20,
+        None,
+    )
+}
+
+/// Emit a type-13 CCS using the CCSDS 734.6-O-1 sequence collection. A
+/// zero BSID selects the original bundle destination as the sequence identifier.
+pub fn encode_ccsds_signal(
+    relay: Ipn,
+    transfer: CustodyTransfer,
+    destination: Ipn,
+    creation_time_ms: u64,
+    admin_sequence: u64,
+    accepted: bool,
+) -> Result<Vec<u8>, &'static str> {
+    encode_disposition(
+        relay,
+        transfer,
+        creation_time_ms,
+        admin_sequence,
+        if accepted { 1 } else { 0x20 },
+        Some(destination),
+    )
 }
 
 /// Encode a single legacy custody disposition using the shared CCS layout.
@@ -112,12 +160,23 @@ fn encode_disposition(
     creation_time_ms: u64,
     admin_sequence: u64,
     disposition: u8,
+    destination: Option<Ipn>,
 ) -> Result<Vec<u8>, &'static str> {
     if creation_time_ms == 0 {
         return Err("CCS encoder requires a nonzero creation timestamp");
     }
-    let mut payload = vec![0x82, 13, 0xa1, disposition, 0x83];
-    encode_uint(&mut payload, 0, transfer.sequence_id);
+    let mut payload = vec![0x82, 13, 0xa1, disposition];
+    if destination.is_some() {
+        payload.push(0x81);
+    }
+    payload.push(0x83);
+    if let Some(dest) = destination.filter(|_| transfer.sequence_id == 0) {
+        payload.extend([0x82, 2, 0x82]);
+        encode_uint(&mut payload, 0, dest.0);
+        encode_uint(&mut payload, 0, dest.1);
+    } else {
+        encode_uint(&mut payload, 0, transfer.sequence_id);
+    }
     encode_uint(&mut payload, 0, transfer.sequence_number);
     payload.extend([0x81, 1]);
     Ok(Bundle {
@@ -157,8 +216,9 @@ pub fn decode_ccs_bundle(
 pub fn clockless_ccs_age(wire: &[u8]) -> Result<u64, &'static str> {
     Bundle::decode_legacy_admin(wire)?;
     let (_, mut blocks, _) = crate::bib::split_signable_primary(wire)?;
-    expect(&mut blocks, &[0x86, 7, 2, 0])?;
-    Crc::decode(&mut blocks, true)?;
+    let crc = blocks.starts_with(&[0x86]);
+    expect(&mut blocks, &[if crc { 0x86 } else { 0x85 }, 7, 2, 0])?;
+    Crc::decode(&mut blocks, crc)?;
     let mut age_data = crate::bpsec::bytes(&mut blocks)?;
     let age = decode_uint(&mut age_data, 0)?;
     if !age_data.is_empty() {
@@ -177,45 +237,65 @@ pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
         return Err("invalid CCS collection count");
     }
     let mut signals = Vec::new();
+    let mut dispositions = [false; 2];
     for _ in 0..count {
         let accepted = match wire.first() {
             Some(1) => true,
             Some(0x20) => false,
             _ => return Err("invalid CCS disposition"),
         };
-        if signals
-            .iter()
-            .any(|signal: &CustodySignal| signal.accepted == accepted)
-        {
+        if std::mem::replace(&mut dispositions[usize::from(accepted)], true) {
             return Err("duplicate CCS disposition");
         }
         wire = &wire[1..];
-        expect(&mut wire, &[0x83])?;
-        let sequence_id = decode_uint(&mut wire, 0)?;
-        let first = decode_uint(&mut wire, 0)?;
-        let run_count = decode_uint(&mut wire, 0x80)?;
-        if !(1..=11).contains(&run_count) {
-            return Err("invalid CCS range count");
-        }
-        let mut span = 0_u64;
-        let mut ranges = Vec::new();
-        for index in 0..run_count {
-            let length = decode_uint(&mut wire, 0)?;
-            if length == 0 || length > 10_000 - span {
-                return Err("invalid CCS sequence span");
+        let items = decode_uint(&mut wire, 0x80)?;
+        // The published collection wraps each sequence in its own array.
+        // A legacy C peer places the numeric three-field sequence directly here.
+        let legacy = items == 3 && wire.first().is_some_and(|b| b >> 5 == 0);
+        for _ in 0..if legacy { 1 } else { items } {
+            if !legacy {
+                expect(&mut wire, &[0x83])?;
             }
-            let start = first.checked_add(span).ok_or("CCS sequence overflow")?;
-            span += length;
-            let end = first.checked_add(span - 1).ok_or("CCS sequence overflow")?;
-            if index % 2 == 0 {
-                ranges.push(start..=end);
+            let (sequence_id, destination) = if wire.first().is_some_and(|b| b >> 5 == 4) {
+                (0, Some(crate::bundle::decode_ipn(&mut wire)?))
+            } else {
+                (decode_uint(&mut wire, 0)?, None)
+            };
+            if !legacy && sequence_id == 0 && destination.is_none() {
+                return Err("zero BSID requires a destination EID");
             }
+            let first = decode_uint(&mut wire, 0)?;
+            let single = wire.first().is_some_and(|b| b >> 5 == 0);
+            let runs = if single {
+                1
+            } else {
+                decode_uint(&mut wire, 0x80)?
+            };
+            if runs == 0 || runs % 2 == 0 || runs > wire.len() as u64 || (legacy && runs > 11) {
+                return Err("invalid CCS range count");
+            }
+            let mut cursor = first;
+            let mut ranges = Vec::new();
+            for index in 0..runs {
+                let len = decode_uint(&mut wire, 0)?;
+                if len == 0 || (legacy && len > 10_000 - (cursor - first)) {
+                    return Err("invalid CCS sequence span");
+                }
+                let end = cursor.checked_add(len - 1).ok_or("CCS sequence overflow")?;
+                if index % 2 == 0 {
+                    ranges.push(cursor..=end);
+                }
+                if index + 1 < runs {
+                    cursor = end.checked_add(1).ok_or("CCS sequence overflow")?;
+                }
+            }
+            signals.push(CustodySignal {
+                sequence_id,
+                destination,
+                accepted,
+                ranges,
+            });
         }
-        signals.push(CustodySignal {
-            sequence_id,
-            accepted,
-            ranges,
-        });
     }
     if !wire.is_empty() {
         return Err("trailing CCS bytes");

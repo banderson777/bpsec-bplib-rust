@@ -3,6 +3,7 @@
 /* Keep mission packet types and cFE Software Bus calls on the C side of the ABI. */
 #include "cfe.h"
 #include "cfs_bpnode_route.h"
+#include "cfs_bpnode_indication.h"
 #include <stdlib.h>
 #include <string.h>
 #include "bpnode_msg.h"
@@ -55,6 +56,33 @@ extern int64 RustBpNode_Correlation(bool valid, int64 host_ms, int64 monotonic_m
 
 #ifdef RUST_BPNODE_ADU_MID
 extern bool RustBpNode_Admit(const uint8 *data, size_t len, uint64 source, uint64 dest);
+extern bool RustBpNode_AdmitWithIdentity(const uint8 *data, size_t len, uint64 source, uint64 dest,
+                                         RustBpNode_BundleIdentity_t *identity);
+
+/** Notify subscribers after the Rust queue has durably accepted the request.
+ * Bus failure is reported separately because retrying admission would create
+ * a second bundle for an already accepted request. */
+static void PublishSendIndication(const CFE_MSG_Message_t *request, CFE_SB_MsgId_t mid,
+                                  const RustBpNode_BundleIdentity_t *identity)
+{
+    RustBpNode_SendIndication_t packet = {0};
+    CFE_MSG_SequenceCount_t sequence;
+    if (CFE_MSG_Init(&packet.Header.Msg, CFE_SB_ValueToMsgId(RUST_BPNODE_SEND_IND_MID), sizeof(packet)) == CFE_SUCCESS &&
+        CFE_MSG_GetSequenceCount(request, &sequence) == CFE_SUCCESS)
+    {
+        packet.Bundle = *identity;
+        packet.RequestMid = CFE_SB_MsgIdToValue(mid);
+        packet.RequestSequence = sequence;
+        CFE_SB_TimeStampMsg(&packet.Header.Msg);
+        if (CFE_SB_TransmitMsg(&packet.Header.Msg, true) == CFE_SUCCESS)
+        {
+            return;
+        }
+    }
+    CFE_ES_WriteToSysLog("RUST_BPNODE: failed to publish send indication for BP sequence %llu\n",
+                         (unsigned long long)identity->Sequence);
+}
+
 #endif
 
 #ifdef RUST_BPNODE_DELIVERY_MID
@@ -786,11 +814,13 @@ void RustBpNode_AppMain(void)
             if (destination != 0)
             {
                 CFE_MSG_Size_t size;
+                RustBpNode_BundleIdentity_t identity;
                 IncrementNodeCounter(&telemetry.Payload.NodeCounters[ADU_COUNT_RECEIVED]);
                 if (CFE_MSG_GetSize(&buffer->Msg, &size) == CFE_SUCCESS &&
                     size <= CFE_MISSION_SB_MAX_SB_MSG_SIZE &&
-                    RustBpNode_Admit((const uint8 *)buffer, size, route.LocalNode, destination))
+                    RustBpNode_AdmitWithIdentity((const uint8 *)buffer, size, route.LocalNode, destination, &identity))
                 {
+                    PublishSendIndication(&buffer->Msg, mid, &identity);
 #ifdef RUST_BPNODE_SMOKE
                     CFE_ES_WriteToSysLog("RUST_BPNODE: ADU queued for IPN node %llu\n",
                                          (unsigned long long)destination);
@@ -1170,6 +1200,7 @@ static bool CheckNodeReportsHousekeeping(CFE_SB_PipeId_t pipe, uint32 expected, 
     }
     const BPNode_NodeMibReportsHkTlm_t *packet = (const BPNode_NodeMibReportsHkTlm_t *)buffer;
     const int64 baseline = packet->Payload.MonotonicTime - packet->Payload.SystemNodeUpTime;
+    /* Both scheduled ADUs and the inbound Software Bus fixture cross loopback. */
     const uint64 intervalMs = packet->Payload.SystemNodeUpTime - *previousUptimeMs;
     *previousUptimeMs = packet->Payload.SystemNodeUpTime;
     /* Two route fixtures leave the node and return. Delivery adds one inbound fixture. */
@@ -1179,12 +1210,20 @@ static bool CheckNodeReportsHousekeeping(CFE_SB_PipeId_t pipe, uint32 expected, 
         (packet->Payload.Rates[ADU_DLVR_RATE_BITS_PER_SEC] != 0) != expectDeliveryRate ||
         (packet->Payload.Rates[BUNDLE_EGRESS_RATE_BITS_PER_SEC] != 0) != expectLoopbackRate ||
         (packet->Payload.Rates[BUNDLE_INGRESS_RATE_BITS_PER_SEC] != 0) != expectLoopbackRate ||
-        packet->Payload.Rates[BUNDLE_EGRESS_RATE_BUNDLES_PER_SEC] != RatePerSecond(expectLoopbackRate ? 2 : 0, intervalMs) ||
+        packet->Payload.Rates[BUNDLE_EGRESS_RATE_BUNDLES_PER_SEC] != RatePerSecond(expectLoopbackRate ? 3 : 0, intervalMs) ||
         packet->Payload.Rates[BUNDLE_INGRESS_RATE_BUNDLES_PER_SEC] != RatePerSecond(expectLoopbackRate ? 3 : 0, intervalMs) ||
         packet->Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BITS_PER_SEC] != 0 ||
         packet->Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BUNDLES_PER_SEC] != 0 ||
         (*initializedMs != -1 && *initializedMs != baseline))
     {
+        CFE_ES_WriteToSysLog("RUST_BPNODE: unexpected report sample stored=%lu uptime=%lu interval=%lu adu=%lu delivery=%lu out=%lu in=%lu rejected=%lu expected_loopback=%u\n",
+            (unsigned long)packet->Payload.BundleCountStored, (unsigned long)packet->Payload.SystemNodeUpTime,
+            (unsigned long)intervalMs, (unsigned long)packet->Payload.Rates[ADU_RECV_RATE_BITS_PER_SEC],
+            (unsigned long)packet->Payload.Rates[ADU_DLVR_RATE_BITS_PER_SEC],
+            (unsigned long)packet->Payload.Rates[BUNDLE_EGRESS_RATE_BUNDLES_PER_SEC],
+            (unsigned long)packet->Payload.Rates[BUNDLE_INGRESS_RATE_BUNDLES_PER_SEC],
+            (unsigned long)packet->Payload.Rates[BUNDLE_INGRESS_REJECT_RATE_BUNDLES_PER_SEC],
+            (unsigned int)expectLoopbackRate);
         return false;
     }
     *initializedMs = baseline;
@@ -1212,6 +1251,24 @@ static bool CheckHousekeeping(CFE_SB_PipeId_t pipe, uint32 accepted, uint32 reje
 }
 
 #if defined(RUST_BPNODE_CONTACT_SMOKE) && defined(RUST_BPNODE_ADU_MID)
+/** Verify the sender receives the BP source and complete creation timestamp. */
+static bool CheckSendIndication(CFE_SB_PipeId_t pipe, uint32 requestMid, uint64 source, uint64 sequence)
+{
+    CFE_SB_Buffer_t *buffer;
+    CFE_MSG_Size_t size;
+    CFE_SB_MsgId_t mid;
+    if (CFE_SB_ReceiveBuffer(&buffer, pipe, 3000) != CFE_SUCCESS ||
+        CFE_MSG_GetSize(&buffer->Msg, &size) != CFE_SUCCESS || size != sizeof(RustBpNode_SendIndication_t) ||
+        CFE_MSG_GetMsgId(&buffer->Msg, &mid) != CFE_SUCCESS || CFE_SB_MsgIdToValue(mid) != RUST_BPNODE_SEND_IND_MID)
+    {
+        return false;
+    }
+    const RustBpNode_SendIndication_t *packet = (const RustBpNode_SendIndication_t *)buffer;
+    return packet->RequestMid == requestMid && packet->Bundle.SourceNode == source &&
+           packet->Bundle.SourceService == 1 && packet->Bundle.CreationTimeMs > 0 &&
+           packet->Bundle.Sequence == sequence;
+}
+
 /** Verify successful and refused ADUs in the mission Node MIB counters. */
 static bool CheckGenerationCounters(CFE_SB_PipeId_t pipe, uint32 received, uint32 accepted, uint32 rejected)
 {
@@ -1451,15 +1508,20 @@ void RustBp_SmokeMain(void)
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_REPORTS_HK_TLM_MID), pipe) == CFE_SUCCESS &&
         CFE_SB_Subscribe(CFE_SB_ValueToMsgId(BPNODE_NODE_MIB_CONFIG_HK_TLM_MID), pipe) == CFE_SUCCESS &&
 #ifdef RUST_BPNODE_ADU_MID
+#ifdef RUST_BPNODE_CONTACT_SMOKE
+        CFE_SB_Subscribe(CFE_SB_ValueToMsgId(RUST_BPNODE_SEND_IND_MID), pipe) == CFE_SUCCESS &&
+#endif
         SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ADU_MID)) &&
 #ifdef RUST_BPNODE_ALT_ADU_MID
         SendAdu(CFE_SB_ValueToMsgId(RUST_BPNODE_ALT_ADU_MID)) &&
 #endif
 #endif
 #if defined(RUST_BPNODE_CONTACT_SMOKE) && defined(RUST_BPNODE_ADU_MID) && defined(RUST_BPNODE_ALT_ADU_MID)
+        CheckSendIndication(pipe, RUST_BPNODE_ADU_MID, local, 1) &&
+        CheckSendIndication(pipe, RUST_BPNODE_ALT_ADU_MID, local, 2) &&
         CheckGenerationCounters(pipe, 2, 2, 0) &&
 #endif
-        (local == 0 || CheckNodeConfigHousekeeping(pipe, local, tcpcl ? 65536u : 0u)) &&
+        (local == 0 || CheckNodeConfigHousekeeping(pipe, local, tcpcl ? 10u * 1024u * 1024u : 0u)) &&
         SendCommand(BPNODE_NOOP_CC) &&
         SendCommand(127) &&
         CheckHousekeeping(pipe, 1, 1) &&
@@ -1522,7 +1584,7 @@ void RustBp_SmokeMain(void)
         CheckHousekeeping(pipe, 0, 0) &&
         (!tcpcl || (SendBundleLimitCommand(local, 8192, local >> 32) &&
                     CheckNodeConfigHousekeeping(pipe, local, 8192) &&
-                    SendBundleLimitCommand(local, 65537, local >> 32) &&
+                    SendBundleLimitCommand(local, 10u * 1024u * 1024u + 1u, local >> 32) &&
                     CheckNodeConfigHousekeeping(pipe, local, 8192) &&
                     CheckHousekeeping(pipe, 1, 1) &&
                     SendBundleLimitCommand(local, 4096, 1) &&

@@ -3,10 +3,28 @@
 use crate::bundle::{decode_ipn, decode_uint, encode_uint, expect, Bundle, Crc, Ipn};
 use openssl::{hash::MessageDigest, memcmp, pkey::PKey, sign::Signer};
 
-const LIMIT: usize = 17_000;
+use crate::bundle::CCSDS_BUNDLE_LIMIT as LIMIT;
 pub(crate) const HEADER: &[u8] = &[0x85, 11, 2, 0, 0];
-const PARAMETERS: &[u8] = &[0x82, 0x82, 1, 7, 0x82, 3];
-const RESULT: &[u8] = &[0x81, 0x81, 0x82, 1, 0x58, 64];
+const HEADER_AFTER_AGE: &[u8] = &[0x85, 11, 3, 0, 0];
+/// The RFC 9173 HMAC algorithm selected by local policy. Existing lab APIs
+/// pin SHA-512. Select SHA-384 explicitly when using the RFC default policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ShaVariant {
+    Sha256 = 5,
+    Sha384 = 6,
+    Sha512 = 7,
+}
+
+impl ShaVariant {
+    fn digest(self) -> MessageDigest {
+        match self {
+            Self::Sha256 => MessageDigest::sha256(),
+            Self::Sha384 => MessageDigest::sha384(),
+            Self::Sha512 => MessageDigest::sha512(),
+        }
+    }
+}
 
 /// Selects the optional headers that HMAC binds to the payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +67,17 @@ pub fn add_payload_bib_with_scope(
     security_source: Ipn,
     scope: IntegrityScope,
 ) -> Result<Vec<u8>, &'static str> {
+    add_payload_bib_with_policy(wire, key, security_source, scope, ShaVariant::Sha512)
+}
+
+/// Sign a single payload with the mission-selected SHA variant and scope.
+pub fn add_payload_bib_with_policy(
+    wire: &[u8],
+    key: &[u8],
+    security_source: Ipn,
+    scope: IntegrityScope,
+    variant: ShaVariant,
+) -> Result<Vec<u8>, &'static str> {
     let (primary, payload, crc) = split_signable_primary(wire)?;
     let bundle = decode_signable(wire, primary)?;
     if crc == Crc::None || bundle.creation_time_ms == 0 {
@@ -57,24 +86,48 @@ pub fn add_payload_bib_with_scope(
     if security_source.0 == 0 {
         return Err("BIB requires a nonzero security source node");
     }
+    let (extensions, _) = split_target(payload)?;
+    let header = if extensions.is_empty() {
+        HEADER
+    } else {
+        HEADER_AFTER_AGE
+    };
     let mut asb = vec![0x81, 1, 1, 1, 0x82, 2, 0x82];
     encode_uint(&mut asb, 0, security_source.0);
     encode_uint(&mut asb, 0, security_source.1);
-    asb.extend(PARAMETERS);
-    asb.push(scope.0);
-    asb.extend(RESULT);
-    asb.extend(scoped_mac(key, &bundle, primary, crc, scope, HEADER)?);
+    asb.extend([0x82, 0x82, 1, variant as u8, 0x82, 3, scope.0]);
+    let mac = scoped_mac(key, &bundle, primary, crc, scope, header, variant)?;
+    asb.extend([0x81, 0x81, 0x82, 1]);
+    encode_uint(&mut asb, 0x40, mac.len() as u64);
+    asb.extend(mac);
 
     let mut signed = Vec::new();
     signed.extend(primary);
-    signed.extend(HEADER);
+    signed.extend(header);
     encode_uint(&mut signed, 0x40, asb.len() as u64);
     signed.extend(asb);
-    signed.extend(payload);
+    signed.extend(extensions);
+    crate::bpsec::append_payload(&mut signed, bundle.payload, Crc::None);
     if signed.len() > LIMIT {
         return Err("BIB bundle exceeds lab limit");
     }
     Ok(signed)
+}
+
+/// Locate the payload after any administrative Bundle Age block. The profile
+/// decoder validates its type, number and flags before the result is used.
+fn split_target(blocks: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
+    let mut rest = blocks;
+    while rest.starts_with(&[0x86, 7]) || rest.starts_with(&[0x85, 7]) {
+        let start = rest;
+        rest = &rest[2..];
+        decode_uint(&mut rest, 0)?;
+        decode_uint(&mut rest, 0)?;
+        let crc = Crc::decode(&mut rest, start[0] == 0x86)?;
+        crate::bpsec::bytes(&mut rest)?;
+        crc.check(start, &mut rest)?;
+    }
+    Ok((&blocks[..blocks.len() - rest.len()], rest))
 }
 
 /// Verifies the selected security source and MAC before returning the bundle
@@ -88,14 +141,38 @@ pub fn verify_payload_bib(
 }
 
 /// Verifies a BIB against the caller's required scope and source before
-/// returning the original bundle with the integrity block removed.
+/// returning the verified payload and restoring the local CRC for administrative delivery.
 pub fn verify_payload_bib_with_scope(
     wire: &[u8],
     key: &[u8],
     expected_source: Ipn,
     required_scope: IntegrityScope,
 ) -> Result<Vec<u8>, &'static str> {
-    verify_payload_bib_header(wire, key, expected_source, required_scope, HEADER)
+    verify_payload_bib_with_policy(
+        wire,
+        key,
+        expected_source,
+        required_scope,
+        ShaVariant::Sha512,
+    )
+}
+
+/// Verify against the caller's required algorithm and scope. Wire defaults
+/// are decoded before the policy check so omission cannot lower the requirement.
+pub fn verify_payload_bib_with_policy(
+    wire: &[u8],
+    key: &[u8],
+    expected_source: Ipn,
+    required_scope: IntegrityScope,
+    variant: ShaVariant,
+) -> Result<Vec<u8>, &'static str> {
+    let (_, rest, _) = split_signable_primary(wire)?;
+    let header = if rest.starts_with(HEADER_AFTER_AGE) {
+        HEADER_AFTER_AGE
+    } else {
+        HEADER
+    };
+    verify_payload_bib_header(wire, key, expected_source, required_scope, header, variant)
 }
 
 /// Verify the BIB with the canonical block header supplied by the combined profile parser.
@@ -105,30 +182,61 @@ pub(crate) fn verify_payload_bib_header(
     expected_source: Ipn,
     required_scope: IntegrityScope,
     header: &[u8],
+    variant: ShaVariant,
 ) -> Result<Vec<u8>, &'static str> {
     let (primary, mut rest, crc) = split_signable_primary(wire)?;
     expect(&mut rest, header)?;
     let length = usize::try_from(decode_uint(&mut rest, 0x40)?)
         .map_err(|_| "BIB length exceeds platform limit")?;
     let (mut asb, payload) = rest.split_at_checked(length).ok_or("truncated BIB")?;
-    expect(&mut asb, &[0x81, 1, 1, 1])?;
-    if expected_source.0 == 0 || decode_ipn(&mut asb)? != expected_source {
-        return Err("unexpected BIB security source");
+    let count = crate::bpsec::asb_parameters(&mut asb, 1, 1, expected_source).map_err(|err| {
+        if err == "unexpected security source" {
+            "unexpected BIB security source"
+        } else {
+            err
+        }
+    })?;
+    let (mut sha, mut scope) = (None, None);
+    for _ in 0..count {
+        expect(&mut asb, &[0x82])?;
+        match decode_uint(&mut asb, 0)? {
+            1 if sha.is_none() => sha = Some(decode_uint(&mut asb, 0)?),
+            3 if scope.is_none() => scope = Some(decode_uint(&mut asb, 0)?),
+            _ => return Err("unsupported or duplicate BIB parameter"),
+        }
     }
-    expect(&mut asb, PARAMETERS)?;
-    if decode_uint(&mut asb, 0)? != u64::from(required_scope.0) {
+    if scope.unwrap_or(7) != u64::from(required_scope.0) {
         return Err("BIB integrity scope does not match policy");
     }
-    expect(&mut asb, RESULT)?;
-    if asb.len() != 64 {
+    if sha.unwrap_or(6) != variant as u64 {
+        return Err("BIB SHA variant does not match policy");
+    }
+    let received_mac = crate::bpsec::security_result(&mut asb)?;
+    if received_mac.len() != variant.digest().size() {
         return Err("invalid BIB MAC length");
     }
     let mut plain = Vec::with_capacity(primary.len() + payload.len());
     plain.extend(primary);
-    plain.extend(payload);
+    let (extensions, mut target) = split_target(payload)?;
+    if !extensions.is_empty() && header == HEADER {
+        return Err("duplicate Bundle Age and BIB block number");
+    }
+    // Older senders included a checksummed payload. Validate its CRC in
+    // decode_signable and verify the MAC normally for archived wire images.
+    if matches!(primary[3], 2 | 6) && target.starts_with(&[0x85, 1, 1, 0, 0]) {
+        expect(&mut target, &[0x85, 1, 1, 0, 0])?;
+        let data = crate::bpsec::bytes(&mut target)?;
+        if target != [0xff] {
+            return Err("invalid BIB target terminator");
+        }
+        plain.extend(extensions);
+        crate::bpsec::append_payload(&mut plain, data, crc);
+    } else {
+        plain.extend(payload);
+    }
     let bundle = decode_signable(&plain, primary)?;
-    let mac = scoped_mac(key, &bundle, primary, crc, required_scope, header)?;
-    if !memcmp::eq(&mac, asb) {
+    let mac = scoped_mac(key, &bundle, primary, crc, required_scope, header, variant)?;
+    if !memcmp::eq(&mac, received_mac) {
         return Err("BIB payload authentication failed");
     }
     Ok(plain)
@@ -205,6 +313,7 @@ fn scoped_mac(
     crc: Crc,
     scope: IntegrityScope,
     bib_header: &[u8],
+    variant: ShaVariant,
 ) -> Result<Vec<u8>, &'static str> {
     if scope.0 & 1 != 0 {
         let mut canonical = Vec::new();
@@ -225,7 +334,7 @@ fn scoped_mac(
     }
     let key = PKey::hmac(key).map_err(|_| "BIB key initialization failed")?;
     let mut signer =
-        Signer::new(MessageDigest::sha512(), &key).map_err(|_| "BIB HMAC initialization failed")?;
+        Signer::new(variant.digest(), &key).map_err(|_| "BIB HMAC initialization failed")?;
     let header = ippt_prefix(
         scope,
         &primary[1..],
@@ -368,7 +477,7 @@ mod tests {
             let signed = add_payload_bib_with_scope(&plain, &key, subject.source, scope).unwrap();
             assert_eq!(
                 verify_payload_bib_with_scope(&signed, &key, subject.source, scope).unwrap(),
-                plain
+                subject.encode()
             );
         }
         assert!(IntegrityScope::from_bits(8).is_err());
@@ -397,7 +506,41 @@ mod tests {
         );
     }
 
-    /// Verifies that signing preserves a checksummed bundle and that
+    /// Compare Rust output to full-scope MACs calculated with Python hmac,
+    /// deterministic cbor2 encoding and the independent C test-peer CRC function.
+    #[test]
+    fn removes_target_crc_and_matches_independent_hmac() {
+        let subject = Bundle {
+            source: Ipn(10, 0),
+            destination: Ipn(50, 1),
+            report_to: Ipn(10, 0),
+            creation_time_ms: 300,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"original",
+        };
+        let cases = [
+            (subject.encode_with_block_crcs(), "890b80e5ae52bd597f626a91033ac30ad5a6111d935cc2bc6e85d1616ea06f6b7ca89905ed8016e1c061eecf40720e5698dcc2c6d9a2c639a6a4df4af1cf591e"),
+            (subject.encode_with_crc32c(), "e56d44035037c316dc790a828a07801a2318a0b59930b2d66176733f4529e6860d5751084d4ec5bfc3e489456e45b520bc87b24ae601a8f0c96829ad38a6f65f"),
+            (subject.encode_admin(), "28094c315e91b208160cd29f0eee13388c0be0f3f59ed3fa8dbfe7a17ab74c9faa446828f851182c5cb8d82039dec9a1443b1621651b969ef6316c97b93404c2"),
+        ];
+        for (wire, digest) in cases {
+            let signed =
+                add_payload_bib_with_scope(&wire, &[7; 64], subject.source, IntegrityScope::FULL)
+                    .unwrap();
+            let (primary, mut tail, _) = split_signable_primary(&signed).unwrap();
+            assert_eq!(primary, split_signable_primary(&wire).unwrap().0);
+            expect(&mut tail, HEADER).unwrap();
+            assert!(crate::bpsec::bytes(&mut tail)
+                .unwrap()
+                .ends_with(&hex(digest)));
+            assert_eq!(tail, b"\x85\x01\x01\x00\x00\x48original\xff");
+            verify_payload_bib_with_scope(&signed, &[7; 64], subject.source, IntegrityScope::FULL)
+                .unwrap();
+        }
+    }
+
+    /// Verifies that signing preserves the payload and that
     /// recomputing a CRC after changing plaintext does not satisfy the BIB.
     #[test]
     fn signs_crc32c_bundle_and_rejects_wrong_key_source_and_updated_crc() {
@@ -414,8 +557,10 @@ mod tests {
         let key = [7; 64];
         let signed = add_payload_bib(&plain, &key, subject.source).unwrap();
         assert_eq!(
-            verify_payload_bib(&signed, &key, subject.source).unwrap(),
-            plain
+            Bundle::decode(&verify_payload_bib(&signed, &key, subject.source).unwrap())
+                .unwrap()
+                .payload,
+            subject.payload
         );
         assert_eq!(
             verify_payload_bib(&signed, &[8; 64], subject.source),
@@ -427,14 +572,72 @@ mod tests {
         );
         subject.payload = b"modified";
         let altered = subject.encode_with_crc32c();
-        let (_, old_payload, _) = split_primary(&plain).unwrap();
         let (_, new_payload, _) = split_primary(&altered).unwrap();
-        let mut changed = signed;
-        changed.truncate(changed.len() - old_payload.len());
-        changed.extend(new_payload);
+        let mut original_target = Vec::new();
+        crate::bpsec::append_payload(&mut original_target, b"original", Crc::None);
+        assert!(signed.ends_with(&original_target));
+        let prefix = &signed[..signed.len() - original_target.len()];
+        let mut with_crc = prefix.to_vec();
+        with_crc.extend(new_payload);
+        assert!(verify_payload_bib(&with_crc, &key, subject.source).is_err());
+        let mut changed = prefix.to_vec();
+        crate::bpsec::append_payload(&mut changed, subject.payload, Crc::None);
         assert_eq!(
             verify_payload_bib(&changed, &key, subject.source),
             Err("BIB payload authentication failed")
         );
+    }
+}
+
+#[cfg(test)]
+mod algorithm_policy_tests {
+    use super::*;
+
+    /// Verify the MAC after removing or reordering parameters on the wire.
+    #[test]
+    fn policy_verifies_rfc_defaults_and_rejects_ambiguous_parameters() {
+        let source = Ipn(10, 0);
+        let subject = Bundle {
+            source,
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 3000,
+            payload: b"policy",
+        };
+        let wire = subject.encode_with_crc32c();
+        let key = [3; 64];
+        for variant in [ShaVariant::Sha256, ShaVariant::Sha384, ShaVariant::Sha512] {
+            let signed =
+                add_payload_bib_with_policy(&wire, &key, source, IntegrityScope::FULL, variant)
+                    .unwrap();
+            let verify = |data: &[u8]| {
+                verify_payload_bib_with_policy(data, &key, source, IntegrityScope::FULL, variant)
+            };
+            assert!(verify(&signed).is_ok());
+            let (primary, mut rest, _) = split_signable_primary(&signed).unwrap();
+            expect(&mut rest, HEADER).unwrap();
+            let length = decode_uint(&mut rest, 0x40).unwrap() as usize;
+            let (asb, end) = rest.split_at(length);
+            let edit = |flags: u8, params: &[u8]| {
+                let mut modified = asb[..9].to_vec();
+                modified[3] = flags;
+                modified.extend(params);
+                modified.extend(&asb[16..]);
+                let mut out = [primary, HEADER].concat();
+                encode_uint(&mut out, 0x40, modified.len() as u64);
+                out.extend(modified);
+                out.extend(end);
+                out
+            };
+            assert_eq!(verify(&edit(2, &[])).is_ok(), variant == ShaVariant::Sha384);
+            assert!(verify(&edit(3, &[0x82, 0x82, 3, 7, 0x82, 1, variant as u8])).is_ok());
+            assert!(verify(&edit(
+                1,
+                &[0x82, 0x82, 1, variant as u8, 0x82, 1, variant as u8]
+            ))
+            .is_err());
+        }
     }
 }

@@ -43,6 +43,9 @@ def main():
                 proc = subprocess.Popen(["./core-cpu1"], cwd=args.stage, env=env, stdout=log, stderr=subprocess.STDOUT)
                 try:
                     with connect(args.port) as peer:
+                        # The connection retry timeout covers startup. Each data ACK
+                        # also waits for the native sink to commit its SQLite record.
+                        peer.settimeout(8)
                         exchange(peer, 40, True, 50)
                         for number, frame in enumerate(frames, 1):
                             peer.sendall(struct.pack(">BBQIQ", 1, 3, number, 0, len(frame)) + frame)

@@ -1,13 +1,36 @@
 # Rust DTN conformance review
 
-The Rust implementation demonstrates interoperability for a bounded IPN lab
-profile. The evidence below supports individual behaviors. Full conformance
-to the NASA DTN Implementer’s Guide, the CCSDS BPv7 Orange Book, RFC 9171,
-or RFC 9172 remains unestablished.
+## Controlling profile and evidence
 
-This review covers the Rust integration at commit `95c01c1`, including the
-native cFE application task and its legacy BPNode peers. The separate Rust
-cFS rewrite needs its own verification. Fragmentation is outside this review.
+For this mission, apply the CCSDS BPv7 profile first, including its explicit RFC 9171 exceptions. Apply the CCSDS custody/reporting book to those services, and the RFCs to the mechanisms the books adopt. The NASA DIG preliminary releases add mission requirements. Record deployment-specific choices in the implementation conformance statement (PICS). Both CCSDS publications used here are experimental Orange Books. [CCSDS 734.20-O-1, April 2025](https://ccsds.org/wp-content/uploads/gravity_forms/5-448e85c647331d9cbaf66c096458bdd5/2025/06/734x20o1.pdf) and [CCSDS 734.6-O-1, June 2026](https://ccsds.org/wp-content/uploads/gravity_forms/5-448e85c647331d9cbaf66c096458bdd5/2026/06/734x6o1.pdf).
+
+| Requirement | Rust implementation and verification | Scope |
+| --- | --- | --- |
+| 734.20 §3.3.1–2, creation and send indication | Native ADU admission writes source and creation identity after durable admission. The native Software Bus smoke subscriber verifies the primary and alternate ADU indications. | The sender must subscribe to the mission indication MID. |
+| 734.20 §3.6, minimum supported size | The native TCPCL MIB, reassembly and forwarding parser support a 10 MiB encoded bundle. The TCPCL boundary test transfers 10,485,760 bytes in segments, compares the queued bytes and checks release. The forwarding parser rejects a bundle one byte above the supported ceiling. | Demonstrates the forwarding option. Mission packet and peer receive limits still apply. |
+| 734.6 §§3.2–3.3, 4.2–4.3, custody | Native transit allocates successive BSNs under a stable BSID in the admission transaction. The CCS codec supports empty and multiple-sequence collections, scalar and alternating ranges, and destination-scoped BSNs. Acceptance must cover the stored transfer. The destination requires custody acceptance before delivery in CCSDS mode. The store coalesces pending acceptances and reissues a CCS on duplicate reception after handoff. | `tests/custody.rs`, `tests/host_custody.rs` and native BPNode restart and duplex tests. Legacy wire output is configurable for existing peers. Full type-14 reporting and management require separate verification. |
+| RFC 9171 canonical blocks and DIG L6 DTN.6.06260 | Both endpoint and transit decoders reject a repeated singleton block type even with distinct block numbers. The plaintext codec accepts a permitted CRC-free canonical block. A security block goes through the security path. | The rejection tests provide partial DIG evidence. The required deletion reason and reports need end-to-end verification. |
+| RFCs 9172–9173, abstract security block and default contexts | Library tests cover omitted defaults, parameter order, reserved context flag bits, duplicate parameter rejection, configured SHA variants, BCB IV bounds, and published MAC vectors. Native and peer tests additionally exercise accepted and rejected deliveries. | Local source, key, target and scope policy still bound acceptance. Out-of-profile security inputs and different peer policies remain interoperability limits. |
+| RFC 9174 §§4–6, TCPCLv4 | The native transport offers mutual TLS 1.3 when credentials are provisioned. The TLS regression verifies a trusted IPN otherName, a wrong node identity, an unrelated CA and both plaintext downgrade directions. Wire tests exercise keepalive framing, extension criticality, declared transfer length, refusal and termination acknowledgment. | The lab opens short-lived contacts. Long-lived contact management, every termination transition, certificate revocation policy and independent encrypted-peer interoperability need further evidence. |
+
+For release qualification, complete Annex A for the shipping configuration, verify the mission IPN node and service allocations (§§3.2.3–4 and 3.5), and trace the selected roles against the DIG. The 964 indexed DIG entries are a requirements inventory. A passing suite alone cannot establish all of those requirements. The review preserves the requested fragmentation deferral. Separate evidence is needed for full CREB/CRS behavior, mission operations and performance. A recording of a peer rejection counts as an interoperability observation. See [HDTN and C peer regression](docs/peer-crc-interop.md).
+
+Run `cargo test --locked --all-targets` and `cargo test --locked --doc` for the Rust crate. The Unix TLS test uses the OpenSSL CLI to issue disposable certificates. The live HDTN custody driver explicitly runs its environment-dependent Rust test. Use `examples/check_cfs_bpnode.sh` with the built cFE core and mission flags for send indications and restart, and the mixed C-peer and HDTN commands in the README for independent process evidence. Earlier entries below record the historical lab baseline at `95c01c1`.
+
+## Regression record for December 10, 2026
+
+Local Ubuntu under WSL2 ran the Rust working tree based on `94d4442`, the native C integration build from `624cc90`, and the separate Rust cFS checkout at `ba120c1`.
+
+| Suite or peer | Observed result |
+| --- | --- |
+| Rust BPNode/BPLib all targets | 115 tests passed. The additional environment-dependent HDTN test ran explicitly through its driver. Documentation tests and formatting checks passed. |
+| Separate Rust cFS | All 12 tests passed. These exercise the Rust framework. The native flight application tests below load Rust into the C cFE core. |
+| C integration | All 38 CTest entries registered in the native build passed. |
+| Native Software Bus | The app returned the two send indications, delivered the packet, released its queues and restarted. A second run with TLS credentials on the native loopback contact passed the same assertions. The telemetry oracle counts all three bundles crossing loopback, including the injected delivery fixture. |
+| C peers and reporting | Verified C source to native Rust, native Rust to C, five-node byte-for-byte delivery, combined BIB/BCB in both directions, unknown extension actions, Bundle Age, inbound and outbound expiration reports, and video-sink restart. After distinguishing connection setup timeout from durable data acknowledgment, the video crash/replay test passed twice. |
+| HDTN | All six expected endpoint/transit outcomes reproduced. HDTN forwarded both protected formats intact. Endpoint security policy and layout mismatches persist in the directions recorded in the [peer results](docs/peer-crc-interop.md). The native custody driver passed three consecutive runs with both subjects delivered and zero pending frames or retry rows. The driver uses small segments, disables Nagle on its TCPCL test peers and budgets five seconds for a session. |
+
+One mixed-node test run hit its original one-second socket deadline. The regression now separates that deadline from the custody retry timer. The independent video restart harness also previously hit its connection timeout during a durable acknowledgment. These tests establish the reported outcomes under their stated deadlines. Flight timing margins and performance still require mission-specific measurement.
 
 ## NASA DTN Implementer’s Guide
 
@@ -69,7 +92,7 @@ checks are scoped to these wire profiles and do not complete the Annex A PICS.
 | Check | Observed result |
 | --- | --- |
 | RFC 9171 §§4.2.1 and 4.3.2, mixed block CRC types | The lab decoder accepts a CRC-16 primary and CRC-32C payload in the same bundle and recovers the exact source, destination, and payload. |
-| RFC 9171 §§4.2.1 and 4.3.2, CRC type zero on a payload with a checksummed primary | The two-block decoder accepts the bundle. The legacy lab decoder rejects it because that profile requires a payload CRC. The receive fixture records the gap without changing legacy policy. |
+| RFC 9171 §§4.2.1 and 4.3.2, CRC type zero on a payload with a checksummed primary | Both the two-block decoder and the legacy lab decoder accept the independent CRC-free payload vector. |
 | RFC 9171 §5.6, forwarding a valid bundle following rejected ingress | The native Rust cFE relay completed a CRC-32C custody transfer through legacy BPNode 4 after the existing reception probe's two rejected inputs. The probe uses the lab custody and security profiles. |
 
 Run the independent vectors with

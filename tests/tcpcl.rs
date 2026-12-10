@@ -231,25 +231,8 @@ fn reassembles_multiple_segments_and_enforces_the_cumulative_limit() {
 #[test]
 fn duplex_reply_buffers_segments_without_losing_ack_framing() {
     use bpsec_bplib_rust::tcpcl::DuplexInbox;
-    use std::io::{Cursor, Read, Write};
+    use std::io::Cursor;
 
-    struct Contact {
-        inbound: Cursor<Vec<u8>>,
-        outbound: Vec<u8>,
-    }
-    impl Read for Contact {
-        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-            self.inbound.read(bytes)
-        }
-    }
-    impl Write for Contact {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.outbound.write(bytes)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let mut wire = Vec::new();
     for (kind, flags, id, count) in [(1, 2, 9u64, 2u64), (2, 3, 4, 1), (1, 1, 9, 2)] {
         wire.extend([kind, flags]);
@@ -282,4 +265,156 @@ fn duplex_reply_buffers_segments_without_losing_ack_framing() {
     );
     assert_eq!(&contact.outbound[23..25], &[2, 2]);
     assert_eq!(&contact.outbound[41..43], &[2, 1]);
+}
+
+use std::io::{Cursor, Read, Write};
+
+/// Scripted wire peer which records all local acknowledgments and refusals.
+struct Contact {
+    inbound: Cursor<Vec<u8>>,
+    outbound: Vec<u8>,
+}
+impl Read for Contact {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.inbound.read(bytes)
+    }
+}
+impl Write for Contact {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.outbound.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Pins RFC 9174 §5 framing and the disposition sent before closing a refused transfer.
+#[test]
+fn control_frames_and_transfer_extensions_preserve_framing() {
+    use bpsec_bplib_rust::tcpcl::receive_bundle_with_commit;
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 16,
+        transfer_mru: 16,
+        node_id: String::new(),
+    };
+    let mut length = vec![1, 0, 1, 0, 8];
+    length.extend(2_u64.to_be_bytes());
+    let mut excessive = length.clone();
+    excessive[12] = 17;
+    let mut mismatch = length.clone();
+    mismatch[12] = 1;
+    for (items, reason) in [
+        (vec![0, 0, 99, 0, 1, 88], 0),
+        (length, 0),
+        (vec![1, 0, 99, 0, 0], 5),
+        (excessive, 2),
+        (mismatch, 4),
+    ] {
+        let mut wire = vec![4, 4, 1, 0x83];
+        wire.extend(19_u64.to_be_bytes());
+        wire.extend((items.len() as u32).to_be_bytes());
+        wire.extend(items);
+        wire.extend(2_u64.to_be_bytes());
+        wire.extend(b"bp");
+        let mut io = Contact {
+            inbound: Cursor::new(wire),
+            outbound: vec![],
+        };
+        let mut committed = false;
+        let result = receive_bundle_with_commit(&mut io, &local, 16, |wire| {
+            assert_eq!(wire, b"bp");
+            committed = true;
+            Ok(())
+        });
+        assert_eq!(result.is_ok(), reason == 0);
+        assert_eq!(committed, reason == 0);
+        assert_eq!(
+            &io.outbound[..2],
+            if reason == 0 { [2, 3] } else { [3, reason] }
+        );
+        assert_eq!(&io.outbound[2..10], 19_u64.to_be_bytes());
+    }
+    let mut io = Contact {
+        inbound: Cursor::new(vec![4, 5, 0, 2]),
+        outbound: vec![],
+    };
+    assert!(receive_bundle_with_commit(&mut io, &local, 16, |_| panic!()).is_err());
+    assert_eq!(io.outbound, [5, 1, 2]);
+}
+
+/// A plaintext local policy negotiates with a TLS-capable peer. Elective items
+/// are skipped and an unknown critical session item gets a Contact Failure.
+#[test]
+fn session_extension_criticality_selects_termination() {
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 4,
+        transfer_mru: 4,
+        node_id: "ipn:10.0".into(),
+    };
+    for critical in [0, 1] {
+        let mut wire = b"dtn!\x04\x81".to_vec();
+        wire.extend([7, 0, 0]);
+        wire.extend(4_u64.to_be_bytes());
+        wire.extend(4_u64.to_be_bytes());
+        wire.extend([0, 0, 0, 0, 0, 6, critical, 0, 42, 0, 1, 8]);
+        let mut io = Contact {
+            inbound: Cursor::new(wire),
+            outbound: vec![],
+        };
+        assert_eq!(handshake(&mut io, true, &local).is_ok(), critical == 0);
+        assert_eq!(io.outbound.ends_with(&[5, 0, 4]), critical == 1);
+    }
+}
+
+/// Exercise the CCSDS 734.20-O-1 §3.6 total encoded bundle boundary on a
+/// segmented contact, through the actual forwarder and durable handoff queue.
+#[test]
+fn forwards_ten_mib_encoded_bundle_and_rejects_one_extra_byte() {
+    use bpsec_bplib_rust::{
+        bpsec::prepare_plain_forwarding,
+        bundle::{Bundle, Ipn, CCSDS_BUNDLE_LIMIT},
+        host_custody::Store,
+        tcpcl::{receive_bundle_with_commit, send_bundle},
+    };
+    let data = vec![0xab; CCSDS_BUNDLE_LIMIT];
+    let make = |size| {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 100,
+            sequence: 1,
+            lifetime_ms: 10000,
+            payload: &data[..size],
+        }
+        .encode_with_crc32c()
+    };
+    let overhead = make(100_000).len() - 100_000;
+    let wire = make(CCSDS_BUNDLE_LIMIT - overhead);
+    assert_eq!(wire.len(), CCSDS_BUNDLE_LIMIT);
+    assert!(prepare_plain_forwarding(&make(data.len() - overhead + 1), 50, 0, 101).is_err());
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 65536,
+        transfer_mru: wire.len() as u64,
+        node_id: String::new(),
+    };
+    let (mut tx, mut rx) = UnixStream::pair().unwrap();
+    let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+    std::thread::scope(|s| {
+        let sender = s.spawn(|| send_bundle(&mut tx, &local, 1, 65_536, &wire));
+        receive_bundle_with_commit(&mut rx, &local, wire.len(), |bytes| {
+            let forwarded =
+                prepare_plain_forwarding(bytes, 50, 0, 101).map_err(std::io::Error::other)?;
+            store.accept(&[&[0; 16][..], &forwarded].concat())
+        })
+        .unwrap();
+        sender.join().unwrap().unwrap();
+    });
+    let staged = store.oldest().unwrap().unwrap();
+    assert_eq!(staged[16..], wire);
+    store.release_local(&staged).unwrap();
+    assert!(store.oldest().unwrap().is_none());
 }

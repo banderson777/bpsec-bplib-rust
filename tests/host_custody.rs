@@ -291,3 +291,92 @@ fn ingress_observer_ignores_invalid_transport_envelopes() {
             .is_err());
     }
 }
+
+/// A refusal or lost CCS leaves other traffic eligible. Restart, duplicate
+/// notifications and the exact retry boundary preserve the original schedule.
+#[test]
+fn retained_custody_retry_does_not_block_next_frame() {
+    let root = std::env::temp_dir().join(format!(
+        "rust-retry-{:032x}",
+        u128::from_be_bytes({
+            let mut bytes = [0; 16];
+            openssl::rand::rand_bytes(&mut bytes).unwrap();
+            bytes
+        })
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("out.db");
+    let first = [vec![1; 16], vec![42]].concat();
+    let second = [vec![2; 16], vec![43]].concat();
+    {
+        let store = Store::open(&path).unwrap();
+        store.accept(&first).unwrap();
+        store.accept(&second).unwrap();
+        store.arm_custody_retry(&first, 10, 110).unwrap();
+        store.arm_custody_retry(&first, 55, 155).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.oldest_eligible(109, |_| true).unwrap(), Some(second));
+    assert_eq!(
+        store.oldest_eligible(110, |_| true).unwrap(),
+        Some(first.clone())
+    );
+    store.arm_custody_retry(&first, 110, 210).unwrap();
+    assert!(store
+        .oldest_eligible(209, |f| f == first)
+        .unwrap()
+        .is_none());
+    store.release_local(&first).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count: u64 = db
+        .query_row("SELECT count(*) FROM custody_retry", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(db);
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A failed admission consumes no BSN. Restarts and duplicate admissions reuse
+/// exactly the previous BSN, while distinct subjects advance the same counter.
+#[test]
+fn custody_sequence_assignment_is_durable_and_transactional() {
+    let dir = std::env::temp_dir().join(format!("bpnode-counter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("counter.db");
+    let store = Store::open(&db).unwrap();
+    assert!(store
+        .with_transit_sequence(&[2; 16], 44, |_, _| Err::<(), _>(std::io::Error::other(
+            "rejected admission"
+        )))
+        .is_err());
+    assert_eq!(
+        store
+            .with_transit_sequence(&[1; 16], 45, |id, n| Ok((id, n)))
+            .unwrap(),
+        (1, 0)
+    );
+    drop(store);
+    let store = Store::open(&db).unwrap();
+    assert_eq!(
+        store
+            .with_transit_sequence(&[2; 16], 44, |id, n| Ok((id, n)))
+            .unwrap(),
+        (1, 1)
+    );
+    assert_eq!(
+        store
+            .with_transit_sequence(&[1; 16], 45, |id, n| Ok((id, n)))
+            .unwrap(),
+        (1, 0)
+    );
+    store.accept(&[3; 17]).unwrap();
+    assert_eq!(
+        store
+            .with_transit_sequence(&[3; 16], 98, |id, n| Ok((id, n)))
+            .unwrap(),
+        (98, 1)
+    );
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}

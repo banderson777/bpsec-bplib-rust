@@ -27,15 +27,36 @@ fn accepts_crc16_primary_and_crc32c_payload() {
     assert_eq!(bundle.payload, b"DTN");
 }
 
-/// Record the current interoperability limit for a valid CRC-free canonical block.
+/// RFC 9171 permits a CRC-free payload while retaining the primary CRC.
 #[test]
-fn crc_free_payload_exposes_legacy_profile_limit() {
+fn accepts_crc_free_payload_in_both_data_decoders() {
     let wire = wire(PAYLOAD_WITHOUT_CRC);
     assert_eq!(Bundle::decode(&wire).unwrap().payload, b"DTN");
-    assert_eq!(
-        Bundle::decode_legacy_lab(&wire).err().unwrap(),
-        "legacy lab payload block requires a CRC"
-    );
+    assert_eq!(Bundle::decode_legacy_lab(&wire).unwrap().payload, b"DTN");
+}
+
+/// Distinct block numbers cannot hide duplicate singleton extension types.
+#[test]
+fn rejects_duplicate_singletons_at_reception_and_transit() {
+    for (kind, data) in [
+        (6, vec![0x82, 2, 0x82, 10, 0]),
+        (7, vec![0]),
+        (10, vec![0x82, 5, 1]),
+        (13, vec![0x83, 1, 2, 0x82, 2, 0x82, 10, 0]),
+    ] {
+        let mut blocks = Vec::new();
+        for number in [2, 3] {
+            blocks.extend([0x85, kind, number, 0, 0, 0x40 + data.len() as u8]);
+            blocks.extend(&data);
+        }
+        blocks.extend(PAYLOAD_WITHOUT_CRC);
+        let frame = wire(&blocks);
+        assert_eq!(
+            Bundle::decode_legacy_lab(&frame),
+            Err("duplicate singleton canonical block")
+        );
+        assert!(bpsec_bplib_rust::bpsec::prepare_forwarding(&frame, 0, 1).is_err());
+    }
 }
 
 /// Packed and explicit allocator fields must decode to one routing identity.
@@ -64,4 +85,18 @@ fn normalizes_ipn_allocator_encodings() {
         assert_eq!(bundle.destination.parts(), (7, 50, 1));
     }
     assert!(Bundle::decode(&frame(&overflow, [0; 2])).is_err());
+}
+
+/// The delivery path must honor an unknown block's delete-bundle flag and
+/// validate a custody request even when its extension CRC is absent.
+#[test]
+fn local_delivery_honors_unknown_block_action_and_validates_custody() {
+    for (block, accept) in [
+        (vec![0x85, 0x18, 192, 2, 0, 0, 0x41, 0], true),
+        (vec![0x85, 0x18, 192, 2, 4, 0, 0x41, 0], false),
+        (vec![0x85, 13, 2, 0, 0, 0x41, 0], false),
+    ] {
+        let w = [&[0x9f][..], PRIMARY, &block, PAYLOAD_WITH_CRC, &[0xff]].concat();
+        assert_eq!(Bundle::decode_local_with_custody(&w).is_ok(), accept);
+    }
 }

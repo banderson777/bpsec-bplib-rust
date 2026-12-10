@@ -1,4 +1,9 @@
 //! A two-block IPN bundle protected by a full-scope BIB and two AES-GCM BCBs.
+//!
+//! This profile uses the separate-BCB construction in RFC 9172 §3.9. One
+//! BCB per target carries a distinct IV for each RFC 9173 AES-GCM invocation.
+//! The shared-target wording in §3.8 complicates interoperability with peers
+//! requiring both targets in one BCB. See `docs/peer-crc-interop.md`.
 
 use crate::{
     bib::{add_payload_bib_with_scope, split_primary, verify_payload_bib_header, IntegrityScope},
@@ -10,7 +15,7 @@ use openssl::{
     symm::{decrypt_aead, encrypt_aead, Cipher},
 };
 
-const LIMIT: usize = 17_000;
+use crate::bundle::CCSDS_BUNDLE_LIMIT as LIMIT;
 const BIB: &[u8] = crate::bib::HEADER;
 const PAYLOAD: &[u8] = &[0x85, 1, 1, 0, 0];
 
@@ -101,11 +106,7 @@ pub fn open_for_delivery(
 ) -> Result<(Vec<u8>, Option<u64>), &'static str> {
     check_keys(integrity_key, encryption_key)?;
     let (primary, mut rest, _) = split_primary(wire)?;
-    let previous = take_previous_node(&mut rest)?;
-    let security = read_security(&mut rest, expected_source)?;
-    if previous.is_some_and(|n| n <= u64::from(security.bib_header[2]) + 2) {
-        return Err("previous node number overlaps the combined profile");
-    }
+    let (security, previous) = read_security_prefix(&mut rest, expected_source)?;
     let bib_header = security.bib_header;
     let (payload_iv, payload_tag) = security.payload_parameters;
     let (bib_iv, bib_tag) = security.bib_parameters;
@@ -118,7 +119,7 @@ pub fn open_for_delivery(
         target: bib_header,
         bcb: &security.bib_bcb_header,
     };
-    let age = skip_lab_extensions(&mut rest, bib_header[2])?;
+    let age = skip_lab_extensions(&mut rest, bib_header[2], previous)?;
     expect(&mut rest, PAYLOAD)?;
     let payload = bytes(&mut rest)?;
     expect(&mut rest, &[0xff])?;
@@ -145,12 +146,13 @@ pub fn open_for_delivery(
         expected_source,
         IntegrityScope::FULL,
         bib_header,
+        crate::bib::ShaVariant::Sha512,
     )
     .map(|plain| (plain, age))
 }
 
 /// Consume the CRC-protected Previous Node inserted before the BIB by HDTN.
-fn take_previous_node(wire: &mut &[u8]) -> Result<Option<u64>, &'static str> {
+pub(crate) fn take_previous_node(wire: &mut &[u8]) -> Result<Option<u64>, &'static str> {
     let start = *wire;
     if !wire.starts_with(&[0x86, 6]) {
         return Ok(None);
@@ -215,6 +217,24 @@ fn read_security<'a>(
     })
 }
 
+/// Validate the optional HDTN prefix and reserve its block number alongside
+/// the three security blocks before inspecting the remaining extensions.
+fn read_security_prefix<'a>(
+    rest: &mut &'a [u8],
+    expected_source: Ipn,
+) -> Result<(SecurityPrefix<'a>, Option<u64>), &'static str> {
+    let previous = take_previous_node(rest)?;
+    let security = read_security(rest, expected_source)?;
+    if previous.is_some_and(|n| {
+        n <= 1
+            || (u64::from(security.bib_header[2])..=u64::from(security.bib_header[2]) + 2)
+                .contains(&n)
+    }) {
+        return Err("previous node number overlaps the combined profile");
+    }
+    Ok((security, previous))
+}
+
 /// Check combined framing for the keyless custody relay and locate its mutable blocks.
 /// Authentication remains the destination's responsibility.
 pub(crate) fn relay_extension_offset(
@@ -222,9 +242,9 @@ pub(crate) fn relay_extension_offset(
     expected_source: Ipn,
 ) -> Result<usize, &'static str> {
     let (_, mut rest, _) = split_primary(wire)?;
-    let security = read_security(&mut rest, expected_source)?;
+    let (security, previous) = read_security_prefix(&mut rest, expected_source)?;
     let offset = wire.len() - rest.len();
-    skip_lab_extensions(&mut rest, security.bib_header[2])?;
+    skip_lab_extensions(&mut rest, security.bib_header[2], previous)?;
     expect(&mut rest, PAYLOAD)?;
     bytes(&mut rest)?;
     if rest != [0xff] {
@@ -235,10 +255,16 @@ pub(crate) fn relay_extension_offset(
 
 /// Validate and consume C lab Bundle Age and custody blocks before payload delivery.
 /// These mutable blocks are outside the payload security operations.
-fn skip_lab_extensions(wire: &mut &[u8], bib_number: u8) -> Result<Option<u64>, &'static str> {
+fn skip_lab_extensions(
+    wire: &mut &[u8],
+    bib_number: u8,
+    previous: Option<u64>,
+) -> Result<Option<u64>, &'static str> {
     let mut age = None;
     let mut seen = [false; 2];
-    let mut numbers = 0u32;
+    let bib = u64::from(bib_number);
+    let mut numbers = std::collections::HashSet::from([0, 1, bib, bib + 1, bib + 2]);
+    numbers.extend(previous);
     while !wire.starts_with(PAYLOAD) {
         let start = *wire;
         expect(wire, &[0x86])?;
@@ -249,13 +275,9 @@ fn skip_lab_extensions(wire: &mut &[u8], bib_number: u8) -> Result<Option<u64>, 
             _ => return Err("unsupported extension in combined delivery"),
         };
         let number = decode_uint(wire, 0)?;
-        if !(2..u64::from(bib_number)).contains(&number)
-            || std::mem::replace(&mut seen[slot], true)
-            || numbers & (1u32 << number) != 0
-        {
+        if !numbers.insert(number) || std::mem::replace(&mut seen[slot], true) {
             return Err("duplicate or invalid combined extension block number");
         }
-        numbers |= 1u32 << number;
         decode_uint(wire, 0)?;
         let crc = Crc::decode(wire, true)?;
         let mut data = bytes(wire)?;
@@ -330,23 +352,7 @@ impl Operation<'_> {
         source: Ipn,
     ) -> Result<(&'a [u8], &'a [u8]), &'static str> {
         expect(wire, self.bcb)?;
-        let mut asb = bytes(wire)?;
-        expect(&mut asb, &[0x81, self.target[2], 2, 1])?;
-        if source.0 == 0 || decode_ipn(&mut asb)? != source {
-            return Err("unexpected combined BCB security source");
-        }
-        expect(&mut asb, &[0x83, 0x82, 1, 0x4c])?;
-        let (iv, mut remaining) = asb
-            .split_at_checked(12)
-            .ok_or("truncated combined BCB IV")?;
-        expect(
-            &mut remaining,
-            &[0x82, 2, 3, 0x82, 4, 7, 0x81, 0x81, 0x82, 1, 0x50],
-        )?;
-        if remaining.len() != 16 {
-            return Err("invalid combined BCB tag length");
-        }
-        Ok((iv, remaining))
+        crate::bpsec::decode_bcb(bytes(wire)?, self.target[2], source)
     }
 
     /// Releases decrypted bytes only when the GCM tag verifies.
@@ -396,6 +402,16 @@ mod tests {
             }
             let wire = [primary, &node, rest].concat();
             assert_eq!(open(&wire, &mac, &key, source).is_ok(), accepted);
+            if accepted {
+                let duplicate = [primary, &node, &node, rest].concat();
+                assert!(crate::bpsec::prepare_forwarding(&duplicate, 0, 123).is_err());
+                assert!(open(&duplicate, &mac, &key, source).is_err());
+            }
+            let forwarded = crate::bpsec::prepare_forwarding(&wire, 0, 123);
+            assert_eq!(forwarded.is_ok(), accepted);
+            if accepted {
+                assert_eq!(forwarded.unwrap(), sealed);
+            }
         }
     }
 

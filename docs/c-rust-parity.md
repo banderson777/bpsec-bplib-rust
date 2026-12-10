@@ -39,7 +39,7 @@ Node MIB configuration housekeeping reports the active route table's local
 IPN administrative endpoint and mission time fields. Under native TCPCL,
 maximum bundle length reports the receive limit shared by session negotiation
 and parsing. Set MIB Item accepts a matching local administrative EID pattern
-and a length of 1 through 65,536 bytes for new TCPCL sessions. As in C,
+and a length of 1 through 10,485,760 bytes for new TCPCL sessions. As in C,
 two-component IPN patterns require both allocator bounds to be zero. This runtime
 setting resets on app restart. Other policy entries are zero-filled pending implementation.
 
@@ -136,7 +136,7 @@ slice for ingress and egress polling. A stop signal wakes the Rust workers
 immediately. Invalid settings fail startup. Protocol deadlines are
 configured independently.
 
-Native protected local delivery can opt into legacy CCS acceptance with
+Native protected local delivery can opt into CCS acceptance with
 `RUST_BPNODE_ACCEPT_LOCAL_CUSTODY=1`. Configure the existing inbound BCB key,
 a TCPCL egress worker, and an alternate return route to the expected ingress
 peer's administrative IPN EID. The bundle must target local service 1. The
@@ -146,10 +146,11 @@ sending the final TCPCL acknowledgment. TCPCL retries before the CCS is sent
 preserve one staged acceptance. This profile uses the existing 60-second
 CCS lifetime and separate outbound TCPCL sessions for return traffic.
 
-If the upstream retries after the 60-second CCS lifetime, the inbox can
-stage a fresh acceptance with a new administrative creation time while
-the subject is still valid. The replay identity prevents redelivery of the
-application payload. The acceptance window survives a restart.
+After the signal handoff, another valid upstream retry stages a fresh acceptance,
+even inside the 60-second CCS lifetime. The durable replay identity prevents
+a second delivery. Pending signals for the same acceptance coalesce before
+handoff. CCSDS sequence collections are the native default. Use the legacy
+wire setting when sending CCS to a peer that requires the older C format.
 
 The opt-in native protected transit profile below implements custody rewriting and downstream retention. The local custody
 restart test uses the production stores and codec. C peer receipt of the CCS
@@ -220,3 +221,43 @@ A live protected C source → native Rust relay → C sink run with duplex
 upstream replies delivered the exact payload and left zero pending
 custody records at the source and relay. The relay retained both replay
 identities for the data and end-of-stream bundles.
+
+Set `RUST_BPNODE_TRANSIT_RETRY_BCB_KEY_FILE` to a binary 32-byte lab BCB
+key only when the relay is authorized to decrypt transit bundles. The relay
+uses it to authenticate retransmissions and store a fingerprint alongside
+the original custody record. A fresh IV can then match an existing
+assignment even after a restart. The original protected frame remains
+the one forwarded. Bundle Age may change on timestamped bundles, whose
+expiration is driven by their creation time. Clockless Bundle Age and Hop
+Count must match the original authenticated metadata. Keyless contacts
+continue using exact wire retries. Changed authenticated data or expired
+subjects fail admission.
+
+The restart regression discards the first generated acceptance, reopens
+the inbox, and submits a new BCB encryption of the same bundle. It checks
+that acceptance is regenerated, the forwarding record is unique, and the
+receipt baseline survives the handoff. A live fault-injected C source
+restart scenario remains to be run.
+
+## December 2026 native TCPCL and security regressions
+
+A native Rust BPNode now admits a completed inbound application transfer on an outbound TCPCL connection before acknowledging its last segment. It applies the inbound peer, BCB key, report policy, and negotiated transfer limit. A valid custody acceptance from the configured downstream peer can also arrive while the original outbound segment awaits its ACK. The socket tests check persisted data before allowing that ACK to proceed.
+
+For custodial sends, SQLite records the next eligible send time for each retained frame. Repeated refusals preserve that deadline. The worker selects the oldest eligible frame on each route and wakes a retained frame for expiration if its lifetime ends sooner. Existing databases acquire the retry table on open. Releasing the payload clears its retry row in the same SQLite update. The restart regression checks the exact eligibility boundary and cleanup.
+
+The standalone BIB signer preserves the primary CRC and removes the target CRC. Full-scope HMAC fixtures cover CRC-16, CRC-32C and administrative primary flags, with expected digests independently calculated using Python. The report archive test verifies a signed status report. The BCB-only endpoint policy now supports four LUN/MOC pairs. Tests reuse one key across all four pairs to check that endpoint and security-source checks still enforce isolation. [RFC 9173 §3.8.1](https://www.rfc-editor.org/rfc/rfc9173.html#section-3.8.1)
+
+### Reproduce the HDTN custody test
+
+Run from the Rust repository on Linux with Cargo, a built C integration checkout (including native cFS and the BSL shared library), and a built HDTN checkout. Use a Python environment with the C integration test dependencies, including `cbor2` and `cryptography`. The HDTN example uses UDP loopback ports 4556 and 4558. The script builds the native Rust cFS module, starts the peers and runs the opt-in Cargo test.
+
+```sh
+cargo test --locked --all-targets --no-fail-fast
+python3 examples/check_hdtn_custody.py "$C_INTEGRATION" "$C_INTEGRATION/build/native" "$HDTN_SOURCE_ROOT"
+```
+
+On Linux under WSL2 with HDTN `f92cec5`, live HDTN forwarded the C-generated combined BIB/BCB security blocks and inserted a Previous Node block. The test adapter assigned hop-local custody after HDTN egress. The keyless native Rust relay accepted both bundles upstream, replaced custody metadata and forwarded them over TCPCL. The destination verified both layers. It refused A twice, accepted B while A waited, then accepted the retried A. The final check found two replay identities, zero pending frames and zero retry rows.
+
+The same test offers an intact BPLib type-13 custody block to HDTN. This HDTN revision assigns type 13 to its priority extension and logs a malformed BPv7 bundle. A deployment that requires BPLib custody across that hop needs an agreed wire profile or a custody-capable adapter. The adapter in this test is a fixture. HDTN did not accept upstream custody. [HDTN block type definitions](https://github.com/nasa/HDTN/blob/f92cec5cad507cb69a3a05188334ba29ffdbbf5e/common/bpcodec/include/codec/bpv7.h)
+
+The ten-node capacity comparison remains separate. The C benchmark reads files in batches and limits outstanding source custody. Native Rust BPNode admits software-bus ADUs. A matched comparison needs a common source workload and measurements of offered load, admitted bundles, delivery and custody drain at the same window and batch size.

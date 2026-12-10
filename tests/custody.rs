@@ -9,11 +9,13 @@ fn decodes_accepted_and_refused_ranges_without_expanding_gaps() {
         decode_ccs(&wire).unwrap(),
         [
             CustodySignal {
+                destination: None,
                 sequence_id: 7,
                 accepted: true,
                 ranges: vec![10..=11, 15..=15]
             },
             CustodySignal {
+                destination: None,
                 sequence_id: 7,
                 accepted: false,
                 ranges: std::iter::once(21..=22).collect()
@@ -130,4 +132,38 @@ fn encodes_a_crc_checked_acceptance_addressed_to_the_upstream_custodian() {
     assert_eq!(signals[0].sequence_id, 99);
     assert_eq!(signals[0].ranges.len(), 1);
     assert_eq!(signals[0].ranges[0], 570..=570);
+}
+
+/// CCSDS 734.6-O-1 §§3.3 and 4.2 allow multiple differently scoped sequences.
+#[test]
+fn ccsds_collections_match_only_the_reported_destination_and_runs() {
+    use bpsec_bplib_rust::{
+        bundle::Ipn,
+        custody::{
+            confirms_acceptance_at, decode_ccs_bundle, encode_ccsds_signal, CustodyTransfer,
+        },
+    };
+    let transfer = CustodyTransfer {
+        sequence_id: 0,
+        sequence_number: 5,
+        admin: Ipn(10, 0),
+    };
+    let dest = Ipn(50, 1);
+    let reporter = Ipn(20, 0);
+    let encoded = encode_ccsds_signal(reporter, transfer, dest, 123, 0, true).unwrap();
+    let parsed = decode_ccs_bundle(&encoded, reporter, transfer.admin).unwrap();
+    assert!(confirms_acceptance_at(&parsed, transfer, Some(dest)));
+    assert!(!confirms_acceptance_at(&parsed, transfer, Some(Ipn(51, 1))));
+    // The old unwrapped numeric zero cannot distinguish two destinations.
+    let unscoped = decode_ccs(&[0x82, 13, 0xa1, 1, 0x83, 0, 5, 1]).unwrap();
+    assert!(!confirms_acceptance_at(&unscoped, transfer, Some(dest)));
+    let payload = [
+        0x82, 13, 0xa1, 1, 0x82, 0x83, 7, 5, 3, 0x83, 8, 10, 0x83, 2, 3, 1,
+    ];
+    let signals = decode_ccs(&payload).unwrap();
+    assert_eq!(signals[0].ranges, [5..=7]);
+    assert_eq!(signals[1].ranges, [10..=11, 15..=15]);
+    assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x80]).unwrap().is_empty());
+    assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x81, 0x83, 0, 5, 1]).is_err());
+    assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x81, 0x83, 7, 5, 0x82, 1, 1]).is_err());
 }

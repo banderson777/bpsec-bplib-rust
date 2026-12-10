@@ -15,8 +15,46 @@ pub struct SessionInit {
 
 /// Exchanges contact headers and session parameters and returns the peer's
 /// advertisement. The caller supplies a bounded stream and discards it on error.
-/// This lab profile uses plain TCP and empty session extension lists.
+/// The plaintext lab advertises CAN_TLS=0. A peer offering TLS negotiates
+/// plaintext only if its own security policy permits that outcome.
 pub fn handshake(
+    stream: &mut (impl Read + Write),
+    active: bool,
+    local: &SessionInit,
+) -> io::Result<SessionInit> {
+    exchange_contact(stream, active, false)?;
+    exchange_session(stream, active, local)
+}
+
+/// Exchange the cleartext contact headers before either TLS or SESS_INIT.
+pub(crate) fn exchange_contact(
+    stream: &mut (impl Read + Write),
+    active: bool,
+    tls: bool,
+) -> io::Result<bool> {
+    let mut ours = CONTACT;
+    ours[5] = u8::from(tls);
+    if active {
+        stream.write_all(&ours)?;
+        stream.flush()?;
+    }
+    let mut header = [0; 6];
+    stream.read_exact(&mut header)?;
+    if header[..5] != CONTACT[..5] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported TCPCLv4 contact header",
+        ));
+    }
+    if !active {
+        stream.write_all(&ours)?;
+        stream.flush()?;
+    }
+    Ok(header[5] & 1 != 0)
+}
+
+/// Negotiate TCPCL parameters over the transport selected by the contact headers.
+pub(crate) fn exchange_session(
     stream: &mut (impl Read + Write),
     active: bool,
     local: &SessionInit,
@@ -39,22 +77,7 @@ pub fn handshake(
         stream.flush()
     };
     if active {
-        stream.write_all(&CONTACT)?;
-        stream.flush()?;
-    }
-    let mut header = [0; 6];
-    stream.read_exact(&mut header)?;
-    if header != CONTACT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported TCPCLv4 contact header",
-        ));
-    }
-    if active {
         send_init(stream)?;
-    } else {
-        stream.write_all(&CONTACT)?;
-        stream.flush()?;
     }
     let peer = read_init(stream)?;
     if !active {
@@ -64,7 +87,7 @@ pub fn handshake(
 }
 
 /// Reads one session advertisement, rejecting unsupported extensions.
-fn read_init(stream: &mut impl Read) -> io::Result<SessionInit> {
+fn read_init(stream: &mut (impl Read + Write)) -> io::Result<SessionInit> {
     let mut fixed = [0; 21];
     stream.read_exact(&mut fixed)?;
     let segment_mru = u64::from_be_bytes(fixed[3..11].try_into().unwrap());
@@ -77,12 +100,12 @@ fn read_init(stream: &mut impl Read) -> io::Result<SessionInit> {
     }
     let mut node = vec![0; usize::from(u16::from_be_bytes([fixed[19], fixed[20]]))];
     stream.read_exact(&mut node)?;
-    let mut extensions = [0; 4];
-    stream.read_exact(&mut extensions)?;
-    if extensions != [0; 4] {
+    if read_extensions(stream, false)?.critical {
+        stream.write_all(&[5, 0, 4])?; // SESS_TERM, Contact Failure.
+        stream.flush()?;
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "unsupported session extensions",
+            "critical session extension",
         ));
     }
     let node_id = String::from_utf8(node)
@@ -93,6 +116,99 @@ fn read_init(stream: &mut impl Read) -> io::Result<SessionInit> {
         transfer_mru,
         node_id,
     })
+}
+
+/// Parse RFC 9174 extension items inside the advertised byte boundary.
+/// Discard unknown values by streaming them, independent of their wire size.
+#[derive(Default)]
+struct Extensions {
+    critical: bool,
+    length: Option<u64>,
+}
+
+fn read_extensions(stream: &mut impl Read, transfer: bool) -> io::Result<Extensions> {
+    let mut size = [0; 4];
+    stream.read_exact(&mut size)?;
+    let mut items = stream.take(u64::from(u32::from_be_bytes(size)));
+    let mut result = Extensions::default();
+    while items.limit() != 0 {
+        let mut header = [0; 5];
+        items.read_exact(&mut header)?;
+        let kind = u16::from_be_bytes([header[1], header[2]]);
+        let len = u64::from(u16::from_be_bytes([header[3], header[4]]));
+        if len > items.limit() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "extension exceeds item list",
+            ));
+        }
+        if transfer && kind == 1 {
+            if len != 8 || result.length.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid Transfer Length extension",
+                ));
+            }
+            let mut total = [0; 8];
+            items.read_exact(&mut total)?;
+            result.length = Some(u64::from_be_bytes(total));
+        } else {
+            result.critical |= header[0] & 1 != 0;
+            if io::copy(&mut items.by_ref().take(len), &mut io::sink())? != len {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Read a transfer message without consuming the next message after a single-byte
+/// KEEPALIVE. Complete a peer-initiated termination before returning to the caller.
+fn transfer_prefix(stream: &mut (impl Read + Write)) -> io::Result<[u8; 2]> {
+    loop {
+        let mut kind = [0];
+        stream.read_exact(&mut kind)?;
+        match kind[0] {
+            4 => continue,
+            1..=3 => {
+                let mut flags = [0];
+                stream.read_exact(&mut flags)?;
+                return Ok([kind[0], if kind[0] == 3 { flags[0] } else { flags[0] & 3 }]);
+            }
+            5 => {
+                let mut term = [0; 2];
+                stream.read_exact(&mut term)?;
+                if term[0] & 1 == 0 {
+                    stream.write_all(&[5, 1, term[1]])?;
+                    stream.flush()?;
+                }
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            6 => {
+                let mut reject = [0; 2];
+                stream.read_exact(&mut reject)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "peer rejected TCPCL message",
+                ));
+            }
+            other => {
+                stream.write_all(&[6, if other == 7 { 3 } else { 1 }, other])?;
+                stream.flush()?;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected TCPCL message",
+                ));
+            }
+        }
+    }
+}
+
+/// Signal an identified transfer refusal before the caller closes this contact.
+fn refuse(stream: &mut impl Write, id: u64, reason: u8) -> io::Result<()> {
+    stream.write_all(&[3, reason])?;
+    stream.write_all(&id.to_be_bytes())?;
+    stream.flush()
 }
 
 /// Sends one nonempty bundle in a complete segment and verifies its cumulative ACK.
@@ -127,6 +243,12 @@ pub fn send_bundle(
     segment_cap: usize,
     bundle: &[u8],
 ) -> io::Result<()> {
+    let cap = segment_size(peer, segment_cap, bundle)?;
+    send_segments(stream, transfer_id, bundle, cap, None)
+}
+
+/// Validate the negotiated transfer and segment limits for either transmit mode.
+fn segment_size(peer: &SessionInit, segment_cap: usize, bundle: &[u8]) -> io::Result<usize> {
     let length = u64::try_from(bundle.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let peer_cap = usize::try_from(peer.segment_mru).unwrap_or(usize::MAX);
     let cap = segment_cap.min(peer_cap);
@@ -136,7 +258,7 @@ pub fn send_bundle(
             "invalid segmented transfer limits",
         ));
     }
-    send_segments(stream, transfer_id, bundle, cap, None)
+    Ok(cap)
 }
 
 /// Bounded receive state for a contact that can send in both directions.
@@ -158,13 +280,55 @@ impl DuplexInbox {
             return Ok(bundle);
         }
         loop {
-            let mut prefix = [0; 2];
-            stream.read_exact(&mut prefix)?;
+            let prefix = transfer_prefix(stream)?;
             if let Some(bundle) =
                 self.transfer
                     .read_segment(stream, prefix, local, limit, false, &mut |_| Ok(()))?
             {
                 return Ok(bundle);
+            }
+        }
+    }
+
+    /// Send segmented data and commit completed inbound transfers before their
+    /// final ACK. The callback consumes the data, so no second delivery is queued.
+    pub fn send_with_commit(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        local: &SessionInit,
+        peer: &SessionInit,
+        id: u64,
+        segment_cap: usize,
+        bundle: &[u8],
+        commit: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let cap = segment_size(peer, segment_cap, bundle)?;
+        let limit = usize::try_from(local.transfer_mru).unwrap_or(usize::MAX);
+        send_segments(
+            stream,
+            id,
+            bundle,
+            cap,
+            Some((self, local, limit, commit, false)),
+        )
+    }
+
+    /// Complete one inbound transfer, including segments already received while sending.
+    pub fn receive_with_commit(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        local: &SessionInit,
+        commit: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let limit = usize::try_from(local.transfer_mru).unwrap_or(usize::MAX);
+        loop {
+            let prefix = transfer_prefix(stream)?;
+            if self
+                .transfer
+                .read_segment(stream, prefix, local, limit, false, commit)?
+                .is_some()
+            {
+                return Ok(());
             }
         }
     }
@@ -204,7 +368,7 @@ impl DuplexInbox {
             id,
             bundle,
             bundle.len(),
-            Some((self, local, limit, commit)),
+            Some((self, local, limit, commit, true)),
         )
     }
 }
@@ -220,6 +384,7 @@ fn send_segments(
         &SessionInit,
         usize,
         &mut dyn FnMut(&[u8]) -> io::Result<()>,
+        bool,
     )>,
 ) -> io::Result<()> {
     let id = transfer_id.to_be_bytes();
@@ -238,16 +403,15 @@ fn send_segments(
         stream.write_all(segment)?;
         stream.flush()?;
 
-        let mut prefix = [0; 2];
-        loop {
-            stream.read_exact(&mut prefix)?;
+        let prefix = loop {
+            let prefix = transfer_prefix(stream)?;
             if prefix[0] != 1 {
-                break;
+                break prefix;
             }
-            let Some((inbox, local, limit, commit)) = inbound.as_mut() else {
-                break;
+            let Some((inbox, local, limit, commit, queue)) = inbound.as_mut() else {
+                break prefix;
             };
-            if inbox.ready.len() >= 8 {
+            if *queue && inbox.ready.len() >= 8 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "TCPCL receive queue is full",
@@ -257,8 +421,24 @@ fn send_segments(
                 .transfer
                 .read_segment(stream, prefix, local, *limit, false, commit)?
             {
-                inbox.ready.push_back(bundle);
+                if *queue {
+                    inbox.ready.push_back(bundle);
+                }
             }
+        };
+        if prefix[0] == 3 {
+            let mut refused = [0; 8];
+            stream.read_exact(&mut refused)?;
+            if refused != id {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected refusal transfer ID",
+                ));
+            }
+            return Err(io::Error::other(format!(
+                "peer refused transfer {transfer_id}, reason {}",
+                prefix[1]
+            )));
         }
         if prefix != [2, flags] {
             return Err(io::Error::new(
@@ -322,8 +502,7 @@ fn receive_segments(
 ) -> io::Result<(u64, Vec<u8>)> {
     let mut transfer = InboundTransfer::default();
     loop {
-        let mut prefix = [0; 2];
-        stream.read_exact(&mut prefix)?;
+        let prefix = transfer_prefix(stream)?;
         if let Some(bundle) = transfer.read_segment(
             stream,
             prefix,
@@ -340,6 +519,7 @@ fn receive_segments(
 /// Bounded reassembly state for one non-interleaved inbound transfer.
 #[derive(Default)]
 struct InboundTransfer {
+    declared_length: Option<u64>,
     bundle: Vec<u8>,
     transfer_id: Option<u64>,
 }
@@ -353,7 +533,7 @@ impl InboundTransfer {
         local: &SessionInit,
         max_bundle_bytes: usize,
         single_only: bool,
-        commit: &mut impl FnMut(&[u8]) -> io::Result<()>,
+        commit: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<Option<(u64, Vec<u8>)>> {
         let flags = prefix[1];
         let first = self.transfer_id.is_none();
@@ -377,12 +557,23 @@ impl InboundTransfer {
             ));
         }
         if first {
-            let mut extensions = [0; 4];
-            stream.read_exact(&mut extensions)?;
-            if extensions != [0; 4] {
+            let extensions = read_extensions(stream, true)?;
+            if extensions.critical {
+                refuse(stream, id, 5)?;
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "unsupported transfer extensions",
+                    "critical transfer extension",
+                ));
+            }
+            self.declared_length = extensions.length;
+            if extensions
+                .length
+                .is_some_and(|n| n > local.transfer_mru.min(max_bundle_bytes as u64))
+            {
+                refuse(stream, id, 2)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "declared transfer exceeds MRU",
                 ));
             }
             self.transfer_id = Some(id);
@@ -401,10 +592,32 @@ impl InboundTransfer {
                 io::Error::new(io::ErrorKind::InvalidData, "segment exceeds local limits")
             })?;
 
+        let cumulative = self.bundle.len() as u64 + wire_length;
+        if self
+            .declared_length
+            .is_some_and(|n| cumulative > n || (flags & 1 != 0 && cumulative != n))
+        {
+            refuse(stream, id, 4)?;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "declared transfer length mismatch",
+            ));
+        }
         let offset = self.bundle.len();
-        self.bundle
-            .try_reserve_exact(length)
-            .map_err(io::Error::other)?;
+        if offset + length > self.bundle.capacity() {
+            // Grow geometrically without reserving above the receiver's local cap.
+            let ceiling =
+                max_bundle_bytes.min(usize::try_from(local.transfer_mru).unwrap_or(usize::MAX));
+            let next = self
+                .bundle
+                .capacity()
+                .saturating_mul(2)
+                .min(ceiling)
+                .max(offset + length);
+            self.bundle
+                .try_reserve_exact(next - offset)
+                .map_err(io::Error::other)?;
+        }
         self.bundle.resize(offset + length, 0);
         stream.read_exact(&mut self.bundle[offset..])?;
 

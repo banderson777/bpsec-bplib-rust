@@ -1,5 +1,23 @@
 # BPSec and BPLib integration in Rust
 
+## Space mission profile
+
+This implementation uses the published CCSDS BPv7 constraints and the CCSDS
+custody signal format. The conformance review lists the controlling editions,
+tested behaviors, deployment obligations and open requirements. See
+[standards and regression evidence](CONFORMANCE.md#controlling-profile-and-evidence).
+
+| Native BPNode interface | Configuration and behavior |
+| --- | --- |
+| Maximum encoded bundle | Native TCPCL accepts up to 10,485,760 bytes by default. Set the node MIB maximum bundle length to an integer from 1 through 10,485,760 for subsequent sessions. Headers and extensions count toward this limit. TCPCL segments are bounded separately. The cFE Software Bus ADU limit still applies to local application packets. |
+| Session deadline | `RUST_BPNODE_TCPCL_TIMEOUT_MS` accepts 1 through 4,294,967,295 milliseconds, default 1,000. Allow enough time for negotiation, storage and ACKs over the actual link. |
+| Authenticated TCPCL | Set `RUST_BPNODE_TCPCL_TLS_CA`, `RUST_BPNODE_TCPCL_TLS_CERT` and `RUST_BPNODE_TCPCL_TLS_KEY` to the PEM trust anchors, local certificate chain and corresponding private key. Both peers must offer TLS 1.3 and a valid certificate with the peer's IPN administrative ID in the BundleEID otherName (`1.3.6.1.5.5.7.8.11`, IA5String). Provision both peers with credentials. An incomplete configuration or missing TLS offer fails the protected contact. With all three variables unset, native TCPCL uses the existing plaintext lab profile. |
+| Custody wire format | `RUST_BPNODE_CCS_FORMAT=ccsds` is the default. Select `legacy` on a native instance that must send direct-sequence CCS records to an older C BPNode. This setting applies to the entire instance. In CCSDS mode, configure protected destination custody acceptance and its return route before sending custodial traffic there. |
+| Application send indication | A sender subscribing to `RUST_BPNODE_SEND_IND_MID` (lab default `0x09F3`, overridable at build time) receives a telemetry packet after durable ADU acceptance. The request MID and CCSDS packet sequence count correlate the indication with the original request. The source IPN node/service and BP creation time/sequence identify the stored bundle. A refused ADU produces no success indication. See the [packet definition](examples/cfs_bpnode_indication.h). |
+| BIB algorithm policy | The Rust library's `add_payload_bib_with_policy` and `verify_payload_bib_with_policy` select HMAC-SHA-256, SHA-384 or SHA-512. The existing native lab policy pins SHA-512. Omitted RFC parameters are checked against the configured policy before delivery. |
+
+
+
 This is the starting point for a Rust rewrite of the
 [original integration](https://github.com/banderson777/bpsec-bplib-integration).
 It implements bounded STCP framing and tests the existing wire layout.
@@ -137,7 +155,7 @@ peer for this endpoint check. The separate relay harness covers the cFE task.
 
 The Rust BPSec implementation uses the OpenSSL AES-256-GCM and random number
 APIs. It supports the lab BCB profile with one payload target, a shared key,
-scope 7 and CRC-16 primary and payload blocks. Session fixtures and unit
+scope 7, a checksummed primary and CRC-free ciphertext. Session fixtures and unit
 tests cover rejection of wrong keys, missing BCBs, and modified ciphertext.
 A restart test samples distinct random IVs. It does not establish a
 persistent nonce counter or a production key rotation policy.
@@ -283,7 +301,7 @@ The default BCB API and its RFC 9173 aliases both emit and require a CRC-free
 encrypted payload. On opening a single BCB the endpoint returns a CRC-16 on
 the local plaintext. Old ciphertext carrying its own CRC is rejected. Drain
 such bundles with their original endpoint version before upgrading.
-See [native C and HDTN regression results](docs/peer-crc-interop.md).
+See the [HDTN endpoint findings](docs/peer-crc-interop.md#hdtn-endpoint-findings) and [rationale for the two-BCB layout](docs/peer-crc-interop.md#why-rust-uses-two-confidentiality-blocks).
 
 `update_forwarding_blocks` removes Previous Node, advances Bundle Age by
 a caller-supplied residence interval, and increments Hop Count. It rejects
@@ -377,7 +395,7 @@ using BIB-HMAC-SHA2 context 1 with HMAC-SHA-512. The original APIs use
 scope zero and authenticate only the payload. Use
 `add_payload_bib_with_scope` and `verify_payload_bib_with_scope` with
 `IntegrityScope::FULL` to include the primary block, payload header,
-and BIB header. The verifier requires the scope and security source set by the
+and BIB header. The signer preserves the primary CRC and emits a CRC-free payload target. The verifier requires the scope and security source set by the
 caller, which supplies a key dedicated to that source. Tests verify the
 RFC 9173 Appendix A.1 bundle, match the canonical full-scope input in
 Appendix A.4, and reject payload or covered primary changes even when the
@@ -539,7 +557,7 @@ deletion-report generation settings apply to protected mode. The report
 collector starts separately under its own settings above.
 
 This mode accepts IPN bundles with a checksummed primary, zero primary
-processing flags, and a destination at the configured downstream node. The payload can carry no
+processing flags or the bundle-must-not-be-fragmented flag, and a destination at the configured downstream node. The payload can carry no
 CRC, CRC-16, or CRC-32C. The relay supports Previous Node, Bundle Age, and
 Hop Count extensions with or without CRCs. It removes the incoming Previous
 Node, increments Hop Count, and adds local processing time
@@ -769,9 +787,11 @@ The same identity pair selects TCPCLv4 for the listener configured by `RUST_BPNO
 
 Run `bash examples/check_cfs_bpnode_legacy.sh LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE` to exercise Rust cFS egress against a separate native C BPNode. The test checks TCPCL acknowledgment, outbound queue release, and byte-for-byte C video sink delivery of a fixture staged in the Rust queue. The fixture uses the C demo video application format.
 
+Native TCPCL egress services inbound transfers while waiting for each outbound segment ACK. Reverse-direction application data uses the configured listener peer, inbound key and report policy. A custodial send sets a durable retry deadline. Set `RUST_BPNODE_CUSTODY_RETRY_MS` to 1 through 4294967295 milliseconds (default 1000). A refusal leaves the bundle pending while other eligible frames on the route can proceed. A matching acceptance or expiration releases it. [Native custody and HDTN regression](docs/c-rust-parity.md#december-2026-native-tcpcl-and-security-regressions)
+
 Set `RUST_BPNODE_TCPCL_BCB_KEY_FILE` to a private 32-byte key file to apply the legacy lab BCB policy on TCPCL egress. Each send attempt generates a fresh IV. The local outbound queue stores plaintext.
 
-Set `RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE` to require and authenticate the legacy lab BCB on inbound TCPCL transfers. This lab policy is scoped to BP endpoints `ipn:10.1` and `ipn:50.1`. Plain or unauthenticated inputs receive no final transfer acknowledgment in this mode. The inbox stores authenticated plaintext and recognizes retries even when the sender uses a fresh IV.
+Set `RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE` to require and authenticate the legacy lab BCB on inbound TCPCL transfers. Set `RUST_BPNODE_LUNAR_PAIR` to 1 through 4 on both endpoints. The default, 1, binds `ipn:10.1` to `ipn:50.1`. Pairs 2 through 4 bind source nodes 11 through 13 to destination nodes 51 through 53, respectively, at service 1. Each source uses its own administrative EID at service 0 in the BCB. Install a separate 32-byte key for each pair. Plain or unauthenticated inputs receive no final transfer acknowledgment in this mode. The inbox stores authenticated plaintext and recognizes retries even when the sender uses a fresh IV.
 
 Run `bash examples/check_cfs_bpnode_legacy_source.sh LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE` for the reverse protected test. A live C BPNode reads a staged Software Bus packet, adds its BCB, and sends it over TCPCLv4. The Rust receiver authenticates it, serializes the verified application bundle for its local queue without the legacy hop extensions, and delivers the exact packet to a separate cFS subscriber.
 

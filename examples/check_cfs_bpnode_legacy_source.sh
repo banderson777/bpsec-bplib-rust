@@ -29,7 +29,7 @@ fi
 (cd "$stage" && exec env "${rejection_env[@]}" RUST_BPNODE_LISTEN="127.0.0.1:$((base + 2))" \
     RUST_BPNODE_TCPCL_LOCAL_EID=ipn:20.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:10.0 \
     RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE="$stage/legacy/node1/video.key" \
-    RUST_BPNODE_SMOKE_LEGACY_SOURCE=1 timeout --kill-after=2s 14s ./core-cpu1 >core.log 2>&1) &
+    RUST_BPNODE_CCS_FORMAT=legacy RUST_BPNODE_SMOKE_LEGACY_SOURCE=1 timeout --kill-after=2s 14s ./core-cpu1 >core.log 2>&1) &
 rust_pid=$!
 legacy_pid=
 cleanup() {

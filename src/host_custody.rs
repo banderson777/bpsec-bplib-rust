@@ -41,6 +41,11 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS pending ON records(sequence)
                 WHERE frame IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS custody_retry (
+                id BLOB PRIMARY KEY, due_ms INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS clear_custody_retry AFTER UPDATE OF frame ON records
+                WHEN NEW.frame IS NULL BEGIN DELETE FROM custody_retry WHERE id=NEW.id; END;
             CREATE TABLE IF NOT EXISTS receipt_times (
                 id BLOB PRIMARY KEY, dtn_ms INTEGER NOT NULL
             ) WITHOUT ROWID;
@@ -49,6 +54,17 @@ impl Store {
             );
             CREATE TABLE IF NOT EXISTS custody_reply_windows (
                 id BLOB PRIMARY KEY, expires_ms INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS transit_sequence_assignments (
+                number INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE
+            );
+            CREATE TABLE IF NOT EXISTS pending_acceptances (
+                id BLOB PRIMARY KEY, handoff INTEGER NOT NULL UNIQUE
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS clear_pending_acceptance AFTER DELETE ON report_handoff
+                BEGIN DELETE FROM pending_acceptances WHERE handoff=OLD.sequence; END;
+            CREATE TABLE IF NOT EXISTS transit_custody_fingerprints (
+                id BLOB PRIMARY KEY, digest BLOB NOT NULL
             ) WITHOUT ROWID;
             CREATE TRIGGER IF NOT EXISTS records_receipt_time AFTER INSERT ON records
             BEGIN
@@ -193,6 +209,38 @@ impl Store {
         Ok(None)
     }
 
+    /// Arm one durable deadline for the current send attempt. Repeated signals
+    /// never change it. The worker can rearm an eligible frame on its next attempt.
+    pub fn arm_custody_retry(&self, frame: &[u8], now: u64, due: u64) -> io::Result<()> {
+        self.0.execute(
+            "INSERT INTO custody_retry(id, due_ms) SELECT id, ?2 FROM records WHERE id=?1 AND frame=?3
+             ON CONFLICT(id) DO UPDATE SET due_ms=excluded.due_ms WHERE custody_retry.due_ms<=?4",
+            params![id(frame)?, due, frame, now],
+        ).map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    /// Return the oldest eligible frame on a route, bypassing retained bundles
+    /// waiting for their next attempt. Ordinary traffic has no retry deadline.
+    pub fn oldest_eligible(
+        &self,
+        now: u64,
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> rusqlite::Result<Option<Vec<u8>>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT records.frame FROM records LEFT JOIN custody_retry USING(id)
+             WHERE frame IS NOT NULL AND (due_ms IS NULL OR due_ms<=?1) ORDER BY sequence",
+        )?;
+        let mut rows = stmt.query([now])?;
+        while let Some(row) = rows.next()? {
+            let frame: Vec<u8> = row.get(0)?;
+            if matches(&frame) {
+                return Ok(Some(frame));
+            }
+        }
+        Ok(None)
+    }
+
     /// A failed send, invalid ACK, or lost connection leaves the row pending.
     /// Only the matching durable acceptance lets this node discard its bytes.
     pub fn forward_one(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
@@ -288,15 +336,62 @@ impl Store {
         now_ms: u64,
         accepted: bool,
     ) -> io::Result<()> {
+        if accepted {
+            self.accept(subject)?;
+        } else if self.receipt_time_ms(subject)?.is_some() {
+            // An expired retry must not reverse an earlier acceptance.
+            return Ok(());
+        }
+        self.stage_custody_signal(reply, custody_id, now_ms, accepted)
+    }
+
+    /// Coalesce undrained acceptances. Once handed off, a duplicate must generate
+    /// a new acceptance (CCSDS 734.6-O-1 §4.3.6). Refusals retain their backoff.
+    fn stage_custody_signal(
+        &self,
+        reply: &[u8],
+        custody_id: &[u8; ID_BYTES],
+        now_ms: u64,
+        accepted: bool,
+    ) -> io::Result<()> {
         id(reply)?;
         let expires_ms = now_ms
             .checked_add(crate::custody::ACCEPTANCE_LIFETIME_MS)
             .and_then(|value| i64::try_from(value).ok())
             .ok_or_else(|| invalid("custody reply expiration exceeds database range"))?;
         if accepted {
-            self.accept(subject)?;
-        } else if self.receipt_time_ms(subject)?.is_some() {
-            // An expired retry must not reverse an earlier acceptance.
+            let pending: Option<i64> = self
+                .0
+                .query_row(
+                    "SELECT handoff FROM pending_acceptances WHERE id=?",
+                    [custody_id.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(io::Error::other)?;
+            if let Some(row) = pending {
+                self.0
+                    .execute(
+                        "UPDATE report_handoff SET frame=? WHERE sequence=?",
+                        params![reply, row],
+                    )
+                    .map_err(io::Error::other)?;
+            } else {
+                let row: i64 = self
+                    .0
+                    .query_row(
+                        "INSERT INTO report_handoff(frame) VALUES (?) RETURNING sequence",
+                        [reply],
+                        |row| row.get(0),
+                    )
+                    .map_err(io::Error::other)?;
+                self.0
+                    .execute(
+                        "INSERT INTO pending_acceptances(id,handoff) VALUES (?,?)",
+                        params![custody_id.as_slice(), row],
+                    )
+                    .map_err(io::Error::other)?;
+            }
             return Ok(());
         }
         let updated = self
@@ -316,6 +411,61 @@ impl Store {
         Ok(())
     }
 
+    /// Allocate a stable outgoing custody BSN and admit its bundle in one write
+    /// transaction (CCSDS 734.6-O-1 §3.2). The assignment survives release and
+    /// restart so a replay cannot advance the counter or reuse an earlier number.
+    /// An existing pre-counter admission keeps its original wire assignment.
+    pub fn with_transit_sequence<T>(
+        &self,
+        id: &[u8; ID_BYTES],
+        legacy_bsid: u64,
+        admit: impl FnOnce(u64, u64) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT number FROM transit_sequence_assignments WHERE id=?",
+                [id.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        let (bsid, number) = if let Some(number) = existing {
+            (1, number as u64)
+        } else if tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM records WHERE id=?)",
+                [id.as_slice()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(io::Error::other)?
+        {
+            (legacy_bsid, 1)
+        } else {
+            let last: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(number),-1) FROM transit_sequence_assignments",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(io::Error::other)?;
+            let next = last
+                .checked_add(1)
+                .ok_or_else(|| invalid("custody sequence counter exhausted"))?;
+            tx.execute(
+                "INSERT INTO transit_sequence_assignments(number,id) VALUES (?,?)",
+                params![next, id.as_slice()],
+            )
+            .map_err(io::Error::other)?;
+            (1, next as u64)
+        };
+        let result = admit(bsid, number)?;
+        tx.commit().map_err(io::Error::other)?;
+        Ok(result)
+    }
+
     /// Atomically accept transit custody, stage the upstream signal, and queue forwarding.
     /// The inbound replay row keeps its original receipt time after the handoff.
     pub fn stage_transit_custody(
@@ -324,21 +474,51 @@ impl Store {
         reply: Option<&[u8]>,
         custody_id: &[u8; ID_BYTES],
         now_ms: u64,
+        authenticated_fingerprint: Option<&[u8; 32]>,
     ) -> io::Result<()> {
-        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        let key = id(frame)?;
+        // The native allocator already owns this transaction. Direct callers
+        // still receive the same atomic queue and replay updates.
+        let own = self
+            .0
+            .is_autocommit()
+            .then(|| self.0.unchecked_transaction())
+            .transpose()
+            .map_err(io::Error::other)?;
+        let tx = &self.0;
         let already_admitted = self.receipt_time_ms(frame)?.is_some();
+        let stored: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT digest FROM transit_custody_fingerprints WHERE id=?",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        match (stored.as_deref(), authenticated_fingerprint) {
+            (Some(digest), Some(fingerprint)) if digest == fingerprint => (),
+            (Some(_), Some(_)) => return Err(invalid("conflicting authenticated custody retry")),
+            _ => self.accept(frame)?,
+        }
+        if let (None, Some(fingerprint)) = (stored, authenticated_fingerprint) {
+            tx.execute(
+                "INSERT INTO transit_custody_fingerprints(id,digest) VALUES (?,?)",
+                params![key, fingerprint.as_slice()],
+            )
+            .map_err(io::Error::other)?;
+        }
         if let Some(reply) = reply {
-            self.stage_custody_disposition_in_transaction(frame, reply, custody_id, now_ms, true)?;
-        } else {
-            self.accept(frame)?;
+            self.stage_custody_signal(reply, custody_id, now_ms, true)?;
         }
         if !already_admitted {
-            self.0
-                .execute("INSERT INTO report_handoff(frame) VALUES (?)", [frame])
+            tx.execute("INSERT INTO report_handoff(frame) VALUES (?)", [frame])
                 .map_err(io::Error::other)?;
             self.release_local(frame)?;
         }
-        tx.commit().map_err(io::Error::other)
+        if let Some(tx) = own {
+            tx.commit().map_err(io::Error::other)?;
+        }
+        Ok(())
     }
 
     /// Stage an inbound expiration report and retire the subject atomically.

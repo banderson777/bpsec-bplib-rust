@@ -1,5 +1,9 @@
 //! BPv7 codecs for the two-block IPN profile and legacy lab payload inspection.
 
+/// Maximum total encoded bundle in the CCSDS 734.20-O-1 §3.6 forwarding profile.
+/// The limit includes the primary block, extensions, payload and framing.
+pub const CCSDS_BUNDLE_LIMIT: usize = 10 * 1024 * 1024;
+
 pub(crate) const REPORT_DELETION: u64 = 1 << 18;
 pub(crate) const REPORT_STATUS_TIME: u64 = 1 << 6;
 pub(crate) const LAB_DATA_FLAGS: u64 = 4 | REPORT_DELETION | REPORT_STATUS_TIME;
@@ -10,6 +14,33 @@ pub(crate) const LAB_DATA_FLAGS: u64 = 4 | REPORT_DELETION | REPORT_STATUS_TIME;
 pub struct Ipn(pub u64, pub u64);
 
 impl Ipn {
+    /// Normalize a numeric two- or three-component administrative URI for
+    /// certificate identity binding. Reject null nodes and application services.
+    pub fn administrative_uri(uri: &str) -> Option<Self> {
+        let (scheme, rest) = uri.split_once(':')?;
+        if !scheme.eq_ignore_ascii_case("ipn") {
+            return None;
+        }
+        let mut parts = rest.split('.');
+        let mut number = || {
+            let digits = parts.next()?;
+            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<u64>().ok()
+        };
+        let first = number()?;
+        let second = number()?;
+        let eid = match number() {
+            None if rest.matches('.').count() == 1 => Self(first, second),
+            Some(service) if parts.next().is_none() => {
+                Self::from_parts(first.try_into().ok()?, second.try_into().ok()?, service)
+            }
+            _ => return None,
+        };
+        (eid.0 != 0 && eid.1 == 0).then_some(eid)
+    }
+
     /// Construct a normalized IPN identity from its three logical fields.
     pub const fn from_parts(allocator: u32, node: u32, service: u64) -> Self {
         Self(((allocator as u64) << 32) | node as u64, service)
@@ -108,6 +139,19 @@ enum DecodeProfile {
     TwoBlock,
     LegacyData,
     LegacyAdministrative,
+}
+
+/// Record the singleton canonical block types defined by RFC 9171 §4.4 and
+/// the DIG custody profile (DTN.6.06260). Block-number uniqueness is separate.
+pub(crate) fn record_singleton(seen: &mut u16, kind: u64) -> Result<(), &'static str> {
+    if matches!(kind, 1 | 6 | 7 | 10 | 13) {
+        let bit = 1 << kind;
+        if *seen & bit != 0 {
+            return Err("duplicate singleton canonical block");
+        }
+        *seen |= bit;
+    }
+    Ok(())
 }
 
 impl<'a> Bundle<'a> {
@@ -255,23 +299,38 @@ impl<'a> Bundle<'a> {
     /// Decodes exactly one supported bundle, borrowing the payload bytes.
     /// Returns an error on truncation, trailing input or unsupported fields.
     pub fn decode(wire: &'a [u8]) -> Result<Self, &'static str> {
-        Self::decode_profile(wire, DecodeProfile::TwoBlock)
+        Self::decode_profile(wire, DecodeProfile::TwoBlock, &mut None, false)
     }
 
     /// Inspects a legacy lab bundle with CRC-16 or CRC-32C blocks and optional extensions.
     /// Validates block CRCs and numbering. Extension contents are opaque and are
     /// not interpreted for routing, custody, or BPSec.
     pub fn decode_legacy_lab(wire: &'a [u8]) -> Result<Self, &'static str> {
-        Self::decode_profile(wire, DecodeProfile::LegacyData)
+        Self::decode_profile(wire, DecodeProfile::LegacyData, &mut None, false)
     }
 
     /// Parses a checksummed administrative bundle from the legacy IPN lab.
     pub fn decode_legacy_admin(wire: &'a [u8]) -> Result<Self, &'static str> {
-        Self::decode_profile(wire, DecodeProfile::LegacyAdministrative)
+        Self::decode_profile(wire, DecodeProfile::LegacyAdministrative, &mut None, false)
+    }
+
+    /// Validate plaintext for application delivery and return any custody request.
+    /// Unknown blocks requesting deletion must prevent delivery (RFC 9171 §5.6).
+    pub fn decode_local_with_custody(
+        wire: &'a [u8],
+    ) -> Result<(Self, Option<crate::custody::CustodyTransfer>), &'static str> {
+        let mut custody = None;
+        let bundle = Self::decode_profile(wire, DecodeProfile::LegacyData, &mut custody, true)?;
+        Ok((bundle, custody))
     }
 
     /// Parses the common primary fields and the selected canonical block profile.
-    fn decode_profile(mut wire: &'a [u8], profile: DecodeProfile) -> Result<Self, &'static str> {
+    fn decode_profile(
+        mut wire: &'a [u8],
+        profile: DecodeProfile,
+        custody: &mut Option<crate::custody::CustodyTransfer>,
+        local: bool,
+    ) -> Result<Self, &'static str> {
         let legacy = profile != DecodeProfile::TwoBlock;
         let admin = profile == DecodeProfile::LegacyAdministrative;
         expect(&mut wire, &[0x9f])?;
@@ -301,30 +360,41 @@ impl<'a> Bundle<'a> {
         primary_crc.check_with_legacy_error(primary, &mut wire, "invalid primary CRC-16")?;
         if legacy {
             let mut numbers = std::collections::HashSet::new();
-            while wire.starts_with(&[0x86]) && !wire.starts_with(&[0x86, 1]) {
+            let mut singleton_types = 0;
+            while matches!(wire.first(), Some(0x85 | 0x86)) && wire.get(1) != Some(&1) {
                 let block = wire;
-                expect(&mut wire, &[0x86])?;
+                let with_crc = wire[0] == 0x86;
+                wire = &wire[1..];
                 let kind = decode_uint(&mut wire, 0)?;
                 let number = decode_uint(&mut wire, 0)?;
                 if kind <= 1 || number <= 1 || !numbers.insert(number) {
                     return Err("invalid extension block type or number");
                 }
+                record_singleton(&mut singleton_types, kind)?;
+                if matches!(kind, 11 | 12) {
+                    return Err("security block requires BPSec processing");
+                }
                 let block_flags = decode_uint(&mut wire, 0)?;
                 if admin && (kind != 7 || number != 2 || block_flags != 0) {
                     return Err("unsupported administrative extension");
                 }
-                let crc = Crc::decode(&mut wire, true)?;
+                let crc = Crc::decode(&mut wire, with_crc)?;
                 let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
                     .map_err(|_| "extension length does not fit this platform")?;
-                wire = wire.get(length..).ok_or("truncated extension payload")?;
+                let (data, rest) = wire
+                    .split_at_checked(length)
+                    .ok_or("truncated extension payload")?;
+                if kind == 13 {
+                    *custody = Some(crate::custody::CustodyTransfer::decode(data)?);
+                } else if local && !matches!(kind, 6 | 7 | 10) && block_flags & 4 != 0 {
+                    return Err("unprocessed block requires bundle deletion");
+                }
+                wire = rest;
                 crc.check_with_legacy_error(block, &mut wire, "invalid extension CRC-16")?;
             }
         }
         let payload_block = wire;
         let has_crc = wire.starts_with(&[0x86]);
-        if legacy && !has_crc {
-            return Err("legacy lab payload block requires a CRC");
-        }
         expect(&mut wire, &[if has_crc { 0x86 } else { 0x85 }, 1, 1, 0])?;
         let payload_crc = Crc::decode(&mut wire, has_crc)?;
         let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
