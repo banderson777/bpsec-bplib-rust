@@ -296,7 +296,7 @@ use std::{
         mpsc::{self, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Return the Linux lab wall time in BPv7 epoch milliseconds.
@@ -745,11 +745,35 @@ fn custody_retry_ms() -> std::io::Result<u64> {
     Ok(delay)
 }
 
-/// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
+/// Test entry point for sending one frame on a newly opened connection.
+#[cfg(test)]
 fn send_tcpcl_frame(
     store: &Store,
     frame: &[u8],
     address: std::net::SocketAddr,
+    local_node: &str,
+    expected_peer: &str,
+    key: Option<&[u8; 32]>,
+) -> std::io::Result<()> {
+    let timeout = tcpcl_timeout()?;
+    let socket = std::net::TcpStream::connect_timeout(&address, timeout)?;
+    send_connected_frame(
+        store,
+        frame,
+        socket,
+        timeout,
+        local_node,
+        expected_peer,
+        key,
+    )
+}
+
+/// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
+fn send_connected_frame(
+    store: &Store,
+    frame: &[u8],
+    mut socket: std::net::TcpStream,
+    timeout: Duration,
     local_node: &str,
     expected_peer: &str,
     key: Option<&[u8; 32]>,
@@ -759,11 +783,8 @@ fn send_tcpcl_frame(
         custody::confirms_acceptance_at,
         tcpcl::{DuplexInbox, SessionInit},
     };
-    use std::{io, net::TcpStream};
-
+    use std::io;
     let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
-    let timeout = tcpcl_timeout()?;
-    let mut socket = TcpStream::connect_timeout(&address, timeout)?;
     // Bound all socket I/O for this one-bundle session, including negotiation.
     socket.set_nodelay(true)?;
     let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
@@ -1005,6 +1026,44 @@ fn uses_alternate(frame: &[u8], destination: u64) -> bool {
     })
 }
 
+/// Monotonic redial timer owned by a single outbound contact. Only TCP connect
+/// failures arm it. Bundle expiration and custody retry timers run independently.
+#[derive(Default)]
+struct ContactRedial {
+    delay: Duration,
+    eligible_at: Option<Instant>,
+}
+
+impl ContactRedial {
+    /// Permit a new dial when the last failure's quiet period has elapsed.
+    fn ready(&self, now: Instant) -> bool {
+        self.eligible_at.is_none_or(|deadline| now >= deadline)
+    }
+
+    /// Connect at most once per interval while the peer is unreachable. A
+    /// successful connection makes the following bundle eligible immediately.
+    fn connect(
+        &mut self,
+        address: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> std::io::Result<Option<std::net::TcpStream>> {
+        if !self.ready(Instant::now()) {
+            return Ok(None);
+        }
+        match std::net::TcpStream::connect_timeout(&address, timeout) {
+            Ok(socket) => {
+                self.eligible_at = None;
+                Ok(Some(socket))
+            }
+            Err(error) => {
+                self.eligible_at = Some(Instant::now() + self.delay);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Expire the selected frame or offer it on an open contact when a dial is due.
 fn forward_tcpcl_route(
     store: &Store,
     frame: Option<Vec<u8>>,
@@ -1014,6 +1073,7 @@ fn forward_tcpcl_route(
     key: Option<&[u8; 32]>,
     report_node: Option<u64>,
     contact: u32,
+    redial: &mut ContactRedial,
 ) -> std::io::Result<bool> {
     let Some(frame) = frame else { return Ok(false) };
     if let Some(now) = dtn_now_ms() {
@@ -1024,7 +1084,11 @@ fn forward_tcpcl_route(
     if !contact_open(contact) {
         return Ok(false);
     }
-    send_tcpcl_frame(store, &frame, address, local, remote, key)?;
+    let timeout = tcpcl_timeout()?;
+    let Some(socket) = redial.connect(address, timeout)? else {
+        return Ok(false);
+    };
+    send_connected_frame(store, &frame, socket, timeout, local, remote, key)?;
     Ok(true)
 }
 
@@ -1209,6 +1273,16 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(report_node) = expiration_report_node() else {
         return false;
     };
+    let delay = if tcpcl.is_some() {
+        match configured_node("RUST_BPNODE_TCPCL_REDIAL_MS")
+            .and_then(|v| u32::try_from(v.unwrap_or(1000)).map_err(std::io::Error::other))
+        {
+            Ok(ms) if ms > 0 => Duration::from_millis(u64::from(ms)),
+            _ => return false,
+        }
+    } else {
+        Duration::ZERO
+    };
     let mut worker = EGRESS.lock().unwrap_or_else(|error| error.into_inner());
     if worker.is_some() {
         return false;
@@ -1222,6 +1296,14 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(handle) = thread::Builder::new()
         .name("bpnode-egress".into())
         .spawn(move || {
+            let mut primary_redial = ContactRedial {
+                delay,
+                eligible_at: None,
+            };
+            let mut alternate_redial = ContactRedial {
+                delay,
+                eligible_at: None,
+            };
             while wait_for_worker_cycle(&receiver, pacing) {
                 if std::path::Path::new(INBOX).is_file() {
                     let handoff = Store::open(std::path::Path::new(INBOX))
@@ -1250,6 +1332,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             key.as_ref(),
                             report_node,
                             PRIMARY_CONTACT,
+                            &mut primary_redial,
                         )
                     }));
                     if let Some(route) = &alternate {
@@ -1265,6 +1348,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 key.as_ref(),
                                 report_node,
                                 ALTERNATE_CONTACT,
+                                &mut alternate_redial,
                             )
                         }));
                     }
@@ -1897,6 +1981,40 @@ pub extern "C" fn RustBpNode_Deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed primary dial defers only that contact. Reaching its deadline
+    /// permits a connection and restores immediate eligibility for new traffic.
+    #[test]
+    fn independent_redial_deadlines_and_recovery() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut primary = ContactRedial {
+            delay: Duration::from_secs(10),
+            eligible_at: None,
+        };
+        // Port zero cannot be a listening peer.
+        let offline = "127.0.0.1:0".parse().unwrap();
+        assert!(primary.connect(offline, Duration::from_secs(1)).is_err());
+        let due = primary.eligible_at.unwrap();
+        assert!(!primary.ready(due - Duration::from_nanos(1)));
+        assert!(primary.ready(due));
+        assert!(primary
+            .connect(address, Duration::from_secs(1))
+            .unwrap()
+            .is_none());
+        let mut alternate = ContactRedial::default();
+        assert!(alternate
+            .connect(address, Duration::from_secs(1))
+            .unwrap()
+            .is_some());
+        primary.eligible_at = Some(Instant::now());
+        assert!(primary
+            .connect(address, Duration::from_secs(1))
+            .unwrap()
+            .is_some());
+        assert!(primary.eligible_at.is_none());
+    }
 
     /// A lost TCPCL acknowledgment and a restart must leave one recoverable CCS.
     #[test]
@@ -3214,7 +3332,8 @@ mod tests {
             "ipn:20.0",
             None,
             None,
-            PRIMARY_CONTACT
+            PRIMARY_CONTACT,
+            &mut ContactRedial::default(),
         )
         .is_err());
 
@@ -3251,7 +3370,8 @@ mod tests {
             "ipn:30.0",
             None,
             None,
-            ALTERNATE_CONTACT
+            ALTERNATE_CONTACT,
+            &mut ContactRedial::default(),
         )
         .unwrap());
         peer.join().unwrap();

@@ -227,13 +227,23 @@ impl Store {
         now: u64,
         mut matches: impl FnMut(&[u8]) -> bool,
     ) -> rusqlite::Result<Option<Vec<u8>>> {
+        // Select by time waiting for service. An older retained frame can
+        // already be due again after a slow contact, even though a later frame
+        // has never been sent. Sequence alone can then starve that frame.
+        // Sort only row identifiers so SQLite need not spool large wire images.
         let mut stmt = self.0.prepare_cached(
-            "SELECT records.frame FROM records LEFT JOIN custody_retry USING(id)
-             WHERE frame IS NOT NULL AND (due_ms IS NULL OR due_ms<=?1) ORDER BY sequence",
+            "SELECT sequence FROM records LEFT JOIN custody_retry USING(id)
+             LEFT JOIN receipt_times USING(id)
+             WHERE frame IS NOT NULL AND (due_ms IS NULL OR due_ms<=?1)
+             ORDER BY COALESCE(due_ms, dtn_ms, 0), sequence",
         )?;
+        let mut body = self
+            .0
+            .prepare_cached("SELECT frame FROM records WHERE sequence=?1")?;
         let mut rows = stmt.query([now])?;
         while let Some(row) = rows.next()? {
-            let frame: Vec<u8> = row.get(0)?;
+            let sequence: i64 = row.get(0)?;
+            let frame: Vec<u8> = body.query_row([sequence], |r| r.get(0))?;
             if matches(&frame) {
                 return Ok(Some(frame));
             }

@@ -1,6 +1,8 @@
 # Build the cFE app module against flags from a native cFS Unix Makefiles build.
 CARGO ?= cargo
 RUST_TARGET_DIR ?= target
+# A native test can link its mission-specific module directly into its private runtime.
+BPNODE_MODULE ?= $(RUST_TARGET_DIR)/rust_bpnode_app.so
 
 ifndef CFE_FLAGS
 $(error Set CFE_FLAGS to the generated sample_app.dir/flags.make)
@@ -18,7 +20,7 @@ cfs_stcp_app:
 cfs_bpnode_app:
 	$(CARGO) build --locked --example cfs_bpnode_app --target-dir "$(RUST_TARGET_DIR)"
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
-		$(BPNODE_FLAGS) -o "$(RUST_TARGET_DIR)/rust_bpnode_app.so" examples/cfs_bpnode_app.c \
+		$(BPNODE_FLAGS) -o "$(BPNODE_MODULE)" examples/cfs_bpnode_app.c \
 		"$(RUST_TARGET_DIR)/debug/examples/libcfs_bpnode_app.a" -lpthread -ldl -lm -lssl -lcrypto
 
 .PHONY: cfs_bpnode_route

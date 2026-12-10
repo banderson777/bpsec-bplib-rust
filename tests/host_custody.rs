@@ -337,6 +337,47 @@ fn retained_custody_retry_does_not_block_next_frame() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A slow, repeatedly refused end marker must leave room for the older
+/// waiting data it depends on. A due retry also precedes newly arriving data.
+#[test]
+fn eligible_since_time_prevents_head_of_line_starvation() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("bpnode-fair-{}-{suffix}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("scheduler.db");
+    let frames = [[1u8; 17], [2; 17], [3; 17]];
+    let store = Store::open(&path).unwrap();
+    for frame in &frames {
+        store.accept(frame).unwrap();
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for (frame, time) in frames.iter().zip([100, 150, 350]) {
+        db.execute(
+            "UPDATE receipt_times SET dtn_ms=? WHERE id=?",
+            rusqlite::params![time, &frame[..16]],
+        )
+        .unwrap();
+    }
+    store.arm_custody_retry(&frames[0], 100, 200).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.oldest_eligible(400, |_| true).unwrap().unwrap(),
+        frames[1]
+    );
+    store.release_local(&frames[1]).unwrap();
+    assert_eq!(
+        store.oldest_eligible(400, |_| true).unwrap().unwrap(),
+        frames[0]
+    );
+    drop(db);
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// A failed admission consumes no BSN. Restarts and duplicate admissions reuse
 /// exactly the previous BSN, while distinct subjects advance the same counter.
 #[test]

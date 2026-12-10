@@ -205,8 +205,7 @@ The regression reopens both SQLite stores, verifies a stable assignment and
 unchanged endpoint authentication after rewriting, and checks that refusal,
 wrong-peer CCS, and duplicate acceptance produce the correct queue outcomes.
 Exact upstream retries are supported in this native profile. Changes to
-mutable upstream blocks, additional native refusal causes, and a live C to
-Rust to C run with protected custody traffic still require verification.
+mutable upstream blocks and additional native refusal causes still require verification.
 
 For a C upstream peer that expects a reply on its existing contact, set
 `RUST_BPNODE_TRANSIT_DUPLEX_CCS=1` on the Rust relay. It replies after the
@@ -236,8 +235,7 @@ subjects fail admission.
 The restart regression discards the first generated acceptance, reopens
 the inbox, and submits a new BCB encryption of the same bundle. It checks
 that acceptance is regenerated, the forwarding record is unique, and the
-receipt baseline survives the handoff. A live fault-injected C source
-restart scenario remains to be run.
+receipt baseline survives the handoff. The live source restart below covers recovery from an upstream storage refusal. Re-encryption at the immediately adjacent C peer after a lost Rust acceptance is covered by the store-level regression.
 
 ## December 2026 native TCPCL and security regressions
 
@@ -259,5 +257,32 @@ python3 examples/check_hdtn_custody.py "$C_INTEGRATION" "$C_INTEGRATION/build/na
 On Linux under WSL2 with HDTN `f92cec5`, live HDTN forwarded the C-generated combined BIB/BCB security blocks and inserted a Previous Node block. The test adapter assigned hop-local custody after HDTN egress. The keyless native Rust relay accepted both bundles upstream, replaced custody metadata and forwarded them over TCPCL. The destination verified both layers. It refused A twice, accepted B while A waited, then accepted the retried A. The final check found two replay identities, zero pending frames and zero retry rows.
 
 The same test offers an intact BPLib type-13 custody block to HDTN. This HDTN revision assigns type 13 to its priority extension and logs a malformed BPv7 bundle. A deployment that requires BPLib custody across that hop needs an agreed wire profile or a custody-capable adapter. The adapter in this test is a fixture. HDTN did not accept upstream custody. [HDTN block type definitions](https://github.com/nasa/HDTN/blob/f92cec5cad507cb69a3a05188334ba29ffdbbf5e/common/bpcodec/include/codec/bpv7.h)
+
+### Five-node source recovery and relay throughput
+
+Run these commands from the Rust checkout on Linux. Use the Python environment and native C and HDTN builds described above. Set `C_BUILD` to the native C build directory containing `install/cpu1/core-cpu1`. The HDTN tests share UDP ports 4556 and 4558 and run sequentially. Each invocation creates a fresh evidence directory and prints its location. To keep results at a specific location, pass `--run-dir` with a new directory name.
+
+```sh
+python3 examples/check_five_node_source_restart.py "$C_INTEGRATION" "$C_BUILD" "$HDTN_SOURCE_ROOT"
+python3 examples/compare_native_relay.py "$C_INTEGRATION" "$C_BUILD"
+python3 examples/compare_native_relay.py "$C_INTEGRATION" "$C_BUILD" --rust-first
+```
+
+The restart test runs C nodes 1, 2, 3 and 5, Rust node 4 inside native cFE, and an HDTN transit station between nodes 2 and 3. It gates the feeder, kills the C source after C node 2 refuses storage, and checks that restart recovers the same two durable IDs with feeding still disabled. A second fault rejects the write to the Rust inbox. C node 3 must retain both subjects while the Rust stores have no admitted records or staged handoffs. Clearing the fault lets Rust take custody. The sink stays offline until Rust holds the data and EOF with all six extension blocks. The test checks the new custodian, upstream release, exactly one byte-verified delivery, one receipt and one completion event. After drain it checks every node, including the Rust retry and handoff tables. The endpoints use combined BIB/BCB, the Rust relay is keyless, and C peers require the legacy CCS encoding. The HDTN adapter carries custody across the station as described above.
+
+The benchmark uses five native cFE processes on loopback. The same C implementations run the source, relay 2, relay 3 and destination in both arms. Relay 4 changes between C and Rust. It uses direct TCPCL connections, bypassing the HDTN station in both arms. The default burst is 16 segments cycling through 1, 256, 1,024 and 4,096 bytes, plus an EOF bundle. Both arms have a source custody window of 32, an eight-file feeder batch and a 30-second relay custody retry interval. The JSON records peak *sampled* outstanding custody, wall time from opening the gate to full drain, and the p95 time from that same gate to observing each file. With 16 segments the nearest-rank p95 is the last observed publication. The test verifies the exact file and receipt inventories, destination bytes, and durable custody release before reporting success. Use `--segments`, `--window`, `--batch`, and `--timeout` for a different workload.
+
+Two fixes came from these tests. Native TCPCL egress spaces failed TCP connects per contact using a monotonic clock. Set `RUST_BPNODE_TCPCL_REDIAL_MS` to a positive 32-bit millisecond interval (default 1,000). A successful dial clears that contact's delay. The custody retry deadline and bundle lifetime remain independent. SQLite now orders eligible frames by the time they became eligible, using receipt time for first sends and the persisted retry deadline for repeats. A due EOF could previously be selected repeatedly while the destination still needed an unsent data segment to finish the file. A store-reopen regression exercises ordering across that boundary.
+
+On December 10, 2026, the local WSL2 run used C integration `700058b`, HDTN `f92cec5` for the restart fixture, and a debug Rust cFS module. Each row below represents one independent burst on fresh databases. All four trials delivered 16/16 files (21,508 bytes) with zero outstanding custody on all five nodes.
+
+| Execution order | Relay 4 | Gate to p95 publication | Gate to custody drain | Peak observed custody at relay 4 |
+| --- | --- | ---: | ---: | ---: |
+| C first | C | 2.50 s | 4.04 s | 17 |
+| C first | Rust | 92.89 s | 111.75 s | 9 |
+| Rust first | Rust | 60.89 s | 87.67 s | 15 |
+| Rust first | C | 1.21 s | 3.07 s | 17 |
+
+The mixed route drained more slowly in both orders. Its native Rust egress opens a new TCPCL session for each queued transfer. The C-first mixed run recorded 15 outbound connection resets and 15 refused connects. These observations motivate measuring time in TCPCL negotiation, transfers, and custody waits while testing session reuse. Four local trials do not establish the fraction of time attributable to any one of those stages, or a hardware capacity limit.
 
 The ten-node capacity comparison remains separate. The C benchmark reads files in batches and limits outstanding source custody. Native Rust BPNode admits software-bus ADUs. A matched comparison needs a common source workload and measurements of offered load, admitted bundles, delivery and custody drain at the same window and batch size.

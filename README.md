@@ -787,6 +787,8 @@ The same identity pair selects TCPCLv4 for the listener configured by `RUST_BPNO
 
 Run `bash examples/check_cfs_bpnode_legacy.sh LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE` to exercise Rust cFS egress against a separate native C BPNode. The test checks TCPCL acknowledgment, outbound queue release, and byte-for-byte C video sink delivery of a fixture staged in the Rust queue. The fixture uses the C demo video application format.
 
+After a failed TCP connection, each native outbound contact waits `RUST_BPNODE_TCPCL_REDIAL_MS` milliseconds before its next dial (default 1,000, range 1–4,294,967,295). For the five-node source restart, Rust storage refusal, and matched native relay load tests, see the [commands and acceptance criteria](docs/c-rust-parity.md#five-node-source-recovery-and-relay-throughput).
+
 Native TCPCL egress services inbound transfers while waiting for each outbound segment ACK. Reverse-direction application data uses the configured listener peer, inbound key and report policy. A custodial send sets a durable retry deadline. Set `RUST_BPNODE_CUSTODY_RETRY_MS` to 1 through 4294967295 milliseconds (default 1000). A refusal leaves the bundle pending while other eligible frames on the route can proceed. A matching acceptance or expiration releases it. [Native custody and HDTN regression](docs/c-rust-parity.md#december-2026-native-tcpcl-and-security-regressions)
 
 Set `RUST_BPNODE_TCPCL_BCB_KEY_FILE` to a private 32-byte key file to apply the legacy lab BCB policy on TCPCL egress. Each send attempt generates a fresh IV. The local outbound queue stores plaintext.
