@@ -859,8 +859,8 @@ mod tests {
                 let source_relay = handshake(&mut source, true, &upstream).unwrap();
                 if !restarting {
                     let mut corrupt = wire.clone();
-                    let last_crc_byte = corrupt.len() - 2;
-                    corrupt[last_crc_byte] ^= 1;
+                    // A keyless relay verifies the primary CRC; ciphertext has no CRC.
+                    corrupt[3] ^= 4;
                     send_bundle(&mut source, &source_relay, 1, 4096, &corrupt).unwrap();
                     send_bundle(&mut source, &source_relay, 2, 4096, &stale_wire).unwrap();
                     send_bundle(&mut source, &source_relay, 3, 4096, &wire).unwrap();

@@ -1,8 +1,9 @@
 use bpsec_bplib_rust::bundle::{Bundle, Ipn};
 
 #[test]
-fn matches_rfc9173_unprotected_bundle_before_security_is_added() {
-    let wire = include_bytes!("fixtures/rfc9173-exA113.cbor");
+fn default_encoder_checksums_the_unprotected_primary() {
+    assert!(Bundle::decode(include_bytes!("fixtures/rfc9173-exA113.cbor")).is_err());
+    let wire = include_bytes!("fixtures/bpv7-primary-crc16.cbor");
     let bundle = Bundle::decode(wire).unwrap();
     assert_eq!(bundle.destination, Ipn(1, 2));
     assert_eq!(bundle.source, Ipn(2, 1));
@@ -21,7 +22,7 @@ fn matches_rfc9173_unprotected_bundle_before_security_is_added() {
 #[test]
 fn primary_crc_matches_fixture_and_rejects_changed_primary_block() {
     let profile = include_bytes!("fixtures/bpv7-primary-crc16.cbor");
-    let original = Bundle::decode(include_bytes!("fixtures/rfc9173-exA113.cbor")).unwrap();
+    let original = Bundle::decode(profile).unwrap();
     assert_eq!(original.encode_with_primary_crc(), *profile);
     assert_eq!(Bundle::decode(profile).unwrap(), original);
     let mut changed = *profile;

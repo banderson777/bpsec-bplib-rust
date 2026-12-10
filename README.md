@@ -279,12 +279,11 @@ before forwarding. Restart after the first downstream acceptance has been
 exercised during development. The complete legacy custody lifecycle in this
 restart case remains unverified.
 
-The lab BCB codec exposes separate legacy and RFC 9173 CRC profiles.
-`protect_rfc9173` encodes the encrypted payload without a target CRC, and
-`unprotect_rfc9173` expects that encoding. The existing mixed legacy tests
-still exercise the CRC-bearing lab profile. The CRC-free test vector uses an
-independently assembled CBOR bundle and Python's AESGCM with a fixture-only IV.
-Both profiles are limited to the existing single-target lab security policy.
+The default BCB API and its RFC 9173 aliases both emit and require a CRC-free
+encrypted payload. On opening a single BCB the endpoint returns a CRC-16 on
+the local plaintext. Old ciphertext carrying its own CRC is rejected. Drain
+such bundles with their original endpoint version before upgrading.
+See [native C and HDTN regression results](docs/peer-crc-interop.md).
 
 `update_forwarding_blocks` removes Previous Node, advances Bundle Age by
 a caller-supplied residence interval, and increments Hop Count. It rejects
@@ -369,8 +368,7 @@ The bounded BPv7 codecs accept CRC-16 and CRC-32C. Use
 `Bundle::encode_with_crc32c` for two-block bundles or
 `Bundle::encode_with_custody_crc32c` to include the legacy custody block.
 The relay preserves the CRC type when replacing custody or updating
-Bundle Age and Hop Count. The legacy BCB profile preserves the payload CRC
-type, and the RFC 9173 profile still emits a CRC-free encrypted target.
+Bundle Age and Hop Count. BCB encryption removes the payload CRC; the primary CRC stays protected by scope 7.
 The `reception-report` native probe uses CRC-32C for its valid protected
 bundle and CRC-16 for its rejected fixtures.
 

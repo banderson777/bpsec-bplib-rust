@@ -137,6 +137,9 @@ pub(crate) fn verify_payload_bib_header(
 /// Locates and validates the bounded primary block while preserving its bytes.
 pub(crate) fn split_primary(wire: &[u8]) -> Result<(&[u8], &[u8], Crc), &'static str> {
     let parts = split_signable_primary(wire)?;
+    if parts.2 == Crc::None {
+        return Err("combined security requires a primary CRC");
+    }
     if !matches!(parts.0[3], 0 | 4) {
         return Err("expected a data bundle");
     }
@@ -265,6 +268,16 @@ mod tests {
             "746520612033322d62797465207061796c6f6164ff",
         ));
         let key = hex("1a2b1a2b1a2b1a2b1a2b1a2b1a2b1a2b");
+        assert!(verify_payload_bib(&wire, &key, Ipn(2, 1)).is_err());
+        // RFC A.1 uses scope zero, so repairing only the primary CRC leaves
+        // the published payload authentication result unchanged.
+        let (original, blocks, _) = split_signable_primary(&wire).unwrap();
+        let mut repaired = original.to_vec();
+        repaired[1] = 0x89;
+        repaired[4] = 1;
+        Crc::X25.append(&mut repaired, 1);
+        repaired.extend(blocks);
+        let wire = repaired;
         let plain = verify_payload_bib(&wire, &key, Ipn(2, 1)).unwrap();
         assert_eq!(Bundle::decode(&plain).unwrap().sequence, 40);
         let mut changed = wire;

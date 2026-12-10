@@ -111,9 +111,9 @@ enum DecodeProfile {
 }
 
 impl<'a> Bundle<'a> {
-    /// Encodes a primary block and payload block using definite-length fields.
+    /// Encodes a two-block bundle with the primary CRC required by RFC 9171 §4.3.1.
     pub fn encode(&self) -> Vec<u8> {
-        self.encode_profile(Crc::None, Crc::None, &[], 0)
+        self.encode_with_primary_crc()
     }
 
     /// Encodes the two-block bundle with a CRC-16 on the primary block.
@@ -288,8 +288,8 @@ impl<'a> Bundle<'a> {
             return Err("unsupported primary flags");
         }
         let primary_crc = Crc::decode(&mut wire, with_crc)?;
-        if legacy && !with_crc {
-            return Err("legacy lab primary block requires a CRC");
+        if !with_crc {
+            return Err("payload-only bundle requires a primary CRC");
         }
         let destination = decode_ipn(&mut wire)?;
         let source = decode_ipn(&mut wire)?;

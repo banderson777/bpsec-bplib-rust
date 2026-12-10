@@ -101,7 +101,11 @@ pub fn open_for_delivery(
 ) -> Result<(Vec<u8>, Option<u64>), &'static str> {
     check_keys(integrity_key, encryption_key)?;
     let (primary, mut rest, _) = split_primary(wire)?;
+    let previous = take_previous_node(&mut rest)?;
     let security = read_security(&mut rest, expected_source)?;
+    if previous.is_some_and(|n| n <= u64::from(security.bib_header[2]) + 2) {
+        return Err("previous node number overlaps the combined profile");
+    }
     let bib_header = security.bib_header;
     let (payload_iv, payload_tag) = security.payload_parameters;
     let (bib_iv, bib_tag) = security.bib_parameters;
@@ -143,6 +147,25 @@ pub fn open_for_delivery(
         bib_header,
     )
     .map(|plain| (plain, age))
+}
+
+/// Consume the CRC-protected Previous Node inserted before the BIB by HDTN.
+fn take_previous_node(wire: &mut &[u8]) -> Result<Option<u64>, &'static str> {
+    let start = *wire;
+    if !wire.starts_with(&[0x86, 6]) {
+        return Ok(None);
+    }
+    *wire = &start[2..];
+    let number = decode_uint(wire, 0)?;
+    decode_uint(wire, 0)?;
+    let crc = Crc::decode(wire, true)?;
+    let mut eid = bytes(wire)?;
+    decode_ipn(&mut eid)?;
+    if !eid.is_empty() {
+        return Err("trailing Previous Node EID bytes");
+    }
+    crc.check(start, wire)?;
+    Ok(Some(number))
 }
 
 /// Parsed contiguous security blocks, with borrowed target and ASB bytes.
@@ -351,6 +374,30 @@ impl Operation<'_> {
 mod tests {
     use super::*;
     use crate::bundle::Bundle;
+
+    /// A relay-added IPN Previous Node must have an intact checksum and a unique number.
+    #[test]
+    fn validates_hdtn_previous_node_at_delivery() {
+        let plain = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
+        let mut bundle = Bundle::decode(plain).unwrap();
+        bundle.creation_time_ms = 123;
+        let key = [7; 32];
+        let mac = [8; 64];
+        let source = Ipn(10, 0);
+        let sealed = seal(&bundle.encode(), &mac, &key, source).unwrap();
+        let (primary, rest, _) = split_primary(&sealed).unwrap();
+        for (number, corrupt, accepted) in [(5, false, true), (2, false, false), (5, true, false)] {
+            let mut node = vec![0x86, 6, number, 16, 2];
+            // Encode ipn:40.0 as the contents of the canonical byte string.
+            node.extend([0x46, 0x82, 2, 0x82, 0x18, 40, 0]);
+            Crc::Crc32c.append(&mut node, 0);
+            if corrupt {
+                *node.last_mut().unwrap() ^= 1;
+            }
+            let wire = [primary, &node, rest].concat();
+            assert_eq!(open(&wire, &mac, &key, source).is_ok(), accepted);
+        }
+    }
 
     /// Verifies both layers, distinct nonces, and rejection before output.
     #[test]

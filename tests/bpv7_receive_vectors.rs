@@ -44,22 +44,24 @@ fn normalizes_ipn_allocator_encodings() {
     let packed = [0x82, 2, 0x82, 0x1b, 0, 0, 0, 7, 0, 0, 0, 50, 1];
     let explicit = [0x82, 2, 0x83, 7, 0x18, 50, 1];
     let overflow = [0x82, 2, 0x83, 0x1b, 0, 0, 0, 1, 0, 0, 0, 0, 50, 1];
-    let frame = |destination: &[u8]| {
-        // No CRC on this unprotected decoder-only primary fixture.
+    let frame = |destination: &[u8], crc: [u8; 2]| {
+        // Independent X-25 primary CRCs for the literal wire forms below.
         [
-            &[0x9f, 0x88, 7, 0, 0][..],
+            &[0x9f, 0x89, 7, 0, 1][..],
             destination,
             &[0x82, 2, 0x82, 10, 1, 0x82, 2, 0x82, 10, 1, 0x82, 1, 0, 10],
+            &[0x42],
+            &crc,
             PAYLOAD_WITHOUT_CRC,
             &[0xff],
         ]
         .concat()
     };
-    for form in [&packed[..], &explicit[..]] {
-        let wire = frame(form);
+    for (form, crc) in [(&packed[..], [125, 135]), (&explicit[..], [159, 220])] {
+        let wire = frame(form, crc);
         let bundle = Bundle::decode(&wire).unwrap();
         assert_eq!(bundle.destination, Ipn::from_parts(7, 50, 1));
         assert_eq!(bundle.destination.parts(), (7, 50, 1));
     }
-    assert!(Bundle::decode(&frame(&overflow)).is_err());
+    assert!(Bundle::decode(&frame(&overflow, [0; 2])).is_err());
 }

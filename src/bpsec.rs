@@ -40,26 +40,19 @@ struct Layout<'a> {
 /// Adds one BCB with a random 96-bit IV from the system crypto provider.
 /// Returns only complete encoded output of at most 17,000 bytes.
 pub fn protect(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
-    protect_profile(key, plain, true)
+    protect_rfc9173(key, plain)
 }
 
 /// Protects the lab's single payload target using RFC 9173 CRC handling.
 /// The encrypted target is encoded with CRC type zero.
 pub fn protect_rfc9173(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
-    protect_profile(key, plain, false)
-}
-
-/// Applies the common lab policy using the selected ciphertext encoding.
-fn protect_profile(
-    key: &[u8; 32],
-    plain: &[u8],
-    legacy_crc: bool,
-) -> Result<Vec<u8>, &'static str> {
     let layout = parse(plain)?;
     if layout.security.is_some() {
         return Err("bundle already has a security block");
     }
-    verify_plain(plain)?;
+    if layout.subject.source != Ipn(10, 1) || layout.destination != Ipn(50, 1) {
+        return Err("bundle endpoints do not match the lab policy");
+    }
     let number = layout
         .highest
         .checked_add(1)
@@ -86,15 +79,7 @@ fn protect_profile(
     out.extend([1, 0]);
     encode_uint(&mut out, 0x40, asb.len() as u64);
     out.extend(asb);
-    append_payload(
-        &mut out,
-        &encrypted,
-        if legacy_crc {
-            layout.payload_crc
-        } else {
-            Crc::None
-        },
-    );
+    append_payload(&mut out, &encrypted, Crc::None);
     if out.len() > LIMIT {
         return Err("protected bundle exceeds lab limit");
     }
@@ -103,7 +88,7 @@ fn protect_profile(
 
 /// Verifies the BCB policy and authentication tag before returning plaintext.
 pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
-    unprotect_profile(key, wire, true)
+    unprotect_rfc9173(key, wire)
 }
 
 /// Read primary metadata from a checked protected custody bundle without opening its payload.
@@ -141,18 +126,9 @@ pub fn unprotect_for_delivery(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'
 /// Authenticates the restricted RFC 9173 wire profile and restores a local
 /// plaintext CRC-16 for the lab's downstream bundle decoder.
 pub fn unprotect_rfc9173(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
-    unprotect_profile(key, wire, false)
-}
-
-/// Authenticates a BCB only when its target matches the selected wire profile.
-fn unprotect_profile(
-    key: &[u8; 32],
-    wire: &[u8],
-    legacy_crc: bool,
-) -> Result<Vec<u8>, &'static str> {
     let layout = parse(wire)?;
     let (number, asb) = layout.security.ok_or("missing BCB")?;
-    if (layout.payload_crc != Crc::None) != legacy_crc {
+    if layout.payload_crc != Crc::None {
         return Err("encrypted payload CRC does not match the selected profile");
     }
     let (iv, asb) = decode_lab_asb(asb)?;
@@ -166,15 +142,7 @@ fn unprotect_profile(
     )
     .map_err(|_| "payload authentication failed")?;
     let mut out = start_bundle(&layout);
-    append_payload(
-        &mut out,
-        &plaintext,
-        if legacy_crc {
-            layout.payload_crc
-        } else {
-            Crc::X25
-        },
-    );
+    append_payload(&mut out, &plaintext, Crc::X25);
     verify_plain(&out)?;
     Ok(out)
 }
@@ -844,15 +812,14 @@ mod tests {
         assert_eq!(unprotect(&key, plain), Err("missing BCB"));
         assert!(protect(&key, &protected).is_err());
 
-        // Recalculate the payload CRC so the decryption test reaches GCM
-        // authentication after transport-level integrity checks pass.
+        // Alter the CRC-free ciphertext to exercise GCM authentication.
         let layout = parse(&protected).unwrap();
         let start = layout.payload.as_ptr() as usize - protected.as_ptr() as usize;
         let payload_block = start - 7; // Five header bytes and a two-byte bstr header.
         let mut changed = protected[..payload_block].to_vec();
         let mut ciphertext = layout.payload.to_vec();
         ciphertext[0] ^= 1;
-        append_payload(&mut changed, &ciphertext, Crc::X25);
+        append_payload(&mut changed, &ciphertext, Crc::None);
         assert_eq!(
             unprotect(&key, &changed),
             Err("payload authentication failed")
@@ -872,10 +839,12 @@ mod rfc9173_tests {
         let layout = parse(&standard).unwrap();
         assert_eq!(layout.payload_crc, Crc::None);
         assert_eq!(unprotect_rfc9173(&key, &standard).unwrap(), plain);
-        assert!(unprotect(&key, &standard).is_err());
-        let legacy = protect(&key, plain).unwrap();
-        assert_eq!(parse(&legacy).unwrap().payload_crc, Crc::X25);
-        assert!(unprotect_rfc9173(&key, &legacy).is_err());
+        assert_eq!(unprotect(&key, &standard).unwrap(), plain);
+        // This historical variant carries a valid checksum over authentic ciphertext.
+        let mut legacy =
+            standard[..layout.payload.as_ptr() as usize - standard.as_ptr() as usize - 7].to_vec();
+        append_payload(&mut legacy, layout.payload, Crc::X25);
+        assert!(unprotect(&key, &legacy).is_err());
         let mut changed = standard;
         let payload_tail = changed.len() - 2;
         changed[payload_tail] ^= 1;
@@ -922,7 +891,7 @@ mod forwarding_tests {
         assert_eq!(previous, transfer);
         let forwarded = prepare_forwarding(&outgoing, 10, 300).unwrap();
         let layout = parse(&forwarded).unwrap();
-        assert_eq!(layout.payload_crc, Crc::Crc32c);
+        assert_eq!(layout.payload_crc, Crc::None);
         assert_eq!(layout.custody.unwrap().4, Crc::Crc32c);
         assert_eq!(layout.custody.unwrap().5, replacement);
         assert!(layout
@@ -933,8 +902,9 @@ mod forwarding_tests {
             Bundle::decode_legacy_lab(&unprotect(&key, &forwarded).unwrap()).unwrap(),
             subject,
         );
+        let ext = layout.extensions[0];
+        let last_crc_byte = ext.as_ptr() as usize - forwarded.as_ptr() as usize + ext.len() - 1;
         let mut corrupt = forwarded;
-        let last_crc_byte = corrupt.len() - 2;
         corrupt[last_crc_byte] ^= 1;
         assert_eq!(validate_reception(&corrupt), Err("invalid block CRC-32C"));
     }
