@@ -27,6 +27,11 @@ fn id(frame: &[u8]) -> io::Result<&[u8]> {
     Ok(&frame[..ID_BYTES])
 }
 
+/// Arm only a still-pending subject whose prior retry deadline has elapsed.
+const ARM_RETRY: &str =
+    "INSERT INTO custody_retry(id, due_ms) SELECT id, ?2 FROM records WHERE id=?1 AND frame=?3
+     ON CONFLICT(id) DO UPDATE SET due_ms=excluded.due_ms WHERE custody_retry.due_ms<=?4";
+
 pub struct Store(Connection);
 
 impl Store {
@@ -46,6 +51,12 @@ impl Store {
             ) WITHOUT ROWID;
             CREATE TRIGGER IF NOT EXISTS clear_custody_retry AFTER UPDATE OF frame ON records
                 WHEN NEW.frame IS NULL BEGIN DELETE FROM custody_retry WHERE id=NEW.id; END;
+            CREATE TABLE IF NOT EXISTS custody_offer_peers (
+                id BLOB NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(peer,id)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS custody_offer_id ON custody_offer_peers(id);
+            CREATE TRIGGER IF NOT EXISTS clear_offer_peers AFTER UPDATE OF frame ON records
+                WHEN NEW.frame IS NULL BEGIN DELETE FROM custody_offer_peers WHERE id=NEW.id; END;
             CREATE TABLE IF NOT EXISTS receipt_times (
                 id BLOB PRIMARY KEY, dtn_ms INTEGER NOT NULL
             ) WITHOUT ROWID;
@@ -212,12 +223,62 @@ impl Store {
     /// Arm one durable deadline for the current send attempt. Repeated signals
     /// never change it. The worker can rearm an eligible frame on its next attempt.
     pub fn arm_custody_retry(&self, frame: &[u8], now: u64, due: u64) -> io::Result<()> {
-        self.0.execute(
-            "INSERT INTO custody_retry(id, due_ms) SELECT id, ?2 FROM records WHERE id=?1 AND frame=?3
-             ON CONFLICT(id) DO UPDATE SET due_ms=excluded.due_ms WHERE custody_retry.due_ms<=?4",
-            params![id(frame)?, due, frame, now],
-        ).map_err(io::Error::other)?;
+        self.0
+            .execute(ARM_RETRY, params![id(frame)?, due, frame, now])
+            .map_err(io::Error::other)?;
         Ok(())
+    }
+
+    /// Record the actual next hop with the retry deadline before exposing the
+    /// wire to that peer. A later route change does not change signal authority.
+    pub fn arm_peer_offer(&self, frame: &[u8], peer: &str, now: u64, due: u64) -> io::Result<bool> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        let armed = tx
+            .execute(ARM_RETRY, params![id(frame)?, due, frame, now])
+            .map_err(io::Error::other)?
+            != 0;
+        if armed {
+            tx.execute(
+                "INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)",
+                params![id(frame)?, peer],
+            )
+            .map_err(io::Error::other)?;
+        }
+        tx.commit().map_err(io::Error::other)?;
+        Ok(armed)
+    }
+
+    /// Read only pending subjects previously offered to the signaling peer.
+    pub fn oldest_offered_match(
+        &self,
+        peer: &str,
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> rusqlite::Result<Option<Vec<u8>>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT frame FROM custody_offer_peers JOIN records USING(id)
+             WHERE peer=? AND frame IS NOT NULL ORDER BY sequence",
+        )?;
+        let mut rows = stmt.query([peer])?;
+        while let Some(r) = rows.next()? {
+            let f: Vec<u8> = r.get(0)?;
+            if matches(&f) {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Recheck a queued selection after taking a contact's in-flight reservation.
+    pub fn is_pending(&self, frame: &[u8]) -> io::Result<bool> {
+        self.0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM records WHERE id=? AND frame IS NOT NULL)",
+                [id(frame)?],
+                |r| r.get(0),
+            )
+            .map_err(io::Error::other)
     }
 
     /// Return the oldest eligible frame on a route, bypassing retained bundles

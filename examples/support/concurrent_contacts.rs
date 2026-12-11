@@ -133,6 +133,17 @@ fn delivery(
     dest: u64,
     n: u64,
 ) -> (TcpStream, SessionInit, CustodyTransfer) {
+    delivery_via(listener, dest, source, dest, n)
+}
+
+/// Validate both TCPCL neighbor identity and the independent final BP destination.
+fn delivery_via(
+    listener: &TcpListener,
+    hop: u64,
+    source: u64,
+    dest: u64,
+    n: u64,
+) -> (TcpStream, SessionInit, CustodyTransfer) {
     let deadline = Instant::now() + WAIT;
     let mut stream = loop {
         match listener.accept() {
@@ -145,7 +156,7 @@ fn delivery(
             }
         }
     };
-    let local = session(dest);
+    let local = session(hop);
     let peer = handshake(&mut stream, false, &local).unwrap();
     assert_eq!(peer.node_id, "ipn:40.0");
     let (_, wire) = receive_bundle(&mut stream, &local, 65536).unwrap();
@@ -205,74 +216,8 @@ fn slow_peers_do_not_block_other_contacts() {
     let primary = listener();
     let alternate = listener();
     let ingress = listener().local_addr().unwrap();
-    let mut nonce = [0u8; 16];
-    openssl::rand::rand_bytes(&mut nonce).unwrap();
-    let dir = std::env::temp_dir().join(format!(
-        "bpnode-contacts-{:032x}",
-        u128::from_be_bytes(nonce)
-    ));
-    fs::create_dir(&dir).unwrap();
     let core = std::env::var_os("BPNODE_TEST_NATIVE_CORE");
-    let module = std::env::var_os("BPNODE_TEST_NATIVE_MODULE");
-    assert_eq!(core.is_some(), module.is_some(), "supply both native paths");
-    let mut command = if let (Some(core), Some(module)) = (core.as_ref(), module) {
-        fs::create_dir(dir.join("cf")).unwrap();
-        fs::copy(module, dir.join("cf/rust_bpnode_app.so")).unwrap();
-        fs::write(
-            dir.join("cf/cfe_es_startup.scr"),
-            include_bytes!("../cfs_bpnode_app.scr"),
-        )
-        .unwrap();
-        Command::new(fs::canonicalize(core).unwrap())
-    } else {
-        let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args([
-            "--nocapture",
-            "--exact",
-            "concurrent_contacts::slow_peers_do_not_block_other_contacts",
-        ])
-        .env("BPNODE_WORKER_CHILD", "1");
-        cmd
-    };
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("RUST_BPNODE_") {
-            command.env_remove(key);
-        }
-    }
-    let child = command
-        .current_dir(&dir)
-        .stdin(Stdio::piped())
-        .env("RUST_BPNODE_LISTEN", ingress.to_string())
-        .env(
-            "RUST_BPNODE_PEER",
-            primary.local_addr().unwrap().to_string(),
-        )
-        .env(
-            "RUST_BPNODE_ALT_PEER",
-            alternate.local_addr().unwrap().to_string(),
-        )
-        .env("RUST_BPNODE_TCPCL_LOCAL_EID", "ipn:40.0")
-        .env("RUST_BPNODE_TCPCL_PEER_EID", "ipn:50.0")
-        .env("RUST_BPNODE_TCPCL_IN_PEER_EID", "ipn:10.0")
-        .env("RUST_BPNODE_TCPCL_EXTRA_IN_PEER_EIDS", "ipn:11.0")
-        .env("RUST_BPNODE_TCPCL_ALT_PEER_EID", "ipn:51.0")
-        .env("RUST_BPNODE_ALT_NEXT_DESTINATION", "51")
-        .env("RUST_BPNODE_RELAY_NODE", "50")
-        .env("RUST_BPNODE_ALT_RELAY_NODE", "51")
-        .env("RUST_BPNODE_TRANSIT_DUPLEX_CCS", "1")
-        .env("RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY", "1")
-        .env("RUST_BPNODE_CUSTODY_RETRY_MS", "60000")
-        .env("RUST_BPNODE_TCPCL_TIMEOUT_MS", "30000")
-        .env("RUST_BPNODE_TCPCL_SESSION_BUNDLES", "1")
-        .env("RUST_BPNODE_INGRESS_WORKERS", "2")
-        .env("BPNODE_WORKER_SLEEP_MS", "1")
-        .env("CFE_RAM_MOUNT", "/ram4")
-        .spawn()
-        .unwrap();
-    let mut relay = Relay {
-        child,
-        directory: dir,
-    };
+    let mut relay = start_relay(ingress, &primary, &alternate, None);
     for (round, (slow, fast, slow_link, fast_link)) in [
         (50, 51, &primary, &alternate),
         (51, 50, &alternate, &primary),
@@ -335,4 +280,211 @@ fn slow_peers_do_not_block_other_contacts() {
             thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+/// Launch the same native worker child or cFE module for both contact fixtures.
+fn start_relay(
+    ingress: SocketAddr,
+    primary: &TcpListener,
+    alternate: &TcpListener,
+    plan: Option<&str>,
+) -> Relay {
+    let mut nonce = [0u8; 16];
+    openssl::rand::rand_bytes(&mut nonce).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "bpnode-contacts-{:032x}",
+        u128::from_be_bytes(nonce)
+    ));
+    fs::create_dir(&dir).unwrap();
+    let core = std::env::var_os("BPNODE_TEST_NATIVE_CORE");
+    let module = std::env::var_os("BPNODE_TEST_NATIVE_MODULE");
+    assert_eq!(core.is_some(), module.is_some(), "supply both native paths");
+    let mut command = if let (Some(core), Some(module)) = (core.as_ref(), module) {
+        fs::create_dir(dir.join("cf")).unwrap();
+        fs::copy(module, dir.join("cf/rust_bpnode_app.so")).unwrap();
+        fs::write(
+            dir.join("cf/cfe_es_startup.scr"),
+            include_bytes!("../cfs_bpnode_app.scr"),
+        )
+        .unwrap();
+        // The Linux PSP derives persistent System V keys from reusable inode
+        // numbers. A private IPC namespace isolates both concurrent and later runs.
+        let mut host = Command::new("unshare");
+        host.args(["--user", "--map-current-user", "--ipc", "--"])
+            .arg(fs::canonicalize(core).unwrap());
+        host
+    } else {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--nocapture",
+            "--exact",
+            "concurrent_contacts::slow_peers_do_not_block_other_contacts",
+        ])
+        .env("BPNODE_WORKER_CHILD", "1");
+        cmd
+    };
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RUST_BPNODE_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .env("RUST_BPNODE_LISTEN", ingress.to_string())
+        .env(
+            "RUST_BPNODE_PEER",
+            primary.local_addr().unwrap().to_string(),
+        )
+        .env(
+            "RUST_BPNODE_ALT_PEER",
+            alternate.local_addr().unwrap().to_string(),
+        )
+        .env("RUST_BPNODE_TCPCL_LOCAL_EID", "ipn:40.0")
+        .env("RUST_BPNODE_TCPCL_PEER_EID", "ipn:50.0")
+        .env("RUST_BPNODE_TCPCL_IN_PEER_EID", "ipn:10.0")
+        .env("RUST_BPNODE_TCPCL_EXTRA_IN_PEER_EIDS", "ipn:11.0")
+        .env("RUST_BPNODE_TCPCL_ALT_PEER_EID", "ipn:51.0")
+        .env("RUST_BPNODE_ALT_NEXT_DESTINATION", "51")
+        .env("RUST_BPNODE_RELAY_NODE", "50")
+        .env("RUST_BPNODE_ALT_RELAY_NODE", "51")
+        .env("RUST_BPNODE_TRANSIT_DUPLEX_CCS", "1")
+        .env("RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY", "1")
+        .env("RUST_BPNODE_CUSTODY_RETRY_MS", "60000")
+        .env("RUST_BPNODE_TCPCL_TIMEOUT_MS", "30000")
+        .env("RUST_BPNODE_TCPCL_SESSION_BUNDLES", "1")
+        .env("RUST_BPNODE_INGRESS_WORKERS", "2")
+        .env("BPNODE_WORKER_SLEEP_MS", "1")
+        .env("CFE_RAM_MOUNT", "/ram4");
+    if let Some(plan) = plan {
+        fs::write(dir.join("routes.conf"), plan).unwrap();
+        for var in [
+            "RUST_BPNODE_PEER",
+            "RUST_BPNODE_TCPCL_PEER_EID",
+            "RUST_BPNODE_RELAY_NODE",
+            "RUST_BPNODE_ALT_NEXT_DESTINATION",
+            "RUST_BPNODE_ALT_PEER",
+            "RUST_BPNODE_ALT_RELAY_NODE",
+            "RUST_BPNODE_TCPCL_ALT_PEER_EID",
+        ] {
+            command.env_remove(var);
+        }
+        command.env("RUST_BPNODE_ROUTING_TABLE", "routes.conf");
+    }
+    let child = command.spawn().unwrap();
+    Relay {
+        child,
+        directory: dir,
+    }
+}
+
+/// Four rounds stall each neighbor in turn, then exercise a scheduled
+/// handover, a contact gap and a delayed CCS on a fresh TCPCL session.
+#[test]
+fn four_mocs_and_timed_handover() {
+    let links = [listener(), listener(), listener(), listener()];
+    let ingress = listener().local_addr().unwrap();
+    let row = |slot: usize, d: u64| {
+        format!(
+            "ipn:{}.0 {} transit {d}",
+            70 + slot,
+            links[slot].local_addr().unwrap()
+        )
+    };
+    let rows = (0..4).map(|i| row(i, 50 + i as u64)).collect::<Vec<_>>();
+    let relay = start_relay(ingress, &links[0], &links[1], Some(&rows.join("\n")));
+    let send = |dest, seq| {
+        let (mut sock, peer) = upstream(ingress, 10);
+        submit(&mut sock, &peer, 10, dest, seq);
+    };
+    for slow in 0..4 {
+        let base = (slow * 4) as u64;
+        let dest = 50 + slow as u64;
+        send(dest, base);
+        let held = delivery_via(&links[slow], 70 + slow as u64, 10, dest, base);
+        // Offer all three before reading from any downstream socket.
+        let fast: Vec<_> = (0..4).filter(|i| *i != slow).collect();
+        for (n, &i) in fast.iter().enumerate() {
+            send(50 + i as u64, base + 1 + n as u64);
+        }
+        // All four transfers must arrive before any receiver grants custody.
+        let ready: Vec<_> = fast
+            .iter()
+            .enumerate()
+            .map(|(n, &i)| {
+                let peer = 70 + i as u64;
+                let received =
+                    delivery_via(&links[i], peer, 10, 50 + i as u64, base + 1 + n as u64);
+                (received, peer)
+            })
+            .collect();
+        checkpoint(&relay.directory, base as i64 + 4, 4);
+        for (received, peer) in ready {
+            release(received, peer);
+        }
+        checkpoint(&relay.directory, base as i64 + 4, 1);
+        release(held, 70 + slow as u64);
+        checkpoint(&relay.directory, base as i64 + 4, 0);
+    }
+    // An invalid replacement must leave all senders on the last valid plan.
+    fs::write(relay.directory.join("next.conf"), "bad route").unwrap();
+    fs::rename(
+        relay.directory.join("next.conf"),
+        relay.directory.join("routes.conf"),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(1250));
+    send(50, 16);
+    let (old_session, _, old_ct) = delivery_via(&links[0], 70, 10, 50, 16);
+    drop(old_session); // Accepted by transport; CCS will return after the handover.
+    let now = dtn_now_ms().unwrap();
+    let close = now + 2200;
+    let reopen = close + 1300;
+    // The contact catalog stays fixed; MOC1 moves to neighbor 71 after a gap.
+    let updated = format!(
+        "{} 0 {close}\n{}\n{}\n{}\n{} {reopen} {}\n",
+        rows[0],
+        rows[1],
+        rows[2],
+        rows[3],
+        row(1, 50),
+        u64::MAX
+    );
+    fs::write(relay.directory.join("next.conf"), updated).unwrap();
+    fs::rename(
+        relay.directory.join("next.conf"),
+        relay.directory.join("routes.conf"),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(
+        (close + 100).saturating_sub(dtn_now_ms().unwrap()),
+    ));
+    send(50, 17);
+    let deadline = Instant::now() + WAIT;
+    while dtn_now_ms().unwrap() < reopen {
+        assert!(matches!(links[0].accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+        // Only sample the new socket while comfortably inside the closed interval.
+        if dtn_now_ms().unwrap() + 30 < reopen {
+            assert!(matches!(links[1].accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut new_delivery = delivery_via(&links[1], 71, 10, 50, 17);
+    // The new route owner cannot release the subject previously offered to 70.
+    let wrong = encode_acceptance(Ipn(71, 0), old_ct, dtn_now_ms().unwrap(), 900).unwrap();
+    send_bundle(&mut new_delivery.0, &new_delivery.1, 1, 64, &wrong).unwrap();
+    release(new_delivery, 71);
+    checkpoint(&relay.directory, 18, 1);
+    let (mut back, peer) = upstream(ingress, 70);
+    let late = encode_acceptance(Ipn(70, 0), old_ct, dtn_now_ms().unwrap(), 901).unwrap();
+    send_bundle(&mut back, &peer, 1, 64, &late).unwrap();
+    checkpoint(&relay.directory, 18, 0);
+    let db = Connection::open(relay.directory.join("rust-bpnode.db")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM custody_offer_peers", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

@@ -326,6 +326,73 @@ fn configured_node(name: &str) -> std::io::Result<Option<u64>> {
     }
 }
 
+/// Compare residence time plus the received Bundle Age with the advertised lifetime.
+enum Lifetime {
+    Current,
+    Expired,
+    MissingBaseline,
+}
+
+fn lifetime(
+    store: &Store,
+    frame: &[u8],
+    bundle: &Bundle<'_>,
+    now_ms: u64,
+) -> std::io::Result<Lifetime> {
+    let wire = &frame[16..];
+    let age = if bundle.creation_time_ms == 0 {
+        match (
+            bpsec_bplib_rust::bpsec::bundle_age_ms(wire).ok().flatten(),
+            store.receipt_time_ms(frame)?,
+        ) {
+            (Some(age), Some(received)) => age.saturating_add(now_ms.saturating_sub(received)),
+            _ => {
+                // Older queue entries without an age baseline cannot be delivered safely.
+                return Ok(Lifetime::MissingBaseline);
+            }
+        }
+    } else {
+        now_ms.saturating_sub(bundle.creation_time_ms)
+    };
+    Ok(if age <= bundle.lifetime_ms {
+        Lifetime::Current
+    } else {
+        Lifetime::Expired
+    })
+}
+
+/// Expire queued traffic during a contact gap, even if no sender can select it.
+fn expire_unrouted(
+    store: &Store,
+    plan: &native_routes::Routes,
+    now: u64,
+    reporter: Option<u64>,
+) -> std::io::Result<()> {
+    let expired = store
+        .oldest_matching(|frame| {
+            let Some(wire) = frame.get(16..) else {
+                return false;
+            };
+            let Ok(bundle) = transit_metadata(wire).or_else(|_| Bundle::decode_legacy_admin(wire))
+            else {
+                return false;
+            };
+            plan.lookup(bundle.destination.0, now).is_none()
+                && !DispatchClaim::held(frame)
+                && matches!(
+                    lifetime(store, frame, &bundle, now),
+                    Ok(Lifetime::Expired | Lifetime::MissingBaseline)
+                )
+        })
+        .map_err(std::io::Error::other)?;
+    if let Some(frame) = expired {
+        if let Some(_claim) = DispatchClaim::take(&frame) {
+            discard_expired(store, &frame, now, reporter, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// Release expired payload bytes and retain the replay record.
 fn discard_expired(
     store: &Store,
@@ -342,23 +409,13 @@ fn discard_expired(
     let Ok(bundle) = transit_metadata(wire).or_else(|_| Bundle::decode_legacy_admin(wire)) else {
         return Ok(false);
     };
-    let age = if bundle.creation_time_ms == 0 {
-        match (
-            bpsec_bplib_rust::bpsec::bundle_age_ms(wire).ok().flatten(),
-            store.receipt_time_ms(frame)?,
-        ) {
-            (Some(age), Some(received)) => age.saturating_add(now_ms.saturating_sub(received)),
-            _ => {
-                // Older queue entries without an age baseline cannot be delivered safely.
-                store.release_local(frame)?;
-                return Ok(true);
-            }
+    match lifetime(store, frame, &bundle, now_ms)? {
+        Lifetime::Current => return Ok(false),
+        Lifetime::MissingBaseline => {
+            store.release_local(frame)?;
+            return Ok(true);
         }
-    } else {
-        now_ms.saturating_sub(bundle.creation_time_ms)
-    };
-    if age <= bundle.lifetime_ms {
-        return Ok(false);
+        Lifetime::Expired => {}
     }
     let mut reported = false;
     if let Some(node) = report_node.filter(|node| *node == bundle.report_to.0) {
@@ -424,9 +481,37 @@ pub extern "C" fn RustBpNode_Deletions() -> u64 {
     (u64::from(counters.deleted) << 32) | u64::from(counters.expired)
 }
 
+#[path = "support/native_routes.rs"]
+mod native_routes;
+
+/// Return the provisioned contact mask, or zero on a configuration error.
+#[no_mangle]
+pub extern "C" fn RustBpNode_LoadRoutes() -> u32 {
+    native_routes::load().unwrap_or_else(|e| {
+        eprintln!("Rust BPNode routing table: {e}");
+        0
+    })
+}
+
+/// Enumerate configured destinations for the fixed-size mission HK packet.
+/// Legacy mode uses its original destination supplied by the shim.
+#[no_mangle]
+pub extern "C" fn RustBpNode_ContactDestination(contact: u32, item: u32, legacy: u64) -> u64 {
+    match native_routes::active() {
+        Some(t) => t
+            .contacts
+            .get(contact as usize)
+            .and_then(|c| c.destinations.get(item as usize))
+            .copied()
+            .unwrap_or(0),
+        None if item == 0 => legacy,
+        None => 0,
+    }
+}
+
 const PRIMARY_CONTACT: u32 = 1;
 const ALTERNATE_CONTACT: u32 = 2;
-static OPEN_CONTACTS: AtomicU32 = AtomicU32::new(PRIMARY_CONTACT | ALTERNATE_CONTACT);
+static OPEN_CONTACTS: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Apply the validated cFE contact table to future dispatch attempts.
 #[no_mangle]
@@ -483,6 +568,9 @@ fn contact_open(contact: u32) -> bool {
     if OPEN_CONTACTS.load(Ordering::Acquire) & contact == 0 {
         return false;
     }
+    if contact > ALTERNATE_CONTACT {
+        return true;
+    } // The legacy schedule has two windows.
     let index = usize::from(contact == ALTERNATE_CONTACT);
     CONTACT_WINDOWS
         .lock()
@@ -527,6 +615,11 @@ static EGRESS: Mutex<Option<Workers>> = Mutex::new(None);
 
 /// An omitted identity pair selects the existing Rust host custody protocol.
 fn tcpcl_identities() -> std::io::Result<Option<(String, String)>> {
+    if let Some(t) = native_routes::active() {
+        let local = std::env::var("RUST_BPNODE_TCPCL_LOCAL_EID").map_err(std::io::Error::other)?;
+        tcpcl_admin_eid(&local)?;
+        return Ok(Some((local, t.contacts[0].peer.clone())));
+    }
     match (
         std::env::var("RUST_BPNODE_TCPCL_LOCAL_EID"),
         std::env::var("RUST_BPNODE_TCPCL_PEER_EID"),
@@ -636,6 +729,57 @@ fn allowed_transit(wire: &[u8], allowed: [Option<u64>; 2]) -> Option<u64> {
     }
     let destination = transit_metadata(wire).ok()?.destination.0;
     allowed.contains(&Some(destination)).then_some(destination)
+}
+
+/// Resolve transit admission from the same startup snapshot used by the senders.
+fn configured_transit(wire: &[u8]) -> std::io::Result<Option<u64>> {
+    if let Some(t) = native_routes::active() {
+        let dest = transit_metadata(wire).ok().map(|b| b.destination.0);
+        return Ok(dest.filter(|d| t.permits_transit(*d)));
+    }
+    Ok(allowed_transit(wire, relay_destinations()?))
+}
+
+fn has_transit_routes() -> std::io::Result<bool> {
+    if let Some(t) = native_routes::active() {
+        return Ok(t.has_transit());
+    }
+    Ok(relay_destinations()?[0].is_some())
+}
+
+/// Verify that a separately queued custody reply reaches the expected upstream peer.
+fn return_route(node: u64, peer: &str) -> std::io::Result<bool> {
+    if let Some(t) = native_routes::active() {
+        return Ok(t
+            .contacts
+            .iter()
+            .any(|c| c.peer == peer && c.destinations.contains(&node)));
+    }
+    Ok(alternate_peer()?.is_some_and(|r| r.destination == node && r.eid == peer))
+}
+
+#[derive(Copy, Clone)]
+enum CustodyScope {
+    Destination(u64),
+    RecordedOffers,
+}
+
+impl From<u64> for CustodyScope {
+    fn from(d: u64) -> Self {
+        Self::Destination(d)
+    }
+}
+
+/// Independent return sessions can deliver a delayed signal after a handover.
+fn peer_scope(local: &str, peer: &str) -> std::io::Result<Option<CustodyScope>> {
+    if let Some(t) = native_routes::active() {
+        return Ok(t
+            .contacts
+            .iter()
+            .any(|c| c.peer == peer)
+            .then_some(CustodyScope::RecordedOffers));
+    }
+    Ok(peer_transit_destination(local, peer)?.map(CustodyScope::Destination))
 }
 
 /// Limit asynchronously received custody signals to the destination owned by
@@ -900,6 +1044,7 @@ fn send_tcpcl_frame(
         key,
         1,
         None,
+        PRIMARY_CONTACT,
     )
 }
 
@@ -936,6 +1081,7 @@ impl CustodyOffer {
         wire: &[u8],
         transfer: bpsec_bplib_rust::custody::CustodyTransfer,
         now: u64,
+        peer: &str,
     ) -> std::io::Result<Self> {
         use sha2::{Digest, Sha256};
         use std::io;
@@ -948,12 +1094,16 @@ impl CustodyOffer {
         } else {
             subject.creation_time_ms.saturating_add(subject.lifetime_ms)
         };
-        store.arm_custody_retry(
-            frame,
-            now,
-            now.saturating_add(custody_retry_ms()?)
-                .min(expiry.saturating_add(1)),
-        )?;
+        let due = now
+            .saturating_add(custody_retry_ms()?)
+            .min(expiry.saturating_add(1));
+        if native_routes::active().is_some() {
+            if !store.arm_peer_offer(frame, peer, now, due)? {
+                return Err(io::Error::other("custody offer no longer eligible"));
+            }
+        } else {
+            store.arm_custody_retry(frame, now, due)?;
+        }
         Ok(Self {
             id: frame[..16].try_into().unwrap(),
             digest: Sha256::digest(frame).into(),
@@ -1010,6 +1160,39 @@ fn apply_offer_signals(
     Ok(refused)
 }
 
+/// A plan handover can wake two senders while a socket is still in flight.
+struct DispatchClaim([u8; 16]);
+static CLAIMS: Mutex<std::collections::BTreeSet<[u8; 16]>> =
+    Mutex::new(std::collections::BTreeSet::new());
+impl DispatchClaim {
+    /// Skip a frame still owned by a sender from the previous contact window.
+    fn held(frame: &[u8]) -> bool {
+        frame.get(..16).is_some_and(|id| {
+            CLAIMS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(id)
+        })
+    }
+
+    fn take(frame: &[u8]) -> Option<Self> {
+        let id = frame.get(..16)?.try_into().ok()?;
+        CLAIMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id)
+            .then_some(Self(id))
+    }
+}
+impl Drop for DispatchClaim {
+    fn drop(&mut self) {
+        CLAIMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 fn send_connected_frame(
     store: &Store,
@@ -1021,6 +1204,7 @@ fn send_connected_frame(
     key: Option<&[u8; 32]>,
     burst: usize,
     report_node: Option<u64>,
+    contact: u32,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{
         bpsec::custody_transfer,
@@ -1046,10 +1230,7 @@ fn send_connected_frame(
             "unexpected TCPCL peer identity",
         ));
     }
-    let relay_node = allowed_transit(
-        frame.get(16..).ok_or(io::ErrorKind::InvalidData)?,
-        relay_destinations()?,
-    );
+    let relay_node = configured_transit(frame.get(16..).ok_or(io::ErrorKind::InvalidData)?)?;
     let mut duplex = DuplexInbox::default();
     let mut id = 0u64;
     let refused = std::cell::Cell::new(false);
@@ -1066,7 +1247,7 @@ fn send_connected_frame(
                 refused.set(true);
             }
             if transit_custody_enabled() {
-                if let Some(dest) = peer_transit_destination(local_node, expected_peer)? {
+                if let Some(dest) = peer_scope(local_node, expected_peer)? {
                     apply_transit_ccs(store, incoming, local_admin, remote, dest, time)?;
                 }
             }
@@ -1085,11 +1266,27 @@ fn send_connected_frame(
         Ok(())
     };
     let mut current = std::borrow::Cow::Borrowed(frame);
+    let mut claims = Vec::new();
     let mut offered = Vec::<[u8; 16]>::new();
     loop {
         let frame = current.as_ref();
         let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+        if let Some(plan) = native_routes::active() {
+            if wire_destination(frame).and_then(|d| plan.lookup(d, now))
+                != Some(contact.trailing_zeros() as usize)
+                || !contact_open(contact)
+            {
+                break;
+            }
+            let Some(claim) = DispatchClaim::take(frame) else {
+                break;
+            };
+            if !store.is_pending(frame)? {
+                break;
+            }
+            claims.push(claim);
+        }
         let transit = transit_destination(bundle, relay_node);
         let aged = match transit {
             Some(destination) => Some(transit_wire(store, frame, now, destination)?),
@@ -1121,7 +1318,7 @@ fn send_connected_frame(
             bundle
         };
         if let Some(transfer) = custody {
-            let offer = CustodyOffer::arm(store, frame, bundle, transfer, now)?;
+            let offer = CustodyOffer::arm(store, frame, bundle, transfer, now, expected_peer)?;
             offer.trace("offer");
             outstanding.borrow_mut().push(offer);
         }
@@ -1159,12 +1356,17 @@ fn send_connected_frame(
             && transit.is_some()
             && custody.is_some()
             && !refused.get()
-            && contact_open(PRIMARY_CONTACT)
+            && contact_open(contact)
         {
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+            let plan = native_routes::active();
             let next = store
                 .oldest_eligible(now, |candidate| {
-                    !offered.iter().any(|id| candidate.starts_with(id))
+                    plan.as_ref().is_none_or(|t| {
+                        !DispatchClaim::held(candidate)
+                            && wire_destination(candidate).and_then(|d| t.lookup(d, now))
+                                == Some(contact.trailing_zeros() as usize)
+                    }) && !offered.iter().any(|id| candidate.starts_with(id))
                         && transit_destination(&candidate[16..], relay_node).is_some()
                         && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
                 })
@@ -1227,29 +1429,38 @@ fn apply_transit_ccs(
     wire: &[u8],
     local: Ipn,
     downstream: Ipn,
-    destination: u64,
+    scope: impl Into<CustodyScope>,
     now: u64,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{bpsec::custody_transfer, custody::confirms_acceptance_at};
     use std::io;
 
     let signals = current_custody_signals(wire, downstream, local, now)?;
-    while let Some(frame) = store
-        .oldest_matching(|frame| {
-            transit_destination(&frame[16..], Some(destination)).is_some()
-                && custody_transfer(&frame[16..]).is_ok_and(|transfer| {
-                    transfer.is_some_and(|transfer| {
-                        transfer.admin == local
-                            && confirms_acceptance_at(
-                                &signals,
-                                transfer,
-                                transit_metadata(&frame[16..]).ok().map(|b| b.destination),
-                            )
-                    })
+    let scope = scope.into();
+    let peer = format!("ipn:{}.0", downstream.0);
+    loop {
+        let matches = |frame: &[u8]| {
+            custody_transfer(&frame[16..]).is_ok_and(|transfer| {
+                transfer.is_some_and(|transfer| {
+                    transfer.admin == local
+                        && confirms_acceptance_at(
+                            &signals,
+                            transfer,
+                            transit_metadata(&frame[16..]).ok().map(|b| b.destination),
+                        )
                 })
-        })
-        .map_err(io::Error::other)?
-    {
+            })
+        };
+        let frame = match scope {
+            CustodyScope::RecordedOffers => store.oldest_offered_match(&peer, matches),
+            CustodyScope::Destination(destination) => store.oldest_matching(|frame| {
+                transit_destination(&frame[16..], Some(destination)).is_some() && matches(frame)
+            }),
+        }
+        .map_err(io::Error::other)?;
+        let Some(frame) = frame else {
+            break;
+        };
         store.release_local(&frame)?;
     }
     Ok(())
@@ -1287,10 +1498,16 @@ fn alternate_peer() -> std::io::Result<Option<AlternatePeer>> {
 
 /// Partition the queue by ultimate BP destination, including administrative reports.
 fn uses_alternate(frame: &[u8], destination: u64) -> bool {
-    frame.get(16..).is_some_and(|wire| {
+    wire_destination(frame) == Some(destination)
+}
+
+/// Decode the final node for application and administrative bundles.
+fn wire_destination(frame: &[u8]) -> Option<u64> {
+    frame.get(16..).and_then(|wire| {
         transit_metadata(wire)
             .or_else(|_| Bundle::decode_legacy_admin(wire))
-            .is_ok_and(|bundle| bundle.destination.0 == destination)
+            .ok()
+            .map(|bundle| bundle.destination.0)
     })
 }
 
@@ -1369,6 +1586,7 @@ fn forward_tcpcl_route(
         key,
         burst,
         report_node,
+        contact,
     )?;
     Ok(true)
 }
@@ -1514,13 +1732,21 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Some(pacing) = worker_sleep() else {
         return false;
     };
-    let peer = match std::env::var("RUST_BPNODE_PEER") {
-        Ok(value) => match value.parse::<std::net::SocketAddr>() {
-            Ok(peer) => peer,
+    if RustBpNode_LoadRoutes() == 0 {
+        return false;
+    }
+    let table = native_routes::active();
+    let peer = if let Some(t) = &table {
+        t.contacts[0].address
+    } else {
+        match std::env::var("RUST_BPNODE_PEER") {
+            Ok(value) => match value.parse::<std::net::SocketAddr>() {
+                Ok(peer) => peer,
+                Err(_) => return false,
+            },
+            Err(std::env::VarError::NotPresent) => return !transit_custody_enabled(),
             Err(_) => return false,
-        },
-        Err(std::env::VarError::NotPresent) => return !transit_custody_enabled(),
-        Err(_) => return false,
+        }
     };
     let Ok(tcpcl) = tcpcl_identities() else {
         return false;
@@ -1535,7 +1761,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         return false;
     }
     if transit_custody_enabled()
-        && (tcpcl.is_none() || (!transit_duplex_ccs() && alternate.is_none()))
+        && (tcpcl.is_none() || (!transit_duplex_ccs() && alternate.is_none() && table.is_none()))
     {
         eprintln!("transit custody requires a primary TCPCL route and a configured return path");
         return false;
@@ -1543,10 +1769,10 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
-    let Ok([relay, _]) = relay_destinations() else {
+    let Ok(relay) = has_transit_routes() else {
         return false;
     };
-    if relay.is_some() && (key.is_some() || tcpcl.is_none()) {
+    if relay && (key.is_some() || tcpcl.is_none()) {
         return false;
     }
     let Ok(report_node) = expiration_report_node() else {
@@ -1582,8 +1808,23 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     if workers
         .start("bpnode-handoff".into(), move |stop| {
             let mut inbox = None;
+            let path = std::env::var_os("RUST_BPNODE_ROUTING_TABLE").map(std::path::PathBuf::from);
+            let mut last = String::new();
+            let mut checked = Instant::now();
             while wait_for_worker_cycle(&stop, pacing) {
                 let result = (|| {
+                    if let Some(path) = path
+                        .as_ref()
+                        .filter(|_| checked.elapsed() >= Duration::from_secs(1))
+                    {
+                        checked = Instant::now();
+                        if let Err(e) = native_routes::refresh(path, &mut last) {
+                            eprintln!("Rust BPNode retaining active routing plan: {e}");
+                        }
+                        if let (Some(plan), Some(now)) = (native_routes::active(), dtn_now_ms()) {
+                            expire_unrouted(&output, &plan, now, report_node)?;
+                        }
+                    }
                     if inbox.is_none() && std::path::Path::new(INBOX).is_file() {
                         inbox = Some(
                             Store::open(std::path::Path::new(INBOX))
@@ -1608,7 +1849,14 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let alt_dest = alternate.as_ref().map(|route| route.destination);
     if let Some((local, remote)) = tcpcl {
         let mut routes = vec![(PRIMARY_CONTACT, peer, remote, store, burst)];
-        if let Some(route) = alternate {
+        if let Some(t) = &table {
+            for (i, c) in t.contacts.iter().enumerate().skip(1) {
+                let Ok(q) = Store::open(outbox) else {
+                    return false;
+                };
+                routes.push((1u32 << i, c.address, c.peer.clone(), q, burst));
+            }
+        } else if let Some(route) = alternate {
             let Ok(second) = Store::open(outbox) else {
                 return false;
             };
@@ -1616,6 +1864,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         }
         for (contact, address, remote, queue, batch) in routes {
             let local = local.clone();
+
             if workers
                 .start(format!("bpnode-egress-{contact}"), move |stop| {
                     let mut redial = ContactRedial {
@@ -1624,7 +1873,13 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     };
                     while wait_for_worker_cycle(&stop, pacing) {
                         let Some(now) = dtn_now_ms() else { continue };
+                        let snapshot = native_routes::active();
                         let frame = queue.oldest_eligible(now, |frame| {
+                            if let Some(t) = &snapshot {
+                                return !DispatchClaim::held(frame)
+                                    && wire_destination(frame).and_then(|d| t.lookup(d, now))
+                                        == Some(contact.trailing_zeros() as usize);
+                            }
                             alt_dest.is_some_and(|d| uses_alternate(frame, d))
                                 == (contact == ALTERNATE_CONTACT)
                         });
@@ -1686,6 +1941,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
 #[no_mangle]
 pub extern "C" fn RustBpNode_StopEgress() {
     drop(EGRESS.lock().unwrap_or_else(|e| e.into_inner()).take());
+    native_routes::clear();
 }
 
 /// Report the number of frames successfully acknowledged by the downstream peer.
@@ -1757,7 +2013,7 @@ fn receive_tcpcl_with_limit(
     let upstream =
         peer.node_id == expected_peer || additional_ingress_peers()?.contains(&peer.node_id);
     let downstream = if transit_custody_enabled() {
-        peer_transit_destination(local_node, &peer.node_id)?
+        peer_scope(local_node, &peer.node_id)?
     } else {
         None
     };
@@ -1781,9 +2037,9 @@ fn receive_tcpcl_with_limit(
         let ccs_route = downstream.filter(|_| {
             !upstream
                 || Bundle::decode_legacy_admin(wire)
-                    .is_ok_and(|bundle| bundle.payload.starts_with(&[0x82, 13]))
+                    .is_ok_and(|b| b.payload.starts_with(&[0x82, 13]))
         });
-        let result = if let Some(destination) = ccs_route {
+        let result = if let Some(scope) = ccs_route {
             let outbox =
                 Store::open(std::path::Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
@@ -1792,7 +2048,7 @@ fn receive_tcpcl_with_limit(
                 wire,
                 tcpcl_admin_eid(local_node)?,
                 tcpcl_admin_eid(&peer.node_id)?,
-                destination,
+                scope,
                 now,
             )
         } else {
@@ -1850,7 +2106,7 @@ fn admit_tcpcl_wire(
         return Ok(());
     }
     if key.is_none() {
-        if let Some(destination) = allowed_transit(wire, relay_destinations()?) {
+        if let Some(destination) = configured_transit(wire)? {
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
             if transit_custody_enabled()
                 && bpsec_bplib_rust::bpsec::custody_transfer(wire)
@@ -1861,10 +2117,7 @@ fn admit_tcpcl_wire(
                 let duplex = transit_duplex_ccs();
                 if local.0 == destination
                     || upstream.0 == destination
-                    || (!duplex
-                        && !alternate_peer()?.is_some_and(|route| {
-                            route.destination == upstream.0 && route.eid == expected_peer
-                        }))
+                    || (!duplex && !return_route(upstream.0, expected_peer)?)
                 {
                     return Err(io::Error::other("invalid transit custody return route"));
                 }
@@ -1917,6 +2170,11 @@ fn admit_tcpcl_wire(
         wire
     };
     let bundle = decode_local_data(wire)?;
+    if native_routes::active().is_some() && bundle.destination.0 != tcpcl_admin_eid(local_node)?.0 {
+        return Err(io::Error::other(
+            "nonlocal destination lacks transit permission",
+        ));
+    }
     if bundle.creation_time_ms == 0
         && bpsec_bplib_rust::bpsec::bundle_age_ms(wire)
             .map_err(io::Error::other)?
@@ -1929,14 +2187,12 @@ fn admit_tcpcl_wire(
     }
     if let Some(transfer) = custody {
         let local = tcpcl_admin_eid(local_node)?.0;
-        let alternate = alternate_peer()?
-            .ok_or_else(|| io::Error::other("custody requires an upstream return route"))?;
+
         if bundle.destination != Ipn(local, 1)
             || transfer.admin.1 != 0
             || transfer.admin.0 == 0
             || expected_peer != format!("ipn:{}.0", transfer.admin.0)
-            || alternate.destination != transfer.admin.0
-            || alternate.eid != expected_peer
+            || !return_route(transfer.admin.0, expected_peer)?
         {
             return Err(io::Error::other(
                 "custody endpoints do not match the local delivery and return route",
@@ -2143,10 +2399,10 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
-    let Ok([relay, _]) = relay_destinations() else {
+    let Ok(relay) = has_transit_routes() else {
         return false;
     };
-    if relay.is_some() && (key.is_some() || tcpcl.is_none()) {
+    if relay && (key.is_some() || tcpcl.is_none()) {
         return false;
     }
     let Ok(archive) = inbound_archive(tcpcl.is_some()) else {
@@ -2272,7 +2528,9 @@ pub extern "C" fn RustBpNode_Deliver(
             Err(_) => return -1,
         }
     }
-    if allowed_transit(&frame[16..], relay_destinations().unwrap_or([None, None]))
+    if configured_transit(&frame[16..])
+        .ok()
+        .flatten()
         .is_some_and(|destination| destination != node)
     {
         return if store.stage_transit_handoff(&frame).is_ok() {
@@ -3145,7 +3403,8 @@ mod tests {
             "ipn:43.0",
             None,
             3,
-            None
+            None,
+            PRIMARY_CONTACT
         )
         .is_err());
         peer.join().unwrap();
@@ -3621,6 +3880,29 @@ mod tests {
         assert!(!discard_expired(&store, &frame, 1010, None, None).unwrap());
         assert!(discard_expired(&store, &frame, 1011, None, None).unwrap());
         admit(&store, &bundle).unwrap();
+        assert!(store.oldest().unwrap().is_none());
+    }
+
+    /// An expired subject cannot wait indefinitely for an unavailable route.
+    #[test]
+    fn expiry_continues_in_a_routing_gap() {
+        use bpsec_bplib_rust::flight_ingress::admit;
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let plan =
+            native_routes::Routes::parse("ipn:50.0 127.0.0.1:4556 transit 43 990 1009").unwrap();
+        let bundle = Bundle {
+            destination: Ipn(43, 1),
+            source: Ipn(42, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: b"gap",
+        };
+        admit(&store, &bundle).unwrap();
+        expire_unrouted(&store, &plan, 1010, None).unwrap();
+        assert!(store.oldest().unwrap().is_some());
+        expire_unrouted(&store, &plan, 1011, None).unwrap();
         assert!(store.oldest().unwrap().is_none());
     }
 

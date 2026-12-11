@@ -1,0 +1,6 @@
+# Immediate TCPCL peer, peer socket, admission policy, ultimate IPN node(s).
+# Example loopback addresses. Replace with the deployed contacts.
+ipn:70.0 127.0.0.1:39070 transit 50
+ipn:71.0 127.0.0.1:39071 transit 51
+ipn:72.0 127.0.0.1:39072 transit 52
+ipn:73.0 127.0.0.1:39073 transit 53

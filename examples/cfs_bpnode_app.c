@@ -19,6 +19,9 @@
 #endif
 
 extern void RustBpNode_SetContacts(uint32 mask);
+extern uint32 RustBpNode_LoadRoutes(void);
+extern uint64 RustBpNode_ContactDestination(uint32 contact, uint32 item, uint64 legacy);
+static uint32 ProvisionedContacts;
 extern void RustBpNode_SetSchedule(uint64 primary_start, uint64 primary_end,
                                    uint64 alternate_start, uint64 alternate_end);
 #ifdef RUST_BPNODE_CONTACT_SMOKE
@@ -229,9 +232,9 @@ typedef enum {
     CONTACT_STOPPED = BPLIB_CLA_STOPPED
 } ContactState;
 
-static bool ChangeContact(ContactState states[2], uint32 id, CFE_MSG_FcnCode_t code)
+static bool ChangeContact(ContactState states[32], uint32 id, CFE_MSG_FcnCode_t code)
 {
-    if (id >= 2)
+    if (id >= 32 || !(ProvisionedContacts & ((uint32)1 << id)))
     {
         return false;
     }
@@ -260,10 +263,14 @@ static bool ChangeContact(ContactState states[2], uint32 id, CFE_MSG_FcnCode_t c
 }
 
 /** Intersect operator contact state with the active Contacts table. */
-static uint32 EffectiveContacts(uint32 configured, const ContactState states[2])
+static uint32 EffectiveContacts(uint32 configured, const ContactState states[32])
 {
-    return configured & ((states[0] == CONTACT_STARTED ? 1u : 0u) |
-                         (states[1] == CONTACT_STARTED ? 2u : 0u));
+    uint32 started = 0;
+    for (uint32 id = 0; id < 32; ++id)
+    {
+        if (states[id] == CONTACT_STARTED) started |= (uint32)1 << id;
+    }
+    return configured & started & ProvisionedContacts;
 }
 
 /** Map a validated mission packet to the Rust command interface. */
@@ -571,8 +578,8 @@ static bool SendStorageHousekeeping(void)
     return CFE_SB_TransmitMsg(&packet.TelemetryHeader.Msg, true) == CFE_SUCCESS;
 }
 
-/** Publish the operator lifecycle state of the two native outbound contacts. */
-static void SendContactHousekeeping(const ContactState states[2], uint64 primary, uint64 alternate)
+/** Publish the operator lifecycle state of the provisioned contacts which fit the mission packet. */
+static void SendContactHousekeeping(const ContactState states[32], uint64 primary, uint64 alternate)
 {
     static BPNode_ChannelContactStatHkTlm_t packet;
     if (CFE_MSG_Init(&packet.TelemetryHeader.Msg,
@@ -582,10 +589,20 @@ static void SendContactHousekeeping(const ContactState states[2], uint64 primary
         CFE_ES_WriteToSysLog("RUST_BPNODE: contact housekeeping initialization failed\n");
         return;
     }
-    packet.Payload.ContactStatus[0].State = states[0];
-    packet.Payload.ContactStatus[1].State = states[1];
-    packet.Payload.ContactStatus[0].DestEIDs[0] = ContactDestination(primary);
-    packet.Payload.ContactStatus[1].DestEIDs[0] = ContactDestination(alternate);
+    memset(&packet.Payload, 0, sizeof(packet.Payload));
+    /* The mission ABI fixes the number of reportable contacts and patterns. */
+    for (size_t id = 0; id < sizeof(packet.Payload.ContactStatus) / sizeof(packet.Payload.ContactStatus[0]) && id < 32; ++id)
+    {
+        if (!(ProvisionedContacts & ((uint32)1 << id))) continue;
+        packet.Payload.ContactStatus[id].State = states[id];
+        uint64 legacy = id == 0 ? primary : (id == 1 ? alternate : 0);
+        for (size_t n = 0; n < sizeof(packet.Payload.ContactStatus[id].DestEIDs) / sizeof(packet.Payload.ContactStatus[id].DestEIDs[0]); ++n)
+        {
+            uint64 dest = RustBpNode_ContactDestination(id, n, legacy);
+            if (n && !dest) break;
+            packet.Payload.ContactStatus[id].DestEIDs[n] = ContactDestination(dest);
+        }
+    }
     ReadHousekeepingTime(&packet.Payload.MonotonicTime, &packet.Payload.CorrelationFactor);
     CFE_SB_TimeStampMsg(&packet.TelemetryHeader.Msg);
     if (CFE_SB_TransmitMsg(&packet.TelemetryHeader.Msg, true) != CFE_SUCCESS)
@@ -614,10 +631,10 @@ static CFE_Status_t ReadTableWord(CFE_TBL_Handle_t table, uint32 *value)
     return status;
 }
 
-/** Accept only the primary and alternate contact enable bits. */
+/** Accept only provisioned contact enable bits. */
 static int32 ValidateContacts(void *data)
 {
-    return *(const uint32 *)data <= 3 ? CFE_SUCCESS : -1;
+    return (*(const uint32 *)data & ~ProvisionedContacts) == 0 ? CFE_SUCCESS : -1;
 }
 
 typedef struct
@@ -669,11 +686,19 @@ void RustBpNode_AppMain(void)
     CFE_TBL_Handle_t schedule_table;
     const RustBpNode_Schedule_t default_schedule = {0};
     uint32 contacts;
-    ContactState contactStates[2] = {CONTACT_STARTED, CONTACT_STARTED};
+    ContactState contactStates[32];
+    ProvisionedContacts = RustBpNode_LoadRoutes();
+    if (!ProvisionedContacts)
+    {
+        CFE_ES_WriteToSysLog("RUST_BPNODE: invalid outbound routing table\n");
+        CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
+        return;
+    }
+    for (uint32 id = 0; id < 32; ++id) contactStates[id] = CONTACT_STARTED;
 #ifdef RUST_BPNODE_CONTACT_SMOKE
     const uint32 default_contacts = 0;
 #else
-    const uint32 default_contacts = 3;
+    const uint32 default_contacts = ProvisionedContacts;
 #endif
     const uint32 default_timeout = 250;
 

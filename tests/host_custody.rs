@@ -487,3 +487,38 @@ fn handoff_preserves_refreshed_signal_during_copy() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A delayed acceptance remains attributable after restart and through a route change.
+#[test]
+fn custody_offer_peers_survive_restart_until_release() {
+    let path = std::env::temp_dir().join(format!(
+        "bpnode-offers-{}-{}.db",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let frame = [7; 32];
+    {
+        let store = Store::open(&path).unwrap();
+        store.accept(&frame).unwrap();
+        assert!(store.arm_peer_offer(&frame, "ipn:70.0", 20, 50).unwrap());
+        assert!(!store.arm_peer_offer(&frame, "ipn:71.0", 49, 80).unwrap());
+    }
+    let store = Store::open(&path).unwrap();
+    let offered = |peer| {
+        store
+            .oldest_offered_match(peer, |f| f == frame)
+            .unwrap()
+            .is_some()
+    };
+    assert!(offered("ipn:70.0"));
+    assert!(!offered("ipn:71.0"));
+    assert!(store.arm_peer_offer(&frame, "ipn:71.0", 50, 80).unwrap());
+    assert!(offered("ipn:70.0") && offered("ipn:71.0"));
+    store.release_local(&frame).unwrap();
+    assert!(!offered("ipn:70.0") && !offered("ipn:71.0"));
+    drop(store);
+    fs::remove_file(path).unwrap();
+}
