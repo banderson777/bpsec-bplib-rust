@@ -16,9 +16,11 @@ ROOT=Path(__file__).resolve().parents[2]
 EPOCH=946684800000
 
 
-def compile_host():
+def compile_host(tcpcl_only=False):
     """Locate Cargo's optimized native-worker test executable without guessing its hash."""
     cmd=['cargo','test','--locked','--release','--example','cfs_bpnode_app','--no-run','--message-format=json']
+    if tcpcl_only:
+        cmd.extend(['--no-default-features','--features','tcpcl'])
     output=subprocess.check_output(cmd,cwd=ROOT,text=True)
     return next(r['executable'] for r in map(json.loads,output.splitlines()) if r.get('executable'))
 
@@ -82,7 +84,11 @@ def expected(node,seq,size):
 
 def run(args):
     """Start all roles, collect synchronized samples, verify every payload and wait for drain."""
-    exe=compile_host()
+    # Historical fixed-phase replay drivers provide a no-argument host factory.
+    tcpcl_only=getattr(args,'tcpcl_only',False)
+    exe=compile_host(True) if tcpcl_only else compile_host()
+    pages=getattr(args,'db_max_pages',None)
+    replay=getattr(args,'replay_seconds',None)
     root=args.directory.resolve()
     root.mkdir(parents=True,exist_ok=False)
     policies,edges=plans(0,args.hours*3600,args.scale,args.redundant)
@@ -110,6 +116,11 @@ def run(args):
             (folder/'routes').write_text(routes+links)
             upstream=[a for a,peers in policies.items() if n in peers]
             env={k:v for k,v in os.environ.items() if not k.startswith(('RUST_BPNODE_','BPNODE_'))}
+            # Deliberately do not inherit a workstation policy or lab keys.
+            if pages is not None:
+                env['RUST_BPNODE_DB_MAX_PAGES']=str(pages)
+            if replay is not None:
+                env['RUST_BPNODE_REPLAY_SECONDS']=str(replay)
             env.update(LAB_NODE=str(n),LAB_COUNT=str(args.count),LAB_SIZE=str(args.bytes),
                        RUST_BPNODE_TCPCL_LOCAL_EID=f'ipn:{n}.0', RUST_BPNODE_LISTEN=addr[n],
                        RUST_BPNODE_ROUTING_TABLE='routes',RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY='1',
@@ -211,6 +222,7 @@ def run(args):
                                      seconds_since_start=round(observed[p],3)))
         (root/'result.json').write_text(json.dumps(dict(elapsed_s=round(elapsed,3),bundles=len(manifest),
             payload_bytes=args.bytes,session_bundles=args.session_bundles,scale=args.scale,horizon_hours=args.hours,outstanding=0,
+            db_max_pages=pages,replay_seconds=replay,tcpcl_only=tcpcl_only,
             routing="redundant" if args.redundant else "coverage",nodes=summary,deliveries=manifest),indent=2))
         print(root/'result.json')
     finally:
@@ -230,10 +242,16 @@ if __name__=='__main__':
     parser.add_argument('--count',type=int,default=12)
     parser.add_argument('--bytes',type=int,default=8192)
     parser.add_argument('--session-bundles',type=int,choices=range(1,33),default=1,help='maximum transfers per TCPCL session')
+    parser.add_argument('--db-max-pages',type=int,help='SQLite main-image page ceiling per queue')
+    parser.add_argument('--replay-seconds',type=int,help='retain released identities for at least this many wall seconds')
+    parser.add_argument('--tcpcl-only',action='store_true',help='build workers with only TCPCL, excluding STCP and Pause')
     parser.add_argument('--redundant',action='store_true',help='enable alternative orbital and ground contacts for CGR')
     parser.add_argument('--hours',type=int,default=30)
     parser.add_argument('--scale',type=int,default=1500)
     args=parser.parse_args()
+    for limit in [args.db_max_pages,args.replay_seconds]:
+        if limit is not None and not 1<=limit<=4294967295:
+            parser.error('storage settings must be positive unsigned 32-bit values')
     if min(args.hours,args.count,args.scale)<1 or not 16<=args.bytes<=16000:
         parser.error('positive hours/count/scale and 16..16000 payload bytes required')
     run(args)

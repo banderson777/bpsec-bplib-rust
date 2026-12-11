@@ -74,7 +74,7 @@ done
 
 Set the three native paths as described in the [BPNode instructions](../../../README.md#rust-bpnode-flight-interface-prototype). For size checks, rebuild outside the smoke script without its test defines and measure the linked files with `stat -c '%n %s'`. Use separate output directories or copy each variant before rebuilding.
 
-To repeat a controlled network trial from the repository root, use the [fixed-phase replay](../2026-12-11-session-batching/replay/) with a fresh scratch directory. The host is a release-mode test executable, not the stripped module. Add `--no-default-features` to the Cargo line for minimal. For the heavy run retain 1,024 in the script, use `node_1:4` for session.py and `node_1:1024` for verify.py. Test keys are deterministic fixtures only.
+To repeat a controlled network trial from the repository root, use the [fixed-phase replay](../2026-12-11-session-batching/replay/) with a fresh scratch directory. The host is a release-mode test executable, not the stripped module. For this historical comparison at `efd6a14`, add `--no-default-features` for minimal. With [selectable transports](../../storage-and-transports.md), use `--no-default-features --features stcp,tcpcl` instead. For the heavy run retain 1,024 in the script, use `node_1:4` for session.py and `node_1:1024` for verify.py. Test keys are deterministic fixtures only.
 
 ```sh
 run=$(mktemp -d)

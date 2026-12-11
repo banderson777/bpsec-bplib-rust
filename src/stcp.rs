@@ -1,0 +1,125 @@
+//! Length-prefixed STCP wire framing.
+use std::io::{self, IoSlice, Read, Write};
+
+/// Reads a four-byte big-endian STCP length followed by an encoded bundle.
+/// Rejects empty frames and lengths above the configured limit before allocating.
+/// After an error the caller should discard the connection.
+pub fn read_stcp_frame(reader: &mut impl Read, max_len: usize) -> io::Result<Vec<u8>> {
+    let mut bundle = Vec::new();
+    read_stcp_frame_into(reader, max_len, &mut bundle)?;
+    Ok(bundle)
+}
+
+/// Reads a frame into reusable storage. Clears the buffer on error.
+pub fn read_stcp_frame_into(
+    reader: &mut impl Read,
+    max_len: usize,
+    bundle: &mut Vec<u8>,
+) -> io::Result<()> {
+    bundle.clear();
+    let mut header = [0; 4];
+    reader.read_exact(&mut header)?;
+    let length = u32::from_be_bytes(header) as usize;
+    if length == 0 || length > max_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid STCP frame length",
+        ));
+    }
+    bundle.try_reserve_exact(length).map_err(io::Error::other)?;
+    bundle.resize(length, 0);
+    if let Err(error) = reader.read_exact(bundle) {
+        bundle.clear();
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Writes an encoded bundle with its four-byte big-endian STCP length.
+/// Rejects invalid lengths before writing. Discard a connection after an I/O error.
+pub fn write_stcp_frame(writer: &mut impl Write, bundle: &[u8], max_len: usize) -> io::Result<()> {
+    let length = u32::try_from(bundle.len())
+        .ok()
+        .filter(|_| !bundle.is_empty() && bundle.len() <= max_len)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid STCP frame length"))?;
+    let header = length.to_be_bytes();
+    let mut buffers = [IoSlice::new(&header), IoSlice::new(bundle)];
+    let mut remaining = &mut buffers[..];
+    while !remaining.is_empty() {
+        match writer.write_vectored(remaining) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => IoSlice::advance_slices(&mut remaining, written),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_wire_format_and_round_trips() {
+        let mut wire = Vec::new();
+        write_stcp_frame(&mut wire, b"BP", 2).unwrap();
+        assert_eq!(wire, b"\0\0\0\x02BP");
+        assert_eq!(read_stcp_frame(&mut wire.as_slice(), 2).unwrap(), b"BP");
+    }
+
+    #[test]
+    fn handles_short_writes_across_frame_boundaries() {
+        struct ShortWriter(Vec<u8>);
+
+        impl Write for ShortWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let written = bytes.len().min(3);
+                self.0.extend_from_slice(&bytes[..written]);
+                Ok(written)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = ShortWriter(Vec::new());
+        write_stcp_frame(&mut writer, b"BPv7", 4).unwrap();
+        assert_eq!(writer.0, b"\0\0\0\x04BPv7");
+    }
+
+    #[test]
+    fn reuses_receive_capacity_and_clears_partial_frames() {
+        let mut bundle = Vec::with_capacity(32);
+        let capacity = bundle.capacity();
+        let mut wire = &b"\0\0\0\x04BPv7\0\0\0\x02BP\0\0\0\x02B"[..];
+
+        read_stcp_frame_into(&mut wire, 32, &mut bundle).unwrap();
+        assert_eq!(bundle, b"BPv7");
+        read_stcp_frame_into(&mut wire, 32, &mut bundle).unwrap();
+        assert_eq!(bundle, b"BP");
+        assert!(read_stcp_frame_into(&mut wire, 32, &mut bundle).is_err());
+        assert!(bundle.is_empty());
+        assert_eq!(bundle.capacity(), capacity);
+    }
+
+    #[test]
+    fn rejects_oversize_empty_and_truncated_frames() {
+        for wire in [b"\0\0\0\x03".as_slice(), b"\0\0\0\0".as_slice()] {
+            assert_eq!(
+                read_stcp_frame(&mut &wire[..], 2).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        assert_eq!(
+            read_stcp_frame(&mut &b"\0\0\0\x02B"[..], 2)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let mut wire = Vec::new();
+        assert!(write_stcp_frame(&mut wire, b"BP", 1).is_err());
+        assert!(wire.is_empty());
+    }
+}

@@ -1,19 +1,31 @@
 #!/usr/bin/env bash
-# Run from a Linux checkout. Use the compiler's source dependency list, so
-# removing symbols at link time cannot mask an accidentally compiled protocol.
+# Check compiler inputs, not just symbols retained after linking. Test all
+# transport/Pause combinations, including a library with no CLA.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for mode in minimal default; do
+for mode in default stcp,tcpcl stcp stcp,pause tcpcl tcpcl,pause none pause; do
+    echo "Testing features: $mode"
     flags=()
-    if [[ $mode == minimal ]]; then flags=(--no-default-features); fi
+    selected=$mode
+    if [[ $mode == default ]]; then
+        selected=stcp,tcpcl,pause
+    else
+        flags=(--no-default-features)
+        if [[ $mode != none ]]; then flags+=(--features "$mode"); fi
+    fi
     cargo build --locked --lib --target-dir target "${flags[@]}"
     deps=target/debug/libbpsec_bplib_rust.d
     test -s "$deps"
-    compiled=0
-    if grep -Fq '/src/pause.rs' "$deps"; then compiled=1; fi
-    if [[ $mode == minimal && $compiled != 0 || $mode == default && $compiled != 1 ]]; then
-        echo "Unexpected Pause source inclusion for $mode" >&2
-        exit 1
-    fi
+    for module in pause stcp tcpcl tcpcl_tls; do
+        feature=${module%_tls}
+        compiled=0
+        expected=0
+        if grep -Fq "/src/$module.rs" "$deps"; then compiled=1; fi
+        if [[ ,$selected, == *,$feature,* ]]; then expected=1; fi
+        if [[ $compiled != "$expected" ]]; then
+            echo "Unexpected $module source selection for $mode" >&2
+            exit 1
+        fi
+    done
     cargo test --locked --all-targets --target-dir target "${flags[@]}"
 done

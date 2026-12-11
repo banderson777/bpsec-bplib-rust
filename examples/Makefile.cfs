@@ -9,10 +9,26 @@ BPNODE_MODULE ?= $(RUST_TARGET_DIR)/rust_bpnode_app.so
 BPNODE_PROFILE ?= dev
 # Size and protocol selection are independent. Do not silently accept typos.
 BPNODE_PAUSE ?= 1
-ifeq ($(BPNODE_PAUSE),0)
+BPNODE_STCP ?= 1
+BPNODE_TCPCL ?= 1
 BPNODE_FEATURES := --no-default-features
-else ifneq ($(BPNODE_PAUSE),1)
+ifeq ($(BPNODE_PAUSE),1)
+BPNODE_FEATURES += --features pause
+else ifneq ($(BPNODE_PAUSE),0)
 $(error BPNODE_PAUSE must be 0 or 1)
+endif
+ifeq ($(BPNODE_STCP),1)
+BPNODE_FEATURES += --features stcp
+else ifneq ($(BPNODE_STCP),0)
+$(error BPNODE_STCP must be 0 or 1)
+endif
+ifeq ($(BPNODE_TCPCL),1)
+BPNODE_FEATURES += --features tcpcl
+else ifneq ($(BPNODE_TCPCL),0)
+$(error BPNODE_TCPCL must be 0 or 1)
+endif
+ifeq ($(BPNODE_STCP)$(BPNODE_TCPCL),00)
+$(error Enable at least one convergence layer for a native application)
 endif
 ifeq ($(BPNODE_PROFILE),dev)
 BPNODE_DIR := debug

@@ -6,26 +6,33 @@ license = "Apache-2.0"
 
 [features]
 # Preserve existing builds. Minimal deployments omit experimental Pause v2.
-default = ["pause"]
+default = ["pause", "stcp", "tcpcl"]
+# Only build the native transport app when a CLA brings in this target.
+native-node = []
+stcp = ["native-node"]
+tcpcl = ["native-node", "dep:x509-parser", "dep:socket2"]
 pause = []
 
 [[example]]
 name = "cfs_stcp_smoke"
+required-features = ["stcp"]
 crate-type = ["cdylib"]
 
 [[example]]
 name = "cfs_stcp_app"
+required-features = ["stcp"]
 crate-type = ["staticlib"]
 
 [dependencies]
 openssl = "0.10.82"
-socket2 = "0.5.7"
+socket2 = { version = "0.5.7", optional = true }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 sha2 = "0.10"
-x509-parser = { version = "0.18.1", default-features = false }
+x509-parser = { version = "0.18.1", optional = true, default-features = false }
 
 [[example]]
 name = "cfs_bpnode_app"
+required-features = ["native-node"]
 crate-type = ["staticlib"]
 
 # Size-oriented host executables and opt-in native cFE deployment builds.
@@ -36,3 +43,59 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[[example]]
+name = "cfs_stcp_peer"
+required-features = ["stcp"]
+
+[[example]]
+name = "stcp_chain"
+required-features = ["stcp"]
+
+[[example]]
+name = "report_collector"
+required-features = ["tcpcl"]
+
+[[example]]
+name = "native_expiration_report"
+required-features = ["tcpcl"]
+
+[[example]]
+name = "tcpcl_legacy_source"
+required-features = ["tcpcl"]
+
+[[example]]
+name = "tcpcl_probe"
+required-features = ["tcpcl"]
+
+[[example]]
+name = "tcpcl_relay"
+required-features = ["tcpcl"]
+
+[[test]]
+name = "tcpcl"
+required-features = ["tcpcl"]
+
+[[test]]
+name = "tcpcl_tls"
+required-features = ["tcpcl"]
+
+[[test]]
+name = "hdtn_native_custody"
+required-features = ["tcpcl"]
+
+[[test]]
+name = "connection"
+required-features = ["stcp"]
+
+[[test]]
+name = "build_features"
+required-features = ["stcp"]
+
+[[bin]]
+name = "custody_node"
+required-features = ["stcp"]
+
+[[bin]]
+name = "lunar_node"
+required-features = ["stcp"]

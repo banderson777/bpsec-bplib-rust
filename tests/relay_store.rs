@@ -329,3 +329,20 @@ fn downstream_refusal_preserves_custody_across_restart() {
     assert!(reopened.acknowledge(&record, &signals).unwrap());
     assert!(reopened.pending().unwrap().is_empty());
 }
+
+/// A full queue must honor duplicates while protecting persisted decisions.
+#[test]
+fn relay_limit_survives_restart_and_expiry() {
+    let dir = TestDirectory::new();
+    let open = || RelayStore::open_with_limit(&dir.0, std::num::NonZeroUsize::new(1)).unwrap();
+    let a = protected();
+    let source =
+        Bundle::decode_legacy_lab(include_bytes!("fixtures/legacy-bpnode-data.cbor")).unwrap();
+    let b = protect(&[5; 32], &source.encode_with_custody(7, 4, Ipn(20, 0))).unwrap();
+    let record = open().accept(&a, DOWNSTREAM).unwrap();
+    assert_eq!(open().accept(&a, DOWNSTREAM).unwrap(), record);
+    assert!(open().accept(&b, DOWNSTREAM).is_err());
+    open().expire(&record).unwrap();
+    assert!(open().accept(&b, DOWNSTREAM).is_err());
+    assert_eq!(open().expired().unwrap(), [DOWNSTREAM]);
+}

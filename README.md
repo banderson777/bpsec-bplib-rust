@@ -1,15 +1,19 @@
 # BPSec and BPLib integration in Rust
 
-## Build with or without experimental Pause Bundles
+## Select convergence layers, Pause and storage limits
 
-The default Cargo build includes `pause` for compatibility. To exclude the protocol at compile time and build the smallest supported host executables:
+The default build includes **STCP, TCPCLv4 and Pause**. Select exactly the capabilities you need with Cargo features. The compact profile controls optimization and stripping independently.
 
 ```sh
-cargo build --locked --profile compact --no-default-features --bins
-make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags.make BPNODE_PROFILE=compact BPNODE_PAUSE=0
+# Compact host executables without Pause, retaining both CLAs
+cargo build --locked --profile compact --no-default-features --features stcp,tcpcl --bins
+# Native cFE BPNode, TCPCL only, without Pause
+make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags.make BPNODE_PROFILE=compact BPNODE_STCP=0 BPNODE_PAUSE=0
 ```
 
-`compact` selects optimization and stripping; `--no-default-features` selects code. They are independent. Use `--no-default-features --features pause` to opt back in explicitly. For the separate STCP relay make target use `BPNODE_PAUSE=0` as well. See [configuration compatibility and checks](docs/pause-bundles.md#compile-time-selection) and [measured sizes and network results](docs/validation/2026-12-11-efficiency/README.md).
+**Build change:** `--no-default-features` alone now selects the core library with neither CLA. To repeat earlier Pause-free builds, add `--features stcp,tcpcl`. The host executables require STCP. For a default build, omit the feature flags entirely.
+
+Use `RUST_BPNODE_DB_MAX_PAGES` to cap each SQLite database, `RUST_BPNODE_REPLAY_SECONDS` to opt into delayed reclamation of released history, and `RUST_BPSEC_RELAY_MAX_RECORDS` to limit lab relay files. None is set by default. Read the [transport matrix, storage sizing and replay guarantees](docs/storage-and-transports.md) before setting a replay horizon. See also [Pause configuration](docs/pause-bundles.md#compile-time-selection) and the [earlier size and performance measurements](docs/validation/2026-12-11-efficiency/README.md).
 
 ## Space mission profile
 
@@ -826,7 +830,7 @@ Set `RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE` to require and authenticate the legacy l
 
 Run `bash examples/check_cfs_bpnode_legacy_source.sh LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE` for the reverse protected test. A live C BPNode reads a staged Software Bus packet, adds its BCB, and sends it over TCPCLv4. The Rust receiver authenticates it, serializes the verified application bundle for its local queue without the legacy hop extensions, and delivers the exact packet to a separate cFS subscriber.
 
-The native app checks the lifetime of queued, timestamped bundles before forwarding or local delivery. Expired payloads are released while replay identities are retained. Node MIB housekeeping includes the expired-bundle count. TCPCL data bundles with zero creation timestamps require a valid Bundle Age block. For local delivery the app adds the time since first durable receipt to the advertised age, including time spent queued across restart. The native lab uses the Linux wall clock for the receipt baseline. Older queued zero-timestamp records without a receipt baseline are discarded.
+The native app checks the lifetime of queued, timestamped bundles before forwarding or local delivery. Expired payloads are released while replay identities are retained according to the [storage policy](docs/storage-and-transports.md). Node MIB housekeeping includes the expired-bundle count. TCPCL data bundles with zero creation timestamps require a valid Bundle Age block. For local delivery the app adds the time since first durable receipt to the advertised age, including time spent queued across restart. The native lab uses the Linux wall clock for the receipt baseline. Older queued zero-timestamp records without a receipt baseline are discarded.
 
 Set `RUST_BPNODE_EXPIRATION_REPORT_NODE` to an IPN collector node to request deletion reports for new locally originated ADUs. The outbound worker replaces an expired subject with its report in one SQLite transaction. Reports use service 0 and the configured outbound next hop, which must reach the collector. The lab data BCB policy does not protect administrative reports.
 

@@ -2,6 +2,7 @@
 
 use bpsec_bplib_rust::bundle::{Bundle, Ipn};
 use bpsec_bplib_rust::connection::StcpConnection;
+#[cfg(feature = "tcpcl")]
 use bpsec_bplib_rust::report_archive::{receive_reports, ReportArchive};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -11,15 +12,19 @@ use std::time::Duration;
 mod bib_exchange;
 
 #[path = "support/five_node.rs"]
+#[cfg(feature = "tcpcl")]
 mod five_node;
 
 #[path = "support/live_relay.rs"]
+#[cfg(feature = "tcpcl")]
 mod live_relay;
 
 #[path = "support/video_sink.rs"]
+#[cfg(feature = "tcpcl")]
 mod video_sink;
 
 #[path = "support/relay.rs"]
+#[cfg(feature = "tcpcl")]
 mod relay;
 
 /// Verifies an STCP exchange on the cFE task and returns zero on success.
@@ -38,6 +43,21 @@ pub extern "C" fn RustStcp_AppStep() -> i32 {
 
 /// Selects the configured native cFE test path.
 fn check_task() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(feature = "tcpcl"))]
+    if [
+        "RUST_BPSEC_COMBINED_SINK_OUTPUT",
+        "RUST_BPSEC_PLAIN_SINK_OUTPUT",
+        "RUST_BPSEC_REPORT_PORT",
+        "RUST_BPSEC_RELAY_STORE",
+        "RUST_BPSEC_SOURCE_DIR",
+        "RUST_TCPCL_RELAY_PORT_BASE",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+    {
+        return Err("requested lab task requires the tcpcl feature".into());
+    }
+    #[cfg(feature = "tcpcl")]
     if let Some(output) = std::env::var_os("RUST_BPSEC_COMBINED_SINK_OUTPUT") {
         let port = std::env::var("RUST_BPSEC_COMBINED_SINK_PORT")?.parse()?;
         let integrity = bib_exchange::read_key(
@@ -56,10 +76,12 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
             session,
         );
     }
+    #[cfg(feature = "tcpcl")]
     if let Some(output) = std::env::var_os("RUST_BPSEC_PLAIN_SINK_OUTPUT") {
         let port = std::env::var("RUST_BPSEC_PLAIN_SINK_PORT")?.parse()?;
         return receive_delivery(port, std::path::Path::new(&output), None, None);
     }
+    #[cfg(feature = "tcpcl")]
     if let Some(port) = std::env::var_os("RUST_BPSEC_REPORT_PORT") {
         let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
         let endpoint = Ipn(50, 0);
@@ -72,16 +94,19 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(role) = std::env::var("RUST_BPSEC_BIB_ROLE") {
         return bib_exchange::run(&role);
     }
+    #[cfg(feature = "tcpcl")]
     if let Some(directory) = std::env::var_os("RUST_BPSEC_RELAY_STORE") {
         let base = std::env::var("RUST_BPSEC_PORT_BASE")?.parse()?;
         let count = std::env::var("RUST_BPSEC_RELAY_COUNT")?.parse()?;
         return live_relay::run(std::path::Path::new(&directory), base, count);
     }
+    #[cfg(feature = "tcpcl")]
     if let Some(run) = std::env::var_os("RUST_BPSEC_SOURCE_DIR") {
         let run = std::path::PathBuf::from(run);
         let port = std::env::var("RUST_BPSEC_RELAY_PORT")?.parse()?;
         return five_node::send_run(&run.join("input"), &run.join("video.key"), port);
     }
+    #[cfg(feature = "tcpcl")]
     if let Some(base) = std::env::var_os("RUST_TCPCL_RELAY_PORT_BASE") {
         return relay::verify(base.to_str().ok_or("invalid relay port base")?.parse()?);
     }
@@ -92,6 +117,7 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
 /// Deliver one verified record or a complete combined-protected video for ipn:50.1.
 /// Accept one TCPCL contact from the lab's node 40. Acknowledge each
 /// validated record after admission, and sync completed output before its ACK.
+#[cfg(feature = "tcpcl")]
 fn receive_delivery(
     port: u16,
     output: &std::path::Path,
@@ -193,6 +219,7 @@ fn receive_delivery(
 /// Commit one plain payload without replacing a conflicting delivery. The final name
 /// appears only after the staged bytes are durable. A repeated delivery may safely
 /// acknowledge an existing byte-identical file after syncing its directory.
+#[cfg(feature = "tcpcl")]
 fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
     use std::fs::{self, File, OpenOptions};
     use std::os::unix::fs::OpenOptionsExt;
@@ -232,6 +259,7 @@ fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
 
 /// Exercise interrupted staging, lost acknowledgment, and conflicting replay.
 #[test]
+#[cfg(feature = "tcpcl")]
 fn plain_delivery_replays_without_replacing_output() {
     let mut nonce = [0u8; 16];
     openssl::rand::rand_bytes(&mut nonce).unwrap();

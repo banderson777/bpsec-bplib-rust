@@ -30,11 +30,29 @@ pub struct RelayRecord {
 /// Callers serialize operation and keep records until downstream acceptance.
 pub struct RelayStore {
     directory: PathBuf,
+    max_records: Option<std::num::NonZeroUsize>,
 }
 
 impl RelayStore {
     /// Opens or creates a queue and syncs its parent directory.
     pub fn open(directory: &Path) -> io::Result<Self> {
+        let limit = std::env::var_os("RUST_BPSEC_RELAY_MAX_RECORDS")
+            .map(|value| {
+                value
+                    .to_str()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| invalid_data("invalid RUST_BPSEC_RELAY_MAX_RECORDS"))
+            })
+            .transpose()?;
+        Self::open_with_limit(directory, limit)
+    }
+
+    /// Bound a serialized lab relay by distinct forwarding decisions. Terminal
+    /// states still count: their ordinals and replay data cannot be discarded.
+    pub fn open_with_limit(
+        directory: &Path,
+        max_records: Option<std::num::NonZeroUsize>,
+    ) -> io::Result<Self> {
         let parent = directory
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
@@ -47,6 +65,7 @@ impl RelayStore {
         File::open(parent)?.sync_all()?;
         Ok(Self {
             directory: directory.to_owned(),
+            max_records,
         })
     }
 
@@ -72,6 +91,22 @@ impl RelayStore {
             Ok(existing) if existing == bytes => (),
             Ok(_) => return Err(invalid_data("conflicting relay custody record")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Exact retries bypass admission. Count crash-interrupted pairs
+                // conservatively until the normal recovery pass reconciles them.
+                if let Some(limit) = self.max_records {
+                    let mut used = 0;
+                    for entry in fs::read_dir(&self.directory)? {
+                        if matches!(
+                            entry?.path().extension().and_then(|e| e.to_str()),
+                            Some("pending" | "accepted" | "expired")
+                        ) {
+                            used += 1;
+                            if used >= limit.get() {
+                                return Err(io::Error::other("relay record limit reached"));
+                            }
+                        }
+                    }
+                }
                 self.publish(&path, &bytes, false)?;
             }
             Err(error) => return Err(error),

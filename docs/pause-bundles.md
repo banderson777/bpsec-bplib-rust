@@ -2,18 +2,18 @@
 
 ## Compile-time selection
 
-The `pause` Cargo feature is enabled by default. Runtime `enabled=false` disables a policy in a capable host; it does not remove code. `--no-default-features` omits the module, policy parser, limiter, Pause authentication/encryption, controlled send/receive APIs and live relay notification path. It preserves ordinary custody ACKs, TCPCL custody signals, scheduled routing and BPSec. A peer that requires Pause behavior must use a capable build. A smaller build does not negotiate this feature with peers.
+The `pause` Cargo feature is enabled by default. Runtime `enabled=false` disables a policy in a capable host; it does not remove code. `--no-default-features --features stcp,tcpcl` omits the module, policy parser, limiter, Pause authentication/encryption, controlled send/receive APIs and live relay notification path. It preserves ordinary custody ACKs, TCPCL custody signals, scheduled routing and BPSec. A peer that requires Pause behavior must use a capable build. A smaller build does not negotiate this feature with peers.
 
 ```sh
 # Standard release with no experimental Pause protocol
-cargo build --locked --release --no-default-features --bins
+cargo build --locked --release --no-default-features --features stcp,tcpcl --bins
 # Compact host with Pause explicitly included
-cargo build --locked --profile compact --no-default-features --features pause --bins
-# Verify both compiler dependency lists and both all-target test suites
+cargo build --locked --profile compact --no-default-features --features stcp,tcpcl,pause --bins
+# Verify all eight combinations of transport and Pause features
 bash examples/check_build_features.sh
 ```
 
-Use separate `--target-dir` paths when keeping both variants of the same profile. For Cargo consumers, set `default-features = false` on this dependency and check that no other dependency enables `pause`. Use `Store::forward_one`, `forward_wire_len`, `receive_one` or `receive_measured` in portable code. `forward_controlled`, `forward_measured`, `receive_controlled` and `RelayStore::pending_wire_bytes` require the feature.
+See [transport selection](storage-and-transports.md) for builds with a single CLA. Use separate `--target-dir` paths when keeping both variants of the same profile. For Cargo consumers, set `default-features = false` on this dependency and check that no other dependency enables `pause`. With STCP enabled use `Store::forward_one`, `forward_wire_len`, `receive_one` or `receive_measured` with or without Pause. `forward_controlled`, `forward_measured`, `receive_controlled` and `RelayStore::pending_wire_bytes` require the feature.
 
 For either `cfs_bpnode_app` or `cfs_stcp_app` in `examples/Makefile.cfs`, `BPNODE_PAUSE=0` omits the feature and `1` retains it. `BPNODE_PROFILE` applies to the BPNode target only. The STCP live relay is the native path that sends optional Pause notifications. The standalone BPNode module does not enable a Pause scheduler just because the library was built with the feature.
 

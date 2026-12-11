@@ -1,17 +1,20 @@
-//! Owns the TCP stream used by one STCP session.
+//! Shared TCP deadlines and optional STCP sessions.
 
+#[cfg(feature = "stcp")]
 use crate::{read_stcp_frame, write_stcp_frame};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 /// A blocking STCP connection with a configured frame limit.
+#[cfg(feature = "stcp")]
 pub struct StcpConnection {
     stream: Option<TcpStream>,
     max_len: usize,
     timeout: Duration,
 }
 
+#[cfg(feature = "stcp")]
 impl StcpConnection {
     /// Takes ownership of a connected socket and configures its read and write
     /// deadline for each complete frame transfer.

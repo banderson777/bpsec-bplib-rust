@@ -1,17 +1,16 @@
 //! Durable hop-by-hop transfer for the Rust host profile.
 //! A data frame starts with a globally unique, producer-assigned 16-byte ID.
+#[cfg(feature = "stcp")]
 use crate::connection::StcpConnection;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
-use std::{
-    io,
-    net::{SocketAddr, TcpStream},
-    path::Path,
-    time::Duration,
-};
+#[cfg(feature = "stcp")]
+use std::net::{SocketAddr, TcpStream};
+use std::{io, path::Path, time::Duration};
 
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 const ID_BYTES: usize = 16;
+#[cfg(feature = "stcp")]
 const ACK: &[u8] = b"ACK1";
 
 fn invalid(message: &str) -> io::Error {
@@ -32,12 +31,23 @@ const ARM_RETRY: &str =
     "INSERT INTO custody_retry(id, due_ms) SELECT id, ?2 FROM records WHERE id=?1 AND frame=?3
      ON CONFLICT(id) DO UPDATE SET due_ms=excluded.due_ms WHERE custody_retry.due_ms<=?4";
 
-pub struct Store(Connection);
+mod retention;
+pub use retention::StoragePolicy;
+
+/// A durable queue. Each writer must use the same mission policy.
+pub struct Store(Connection, StoragePolicy);
 
 impl Store {
+    /// Open a queue under the process storage policy. Reject invalid limits.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        Self::open_with_policy(path, StoragePolicy::from_environment()?)
+    }
+
+    /// Explicit policy for embedded consumers and independent mission queues.
+    pub fn open_with_policy(path: &Path, policy: StoragePolicy) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(10))?;
+        policy.limit_pages(&db)?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
             PRAGMA synchronous=FULL;
@@ -84,7 +94,8 @@ impl Store {
                     + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) - 946684800000);
             END;",
         )?;
-        Ok(Self(db))
+        policy.install(&db)?;
+        Ok(Self(db, policy))
     }
 
     /// Reserve the next durable BPNode startup counter. Older queues begin at one.
@@ -355,7 +366,10 @@ impl Store {
         }
         Ok(())
     }
+}
 
+#[cfg(feature = "stcp")]
+impl Store {
     /// A failed send, invalid ACK, or lost connection leaves the row pending.
     /// Only the matching durable acceptance lets this node discard its bytes.
     pub fn forward_one(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
@@ -363,7 +377,7 @@ impl Store {
     }
 
     /// Return the acknowledged BP length without reading optional controls.
-    /// This ordinary custody path is available in every build.
+    /// This ordinary custody path is available in every STCP build.
     pub fn forward_wire_len(
         &self,
         peer: SocketAddr,
@@ -423,12 +437,17 @@ impl Store {
             return Err(invalid("incorrect custody ACK"));
         }
         self.0
-            .execute("UPDATE records SET frame=NULL WHERE id=?", [key])
+            .execute(
+                "UPDATE records SET frame=NULL WHERE id=? AND frame=?",
+                params![key, &frame],
+            )
             .map_err(io::Error::other)?;
         after_ack(&mut link, key);
         Ok(Some(frame.len() - ID_BYTES))
     }
+}
 
+impl Store {
     /// Release a pending frame after local delivery, retaining its replay record.
     pub fn release_local(&self, frame: &[u8]) -> io::Result<()> {
         self.0
@@ -441,7 +460,7 @@ impl Store {
     }
 
     /// Retire a durably admitted subject after the caller validates its custody
-    /// signal. Admission permanently binds the store ID to the frame digest.
+    /// signal. During replay protection, admission binds the store ID to the frame digest.
     pub fn release_custody_digest(&self, id: &[u8; ID_BYTES], digest: &[u8; 32]) -> io::Result<()> {
         self.0
             .execute(
@@ -557,6 +576,12 @@ impl Store {
                     .map_err(io::Error::other)?;
             }
             return Ok(());
+        }
+        // A refusal is suppressed through the exact expiry boundary.
+        if self.1.replay_seconds.is_some() {
+            self.0.execute("DELETE FROM custody_reply_windows WHERE id IN
+                (SELECT id FROM custody_reply_windows WHERE expires_ms < ? ORDER BY expires_ms LIMIT 64)",
+                [now_ms]).map_err(io::Error::other)?;
         }
         let updated = self
             .0
@@ -734,7 +759,10 @@ impl Store {
         }
         Ok(())
     }
+}
 
+#[cfg(feature = "stcp")]
+impl Store {
     /// One transfer per connection gives interrupted frames a clean retry boundary.
     pub fn receive_one(&self, stream: TcpStream, timeout: Duration) -> io::Result<()> {
         self.receive_measured(stream, timeout).map(|_| ())

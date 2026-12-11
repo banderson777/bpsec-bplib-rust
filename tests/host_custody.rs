@@ -1,11 +1,10 @@
-use bpsec_bplib_rust::{
-    connection::StcpConnection,
-    host_custody::{Store, MAX_FRAME},
-};
+use bpsec_bplib_rust::host_custody::Store;
+#[cfg(feature = "stcp")]
+use bpsec_bplib_rust::{connection::StcpConnection, host_custody::MAX_FRAME};
+#[cfg(feature = "stcp")]
+use std::net::TcpListener;
 use std::{
-    fs,
-    net::TcpListener,
-    thread,
+    fs, thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -45,6 +44,7 @@ fn borrowed_selection_respects_retry_and_does_not_pin_released_rows() {
 }
 
 #[test]
+#[cfg(feature = "stcp")]
 fn recover_backlog_after_outage_restart_and_lost_ack() {
     let timeout = Duration::from_secs(5);
     for count in [1u128, 32, 512] {
@@ -119,6 +119,7 @@ fn recover_backlog_after_outage_restart_and_lost_ack() {
 }
 
 #[test]
+#[cfg(feature = "stcp")]
 fn five_nodes_resume_after_relay_process_restart() {
     use std::{
         path::Path,
@@ -260,6 +261,7 @@ fn boot_era_advances_across_store_reopen_and_compaction() {
 
 /// A complete conflicting retry is counted as rejected before any custody ACK.
 #[test]
+#[cfg(feature = "stcp")]
 fn ingress_observer_reports_accepted_and_rejected_wire_lengths() {
     use bpsec_bplib_rust::{connection::StcpConnection, host_custody::Store};
     use std::{
@@ -295,6 +297,7 @@ fn ingress_observer_reports_accepted_and_rejected_wire_lengths() {
 
 /// Transport failures and host envelopes without bundle bytes never reach admission.
 #[test]
+#[cfg(feature = "stcp")]
 fn ingress_observer_ignores_invalid_transport_envelopes() {
     use std::{io::Write, net::TcpStream, path::Path};
 

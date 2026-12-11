@@ -1,16 +1,20 @@
 //! Durable BPv7 administrative report collection for the IPN lab profile.
 
+use crate::bundle::{decode_uint, Bundle, Ipn};
+#[cfg(feature = "tcpcl")]
 use crate::{
-    bundle::{decode_uint, Bundle, Ipn},
     connection::DeadlineStream,
     tcpcl::{handshake, receive_bundle_with_commit, SessionInit},
 };
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+};
+#[cfg(feature = "tcpcl")]
+use std::{
+    net::{TcpListener, TcpStream},
     time::{Duration, Instant},
 };
 
@@ -204,6 +208,7 @@ pub fn verify_report(wire: &[u8], endpoint: Ipn) -> io::Result<&'static str> {
 }
 
 /// Handles report transfers on one bounded TCPCL session until the peer closes.
+#[cfg(feature = "tcpcl")]
 pub fn receive_reports(
     socket: &mut TcpStream,
     endpoint: Ipn,
@@ -246,6 +251,7 @@ pub fn receive_reports(
 
 /// Runs the destination collector on a loopback TCPCL contact. Session errors are
 /// logged and the listener remains available for sender retries.
+#[cfg(feature = "tcpcl")]
 pub fn serve(
     listener: TcpListener,
     endpoint: Ipn,
@@ -256,6 +262,7 @@ pub fn serve(
 
 /// Four reusable workers bound active sessions. The rendezvous channel
 /// backpressures accept when all workers are busy and drains on listener exit.
+#[cfg(feature = "tcpcl")]
 fn serve_connections(
     connections: impl Iterator<Item = io::Result<TcpStream>>,
     endpoint: Ipn,
@@ -289,6 +296,7 @@ mod tests {
 
     /// EOF at a transfer boundary is normal. EOF inside a segment signals data loss.
     #[test]
+    #[cfg(feature = "tcpcl")]
     fn distinguishes_clean_close_from_partial_transfer() {
         for partial in [false, true] {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -320,6 +328,7 @@ mod tests {
 
     /// One negotiated but idle contact must not delay another peer's committed report.
     #[test]
+    #[cfg(feature = "tcpcl")]
     fn idle_report_sender_does_not_block_another() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

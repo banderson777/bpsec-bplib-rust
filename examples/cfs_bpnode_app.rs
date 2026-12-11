@@ -375,6 +375,7 @@ fn current_bundle_age(
 }
 
 /// The custody subject is the forwarded BP image before endpoint protection.
+#[cfg(feature = "tcpcl")]
 struct EgressImage<'a> {
     subject: std::borrow::Cow<'a, [u8]>,
     apply_bcb: bool,
@@ -384,6 +385,7 @@ struct EgressImage<'a> {
 
 /// Apply the same forwarding and endpoint transformations for sizing and transmission.
 /// A fresh AEAD nonce changes the ciphertext but preserves its encoded length.
+#[cfg(feature = "tcpcl")]
 fn egress_image<'a>(
     store: &Store,
     frame: &'a [u8],
@@ -413,6 +415,7 @@ fn egress_image<'a>(
 }
 /// Select the first hop for this stored wire image. CGR considers the
 /// remaining lifetime and encoded bundle length at scheduling and again before sending.
+#[cfg(feature = "tcpcl")]
 fn planned_contact(
     plan: &native_routes::Routes,
     store: &Store,
@@ -434,6 +437,7 @@ fn planned_contact(
 }
 
 /// Re-evaluate at the point of dispatch with the actual final BP wire length.
+#[cfg(feature = "tcpcl")]
 fn wire_contact(
     plan: &native_routes::Routes,
     store: &Store,
@@ -586,6 +590,8 @@ pub extern "C" fn RustBpNode_Deletions() -> u64 {
 }
 
 #[path = "support/native_routes.rs"]
+// The cFE ABI still exposes contact configuration when no CGR senders exist.
+#[cfg_attr(not(feature = "tcpcl"), allow(dead_code))]
 mod native_routes;
 
 /// Return the provisioned contact mask, or zero on a configuration error.
@@ -718,6 +724,16 @@ impl Drop for Workers {
 static EGRESS: Mutex<Option<Workers>> = Mutex::new(None);
 
 /// An omitted identity pair selects the existing Rust host custody protocol.
+fn transport_compiled(tcpcl: bool) -> bool {
+    // Never silently fall back to a different wire protocol.
+    if tcpcl {
+        cfg!(feature = "tcpcl")
+    } else {
+        cfg!(feature = "stcp")
+    }
+}
+
+/// Resolve configured local and remote TCPCL identities.
 fn tcpcl_identities() -> std::io::Result<Option<(String, String)>> {
     if let Some(t) = native_routes::active() {
         let local = std::env::var("RUST_BPNODE_TCPCL_LOCAL_EID").map_err(std::io::Error::other)?;
@@ -763,6 +779,7 @@ fn tcpcl_bcb_key(variable: &str, tcpcl_enabled: bool) -> std::io::Result<Option<
 }
 
 /// Update the forwarding blocks of a zero-timestamp bundle from its durable receipt time.
+#[cfg(feature = "tcpcl")]
 fn aged_tcpcl_wire(store: &Store, frame: &[u8], now_ms: u64) -> std::io::Result<Option<Vec<u8>>> {
     use std::io;
 
@@ -779,7 +796,7 @@ fn aged_tcpcl_wire(store: &Store, frame: &[u8], now_ms: u64) -> std::io::Result<
 }
 
 /// Send the BPv7 wire bytes on an isolated TCPCLv4 session.
-#[cfg(test)]
+#[cfg(all(test, feature = "tcpcl"))]
 fn forward_tcpcl(
     store: &Store,
     address: std::net::SocketAddr,
@@ -803,6 +820,7 @@ fn transit_metadata(wire: &[u8]) -> Result<Bundle<'_>, &'static str> {
 }
 
 /// Match only the explicitly allowed transit destination.
+#[cfg(feature = "tcpcl")]
 fn transit_destination(wire: &[u8], configured: Option<u64>) -> Option<u64> {
     configured
         .filter(|node| transit_metadata(wire).is_ok_and(|bundle| bundle.destination.0 == *node))
@@ -852,6 +870,7 @@ fn has_transit_routes() -> std::io::Result<bool> {
 }
 
 /// Verify that a separately queued custody reply reaches the expected upstream peer.
+#[cfg(feature = "tcpcl")]
 fn return_route(node: u64, peer: &str) -> std::io::Result<bool> {
     if let Some(t) = native_routes::active() {
         return Ok(t
@@ -863,11 +882,13 @@ fn return_route(node: u64, peer: &str) -> std::io::Result<bool> {
 }
 
 #[derive(Copy, Clone)]
+#[cfg(feature = "tcpcl")]
 enum CustodyScope {
     Destination(u64),
     RecordedOffers,
 }
 
+#[cfg(feature = "tcpcl")]
 impl From<u64> for CustodyScope {
     fn from(d: u64) -> Self {
         Self::Destination(d)
@@ -875,6 +896,7 @@ impl From<u64> for CustodyScope {
 }
 
 /// Independent return sessions can deliver a delayed signal after a handover.
+#[cfg(feature = "tcpcl")]
 fn peer_scope(local: &str, peer: &str) -> std::io::Result<Option<CustodyScope>> {
     if let Some(t) = native_routes::active() {
         return Ok(t
@@ -888,6 +910,7 @@ fn peer_scope(local: &str, peer: &str) -> std::io::Result<Option<CustodyScope>> 
 
 /// Limit asynchronously received custody signals to the destination owned by
 /// this contact. In-session confirmations also match the offers on that session.
+#[cfg(feature = "tcpcl")]
 fn peer_transit_destination(local: &str, peer: &str) -> std::io::Result<Option<u64>> {
     let Some((local_id, primary_peer)) = tcpcl_identities()? else {
         return Ok(None);
@@ -908,6 +931,7 @@ fn peer_transit_destination(local: &str, peer: &str) -> std::io::Result<Option<u
 }
 
 /// Prepare a plain transit bundle once per send attempt, preserving the queued wire.
+#[cfg(feature = "tcpcl")]
 fn transit_wire(
     store: &Store,
     frame: &[u8],
@@ -980,6 +1004,7 @@ fn additional_ingress_peers() -> std::io::Result<Vec<String>> {
 }
 
 /// Resolve the report receiver shared by inbound and outbound contacts.
+#[cfg(feature = "tcpcl")]
 fn inbound_archive(
     tcpcl: bool,
 ) -> std::io::Result<Option<bpsec_bplib_rust::report_archive::ReportArchive>> {
@@ -994,6 +1019,7 @@ fn inbound_archive(
 
 /// Apply the normal ingress peer, key, archive and durable admission policy to
 /// application data arriving on a connection opened by the egress worker.
+#[cfg(feature = "tcpcl")]
 fn admit_reverse_transfer(
     wire: &[u8],
     local: &str,
@@ -1034,6 +1060,7 @@ fn tcpcl_timeout() -> std::io::Result<Duration> {
 
 /// Load mission TLS credentials as a complete set. A missing file or a
 /// peer without TLS fails a protected contact before any bundle is sent.
+#[cfg(feature = "tcpcl")]
 fn tcpcl_tls_context() -> std::io::Result<Option<bpsec_bplib_rust::tcpcl_tls::Credentials>> {
     use std::env::var_os;
     match (
@@ -1064,6 +1091,7 @@ fn legacy_ccs() -> std::io::Result<bool> {
 }
 
 /// Build a custody reply using the configured peer wire profile.
+#[cfg(feature = "tcpcl")]
 fn custody_reply(
     local: Ipn,
     transfer: bpsec_bplib_rust::custody::CustodyTransfer,
@@ -1108,6 +1136,7 @@ fn tcpcl_session_bundles() -> std::io::Result<usize> {
 }
 
 /// Measure completed and failed TCPCL operations on a monotonic clock when enabled.
+#[cfg(feature = "tcpcl")]
 fn trace_tcpcl<T>(
     phase: &str,
     operation: impl FnOnce() -> std::io::Result<T>,
@@ -1127,7 +1156,7 @@ fn trace_tcpcl<T>(
 }
 
 /// Test entry point for sending one frame on a newly opened connection.
-#[cfg(test)]
+#[cfg(all(test, feature = "tcpcl"))]
 fn send_tcpcl_frame(
     store: &Store,
     frame: &[u8],
@@ -1155,6 +1184,7 @@ fn send_tcpcl_frame(
 
 /// The fixed-size receipt needed to correlate an in-flight offer. Payloads
 /// stay in SQLite until the peer accepts custody or the bundle expires.
+#[cfg(feature = "tcpcl")]
 struct CustodyOffer {
     id: [u8; 16],
     digest: [u8; 32],
@@ -1164,6 +1194,7 @@ struct CustodyOffer {
     accepted: bool,
 }
 
+#[cfg(feature = "tcpcl")]
 impl CustodyOffer {
     /// Correlate a repeated offer with its disposition without logging application data.
     fn trace(&self, event: &str) {
@@ -1229,6 +1260,7 @@ fn count_forwarded() {
 }
 
 /// Release confirmed subjects and leave refusals in durable storage for retry.
+#[cfg(feature = "tcpcl")]
 fn apply_offer_signals(
     store: &Store,
     subjects: &mut Vec<CustodyOffer>,
@@ -1271,6 +1303,7 @@ static CLAIMS: Mutex<std::collections::BTreeSet<[u8; 16]>> =
     Mutex::new(std::collections::BTreeSet::new());
 impl DispatchClaim {
     /// Skip a frame still owned by a sender from the previous contact window.
+    #[cfg(feature = "tcpcl")]
     fn held(frame: &[u8]) -> bool {
         frame.get(..16).is_some_and(|id| {
             CLAIMS
@@ -1299,6 +1332,7 @@ impl Drop for DispatchClaim {
 }
 
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
+#[cfg(feature = "tcpcl")]
 fn send_connected_frame(
     store: &Store,
     frame: &[u8],
@@ -1513,6 +1547,7 @@ fn send_connected_frame(
 }
 
 /// Validate the source, destination, and lifetime before acting on a custody signal.
+#[cfg(feature = "tcpcl")]
 fn current_custody_signals(
     wire: &[u8],
     downstream: Ipn,
@@ -1537,6 +1572,7 @@ fn current_custody_signals(
 }
 
 /// Apply accepted custody ranges to transit records on the primary route.
+#[cfg(feature = "tcpcl")]
 fn apply_transit_ccs(
     store: &Store,
     wire: &[u8],
@@ -1610,11 +1646,13 @@ fn alternate_peer() -> std::io::Result<Option<AlternatePeer>> {
 }
 
 /// Partition the queue by ultimate BP destination, including administrative reports.
+#[cfg(feature = "tcpcl")]
 fn uses_alternate(frame: &[u8], destination: u64) -> bool {
     wire_destination(frame) == Some(destination)
 }
 
 /// Decode the final node for application and administrative bundles.
+#[cfg(feature = "tcpcl")]
 fn wire_destination(frame: &[u8]) -> Option<u64> {
     frame.get(16..).and_then(|wire| {
         transit_metadata(wire)
@@ -1627,11 +1665,13 @@ fn wire_destination(frame: &[u8]) -> Option<u64> {
 /// Monotonic redial timer owned by a single outbound contact. Only TCP connect
 /// failures arm it. Bundle expiration and custody retry timers run independently.
 #[derive(Default)]
+#[cfg(feature = "tcpcl")]
 struct ContactRedial {
     delay: Duration,
     eligible_at: Option<Instant>,
 }
 
+#[cfg(feature = "tcpcl")]
 impl ContactRedial {
     /// Permit a new dial when the last failure's quiet period has elapsed.
     fn ready(&self, now: Instant) -> bool {
@@ -1664,6 +1704,7 @@ impl ContactRedial {
 }
 
 /// A graph sender advertises its availability after completing its previous batch.
+#[cfg(feature = "tcpcl")]
 struct DispatchSlot {
     ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sender: mpsc::SyncSender<std::collections::VecDeque<i64>>,
@@ -1672,6 +1713,7 @@ struct DispatchSlot {
 /// Scan durable candidates only when a ready sender has an open first hop.
 /// This gate does not constrain CGR path ranking or predict whether a frame fits.
 /// Returns the number of candidates visited. Expiry runs independently during blackouts.
+#[cfg(feature = "tcpcl")]
 fn dispatch_graph(
     store: &Store,
     plan: &native_routes::Routes,
@@ -1722,6 +1764,7 @@ fn dispatch_graph(
 }
 
 /// Expire the selected frame or offer it on an open contact when a dial is due.
+#[cfg(feature = "tcpcl")]
 fn forward_tcpcl_route(
     store: &Store,
     frame: Option<Vec<u8>>,
@@ -1844,6 +1887,7 @@ fn count_transfer(target: &Mutex<TransferTotals>, bytes: usize) {
     totals.count = totals.count.saturating_add(1);
 }
 
+#[cfg(feature = "stcp")]
 fn note_forward(result: std::io::Result<bool>) {
     match result {
         Err(error) => eprintln!("Rust BPNode forward: {error}"),
@@ -1924,6 +1968,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(tcpcl) = tcpcl_identities() else {
         return false;
     };
+    if !transport_compiled(tcpcl.is_some()) {
+        return false;
+    }
     let Ok(alternate) = alternate_peer() else {
         return false;
     };
@@ -1951,9 +1998,11 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(report_node) = expiration_report_node() else {
         return false;
     };
+    #[cfg(feature = "tcpcl")]
     let Ok(burst) = tcpcl_session_bundles() else {
         return false;
     };
+    #[cfg(feature = "tcpcl")]
     let delay = if tcpcl.is_some() {
         match configured_node("RUST_BPNODE_TCPCL_REDIAL_MS")
             .and_then(|v| u32::try_from(v.unwrap_or(1000)).map_err(std::io::Error::other))
@@ -1986,6 +2035,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             let mut checked = Instant::now();
             let mut expiry_cursor = 0;
             let mut next_expiry = Instant::now();
+            let mut next_cleanup = Instant::now();
             while wait_for_worker_cycle(&stop, pacing) {
                 let result = (|| {
                     if let Some(path) = path
@@ -2022,6 +2072,12 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     }
                     if let Some(input) = &inbox {
                         input.flush_report_handoff(&output)?;
+                        if Instant::now() >= next_cleanup {
+                            next_cleanup = Instant::now() + Duration::from_secs(1);
+                            input
+                                .prune_transit_history(&output)
+                                .map_err(std::io::Error::other)?;
+                        }
                     }
                     Ok::<_, std::io::Error>(())
                 })();
@@ -2035,7 +2091,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         return false;
     }
 
+    #[cfg(feature = "tcpcl")]
     let alt_dest = alternate.as_ref().map(|route| route.destination);
+    #[cfg(feature = "tcpcl")]
     if let Some((local, remote)) = tcpcl {
         let mut routes = vec![(PRIMARY_CONTACT, peer, remote, store, burst)];
         if let Some(t) = &table {
@@ -2152,7 +2210,11 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                 return false;
             }
         }
-    } else if workers
+        *worker = Some(workers);
+        return true;
+    }
+    #[cfg(feature = "stcp")]
+    if workers
         .start("bpnode-egress".into(), move |stop| {
             while wait_for_worker_cycle(&stop, pacing) {
                 let result = (|| {
@@ -2211,6 +2273,7 @@ struct Ingress {
 static INGRESS: Mutex<Option<Ingress>> = Mutex::new(None);
 
 /// Accept a supported BPv7 bundle and commit the exact wire bytes before the final ACK.
+#[cfg(feature = "tcpcl")]
 fn receive_tcpcl(
     store: &Store,
     socket: std::net::TcpStream,
@@ -2233,6 +2296,7 @@ fn receive_tcpcl(
 }
 
 /// Admit successive transfers with one negotiated MRU snapshot and a single session deadline.
+#[cfg(feature = "tcpcl")]
 fn receive_tcpcl_with_limit(
     store: &Store,
     mut socket: std::net::TcpStream,
@@ -2341,6 +2405,7 @@ fn receive_tcpcl_with_limit(
 }
 
 /// Validate and commit a fully received TCPCL wire image before acknowledging it.
+#[cfg(feature = "tcpcl")]
 fn admit_tcpcl_wire(
     store: &Store,
     wire: &[u8],
@@ -2468,6 +2533,7 @@ fn transit_duplex_ccs() -> bool {
 }
 
 /// Assign stable downstream custody and stage both the upstream reply and forwarding.
+#[cfg(feature = "tcpcl")]
 fn stage_transit_custody(
     store: &Store,
     wire: &[u8],
@@ -2556,11 +2622,13 @@ fn stage_transit_custody(
 }
 
 /// Commit wire bytes with a stable replay identity before acknowledgment.
+#[cfg(feature = "tcpcl")]
 fn store_incoming_wire(store: &Store, wire: &[u8]) -> std::io::Result<()> {
     store.accept(&incoming_frame(wire))
 }
 
 /// Prefix the wire bytes with their stable local replay identity.
+#[cfg(feature = "tcpcl")]
 fn incoming_frame(wire: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
 
@@ -2569,6 +2637,7 @@ fn incoming_frame(wire: &[u8]) -> Vec<u8> {
 }
 
 /// Stage a durable custody disposition for the validated upstream transfer.
+#[cfg(feature = "tcpcl")]
 fn stage_custody_reply(
     store: &Store,
     wire: &[u8],
@@ -2624,8 +2693,23 @@ fn stage_custody_reply(
 /// Share the listener across bounded workers, each with its own SQLite connection.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartIngress() -> bool {
-    if tcpcl_tls_context().is_err()
-        || tcpcl_session_bundles().is_err()
+    #[cfg(not(feature = "tcpcl"))]
+    if [
+        "RUST_BPNODE_TCPCL_TLS_CA",
+        "RUST_BPNODE_TCPCL_TLS_CERT",
+        "RUST_BPNODE_TCPCL_TLS_KEY",
+        "RUST_BPNODE_REPORT_ARCHIVE_NODE",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+    {
+        return false;
+    }
+    #[cfg(feature = "tcpcl")]
+    if tcpcl_tls_context().is_err() {
+        return false;
+    }
+    if tcpcl_session_bundles().is_err()
         || legacy_ccs().is_err()
         || tcpcl_timeout().is_err()
         || lunar_pair().is_err()
@@ -2643,6 +2727,9 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(tcpcl) = inbound_identities() else {
         return false;
     };
+    if !transport_compiled(tcpcl.is_some()) {
+        return false;
+    }
     let Ok(extra_peers) = additional_ingress_peers() else {
         return false;
     };
@@ -2658,6 +2745,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     if relay && (key.is_some() || tcpcl.is_none()) {
         return false;
     }
+    #[cfg(feature = "tcpcl")]
     let Ok(archive) = inbound_archive(tcpcl.is_some()) else {
         return false;
     };
@@ -2684,6 +2772,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         return false;
     }
     let listener = std::sync::Arc::new(listener);
+    #[cfg(feature = "tcpcl")]
     let archive = std::sync::Arc::new(archive);
     let mut workers = Workers::default();
     for index in 0..count {
@@ -2695,13 +2784,15 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
             }
         };
         let listener = listener.clone();
+        #[cfg(feature = "tcpcl")]
         let archive = archive.clone();
         let tcpcl = tcpcl.clone();
         if workers
             .start(format!("bpnode-ingress-{index}"), move |stop| {
                 while wait_for_worker_cycle(&stop, pacing) {
                     if let Ok((socket, _)) = listener.accept() {
-                        let result = match &tcpcl {
+                        let result: std::io::Result<()> = match &tcpcl {
+                            #[cfg(feature = "tcpcl")]
                             Some((local, remote)) => receive_tcpcl(
                                 &store,
                                 socket,
@@ -2711,11 +2802,14 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
                                 archive.as_ref().as_ref(),
                             )
                             .map(|_| ()),
+                            #[cfg(feature = "stcp")]
                             None => store.receive_observed(
                                 socket,
                                 Duration::from_secs(1),
                                 record_ingress,
                             ),
+                            #[cfg(not(all(feature = "tcpcl", feature = "stcp")))]
+                            _ => unreachable!("validated compiled CLA at startup"),
                         };
                         if let Err(error) = result {
                             eprintln!("Rust BPNode receive: {error}");
@@ -2847,7 +2941,7 @@ fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tcpcl"))]
 mod tests {
     use super::*;
 
@@ -4875,10 +4969,37 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tcpcl"))]
 #[path = "support/concurrent_contacts.rs"]
 mod concurrent_contacts;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tcpcl"))]
 #[path = "support/constellation_host.rs"]
 mod constellation_host;
+
+/// Exercise real configuration parsing in an isolated process. An omitted
+/// transport must not fall back to a different peer protocol or create queues.
+#[cfg(all(test, not(all(feature = "tcpcl", feature = "stcp"))))]
+#[test]
+fn missing_cla_rejects_both_workers() {
+    if std::env::var_os("BPNODE_MISSING_CLA_CHILD").is_some() {
+        assert!(!RustBpNode_StartEgress());
+        assert!(!RustBpNode_StartIngress());
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("missing-cla-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.current_dir(&dir)
+        .env_clear()
+        .args(["--exact", "missing_cla_rejects_both_workers"])
+        .env("BPNODE_MISSING_CLA_CHILD", "1")
+        .env("RUST_BPNODE_LISTEN", "127.0.0.1:0")
+        .env("RUST_BPNODE_PEER", "127.0.0.1:1");
+    if !cfg!(feature = "tcpcl") {
+        cmd.env("RUST_BPNODE_TCPCL_LOCAL_EID", "ipn:10.0")
+            .env("RUST_BPNODE_TCPCL_PEER_EID", "ipn:20.0");
+    }
+    assert!(cmd.status().unwrap().success());
+    std::fs::remove_dir(&dir).unwrap();
+}
