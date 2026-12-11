@@ -342,7 +342,11 @@ impl Store {
         now_ms: u64,
         accepted: bool,
     ) -> io::Result<()> {
-        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        // Refusal checks prior admission before writing. Reserve the writer
+        // now so a simultaneous ingress commit cannot invalidate that snapshot.
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
         self.stage_custody_disposition_in_transaction(
             subject, reply, custody_id, now_ms, accepted,
         )?;
@@ -583,8 +587,13 @@ impl Store {
                     .map_err(io::Error::other)?;
             }
             transaction.commit().map_err(io::Error::other)?;
+            // A concurrent readmission may have refreshed this staged CCS.
+            // Only retire the exact version copied to the output store.
             self.0
-                .execute("DELETE FROM report_handoff WHERE sequence=?", [sequence])
+                .execute(
+                    "DELETE FROM report_handoff WHERE sequence=? AND frame=?",
+                    params![sequence, frame],
+                )
                 .map_err(io::Error::other)?;
         }
         Ok(())

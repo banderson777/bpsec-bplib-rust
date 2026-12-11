@@ -421,3 +421,69 @@ fn custody_sequence_assignment_is_durable_and_transactional() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A concurrent readmission can refresh the staged custody signal while the
+/// handoff worker copies its old version. Both versions must survive that race.
+#[test]
+fn handoff_preserves_refreshed_signal_during_copy() {
+    let mut suffix = [0; 16];
+    openssl::rand::rand_bytes(&mut suffix).unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "bpnode-refresh-{:032x}",
+        u128::from_be_bytes(suffix)
+    ));
+    fs::create_dir(&root).unwrap();
+    let input_path = root.join("input.db");
+    let output_path = root.join("output.db");
+    {
+        let input = Store::open(&input_path).unwrap();
+        let output = Store::open(&output_path).unwrap();
+        let old = [1u8; 17];
+        let refreshed = [2u8; 17];
+        let subject = [3u8; 17];
+        input.accept(&subject).unwrap();
+        input.stage_report_handoff(&subject, &old).unwrap();
+        let reader = Store::open(&output_path).unwrap();
+        let mut writer = rusqlite::Connection::open(&input_path).unwrap();
+        let refresh = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(
+            refresh
+                .execute(
+                    "UPDATE report_handoff SET frame=? WHERE frame=?",
+                    rusqlite::params![refreshed.as_slice(), old.as_slice()]
+                )
+                .unwrap(),
+            1
+        );
+        let copy = thread::spawn(move || {
+            input.flush_report_handoff(&output).unwrap();
+            (input, output)
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while reader.oldest().unwrap().is_none() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let copied = reader.oldest().unwrap();
+        refresh.commit().unwrap();
+        let (input, output) = copy.join().unwrap();
+        assert_eq!(copied.as_deref(), Some(old.as_slice()));
+        input.flush_report_handoff(&output).unwrap();
+        assert_eq!(
+            output
+                .oldest_matching(|f| f == refreshed)
+                .unwrap()
+                .as_deref(),
+            Some(refreshed.as_slice())
+        );
+        assert_eq!(
+            writer
+                .query_row("SELECT count(*) FROM report_handoff", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

@@ -318,3 +318,50 @@ The following local WSL2 trials used the same C file feeder and sink, a source c
 In the traced 16-segment control, 18 successful negotiations took about 5 ms in total. Waiting for custody signals on successful reads took 36.77 s, and 16 further negotiations failed. With a limit of 32, a repeat delivered the 17 bundles over two successful sessions with 4.36 s of successful custody waits. In the 32-segment run, one bundle received a transport ACK, its session timed out waiting for custody, and Rust reoffered it 31.01 s later. A valid acceptance then released it. When the sink deliberately suppressed its first signal, Rust reoffered the affected subject 30.00 s later and both implementations drained. The trace establishes the elapsed retry interval. It does not identify where the signal for the unforced case was delayed.
 
 The Rust log records `TCPCL_TIME` phase, outcome and elapsed microseconds. The `egress_ack` phase includes writes and any reverse transfers serviced before the transport ACK. The `egress_wait_ccs` phase measures subsequent reads while custody remains outstanding. A CCS can also arrive during the ACK phase. `TCPCL_CUSTODY` records the subject identity and microseconds since the first traced custody event. The benchmark saves phase totals, distinct offered subjects and repeat-offer gaps in `results.json`. These timings describe the relay's egress work. Gate-to-drain includes all five nodes.
+
+
+### Concurrent native contacts
+
+A native BPNode owns one sender per provisioned TCPCL contact. The primary sender selects destinations outside the alternate route. The alternate sender selects only its configured destination. Each has its own SQLite connection, retry loop and TCP redial state. A separate worker moves committed handoffs from the inbox to the outbox. It retires the exact version copied so a fresh custody signal committed during the copy remains queued. Custody acceptance, bundle expiration and the existing session deadlines still govern retention.
+
+The listener runs a fixed pool for TCPCL or the host custody transport. Each worker services one complete session using a private SQLite connection. `RUST_BPNODE_INGRESS_WORKERS` accepts 1–32 and defaults to 4. Incoming connections wait in the OS listen backlog when all workers are busy. Size the pool for the expected concurrent sessions and available memory at the configured transfer MRU. Workers finish active exchanges under their existing I/O deadlines during shutdown.
+
+This example uses two TCPCL upstream custodians, a primary destination at node 50 and an alternate destination at node 51. Set the three socket address variables to the deployment's listen and peer addresses.
+
+```sh
+export RUST_BPNODE_LISTEN="127.0.0.1:39040"
+export RUST_BPNODE_PEER="127.0.0.1:39050"
+export RUST_BPNODE_ALT_PEER="127.0.0.1:39051"
+export RUST_BPNODE_INGRESS_WORKERS=4
+export RUST_BPNODE_TCPCL_LOCAL_EID="ipn:40.0"
+export RUST_BPNODE_TCPCL_IN_PEER_EID="ipn:10.0"
+export RUST_BPNODE_TCPCL_EXTRA_IN_PEER_EIDS="ipn:11.0"
+export RUST_BPNODE_TCPCL_PEER_EID="ipn:50.0"
+export RUST_BPNODE_TCPCL_ALT_PEER_EID="ipn:51.0"
+export RUST_BPNODE_RELAY_NODE=50
+export RUST_BPNODE_ALT_NEXT_DESTINATION=51
+export RUST_BPNODE_ALT_RELAY_NODE=51
+export RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY=1
+export RUST_BPNODE_TRANSIT_DUPLEX_CCS=1
+```
+
+Additional inbound EIDs are comma-separated. Admission checks the actual negotiated peer for each session. A peer claiming upstream custody must name itself in the custody block. Deployments requiring peer authentication should provision the mutual TLS credentials documented in the README. The alternate contact can continue carrying originated traffic and custody replies without granting it transit permission. To enable alternate transit, its relay destination must match its configured route and differ from the primary destination. The two downstream peers must have distinct EIDs.
+
+The regression uses protected bundles and controlled TCPCL peers on loopback. After one upstream session completes negotiation, the test holds it idle. A second upstream must receive custody acceptance before the first sends anything. A downstream peer transport-ACKs a bundle and withholds custody acceptance. The other downstream peer must decrypt and verify its exact payloads and clear their retry rows while the first bundle remains durable. The contacts exchange roles for the second round. An acceptance from the wrong route leaves the stalled bundle pending. Two concurrent submissions of an identical protected bundle get separate upstream acceptances and produce one downstream delivery. A peer outside the allowlist fails admission. The final checks require seven replay identities in each store, zero retained frames, zero retry rows and zero staged handoffs.
+
+Run the default regression from the Rust checkout with Cargo. To exercise the loadable module inside native Linux cFE, set `C_BUILD` to the native C integration build directory and use the second invocation.
+
+```sh
+cargo test --locked --example cfs_bpnode_app concurrent_contacts
+
+module_dir=$(mktemp -d)
+make -f examples/Makefile.cfs cfs_bpnode_app \
+  CFE_FLAGS="$C_BUILD/cfs/native/default/apps/bpnode/CMakeFiles/bpnode.dir/flags.make" \
+  BPNODE_MODULE="$module_dir/rust_bpnode_app.so" \
+  BPNODE_FLAGS="-DRUST_BPNODE_SOURCE=40 -DRUST_BPNODE_DEST=50 -DRUST_BPNODE_DELIVERY_MID=0x19F1"
+BPNODE_TEST_NATIVE_CORE="$C_BUILD/install/cpu1/core-cpu1" \
+BPNODE_TEST_NATIVE_MODULE="$module_dir/rust_bpnode_app.so" \
+  cargo test --locked --example cfs_bpnode_app concurrent_contacts -- --nocapture
+```
+
+On December 11, 2026, ten consecutive native cFE runs on local WSL2 passed both stall directions and the duplicate and peer-isolation checks. The separate mixed five-node regression delivered all 32 data segments (43,016 bytes) and drained custody at all five nodes. The concurrent-contact test exercises the two outbound slots supported by native BPNode. Dynamic provisioning of additional outbound slots remains open.

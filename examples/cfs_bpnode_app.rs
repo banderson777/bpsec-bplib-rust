@@ -491,7 +491,39 @@ fn contact_open(contact: u32) -> bool {
 }
 
 static FORWARDED: AtomicU32 = AtomicU32::new(0);
-static EGRESS: Mutex<Option<(Sender<()>, JoinHandle<()>)>> = Mutex::new(None);
+/// A native app owns every worker it starts. On partial startup failure or
+/// shutdown, signal every worker before joining any in-flight contact.
+#[derive(Default)]
+struct Workers(Vec<(Sender<()>, JoinHandle<()>)>);
+
+impl Workers {
+    /// Register a named worker only after its thread starts successfully.
+    fn start(
+        &mut self,
+        name: String,
+        run: impl FnOnce(mpsc::Receiver<()>) + Send + 'static,
+    ) -> std::io::Result<()> {
+        let (stop, receiver) = mpsc::channel();
+        let handle = thread::Builder::new()
+            .name(name)
+            .spawn(move || run(receiver))?;
+        self.0.push((stop, handle));
+        Ok(())
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        for (stop, _) in &self.0 {
+            let _ = stop.send(());
+        }
+        for (_, handle) in self.0.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+static EGRESS: Mutex<Option<Workers>> = Mutex::new(None);
 
 /// An omitted identity pair selects the existing Rust host custody protocol.
 fn tcpcl_identities() -> std::io::Result<Option<(String, String)>> {
@@ -579,6 +611,54 @@ fn transit_destination(wire: &[u8], configured: Option<u64>) -> Option<u64> {
         .filter(|node| transit_metadata(wire).is_ok_and(|bundle| bundle.destination.0 == *node))
 }
 
+/// Explicit transit permission is separate from next-hop provisioning. The
+/// alternate may also be used solely for originating traffic or returning CCS.
+fn relay_destinations() -> std::io::Result<[Option<u64>; 2]> {
+    let primary = configured_node("RUST_BPNODE_RELAY_NODE")?;
+    let secondary = configured_node("RUST_BPNODE_ALT_RELAY_NODE")?;
+    if let Some(dest) = secondary {
+        if primary.is_none()
+            || primary == secondary
+            || !alternate_peer()?
+                .zip(tcpcl_identities()?)
+                .is_some_and(|(route, (_, peer))| route.destination == dest && route.eid != peer)
+        {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "alternate transit destination requires a matching alternate contact and distinct primary destination"));
+        }
+    }
+    Ok([primary, secondary])
+}
+
+/// Match the final BP destination once, independently of the immediate TCPCL peer.
+fn allowed_transit(wire: &[u8], allowed: [Option<u64>; 2]) -> Option<u64> {
+    if allowed == [None, None] {
+        return None;
+    }
+    let destination = transit_metadata(wire).ok()?.destination.0;
+    allowed.contains(&Some(destination)).then_some(destination)
+}
+
+/// Limit asynchronously received custody signals to the destination owned by
+/// this contact. In-session confirmations also match the offers on that session.
+fn peer_transit_destination(local: &str, peer: &str) -> std::io::Result<Option<u64>> {
+    let Some((local_id, primary_peer)) = tcpcl_identities()? else {
+        return Ok(None);
+    };
+    if local_id != local {
+        return Ok(None);
+    }
+    let [primary, alternate] = relay_destinations()?;
+    if let Some(route) = alternate_peer()? {
+        if route.eid == peer {
+            return Ok(alternate.or(primary.filter(|d| *d == route.destination)));
+        }
+        if primary == Some(route.destination) {
+            return Ok(None);
+        }
+    }
+    Ok(if primary_peer == peer { primary } else { None })
+}
+
 /// Prepare a plain transit bundle once per send attempt, preserving the queued wire.
 fn transit_wire(
     store: &Store,
@@ -634,6 +714,23 @@ fn inbound_identities() -> std::io::Result<Option<(String, String)>> {
     Ok(ids)
 }
 
+/// Additional explicitly trusted upstream session identities. Each still has to
+/// pass TLS identity checks when TLS is enabled, and name itself in its custody block.
+fn additional_ingress_peers() -> std::io::Result<Vec<String>> {
+    match std::env::var("RUST_BPNODE_TCPCL_EXTRA_IN_PEER_EIDS") {
+        Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
+        Err(e) => Err(std::io::Error::other(e)),
+        Ok(list) => list
+            .split(',')
+            .map(|item| {
+                let peer = item.trim();
+                tcpcl_admin_eid(peer)?;
+                Ok(peer.to_owned())
+            })
+            .collect(),
+    }
+}
+
 /// Resolve the report receiver shared by inbound and outbound contacts.
 fn inbound_archive(
     tcpcl: bool,
@@ -656,8 +753,12 @@ fn admit_reverse_transfer(
     reply: &mut Option<Vec<u8>>,
 ) -> std::io::Result<()> {
     use std::io;
+    let identities = inbound_identities()?;
+    let extras = additional_ingress_peers()?;
     if std::env::var_os("RUST_BPNODE_LISTEN").is_none()
-        || !inbound_identities()?.is_some_and(|(l, p)| l == local && p == peer)
+        || !identities.is_some_and(|(configured, upstream)| {
+            configured == local && (upstream == peer || extras.iter().any(|id| id == peer))
+        })
     {
         return Err(io::Error::other("peer is not configured for data ingress"));
     }
@@ -945,7 +1046,10 @@ fn send_connected_frame(
             "unexpected TCPCL peer identity",
         ));
     }
-    let relay_node = configured_node("RUST_BPNODE_RELAY_NODE")?;
+    let relay_node = allowed_transit(
+        frame.get(16..).ok_or(io::ErrorKind::InvalidData)?,
+        relay_destinations()?,
+    );
     let mut duplex = DuplexInbox::default();
     let mut id = 0u64;
     let refused = std::cell::Cell::new(false);
@@ -961,10 +1065,8 @@ fn send_connected_frame(
             if apply_offer_signals(store, &mut outstanding.borrow_mut(), &signals)? {
                 refused.set(true);
             }
-            if transit_custody_enabled()
-                && tcpcl_identities()?.is_some_and(|(l, r)| l == local_node && r == expected_peer)
-            {
-                if let Some(dest) = configured_node("RUST_BPNODE_RELAY_NODE")? {
+            if transit_custody_enabled() {
+                if let Some(dest) = peer_transit_destination(local_node, expected_peer)? {
                     apply_transit_ccs(store, incoming, local_admin, remote, dest, time)?;
                 }
             }
@@ -1399,7 +1501,7 @@ fn wait_for_worker_cycle(stop: &mpsc::Receiver<()>, mut delay: Duration) -> bool
     }
 }
 
-/// Start the native lab egress worker if a numeric peer address is configured.
+/// Start one sender per provisioned contact plus the durable handoff worker.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartEgress() -> bool {
     if legacy_ccs().is_err()
@@ -1441,7 +1543,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
-    let Ok(relay) = configured_node("RUST_BPNODE_RELAY_NODE") else {
+    let Ok([relay, _]) = relay_destinations() else {
         return false;
     };
     if relay.is_some() && (key.is_some() || tcpcl.is_none()) {
@@ -1467,117 +1569,123 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     if worker.is_some() {
         return false;
     }
-    let Ok(store) =
-        bpsec_bplib_rust::host_custody::Store::open(std::path::Path::new("rust-bpnode.db"))
-    else {
+    let mut workers = Workers::default();
+    let outbox = std::path::Path::new("rust-bpnode.db");
+    let Ok(store) = Store::open(outbox) else {
         return false;
     };
-    let (stop, receiver) = mpsc::channel();
-    let Ok(handle) = thread::Builder::new()
-        .name("bpnode-egress".into())
-        .spawn(move || {
-            let mut primary_redial = ContactRedial {
-                delay,
-                eligible_at: None,
-            };
-            let mut alternate_redial = ContactRedial {
-                delay,
-                eligible_at: None,
-            };
-            while wait_for_worker_cycle(&receiver, pacing) {
-                if std::path::Path::new(INBOX).is_file() {
-                    let handoff = Store::open(std::path::Path::new(INBOX))
-                        .map_err(std::io::Error::other)
-                        .and_then(|inbox| inbox.flush_report_handoff(&store));
-                    if let Err(error) = handoff {
-                        eprintln!("Rust BPNode report handoff: {error}");
+    // A single handoff owner copies committed inbox work to the outbox.
+    // Neither network worker can hold up this transfer between stores.
+    let Ok(output) = Store::open(outbox) else {
+        return false;
+    };
+    if workers
+        .start("bpnode-handoff".into(), move |stop| {
+            let mut inbox = None;
+            while wait_for_worker_cycle(&stop, pacing) {
+                let result = (|| {
+                    if inbox.is_none() && std::path::Path::new(INBOX).is_file() {
+                        inbox = Some(
+                            Store::open(std::path::Path::new(INBOX))
+                                .map_err(std::io::Error::other)?,
+                        );
                     }
-                }
-                if let Some((local, remote)) = &tcpcl {
-                    let Some(now) = dtn_now_ms() else {
-                        continue;
-                    };
-                    let primary = store.oldest_eligible(now, |frame| {
-                        !alternate
-                            .as_ref()
-                            .is_some_and(|route| uses_alternate(frame, route.destination))
-                    });
-                    if let Err(error) = primary.map_err(std::io::Error::other).and_then(|frame| {
-                        forward_tcpcl_route(
-                            &store,
-                            frame,
-                            peer,
-                            local,
-                            remote,
-                            key.as_ref(),
-                            report_node,
-                            PRIMARY_CONTACT,
-                            &mut primary_redial,
-                            burst,
-                        )
-                    }) {
-                        eprintln!("Rust BPNode forward: {error}");
+                    if let Some(input) = &inbox {
+                        input.flush_report_handoff(&output)?;
                     }
-                    if let Some(route) = &alternate {
-                        let secondary = store
-                            .oldest_eligible(now, |frame| uses_alternate(frame, route.destination));
-                        if let Err(error) =
-                            secondary.map_err(std::io::Error::other).and_then(|frame| {
-                                forward_tcpcl_route(
-                                    &store,
-                                    frame,
-                                    route.address,
-                                    local,
-                                    &route.eid,
-                                    key.as_ref(),
-                                    report_node,
-                                    ALTERNATE_CONTACT,
-                                    &mut alternate_redial,
-                                    1,
-                                )
-                            })
-                        {
-                            eprintln!("Rust BPNode forward: {error}");
-                        }
-                    }
-                } else {
-                    let result = (|| {
-                        if let (Some(now), Some(frame)) =
-                            (dtn_now_ms(), store.oldest().map_err(std::io::Error::other)?)
-                        {
-                            if discard_expired(&store, &frame, now, report_node, None)? {
-                                return Ok(false);
-                            }
-                        }
-                        if contact_open(PRIMARY_CONTACT) {
-                            let (sent, _) =
-                                store.forward_measured(peer, Duration::from_secs(1), None)?;
-                            if let Some(bytes) = sent {
-                                count_transfer(&EGRESS_TOTALS, bytes);
-                            }
-                            Ok(sent.is_some())
-                        } else {
-                            Ok(false)
-                        }
-                    })();
-                    note_forward(result);
+                    Ok::<_, std::io::Error>(())
+                })();
+                if let Err(error) = result {
+                    eprintln!("Rust BPNode report handoff: {error}");
                 }
             }
         })
-    else {
+        .is_err()
+    {
         return false;
-    };
-    *worker = Some((stop, handle));
+    }
+
+    let alt_dest = alternate.as_ref().map(|route| route.destination);
+    if let Some((local, remote)) = tcpcl {
+        let mut routes = vec![(PRIMARY_CONTACT, peer, remote, store, burst)];
+        if let Some(route) = alternate {
+            let Ok(second) = Store::open(outbox) else {
+                return false;
+            };
+            routes.push((ALTERNATE_CONTACT, route.address, route.eid, second, 1));
+        }
+        for (contact, address, remote, queue, batch) in routes {
+            let local = local.clone();
+            if workers
+                .start(format!("bpnode-egress-{contact}"), move |stop| {
+                    let mut redial = ContactRedial {
+                        delay,
+                        eligible_at: None,
+                    };
+                    while wait_for_worker_cycle(&stop, pacing) {
+                        let Some(now) = dtn_now_ms() else { continue };
+                        let frame = queue.oldest_eligible(now, |frame| {
+                            alt_dest.is_some_and(|d| uses_alternate(frame, d))
+                                == (contact == ALTERNATE_CONTACT)
+                        });
+                        if let Err(error) = frame.map_err(std::io::Error::other).and_then(|frame| {
+                            forward_tcpcl_route(
+                                &queue,
+                                frame,
+                                address,
+                                &local,
+                                &remote,
+                                key.as_ref(),
+                                report_node,
+                                contact,
+                                &mut redial,
+                                batch,
+                            )
+                        }) {
+                            eprintln!("Rust BPNode forward: {error}");
+                        }
+                    }
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+    } else if workers
+        .start("bpnode-egress".into(), move |stop| {
+            while wait_for_worker_cycle(&stop, pacing) {
+                let result = (|| {
+                    if let (Some(now), Some(frame)) =
+                        (dtn_now_ms(), store.oldest().map_err(std::io::Error::other)?)
+                    {
+                        if discard_expired(&store, &frame, now, report_node, None)? {
+                            return Ok(false);
+                        }
+                    }
+                    if !contact_open(PRIMARY_CONTACT) {
+                        return Ok(false);
+                    }
+                    let (sent, _) = store.forward_measured(peer, Duration::from_secs(1), None)?;
+                    if let Some(bytes) = sent {
+                        count_transfer(&EGRESS_TOTALS, bytes);
+                    }
+                    Ok(sent.is_some())
+                })();
+                note_forward(result);
+            }
+        })
+        .is_err()
+    {
+        return false;
+    }
+    *worker = Some(workers);
     true
 }
 
 /// Stop the worker and finish any in-flight exchange before cFE exits the app.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StopEgress() {
-    if let Some((stop, handle)) = EGRESS.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = stop.send(());
-        let _ = handle.join();
-    }
+    drop(EGRESS.lock().unwrap_or_else(|e| e.into_inner()).take());
 }
 
 /// Report the number of frames successfully acknowledged by the downstream peer.
@@ -1591,7 +1699,7 @@ use bpsec_bplib_rust::{
     host_custody::Store,
 };
 const INBOX: &str = "rust-bpnode-in.db";
-static INGRESS: Mutex<Option<(Sender<()>, JoinHandle<()>)>> = Mutex::new(None);
+static INGRESS: Mutex<Option<Workers>> = Mutex::new(None);
 
 /// Accept a supported BPv7 bundle and commit the exact wire bytes before the final ACK.
 fn receive_tcpcl(
@@ -1646,14 +1754,14 @@ fn receive_tcpcl_with_limit(
         &local,
         tcpcl_tls_context()?.as_ref(),
     )?;
-    let downstream = if peer.node_id != expected_peer && transit_custody_enabled() {
-        tcpcl_identities()?.filter(|(configured_local, primary)| {
-            configured_local == local_node && primary == &peer.node_id
-        })
+    let upstream =
+        peer.node_id == expected_peer || additional_ingress_peers()?.contains(&peer.node_id);
+    let downstream = if transit_custody_enabled() {
+        peer_transit_destination(local_node, &peer.node_id)?
     } else {
         None
     };
-    if peer.node_id != expected_peer && downstream.is_none() {
+    if !upstream && downstream.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected TCPCL peer identity",
@@ -1668,9 +1776,14 @@ fn receive_tcpcl_with_limit(
         if replies.borrow().len() >= 8 {
             return Err(io::Error::other("TCPCL reply queue full"));
         }
-        let result = if downstream.is_some() {
-            let destination = configured_node("RUST_BPNODE_RELAY_NODE")?
-                .ok_or_else(|| io::Error::other("missing transit destination"))?;
+        // A dual-role peer may also send application data. Classify a CCS
+        // before normal data admission and constrain it to that peer's route.
+        let ccs_route = downstream.filter(|_| {
+            !upstream
+                || Bundle::decode_legacy_admin(wire)
+                    .is_ok_and(|bundle| bundle.payload.starts_with(&[0x82, 13]))
+        });
+        let result = if let Some(destination) = ccs_route {
             let outbox =
                 Store::open(std::path::Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
@@ -1689,7 +1802,7 @@ fn receive_tcpcl_with_limit(
                 key,
                 archive,
                 local_node,
-                expected_peer,
+                &peer.node_id,
                 &mut duplex_reply,
             )
         };
@@ -1736,9 +1849,8 @@ fn admit_tcpcl_wire(
         archive.save(wire)?;
         return Ok(());
     }
-    let relay_node = configured_node("RUST_BPNODE_RELAY_NODE")?;
     if key.is_none() {
-        if let Some(destination) = transit_destination(wire, relay_node) {
+        if let Some(destination) = allowed_transit(wire, relay_destinations()?) {
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
             if transit_custody_enabled()
                 && bpsec_bplib_rust::bpsec::custody_transfer(wire)
@@ -2000,7 +2112,7 @@ fn stage_custody_reply(
     }
 }
 
-/// Spool incoming host custody frames on a worker so socket reads cannot stall cFE.
+/// Share the listener across bounded workers, each with its own SQLite connection.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartIngress() -> bool {
     if tcpcl_tls_context().is_err()
@@ -2022,10 +2134,16 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(tcpcl) = inbound_identities() else {
         return false;
     };
+    let Ok(extra_peers) = additional_ingress_peers() else {
+        return false;
+    };
+    if !extra_peers.is_empty() && tcpcl.is_none() {
+        return false;
+    }
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
-    let Ok(relay) = configured_node("RUST_BPNODE_RELAY_NODE") else {
+    let Ok([relay, _]) = relay_destinations() else {
         return false;
     };
     if relay.is_some() && (key.is_some() || tcpcl.is_none()) {
@@ -2044,52 +2162,63 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(listener) = std::net::TcpListener::bind(address) else {
         return false;
     };
-    let Ok(store) = Store::open(std::path::Path::new(INBOX)) else {
-        return false;
+    let count = match configured_node("RUST_BPNODE_INGRESS_WORKERS") {
+        Ok(None) => 4,
+        Ok(Some(n @ 1..=32)) => n,
+        _ => return false,
     };
     if listener.set_nonblocking(true).is_err() {
         return false;
     }
-    let (stop, receiver) = mpsc::channel();
-    let Ok(handle) = thread::Builder::new()
-        .name("bpnode-ingress".into())
-        .spawn(move || {
-            while wait_for_worker_cycle(&receiver, pacing) {
-                if let Ok((socket, _)) = listener.accept() {
-                    let result = match &tcpcl {
-                        Some((local, remote)) => receive_tcpcl(
-                            &store,
-                            socket,
-                            local,
-                            remote,
-                            key.as_ref(),
-                            archive.as_ref(),
-                        )
-                        .map(|_| ()),
-                        None => {
-                            store.receive_observed(socket, Duration::from_secs(1), record_ingress)
+    let listener = std::sync::Arc::new(listener);
+    let archive = std::sync::Arc::new(archive);
+    let mut workers = Workers::default();
+    for index in 0..count {
+        let Ok(store) = Store::open(std::path::Path::new(INBOX)) else {
+            return false;
+        };
+        let listener = listener.clone();
+        let archive = archive.clone();
+        let tcpcl = tcpcl.clone();
+        if workers
+            .start(format!("bpnode-ingress-{index}"), move |stop| {
+                while wait_for_worker_cycle(&stop, pacing) {
+                    if let Ok((socket, _)) = listener.accept() {
+                        let result = match &tcpcl {
+                            Some((local, remote)) => receive_tcpcl(
+                                &store,
+                                socket,
+                                local,
+                                remote,
+                                key.as_ref(),
+                                archive.as_ref().as_ref(),
+                            )
+                            .map(|_| ()),
+                            None => store.receive_observed(
+                                socket,
+                                Duration::from_secs(1),
+                                record_ingress,
+                            ),
+                        };
+                        if let Err(error) = result {
+                            eprintln!("Rust BPNode receive: {error}");
                         }
-                    };
-                    if let Err(error) = result {
-                        eprintln!("Rust BPNode receive: {error}");
                     }
                 }
-            }
-        })
-    else {
-        return false;
-    };
-    *worker = Some((stop, handle));
+            })
+            .is_err()
+        {
+            return false;
+        }
+    }
+    *worker = Some(workers);
     true
 }
 
-/// Join the receiver before the cFE module is unloaded.
+/// Join all receivers before the cFE module is unloaded.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StopIngress() {
-    if let Some((stop, handle)) = INGRESS.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = stop.send(());
-        let _ = handle.join();
-    }
+    drop(INGRESS.lock().unwrap_or_else(|e| e.into_inner()).take());
 }
 
 /// Accept the ordinary profile and zero-timestamp lab bundles carrying extensions.
@@ -2143,11 +2272,8 @@ pub extern "C" fn RustBpNode_Deliver(
             Err(_) => return -1,
         }
     }
-    if transit_destination(
-        &frame[16..],
-        configured_node("RUST_BPNODE_RELAY_NODE").ok().flatten(),
-    )
-    .is_some_and(|destination| destination != node)
+    if allowed_transit(&frame[16..], relay_destinations().unwrap_or([None, None]))
+        .is_some_and(|destination| destination != node)
     {
         return if store.stage_transit_handoff(&frame).is_ok() {
             0
@@ -3065,6 +3191,7 @@ mod tests {
         thread::scope(|scope| {
             let peer = scope.spawn(|| {
                 let mut socket = std::net::TcpStream::connect(address).unwrap();
+                socket.set_nodelay(true).unwrap();
                 let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
                     &mut socket,
                     Duration::from_secs(2),
@@ -3831,3 +3958,7 @@ mod tests {
         assert_eq!((counters.accepted, counters.rejected), (0, 0));
     }
 }
+
+#[cfg(test)]
+#[path = "support/concurrent_contacts.rs"]
+mod concurrent_contacts;
