@@ -1663,14 +1663,15 @@ impl ContactRedial {
     }
 }
 
-/// Dispatch one work item per ready graph contact from a single queue scan.
-/// A busy peer owns its independent worker until ACK/CCS or timeout. An item
-/// remains durable throughout selection; the sender rechecks policy and claims it.
+/// A graph sender advertises its availability after completing its previous batch.
 struct DispatchSlot {
     ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sender: mpsc::SyncSender<std::collections::VecDeque<i64>>,
 }
 
+/// Scan durable candidates only when a ready sender has an open first hop.
+/// This gate does not constrain CGR path ranking or predict whether a frame fits.
+/// Returns the number of candidates visited. Expiry runs independently during blackouts.
 fn dispatch_graph(
     store: &Store,
     plan: &native_routes::Routes,
@@ -1679,12 +1680,14 @@ fn dispatch_graph(
     slots: &[DispatchSlot],
     burst: usize,
 ) -> std::io::Result<usize> {
-    let mut ready: Vec<bool> = slots
-        .iter()
-        .map(|s| s.ready.load(Ordering::Acquire))
-        .collect();
-    let mut remaining = ready.iter().filter(|v| **v).count();
-    if remaining == 0 {
+    let mut ready = plan.active_first_hops(now);
+    for (id, slot) in slots.iter().enumerate() {
+        let bit = 1u32 << id;
+        if ready & bit != 0 && (!slot.ready.load(Ordering::Acquire) || !contact_open(bit)) {
+            ready &= !bit;
+        }
+    }
+    if ready == 0 {
         return Ok(0);
     }
     let mut visited = 0;
@@ -1694,16 +1697,16 @@ fn dispatch_graph(
             visited += 1;
             if !DispatchClaim::held(&frame) {
                 if let Some(id) = planned_contact(plan, store, &frame, now, key) {
-                    if ready[id] {
+                    let bit = 1u32 << id;
+                    if ready & bit != 0 {
                         batches[id].push_back(seq);
                         if batches[id].len() == burst {
-                            ready[id] = false;
-                            remaining -= 1;
+                            ready &= !bit;
                         }
                     }
                 }
             }
-            remaining > 0
+            ready != 0
         })
         .map_err(std::io::Error::other)?;
     // Publish after releasing SQLite's read snapshot. Only row IDs cross the channel.
@@ -4297,6 +4300,57 @@ mod tests {
             .oldest_offered_match("ipn:70.0", |_| true)
             .unwrap()
             .is_none());
+    }
+
+    /// A reverse link, an unconfigured neighbor and a future first hop cannot
+    /// justify reading queued bodies. Opening a provisioned link resumes service
+    /// even when an onward contact is still in the future.
+    #[test]
+    fn graph_dispatch_waits_for_a_ready_open_first_hop() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let plan = native_routes::Routes::parse(
+            "cgr 40\n\
+             ipn:70.0 127.0.0.1:4570 send 50\n\
+             ipn:71.0 127.0.0.1:4571 send 51\n\
+             link 70 40 0 3000 10000000 0\n\
+             link 40 99 0 3000 10000000 0\n\
+             link 40 70 1000 1100 10000000 0\n\
+             link 40 70 2000 2100 10000000 0\n\
+             link 70 50 2200 3000 10000000 0",
+        )
+        .unwrap();
+        for sequence in 0..3 {
+            let bundle = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: Ipn(0, 0),
+                creation_time_ms: 900,
+                sequence,
+                lifetime_ms: 10000,
+                payload: b"first hop",
+            };
+            store
+                .accept(&incoming_frame(&bundle.encode_with_crc32c()))
+                .unwrap();
+        }
+        let (a, selected) = mpsc::sync_channel(1);
+        let (b, closed) = mpsc::sync_channel(1);
+        let slots = [a, b].map(|sender| DispatchSlot {
+            sender,
+            ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        });
+        let visit = |now| dispatch_graph(&store, &plan, now, None, &slots, 1).unwrap();
+        assert_eq!(visit(999), 0);
+        assert_eq!(visit(1000), 1); // One filled sender ends the scan immediately.
+        let ids = selected.try_recv().unwrap();
+        assert_eq!(visit(1001), 0); // The only open sender is busy.
+        slots[0].ready.store(true, Ordering::Release);
+        assert_eq!(visit(1100), 0); // The plan uses an exclusive end.
+        assert_eq!(visit(1999), 0);
+        assert_eq!(visit(2000), 1);
+        assert_eq!(selected.try_recv().unwrap(), ids);
+        assert!(closed.try_recv().is_err());
+        assert_eq!(store.pending_sequences(0, 10).unwrap().len(), 3);
     }
 
     /// Control both algorithms against the same SQLite backlog. Only one of four

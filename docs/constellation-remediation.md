@@ -46,3 +46,20 @@ All 20 nodes ran the optimized Rust BPNode workers in separate local WSL2 proces
 The [80 per-node measurements](constellation-remediation-nodes.csv) include transfer counts, throughput, ACK and queue-selection p95, CPU, peak RSS, SQLite footprint and queue depth. The standalone queue benchmark reduced candidate inspections by 67%; one optimized run took 1.67 ms for the independent scans and 0.58 ms for the shared scan. The full 256-bundle coverage run took 32.262 s, compared with 27.546 s in the original single-run sample. Contact timing, host contention and durable storage are part of these results. A repeatable end-to-end speedup has not been established.
 
 The locked test suite passed 138 automatically selected tests, plus the explicitly invoked old-database and geometry regressions. Three separate cFE-hosted tests passed for concurrent contacts and timed handover. The live external HDTN fixture was outside this all-Rust run. Cargo Audit found zero advisories against the upgraded lockfile. Valgrind found zero definitely or indirectly lost bytes in the core library tests; the previously reported conditional uninitialized-value diagnostic in the system OpenSSL GCM path remains unresolved.
+
+## Open first-hop check under the 256-bundle workload
+
+Four pairs compared the previous graph dispatcher at `d7ee870` with the open-first-hop check on one 12-logical-CPU WSL2 Ubuntu host. Both locked release builds ran the same 20 native Rust workers and geometry. Each run started with fresh SQLite queues and released four batches of 64 × 8,192-byte payloads one second before the plan epoch. The supervisor required all workers to be ready and release to be within 10 ms of target. Both builds used identical source payloads, test keys, routing, TCPCL session limit of one transfer, 5 ms worker pacing and a 5 s custody retry. The 30-hour contact plan ran at 1,500× scale. The build running first alternated between pairs.
+
+| Pair | Prior drain (s) | Updated drain (s) | Prior CPU (s) | Updated CPU (s) | Last Wallops pass (prior / updated) |
+|---:|---:|---:|---:|---:|---|
+| 1 | 32.310 | 32.276 | 119.03 | 59.89 | 6 / 6 |
+| 2 | 27.254 | 20.925 | 94.86 | 41.80 | 5 / 4 |
+| 3 | 22.128 | 21.272 | 80.22 | 40.84 | 4 / 4 |
+| 4 | 26.636 | 21.823 | 92.86 | 44.30 | 5 / 4 |
+
+Median aggregate process CPU across the 20 nodes went from 93.86 to 43.05 CPU-seconds (-54.1%). For the four lunar sources it went from 40.02 to 7.35 CPU-seconds (-81.6%). Median batch-to-drain elapsed time went from 26.945 to 21.547 s (-20.0%). CPU is summed node process time from submission through drain. Drain is elapsed time to the supervisor observing all payloads and empty custody inventories, including scheduled contact gaps. The roughly 200 ms observation interval and short Wallops windows limit timing precision. These four local pairs establish the observed effect for this workload.
+
+All eight runs delivered 64 byte-identical payloads to each of four MOCs and recorded zero rejected complete transfers. After shutdown, independent queries of both databases at each of 20 nodes verified zero retained payloads, custody retries, staged handoffs and outstanding offers in every run.
+
+The `graph_dispatch_waits_for_a_ready_open_first_hop` regression uses three durable bundles. It checks that a reverse or unconfigured link cannot trigger a scan, a busy or closed contact visits zero candidates, and the next opening selects the pending row. The existing protected-size boundary, outage expiry and concurrent handover tests also passed.

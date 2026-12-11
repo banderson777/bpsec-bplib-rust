@@ -37,6 +37,17 @@ impl Graph {
         }
     }
 
+    /// Yield neighbors with a directed link from this node at the current DTN millisecond.
+    /// An overlapping window may yield a neighbor more than once.
+    pub fn open_neighbors(&self, now: u64) -> impl Iterator<Item = u64> + '_ {
+        self.outgoing
+            .get(&self.root)
+            .into_iter()
+            .flatten()
+            .filter(move |link| link.start <= now && now < link.end)
+            .map(|link| link.to)
+    }
+
     /// Read a directed contact in DTN milliseconds, bits/s and milliseconds of OWLT.
     pub fn add(&mut self, fields: &[&str]) -> io::Result<()> {
         let invalid = || {

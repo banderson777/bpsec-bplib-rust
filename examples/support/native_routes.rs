@@ -184,6 +184,16 @@ impl Routes {
         self.graph.as_ref().map(|g| g.root)
     }
 
+    /// Map open first-hop windows to configured sender bits. Other links still
+    /// participate in the full earliest-arrival search for each candidate.
+    pub fn active_first_hops(&self, now: u64) -> u32 {
+        self.graph
+            .iter()
+            .flat_map(|graph| graph.open_neighbors(now))
+            .filter_map(|peer| self.neighbors.get(&peer))
+            .fold(0, |mask, id| mask | (1u32 << id))
+    }
+
     pub fn graph_next(
         &self,
         dest: u64,
