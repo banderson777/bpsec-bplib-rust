@@ -4278,3 +4278,7 @@ mod tests {
 #[cfg(test)]
 #[path = "support/concurrent_contacts.rs"]
 mod concurrent_contacts;
+
+#[cfg(test)]
+#[path = "support/constellation_host.rs"]
+mod constellation_host;

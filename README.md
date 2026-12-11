@@ -758,6 +758,8 @@ before preparing a fresh run.
 
 The host custody relay supports optional [one-hop Pause Bundles](docs/pause-bundles.md) for storage and ingress congestion.
 
+The [twenty-node Rust constellation test](examples/constellation/README.md) models equatorial and polar lunar relays, equatorial LEO contacts, four ground stations, two cloud nodes and four MOCs. Its [review and per-node measurements](docs/constellation-review.md) cover contact selection, delivery, custody and resource use.
+
 The [ten-node lunar mission test](examples/lunar/README.md) exercises live video, CFDP file delivery, scheduled orbital and ground contacts, and encrypted Pause Bundles.
 
 ### Rust BPNode flight-interface prototype

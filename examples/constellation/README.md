@@ -1,0 +1,22 @@
+# Twenty-node Rust BPNode constellation test
+
+Run from the Rust repository on Linux with Cargo, Python 3 and the project's normal build dependencies. Each invocation needs a new output directory.
+
+```sh
+python3 examples/constellation/test_geometry.py
+python3 examples/constellation/scenario.py "$HOME/dtn-20-coverage"
+python3 examples/constellation/scenario.py --redundant --hours 12 "$HOME/dtn-20-cgr"
+python3 examples/constellation/scenario.py --count 64 "$HOME/dtn-20-load"
+```
+
+The supervisor starts 20 optimized Rust processes with independent queues and TCPCL listeners. Each invokes the native Rust BPNode ingress and egress entry points. At each MOC the Rust delivery callback saves authenticated payloads. Python computes the contact plan, supplies configuration, observes resources and verifies every byte. The cloud and MOC roles run locally. These runs exercise the Rust worker layer on a Linux host. The separate native cFE regression exercises the loadable flight module.
+
+The three lunar equatorial orbiters have initial arguments of latitude of 0°, 120° and 240°. A fourth orbiter flies at 90° inclination. The lunar altitude is 300 km. The two Earth orbiters are equatorial at 1,900 km altitude with initial arguments 0° and 180°. The spherical model uses circular two-body motion, a rotating Earth, a fixed Earth–Moon axis, a zero-degree elevation mask, and line-of-sight obstruction by either body. It samples every 15 simulated seconds and retains intervals bounded by visible samples. It omits lunar libration, operational elevation masks, terrain, RF and weather. The default clock runs 1,500 simulated seconds per host second. Contact times and modeled light times are scaled. TCP sockets use actual loopback timing. The 100 Mbit/s rate is a planner input; there is no link-rate shaper.
+
+The coverage profile authorizes four paths to test every role. LUN1 crosses lunar EQ-0, LEO-0 and Wallops. LUN2 crosses EQ-120, LEO-180 and Australia. LUN3 crosses EQ-240, LEO-0 and Japan. LUN4 uses the polar lunar relay and a direct lunar downlink to Alaska. The two cloud nodes forward to the four source-matched MOCs. The modeled Alaska site at 64.9°N is outside both equatorial LEO footprints. Even at the geometric horizon their maximum latitude is about 39.6°. The Alaska path is explicit in the plan. The redundant profile gives each source every visible lunar orbiter, both Earth relays and their visible ground contacts, plus the polar-to-Alaska option. Ground stations may use either cloud according to final destination. CGR can leave a node idle.
+
+Each source offers a burst of uniquely identified payloads with its own endpoint key. Checks require the expected files at the correct MOCs, exact bytes, no rejected complete ingress transfer, successful process exit and empty payload, retry, handoff and outstanding-offer inventories at every node. Coverage mode additionally requires traffic at every node. The test retains application and transport artifacts in the output directory, including ephemeral per-pair lab keys. Use the result JSON and sampled CSV to share measurements.
+
+`result.json` records every delivered payload digest, observation time and per-node totals. `samples.csv` records CPU seconds, resident bytes, the sum of SQLite database/WAL/SHM file lengths, and outstanding rows. Sampling runs approximately every 200 ms plus collection time. Peaks can fall between samples. RX/TX are completed native ingress and acknowledged egress transfers, including separately routed custody signals. Duplex replies sent inline do not pass every outbound data counter. Rates use the full injection-to-drain interval, including contact gaps; they describe this workload, not link capacity. The ACK statistic is the nearest-rank p95 of successful outbound transfer timings, in milliseconds. Delivery observation time starts at batch submission and includes sampling delay.
+
+See the [peer review and measured results](../../docs/constellation-review.md).
