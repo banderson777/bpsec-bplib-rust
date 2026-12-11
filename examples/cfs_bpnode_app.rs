@@ -374,6 +374,43 @@ fn current_bundle_age(
     Ok(Some(age))
 }
 
+/// The custody subject is the forwarded BP image before endpoint protection.
+struct EgressImage<'a> {
+    subject: std::borrow::Cow<'a, [u8]>,
+    apply_bcb: bool,
+    custody: Option<bpsec_bplib_rust::custody::CustodyTransfer>,
+    transit: Option<u64>,
+}
+
+/// Apply the same forwarding and endpoint transformations for sizing and transmission.
+/// A fresh AEAD nonce changes the ciphertext but preserves its encoded length.
+fn egress_image<'a>(
+    store: &Store,
+    frame: &'a [u8],
+    now: u64,
+    relay_node: Option<u64>,
+) -> std::io::Result<EgressImage<'a>> {
+    use std::{borrow::Cow, io};
+    let wire = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
+    let transit = transit_destination(wire, relay_node);
+    let aged = match transit {
+        Some(destination) => Some(transit_wire(store, frame, now, destination)?),
+        None => aged_tcpcl_wire(store, frame, now)?,
+    };
+    let subject = aged.map_or(Cow::Borrowed(wire), Cow::Owned);
+    let admin = Bundle::decode_legacy_admin(&subject).is_ok();
+    let custody = if admin {
+        None
+    } else {
+        bpsec_bplib_rust::bpsec::custody_transfer(&subject).map_err(io::Error::other)?
+    };
+    Ok(EgressImage {
+        subject,
+        apply_bcb: !(admin || transit.is_some() && custody.is_some()),
+        custody,
+        transit,
+    })
+}
 /// Select the first hop for this stored wire image. CGR considers the
 /// remaining lifetime and encoded bundle length at scheduling and again before sending.
 fn planned_contact(
@@ -381,6 +418,28 @@ fn planned_contact(
     store: &Store,
     frame: &[u8],
     now: u64,
+    key: Option<&[u8; 32]>,
+) -> Option<usize> {
+    if plan.graph_root().is_none() {
+        return plan.lookup(wire_destination(frame)?, now);
+    }
+    let relay = wire_destination(frame).filter(|d| plan.permits_transit(*d));
+    let image = egress_image(store, frame, now, relay).ok()?;
+    let len = if key.is_some() && image.apply_bcb {
+        bpsec_bplib_rust::bpsec::protected_len_for_pair(&image.subject, lunar_pair().ok()?).ok()?
+    } else {
+        image.subject.len()
+    };
+    wire_contact(plan, store, frame, now, len)
+}
+
+/// Re-evaluate at the point of dispatch with the actual final BP wire length.
+fn wire_contact(
+    plan: &native_routes::Routes,
+    store: &Store,
+    frame: &[u8],
+    now: u64,
+    len: usize,
 ) -> Option<usize> {
     if plan.graph_root().is_none() {
         return plan.lookup(wire_destination(frame)?, now);
@@ -391,41 +450,51 @@ fn planned_contact(
         .ok()?;
     let age = current_bundle_age(store, frame, &b, now).ok()??;
     let deadline = now.saturating_add(b.lifetime_ms.checked_sub(age)?);
-    plan.graph_next(b.destination.0, now, wire.len(), deadline, |id| {
+    plan.graph_next(b.destination.0, now, len, deadline, |id| {
         contact_open(1u32 << id)
     })
 }
 
-/// Expire queued traffic during a contact gap, even if no sender can select it.
+/// Inspect a bounded page at each maintenance cycle. The cursor advances across
+/// unexpired frames and wraps after the last page. Limit memory to one wire image.
 fn expire_unrouted(
     store: &Store,
     plan: &native_routes::Routes,
     now: u64,
     reporter: Option<u64>,
-) -> std::io::Result<()> {
-    let expired = store
-        .oldest_matching(|frame| {
-            let Some(wire) = frame.get(16..) else {
-                return false;
-            };
-            let Ok(bundle) = transit_metadata(wire).or_else(|_| Bundle::decode_legacy_admin(wire))
-            else {
-                return false;
-            };
-            (plan.graph_root().is_some() || plan.lookup(bundle.destination.0, now).is_none())
-                && !DispatchClaim::held(frame)
-                && matches!(
-                    lifetime(store, frame, &bundle, now),
-                    Ok(Lifetime::Expired | Lifetime::MissingBaseline)
-                )
-        })
+    cursor: &mut i64,
+) -> std::io::Result<bool> {
+    const PAGE: u32 = 32;
+    let ids = store
+        .pending_sequences(*cursor, PAGE)
         .map_err(std::io::Error::other)?;
-    if let Some(frame) = expired {
-        if let Some(_claim) = DispatchClaim::take(&frame) {
-            discard_expired(store, &frame, now, reporter, None)?;
+    let full = ids.len() == PAGE as usize;
+    for seq in ids {
+        *cursor = seq;
+        let Some(frame) = store.pending_frame(seq).map_err(std::io::Error::other)? else {
+            continue;
+        };
+        let Some(wire) = frame.get(16..) else {
+            continue;
+        };
+        let Ok(bundle) = transit_metadata(wire).or_else(|_| Bundle::decode_legacy_admin(wire))
+        else {
+            continue;
+        };
+        if (plan.graph_root().is_some() || plan.lookup(bundle.destination.0, now).is_none())
+            && !matches!(lifetime(store, &frame, &bundle, now)?, Lifetime::Current)
+        {
+            if let Some(_claim) = DispatchClaim::take(&frame) {
+                if store.is_pending(&frame)? {
+                    discard_expired(store, &frame, now, reporter, None)?;
+                }
+            }
         }
     }
-    Ok(())
+    if !full {
+        *cursor = 0;
+    }
+    Ok(full)
 }
 
 /// Release expired payload bytes and retain the replay record.
@@ -1080,6 +1149,7 @@ fn send_tcpcl_frame(
         1,
         None,
         PRIMARY_CONTACT,
+        None,
     )
 }
 
@@ -1240,6 +1310,7 @@ fn send_connected_frame(
     burst: usize,
     report_node: Option<u64>,
     contact: u32,
+    mut scheduled: Option<&mut std::collections::VecDeque<i64>>,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{
         bpsec::custody_transfer,
@@ -1305,10 +1376,23 @@ fn send_connected_frame(
     let mut offered = Vec::<[u8; 16]>::new();
     loop {
         let frame = current.as_ref();
-        let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
+        let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+        let image = egress_image(store, frame, now, relay_node)?;
+        let protected = key
+            .filter(|_| image.apply_bcb)
+            .map(|k| {
+                bpsec_bplib_rust::bpsec::protect_for_pair(k, &image.subject, lunar_pair()?)
+                    .map_err(io::Error::other)
+            })
+            .transpose()?;
+        let wire = protected.as_deref().unwrap_or(image.subject.as_ref());
+        let custody = image.custody;
+        let transit = image.transit;
+        let bundle = image.subject.as_ref();
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
         if let Some(plan) = native_routes::active() {
-            if planned_contact(&plan, store, frame, now) != Some(contact.trailing_zeros() as usize)
+            if wire_contact(&plan, store, frame, now, wire.len())
+                != Some(contact.trailing_zeros() as usize)
                 || !contact_open(contact)
             {
                 break;
@@ -1321,18 +1405,6 @@ fn send_connected_frame(
             }
             claims.push(claim);
         }
-        let transit = transit_destination(bundle, relay_node);
-        let aged = match transit {
-            Some(destination) => Some(transit_wire(store, frame, now, destination)?),
-            None => aged_tcpcl_wire(store, frame, now)?,
-        };
-        let bundle = aged.as_deref().unwrap_or(bundle);
-        let administrative = Bundle::decode_legacy_admin(bundle).is_ok();
-        let custody = if administrative {
-            None
-        } else {
-            custody_transfer(bundle).map_err(io::Error::other)?
-        };
         if let Some(transfer) = custody {
             tcpcl_admin_eid(expected_peer)?;
             if transfer.admin != tcpcl_admin_eid(local_node)? {
@@ -1341,16 +1413,6 @@ fn send_connected_frame(
                 ));
             }
         }
-        let protected;
-        let wire = if let Some(key) =
-            key.filter(|_| !administrative && !(transit.is_some() && custody.is_some()))
-        {
-            protected = bpsec_bplib_rust::bpsec::protect_for_pair(key, bundle, lunar_pair()?)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            protected.as_slice()
-        } else {
-            bundle
-        };
         if let Some(transfer) = custody {
             let offer = CustodyOffer::arm(store, frame, bundle, transfer, now, expected_peer)?;
             offer.trace("offer");
@@ -1394,17 +1456,34 @@ fn send_connected_frame(
         {
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
             let plan = native_routes::active();
-            let next = store
-                .oldest_eligible(now, |candidate| {
-                    plan.as_ref().is_none_or(|t| {
-                        !DispatchClaim::held(candidate)
-                            && planned_contact(t, store, candidate, now)
-                                == Some(contact.trailing_zeros() as usize)
-                    }) && !offered.iter().any(|id| candidate.starts_with(id))
-                        && transit_destination(&candidate[16..], relay_node).is_some()
-                        && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
-                })
-                .map_err(io::Error::other)?;
+            let next = if let Some(ids) = scheduled.as_deref_mut() {
+                // The graph dispatcher already ranked this contact's candidates.
+                // Re-read each still-pending row and check route/window again in the send loop.
+                let mut next = None;
+                while let Some(id) = ids.pop_front() {
+                    if let Some(candidate) = store.pending_frame(id).map_err(io::Error::other)? {
+                        if transit_destination(&candidate[16..], relay_node).is_some()
+                            && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
+                        {
+                            next = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+                next
+            } else {
+                store
+                    .oldest_eligible(now, |candidate| {
+                        plan.as_ref().is_none_or(|t| {
+                            !DispatchClaim::held(candidate)
+                                && planned_contact(t, store, candidate, now, key)
+                                    == Some(contact.trailing_zeros() as usize)
+                        }) && !offered.iter().any(|id| candidate.starts_with(id))
+                            && transit_destination(&candidate[16..], relay_node).is_some()
+                            && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
+                    })
+                    .map_err(io::Error::other)?
+            };
             if let Some(next) = next {
                 if !discard_expired(store, &next, now, report_node, None)? {
                     current = std::borrow::Cow::Owned(next);
@@ -1584,6 +1663,61 @@ impl ContactRedial {
     }
 }
 
+/// Dispatch one work item per ready graph contact from a single queue scan.
+/// A busy peer owns its independent worker until ACK/CCS or timeout. An item
+/// remains durable throughout selection; the sender rechecks policy and claims it.
+struct DispatchSlot {
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sender: mpsc::SyncSender<std::collections::VecDeque<i64>>,
+}
+
+fn dispatch_graph(
+    store: &Store,
+    plan: &native_routes::Routes,
+    now: u64,
+    key: Option<&[u8; 32]>,
+    slots: &[DispatchSlot],
+    burst: usize,
+) -> std::io::Result<usize> {
+    let mut ready: Vec<bool> = slots
+        .iter()
+        .map(|s| s.ready.load(Ordering::Acquire))
+        .collect();
+    let mut remaining = ready.iter().filter(|v| **v).count();
+    if remaining == 0 {
+        return Ok(0);
+    }
+    let mut visited = 0;
+    let mut batches = vec![std::collections::VecDeque::new(); slots.len()];
+    store
+        .visit_eligible(now, |seq, frame| {
+            visited += 1;
+            if !DispatchClaim::held(&frame) {
+                if let Some(id) = planned_contact(plan, store, &frame, now, key) {
+                    if ready[id] {
+                        batches[id].push_back(seq);
+                        if batches[id].len() == burst {
+                            ready[id] = false;
+                            remaining -= 1;
+                        }
+                    }
+                }
+            }
+            remaining > 0
+        })
+        .map_err(std::io::Error::other)?;
+    // Publish after releasing SQLite's read snapshot. Only row IDs cross the channel.
+    for (slot, batch) in slots.iter().zip(batches) {
+        if !batch.is_empty() {
+            slot.ready.store(false, Ordering::Release);
+            if slot.sender.try_send(batch).is_err() {
+                slot.ready.store(true, Ordering::Release);
+            }
+        }
+    }
+    Ok(visited)
+}
+
 /// Expire the selected frame or offer it on an open contact when a dial is due.
 fn forward_tcpcl_route(
     store: &Store,
@@ -1596,6 +1730,7 @@ fn forward_tcpcl_route(
     contact: u32,
     redial: &mut ContactRedial,
     burst: usize,
+    scheduled: Option<&mut std::collections::VecDeque<i64>>,
 ) -> std::io::Result<bool> {
     let Some(frame) = frame else { return Ok(false) };
     if let Some(now) = dtn_now_ms() {
@@ -1621,6 +1756,7 @@ fn forward_tcpcl_route(
         burst,
         report_node,
         contact,
+        scheduled,
     )?;
     Ok(true)
 }
@@ -1845,6 +1981,8 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             let path = std::env::var_os("RUST_BPNODE_ROUTING_TABLE").map(std::path::PathBuf::from);
             let mut last = String::new();
             let mut checked = Instant::now();
+            let mut expiry_cursor = 0;
+            let mut next_expiry = Instant::now();
             while wait_for_worker_cycle(&stop, pacing) {
                 let result = (|| {
                     if let Some(path) = path
@@ -1855,8 +1993,22 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         if let Err(e) = native_routes::refresh(path, &mut last) {
                             eprintln!("Rust BPNode retaining active routing plan: {e}");
                         }
+                    }
+                    if path.is_some() && Instant::now() >= next_expiry {
                         if let (Some(plan), Some(now)) = (native_routes::active(), dtn_now_ms()) {
-                            expire_unrouted(&output, &plan, now, report_node)?;
+                            let full = expire_unrouted(
+                                &output,
+                                &plan,
+                                now,
+                                report_node,
+                                &mut expiry_cursor,
+                            )?;
+                            next_expiry = Instant::now()
+                                + if full {
+                                    Duration::ZERO
+                                } else {
+                                    Duration::from_millis(100)
+                                };
                         }
                     }
                     if inbox.is_none() && std::path::Path::new(INBOX).is_file() {
@@ -1896,7 +2048,17 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             };
             routes.push((ALTERNATE_CONTACT, route.address, route.eid, second, 1));
         }
+        let graph_mode = table.as_ref().is_some_and(|t| t.graph_root().is_some());
+        let mut slots = Vec::new();
         for (contact, address, remote, queue, batch) in routes {
+            let (sender, receiver) = mpsc::sync_channel::<std::collections::VecDeque<i64>>(1);
+            let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            if graph_mode {
+                slots.push(DispatchSlot {
+                    ready: ready.clone(),
+                    sender,
+                });
+            }
             let local = local.clone();
 
             if workers
@@ -1905,18 +2067,42 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         delay,
                         eligible_at: None,
                     };
-                    while wait_for_worker_cycle(&stop, pacing) {
+                    'worker: while wait_for_worker_cycle(&stop, pacing) {
                         let Some(now) = dtn_now_ms() else { continue };
                         let snapshot = native_routes::active();
-                        let frame = queue.oldest_eligible(now, |frame| {
-                            if let Some(t) = &snapshot {
-                                return !DispatchClaim::held(frame)
-                                    && planned_contact(t, &queue, frame, now)
-                                        == Some(contact.trailing_zeros() as usize);
+                        let mut scheduled = std::collections::VecDeque::new();
+                        let frame = if graph_mode {
+                            // Wake directly on dispatch after the configured pacing
+                            // interval. Check shutdown even while the route is idle.
+                            loop {
+                                match receiver.recv_timeout(Duration::from_millis(50)) {
+                                    Ok(mut ids) => {
+                                        let Some(seq) = ids.pop_front() else { continue };
+                                        scheduled = ids;
+                                        break queue.pending_frame(seq);
+                                    }
+                                    Err(mpsc::RecvTimeoutError::Disconnected) => break 'worker,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                                        if !matches!(
+                                            stop.try_recv(),
+                                            Err(mpsc::TryRecvError::Empty)
+                                        ) {
+                                            break 'worker;
+                                        }
+                                    }
+                                }
                             }
-                            alt_dest.is_some_and(|d| uses_alternate(frame, d))
-                                == (contact == ALTERNATE_CONTACT)
-                        });
+                        } else {
+                            queue.oldest_eligible(now, |frame| {
+                                if let Some(t) = &snapshot {
+                                    return !DispatchClaim::held(frame)
+                                        && planned_contact(t, &queue, frame, now, key.as_ref())
+                                            == Some(contact.trailing_zeros() as usize);
+                                }
+                                alt_dest.is_some_and(|d| uses_alternate(frame, d))
+                                    == (contact == ALTERNATE_CONTACT)
+                            })
+                        };
                         if let Err(error) = frame.map_err(std::io::Error::other).and_then(|frame| {
                             forward_tcpcl_route(
                                 &queue,
@@ -1929,9 +2115,32 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 contact,
                                 &mut redial,
                                 batch,
+                                graph_mode.then_some(&mut scheduled),
                             )
                         }) {
                             eprintln!("Rust BPNode forward: {error}");
+                        }
+                        ready.store(true, Ordering::Release);
+                    }
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+        if graph_mode {
+            let Ok(queue) = Store::open(outbox) else {
+                return false;
+            };
+            if workers
+                .start("bpnode-graph-dispatch".into(), move |stop| {
+                    while wait_for_worker_cycle(&stop, pacing) {
+                        if let (Some(now), Some(plan)) = (dtn_now_ms(), native_routes::active()) {
+                            if let Err(err) = trace_tcpcl("queue_select", || {
+                                dispatch_graph(&queue, &plan, now, key.as_ref(), &slots, burst)
+                            }) {
+                                eprintln!("Rust BPNode graph dispatch: {err}");
+                            }
                         }
                     }
                 })
@@ -3438,7 +3647,8 @@ mod tests {
             None,
             3,
             None,
-            PRIMARY_CONTACT
+            PRIMARY_CONTACT,
+            None,
         )
         .is_err());
         peer.join().unwrap();
@@ -3917,6 +4127,242 @@ mod tests {
         assert!(store.oldest().unwrap().is_none());
     }
 
+    /// Resume a real TCPCL custody transfer from a crash snapshot produced by
+    /// the old writer. Only the matching CCS can retire its persisted offer.
+    #[test]
+    #[ignore = "requires old writer WAL; use examples/check_sqlite_upgrade.sh"]
+    fn old_wal_tcpcl() {
+        use bpsec_bplib_rust::{
+            custody::encode_acceptance,
+            tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
+        };
+        let file = std::path::PathBuf::from(std::env::var_os("BP_TEST_UPGRADE_DIR").unwrap())
+            .join("out.db");
+        let store = Store::open(&file).unwrap();
+        let expected = store
+            .oldest_offered_match("ipn:70.0", |_| true)
+            .unwrap()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::scope(|scope| {
+            let frame = &expected;
+            let db = &file;
+            scope.spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let local = SessionInit {
+                    node_id: "ipn:70.0".into(),
+                    keepalive_seconds: 0,
+                    segment_mru: 4096,
+                    transfer_mru: 17000,
+                };
+                let peer = handshake(&mut socket, false, &local).unwrap();
+                assert_eq!(peer.node_id, "ipn:40.0");
+                let (_, wire) = receive_bundle(&mut socket, &local, 17000).unwrap();
+                assert_eq!(wire, frame[16..]);
+                let observer = Store::open(db).unwrap();
+                assert!(observer.is_pending(frame).unwrap());
+                let ct = bpsec_bplib_rust::bpsec::custody_transfer(&wire)
+                    .unwrap()
+                    .unwrap();
+                let mut other = ct;
+                other.sequence_number += 1;
+                for (id, subject) in [(1, other), (2, ct)] {
+                    let signal =
+                        encode_acceptance(Ipn(70, 0), subject, dtn_now_ms().unwrap(), id).unwrap();
+                    send_bundle(&mut socket, &peer, id, 4096, &signal).unwrap();
+                    if id == 1 {
+                        assert!(observer.is_pending(frame).unwrap());
+                    }
+                }
+            });
+            let now = dtn_now_ms().unwrap();
+            let frame = store.oldest_eligible(now, |_| true).unwrap();
+            assert!(forward_tcpcl_route(
+                &store,
+                frame,
+                addr,
+                "ipn:40.0",
+                "ipn:70.0",
+                None,
+                None,
+                PRIMARY_CONTACT,
+                &mut ContactRedial::default(),
+                1,
+                None
+            )
+            .unwrap());
+        });
+        assert!(store.oldest().unwrap().is_none());
+        assert!(store
+            .oldest_offered_match("ipn:70.0", |_| true)
+            .unwrap()
+            .is_none());
+        let db = rusqlite::Connection::open(file).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM custody_retry", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    /// One missing byte of contact capacity must switch even the initial
+    /// selection to another peer, before the transfer or custody offer starts.
+    #[test]
+    fn cgr_uses_protected_boundary_for_selection_and_dispatch() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        for size in [23, 24, 255, 256, 4096] {
+            let data = vec![4; size];
+            let b = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: Ipn(0, 0),
+                creation_time_ms: 1000,
+                sequence: 1,
+                lifetime_ms: 30000,
+                payload: &data,
+            };
+            let plain = b.encode_with_crc32c();
+            let frame = incoming_frame(&plain);
+            let key = [7; 32];
+            let encoded =
+                bpsec_bplib_rust::bpsec::protect_for_pair(&key, &plain, lunar_pair().unwrap())
+                    .unwrap();
+            assert_eq!(
+                bpsec_bplib_rust::bpsec::protected_len_for_pair(&plain, lunar_pair().unwrap())
+                    .unwrap(),
+                encoded.len()
+            );
+            for (capacity, chosen) in [(encoded.len() - 1, 1), (encoded.len(), 0)] {
+                let graph=native_routes::Routes::parse(&format!("cgr 10\nipn:70.0 127.0.0.1:4570 send 50\nipn:71.0 127.0.0.1:4571 send 50\nlink 10 70 1000 {} 8000 0\nlink 70 50 0 30000 1000000 0\nlink 10 71 1000 30000 8000 100\nlink 71 50 0 30000 1000000 0",1000+capacity)).unwrap();
+                assert_eq!(planned_contact(&graph, &store, &frame, 1000, None), Some(0));
+                assert_eq!(
+                    planned_contact(&graph, &store, &frame, 1000, Some(&key)),
+                    Some(chosen)
+                );
+                assert_eq!(
+                    wire_contact(&graph, &store, &frame, 1000, encoded.len()),
+                    Some(chosen)
+                );
+            }
+        }
+    }
+
+    /// Multiple arrivals during a blackout must expire behind an older live
+    /// prefix. Replay rows survive while outstanding retries and offers drain.
+    #[test]
+    fn outage_expiry_keeps_up_with_repeated_arrivals() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let plan =
+            native_routes::Routes::parse("cgr 40\nipn:70.0 127.0.0.1:4570 transit 50").unwrap();
+        let make = |seq, lifetime| {
+            incoming_frame(
+                &Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: Ipn(0, 0),
+                    creation_time_ms: 100,
+                    sequence: seq,
+                    lifetime_ms: lifetime,
+                    payload: b"outage",
+                }
+                .encode_with_crc32c(),
+            )
+        };
+        for seq in 0..42 {
+            store.accept(&make(seq, 5000)).unwrap();
+        }
+        let mut cursor = 0;
+        for batch in 0..12 {
+            for n in 0..16 {
+                let frame = make(42 + batch * 16 + n, 5);
+                store.accept(&frame).unwrap();
+                assert!(store.arm_peer_offer(&frame, "ipn:70.0", 101, 4000).unwrap());
+            }
+            expire_unrouted(&store, &plan, 200, None, &mut cursor).unwrap();
+        }
+        while expire_unrouted(&store, &plan, 200, None, &mut cursor).unwrap() {}
+        while expire_unrouted(&store, &plan, 200, None, &mut cursor).unwrap() {}
+        for seq in 42..234 {
+            let frame = make(seq, 5);
+            store.accept(&frame).unwrap();
+            assert!(!store.is_pending(&frame).unwrap());
+        }
+        assert_eq!(store.pending_sequences(0, 300).unwrap().len(), 42);
+        assert!(store
+            .oldest_offered_match("ipn:70.0", |_| true)
+            .unwrap()
+            .is_none());
+    }
+
+    /// Control both algorithms against the same SQLite backlog. Only one of four
+    /// neighbors carries this traffic; three independent full scans are redundant.
+    #[test]
+    fn shared_selection_scans_one_backlog_for_four_contacts() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut text = "cgr 40\n".to_string();
+        for i in 0..4 {
+            text+=&format!("ipn:{}.0 127.0.0.1:{} send {}\nlink 40 {} 0 50000 10000000 0\nlink {} {} 0 50000 10000000 0\n",70+i,4570+i,50+i,70+i,70+i,50+i);
+        }
+        let plan = native_routes::Routes::parse(&text).unwrap();
+        for seq in 0..128 {
+            store
+                .accept(&incoming_frame(
+                    &Bundle {
+                        source: Ipn(10, 1),
+                        destination: Ipn(50, 1),
+                        report_to: Ipn(0, 0),
+                        creation_time_ms: 1000,
+                        sequence: seq,
+                        lifetime_ms: 20000,
+                        payload: b"selection",
+                    }
+                    .encode_with_crc32c(),
+                ))
+                .unwrap();
+        }
+        let mut independent = 0;
+        let start = Instant::now();
+        for id in 0..4 {
+            store
+                .oldest_eligible(1000, |frame| {
+                    independent += 1;
+                    planned_contact(&plan, &store, frame, 1000, None) == Some(id)
+                })
+                .unwrap();
+        }
+        let control = start.elapsed();
+        let mut receivers = Vec::new();
+        let slots: Vec<_> = (0..4)
+            .map(|_| {
+                let (sender, rx) = mpsc::sync_channel(1);
+                receivers.push(rx);
+                DispatchSlot {
+                    sender,
+                    ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                }
+            })
+            .collect();
+        let start = Instant::now();
+        let shared = dispatch_graph(&store, &plan, 1000, None, &slots, 1).unwrap();
+        eprintln!(
+            "selection control={independent} frames {control:?}, shared={shared} frames {:?}",
+            start.elapsed()
+        );
+        assert_eq!((independent, shared), (385, 128));
+        assert_eq!(
+            store
+                .pending_frame(receivers[0].try_recv().unwrap()[0])
+                .unwrap(),
+            store.oldest().unwrap()
+        );
+        assert!(receivers[1..].iter().all(|rx| rx.try_recv().is_err()));
+    }
+
     /// An expired subject cannot wait indefinitely for an unavailable route.
     #[test]
     fn expiry_continues_in_a_routing_gap() {
@@ -3934,9 +4380,9 @@ mod tests {
             payload: b"gap",
         };
         admit(&store, &bundle).unwrap();
-        expire_unrouted(&store, &plan, 1010, None).unwrap();
+        expire_unrouted(&store, &plan, 1010, None, &mut 0).unwrap();
         assert!(store.oldest().unwrap().is_some());
-        expire_unrouted(&store, &plan, 1011, None).unwrap();
+        expire_unrouted(&store, &plan, 1011, None, &mut 0).unwrap();
         assert!(store.oldest().unwrap().is_none());
     }
 
@@ -4146,6 +4592,7 @@ mod tests {
             PRIMARY_CONTACT,
             &mut ContactRedial::default(),
             1,
+            None,
         )
         .is_err());
 
@@ -4185,6 +4632,7 @@ mod tests {
             ALTERNATE_CONTACT,
             &mut ContactRedial::default(),
             1,
+            None,
         )
         .unwrap());
         peer.join().unwrap();

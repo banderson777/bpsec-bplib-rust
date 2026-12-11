@@ -220,6 +220,24 @@ impl Store {
         Ok(None)
     }
 
+    /// Page only live sequence IDs so expiry can resume its scan without retaining
+    /// a read transaction while releasing bundles or creating deletion reports.
+    pub fn pending_sequences(&self, after: i64, limit: u32) -> rusqlite::Result<Vec<i64>> {
+        self.0.prepare_cached("SELECT sequence FROM records WHERE sequence>? AND frame IS NOT NULL ORDER BY sequence LIMIT ?")?
+            .query_map(params![after,limit], |r| r.get(0))?.collect()
+    }
+
+    /// Read a single still-live subject; a concurrent acceptance may have cleared it.
+    pub fn pending_frame(&self, sequence: i64) -> rusqlite::Result<Option<Vec<u8>>> {
+        self.0
+            .query_row(
+                "SELECT frame FROM records WHERE sequence=? AND frame IS NOT NULL",
+                [sequence],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
     /// Arm one durable deadline for the current send attempt. Repeated signals
     /// never change it. The worker can rearm an eligible frame on its next attempt.
     pub fn arm_custody_retry(&self, frame: &[u8], now: u64, due: u64) -> io::Result<()> {
@@ -288,6 +306,25 @@ impl Store {
         now: u64,
         mut matches: impl FnMut(&[u8]) -> bool,
     ) -> rusqlite::Result<Option<Vec<u8>>> {
+        let mut selected = None;
+        self.visit_eligible(now, |_, frame| {
+            if matches(&frame) {
+                selected = Some(frame);
+                false
+            } else {
+                true
+            }
+        })?;
+        Ok(selected)
+    }
+
+    /// Visit eligible payloads in fairness order in one read snapshot. The shared
+    /// dispatcher stops when it has filled all ready contacts (false from visitor).
+    pub fn visit_eligible(
+        &self,
+        now: u64,
+        mut visit: impl FnMut(i64, Vec<u8>) -> bool,
+    ) -> rusqlite::Result<()> {
         // Select by time waiting for service. An older retained frame can
         // already be due again after a slow contact, even though a later frame
         // has never been sent. Sequence alone can then starve that frame.
@@ -305,11 +342,11 @@ impl Store {
         while let Some(row) = rows.next()? {
             let sequence: i64 = row.get(0)?;
             let frame: Vec<u8> = body.query_row([sequence], |r| r.get(0))?;
-            if matches(&frame) {
-                return Ok(Some(frame));
+            if !visit(sequence, frame) {
+                break;
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     /// A failed send, invalid ACK, or lost connection leaves the row pending.
@@ -387,8 +424,17 @@ impl Store {
     /// Atomically queue a generated report and release the subject payload.
     pub fn replace_with_report(&self, subject: &[u8], report: &[u8]) -> io::Result<()> {
         let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
-        self.accept(report)?;
-        self.release_local(subject)?;
+        // A returning CCS can win after expiry selected the subject. Queue the
+        // deletion report only if this transaction retired the pending frame.
+        let retired = tx
+            .execute(
+                "UPDATE records SET frame=NULL WHERE id=? AND frame=?",
+                params![id(subject)?, subject],
+            )
+            .map_err(io::Error::other)?;
+        if retired != 0 {
+            self.accept(report)?;
+        }
         tx.commit().map_err(io::Error::other)
     }
 

@@ -11,7 +11,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(unix)]
@@ -209,7 +209,9 @@ pub fn receive_reports(
     endpoint: Ipn,
     archive: Option<&ReportArchive>,
 ) -> io::Result<()> {
-    let mut stream = DeadlineStream::new(socket, Duration::from_secs(30))?;
+    const IDLE: Duration = Duration::from_secs(30);
+    let end = Instant::now() + Duration::from_secs(300);
+    let mut stream = DeadlineStream::new(socket, IDLE)?;
     let local = SessionInit {
         node_id: format!("ipn:{}.0", endpoint.0),
         keepalive_seconds: 0,
@@ -218,11 +220,19 @@ pub fn receive_reports(
     };
     handshake(&mut stream, false, &local)?;
     loop {
-        socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let budget = || {
+            end.checked_duration_since(Instant::now())
+                .filter(|t| !t.is_zero())
+                .map(|t| t.min(IDLE))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::TimedOut, "report session budget exhausted")
+                })
+        };
+        socket.set_read_timeout(Some(budget()?))?;
         if socket.peek(&mut [0u8; 1])? == 0 {
             return Ok(());
         }
-        let mut stream = DeadlineStream::new(socket, Duration::from_secs(30))?;
+        let mut stream = DeadlineStream::new(socket, budget()?)?;
         receive_bundle_with_commit(&mut stream, &local, REPORT_LIMIT, |wire| {
             if let Some(archive) = archive {
                 archive.save(wire)?;
@@ -241,12 +251,36 @@ pub fn serve(
     endpoint: Ipn,
     archive: Option<&ReportArchive>,
 ) -> io::Result<()> {
-    for socket in listener.incoming() {
-        if let Err(error) = receive_reports(&mut socket?, endpoint, archive) {
-            eprintln!("report collector: {error}");
+    serve_connections(listener.incoming(), endpoint, archive)
+}
+
+/// Four reusable workers bound active sessions. The rendezvous channel
+/// backpressures accept when all workers are busy and drains on listener exit.
+fn serve_connections(
+    connections: impl Iterator<Item = io::Result<TcpStream>>,
+    endpoint: Ipn,
+    archive: Option<&ReportArchive>,
+) -> io::Result<()> {
+    std::thread::scope(|scope| {
+        let (send, recv) = std::sync::mpsc::sync_channel::<TcpStream>(0);
+        let recv = std::sync::Arc::new(std::sync::Mutex::new(recv));
+        for _ in 0..4 {
+            let recv = recv.clone();
+            std::thread::Builder::new()
+                .name("report-session".into())
+                .spawn_scoped(scope, move || loop {
+                    let socket = recv.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(mut socket) = socket else { break };
+                    if let Err(error) = receive_reports(&mut socket, endpoint, archive) {
+                        eprintln!("report collector: {error}");
+                    }
+                })?;
         }
-    }
-    Ok(())
+        for socket in connections {
+            send.send(socket?).map_err(io::Error::other)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -284,6 +318,60 @@ mod tests {
         }
     }
 
+    /// One negotiated but idle contact must not delay another peer's committed report.
+    #[test]
+    fn idle_report_sender_does_not_block_another() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let node = Ipn(50, 0);
+        let dir = std::env::temp_dir().join(format!(
+            "collector-concurrent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let archive = ReportArchive::open(&dir, node).unwrap();
+        let server = std::thread::spawn(move || {
+            serve_connections(listener.incoming().take(2), node, Some(&archive))
+        });
+        let local = SessionInit {
+            node_id: "ipn:40.0".into(),
+            keepalive_seconds: 0,
+            segment_mru: 4096,
+            transfer_mru: REPORT_LIMIT as u64,
+        };
+        let connect = || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let peer = handshake(&mut s, true, &local).unwrap();
+            (s, peer)
+        };
+        let (idle, _) = connect();
+        let (mut active, peer) = connect();
+        let wire = Bundle {
+            source: Ipn(40, 0),
+            destination: node,
+            report_to: Ipn(40, 0),
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 600_000,
+            payload: &[0x82, 3, 0x80],
+        }
+        .encode_admin();
+        crate::tcpcl::send_bundle(&mut active, &peer, 1, 4096, &wire).unwrap();
+        let entries = fs::read_dir(&dir)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(fs::read(entries[0].path()).unwrap(), wire);
+        drop(active);
+        drop(idle);
+        server.join().unwrap().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
     /// Rejects corrupted, foreign, and nonreport bundles at the archive boundary.
     #[test]
     fn classifies_checked_local_report_bundles() {

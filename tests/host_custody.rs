@@ -522,3 +522,16 @@ fn custody_offer_peers_survive_restart_until_release() {
     drop(store);
     fs::remove_file(path).unwrap();
 }
+
+/// If an asynchronous custody release wins, the expiry worker cannot publish
+/// a conflicting deletion report based on its earlier queue snapshot.
+#[test]
+fn accepted_frame_is_not_replaced_by_a_late_expiration_report() {
+    let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let subject = [7; 32];
+    let report = [8; 32];
+    store.accept(&subject).unwrap();
+    store.release_local(&subject).unwrap();
+    store.replace_with_report(&subject, &report).unwrap();
+    assert!(store.oldest().unwrap().is_none());
+}

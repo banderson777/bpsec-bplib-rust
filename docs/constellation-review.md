@@ -2,6 +2,8 @@
 
 Reviewed revision `6660fa6ae274ddd0d39721c9a63a6214520962a7` on 2026-12-11. The review covered the Rust protocol library, host programs, native BPNode integration, scenario utilities, tests, and the locked dependencies. The 20-node scenario adds instrumentation to a test host and uses the published worker implementation. The independent native cFE tests cover the flight-module boundary.
 
+The six findings below describe the reviewed revision. The [remediation and post-upgrade results](constellation-remediation.md) document their fixes and regression coverage.
+
 ## Findings in priority order
 
 1. **Remediate the affected bundled SQLite dependency before deployment to a shared storage environment.** RustSec reports that the locked libsqlite3-sys 0.30.1 is affected by CVE-2026-119375. The Rust package explicitly enables bundled SQLite, and its custody store uses WAL. The advisory concerns opening a database and WAL that a less-trusted party could have supplied. Bundle reception alone does not establish that access. Upgrade rusqlite to a compatible release resolving libsqlite3-sys 0.39.0 or newer, then verify restart, custody drain and throughput against existing queue files. The published commit still contains the affected dependency. [Cargo configuration](https://github.com/banderson777/bpsec-bplib-rust/blob/6660fa6ae274ddd0d39721c9a63a6214520962a7/Cargo.toml) · [Custody store](https://github.com/banderson777/bpsec-bplib-rust/blob/6660fa6ae274ddd0d39721c9a63a6214520962a7/src/host_custody.rs#L35-L61) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0459.html)

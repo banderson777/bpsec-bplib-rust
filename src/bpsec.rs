@@ -75,17 +75,7 @@ pub fn protect_for_pair(
     plain: &[u8],
     pair: LunarPair,
 ) -> Result<Vec<u8>, &'static str> {
-    let layout = parse(plain)?;
-    if layout.security.is_some() {
-        return Err("bundle already has a security block");
-    }
-    if !pair.permits(layout.subject.source, layout.destination) {
-        return Err("bundle endpoints do not match the lab policy");
-    }
-    let number = layout
-        .highest
-        .checked_add(1)
-        .ok_or("block number overflow")?;
+    let (layout, number) = pair_layout(plain, pair)?;
     let mut iv = [0; 12];
     rand_bytes(&mut iv).map_err(|_| "IV generation failed")?;
     let mut tag = [0; 16];
@@ -98,6 +88,38 @@ pub fn protect_for_pair(
         &mut tag,
     )
     .map_err(|_| "payload protection failed")?;
+    let mut out = pair_prefix(&layout, pair, number, &iv, &tag);
+    append_payload(&mut out, &encrypted, Crc::None);
+    if out.len() > LIMIT {
+        return Err("protected bundle exceeds lab limit");
+    }
+    Ok(out)
+}
+
+/// Validate that the configured pair can protect this outbound bundle.
+fn pair_layout(plain: &[u8], pair: LunarPair) -> Result<(Layout<'_>, u64), &'static str> {
+    let layout = parse(plain)?;
+    if layout.security.is_some() {
+        return Err("bundle already has a security block");
+    }
+    if !pair.permits(layout.subject.source, layout.destination) {
+        return Err("bundle endpoints do not match the lab policy");
+    }
+    let number = layout
+        .highest
+        .checked_add(1)
+        .ok_or("block number overflow")?;
+    Ok((layout, number))
+}
+
+/// Encode the prefix shared by transmission and exact graph capacity accounting.
+fn pair_prefix(
+    layout: &Layout<'_>,
+    pair: LunarPair,
+    number: u64,
+    iv: &[u8; 12],
+    tag: &[u8; 16],
+) -> Vec<u8> {
     let mut asb = vec![
         0x81,
         1,
@@ -116,17 +138,25 @@ pub fn protect_for_pair(
     asb.extend(iv);
     asb.extend(PARAMETERS);
     asb.extend(tag);
-    let mut out = start_bundle(&layout);
+    let mut out = start_bundle(layout);
     out.extend([0x85, 12]);
     encode_uint(&mut out, 0, number);
     out.extend([1, 0]);
     encode_uint(&mut out, 0x40, asb.len() as u64);
     out.extend(asb);
-    append_payload(&mut out, &encrypted, Crc::None);
-    if out.len() > LIMIT {
-        return Err("protected bundle exceeds lab limit");
-    }
-    Ok(out)
+    out
+}
+
+/// Return the encoded BP length without generating a nonce or encrypting the payload.
+/// GCM preserves payload length. Fixed-width IV and tag contents do not change CBOR size.
+pub fn protected_len_for_pair(plain: &[u8], pair: LunarPair) -> Result<usize, &'static str> {
+    let (layout, number) = pair_layout(plain, pair)?;
+    let mut prefix = pair_prefix(&layout, pair, number, &[0; 12], &[0; 16]);
+    append_payload_header(&mut prefix, layout.payload.len(), Crc::None);
+    let len = prefix.len() + layout.payload.len() + 1; // outer break after the CRC-free ciphertext block
+    (len <= LIMIT)
+        .then_some(len)
+        .ok_or("protected bundle exceeds lab limit")
 }
 
 /// Verifies the BCB policy and authentication tag before returning plaintext.
@@ -651,11 +681,16 @@ fn start_bundle(layout: &Layout<'_>) -> Vec<u8> {
 /// Writes the payload block with its selected CRC type and closes the bundle.
 pub(crate) fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
     let start = out.len();
-    out.extend([0x85 + u8::from(crc != Crc::None), 1, 1, 0, crc as u8]);
-    encode_uint(out, 0x40, data.len() as u64);
+    append_payload_header(out, data.len(), crc);
     out.extend(data);
     crc.append(out, start);
     out.push(0xff);
+}
+
+/// Encode the canonical payload fields including the byte-string length.
+fn append_payload_header(out: &mut Vec<u8>, len: usize, crc: Crc) {
+    out.extend([0x85 + u8::from(crc != Crc::None), 1, 1, 0, crc as u8]);
+    encode_uint(out, 0x40, len as u64);
 }
 
 /// Takes one definite-length byte string from a bounded bundle.

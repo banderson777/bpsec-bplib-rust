@@ -114,6 +114,7 @@ def run(args):
                        RUST_BPNODE_TCPCL_LOCAL_EID=f'ipn:{n}.0', RUST_BPNODE_LISTEN=addr[n],
                        RUST_BPNODE_ROUTING_TABLE='routes',RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY='1',
                        RUST_BPNODE_TRANSIT_DUPLEX_CCS='1',RUST_BPNODE_TCPCL_TIMEOUT_MS='3000',RUST_BPNODE_TCPCL_TRACE='1',
+                       RUST_BPNODE_TCPCL_SESSION_BUNDLES=str(args.session_bundles),
                        RUST_BPNODE_CUSTODY_RETRY_MS='5000',BPNODE_WORKER_SLEEP_MS='5',
                        RUST_BPNODE_TCPCL_IN_PEER_EID=f'ipn:{upstream[0] if upstream else n}.0')
             if len(upstream)>1:
@@ -184,9 +185,16 @@ def run(args):
             with (folder/'transfers.csv').open() as f:
                 rows=list(csv.DictReader(f))
             sums=[sum(int(r[k]) for r in rows) for k in ['in_count','out_count','in_bytes','out_bytes','rejected']]
-            ack=sorted(int(parts[3])/1000 for line in (folder/'host.log').read_text().splitlines()
-                       if (parts:=line.split())[:3]==['TCPCL_TIME','egress_ack','ok'])
-            summary.append(dict(node=NAMES[n],ack_p95_ms=round(ack[math.ceil(.95*len(ack))-1],3) if ack else None,rx=sums[0],tx=sums[1],rx_bytes=sums[2],tx_bytes=sums[3],
+            phases = {'queue_select': [], 'egress_ack': []}
+            for line in (folder/'host.log').read_text().splitlines():
+                parts = line.split()
+                if len(parts)==4 and parts[0]=='TCPCL_TIME' and parts[1] in phases and parts[2]=='ok':
+                    phases[parts[1]].append(int(parts[3])/1000)
+            def p95(phase):
+                values = sorted(phases[phase])
+                return round(values[math.ceil(.95*len(values))-1],3) if values else None
+            summary.append(dict(node=NAMES[n],ack_p95_ms=p95('egress_ack'),
+                                queue_select_p95_ms=p95('queue_select'),rx=sums[0],tx=sums[1],rx_bytes=sums[2],tx_bytes=sums[3],
                                 rx_KiB_s=round(sums[2]/elapsed/1024,2),tx_KiB_s=round(sums[3]/elapsed/1024,2),
                                 rejected=sums[4],cpu_s=round(cpus[n],2),rss_peak_MiB=round(peak[n][0]/1048576,2),
                                 sqlite_peak_KiB=round(peak[n][1]/1024),queue_peak=peak[n][2]))
@@ -202,7 +210,7 @@ def run(args):
                 manifest.append(dict(source=source,dest=dest,seq=seq,sha256=hashlib.sha256(data).hexdigest(),
                                      seconds_since_start=round(observed[p],3)))
         (root/'result.json').write_text(json.dumps(dict(elapsed_s=round(elapsed,3),bundles=len(manifest),
-            payload_bytes=args.bytes,scale=args.scale,horizon_hours=args.hours,outstanding=0,
+            payload_bytes=args.bytes,session_bundles=args.session_bundles,scale=args.scale,horizon_hours=args.hours,outstanding=0,
             routing="redundant" if args.redundant else "coverage",nodes=summary,deliveries=manifest),indent=2))
         print(root/'result.json')
     finally:
@@ -221,6 +229,7 @@ if __name__=='__main__':
     parser.add_argument('directory',type=Path)
     parser.add_argument('--count',type=int,default=12)
     parser.add_argument('--bytes',type=int,default=8192)
+    parser.add_argument('--session-bundles',type=int,choices=range(1,33),default=1,help='maximum transfers per TCPCL session')
     parser.add_argument('--redundant',action='store_true',help='enable alternative orbital and ground contacts for CGR')
     parser.add_argument('--hours',type=int,default=30)
     parser.add_argument('--scale',type=int,default=1500)

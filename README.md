@@ -758,6 +758,8 @@ before preparing a fresh run.
 
 The host custody relay supports optional [one-hop Pause Bundles](docs/pause-bundles.md) for storage and ingress congestion.
 
+The custody store uses bundled SQLite 3.54.1. From a Linux checkout with Git history, run `bash examples/check_sqlite_upgrade.sh` to recover queues created by the published pre-upgrade writer. The [review remediation runbook](docs/constellation-remediation.md) covers the upgrade, routing and expiry changes, and the post-upgrade constellation runs.
+
 The [twenty-node Rust constellation test](examples/constellation/README.md) models equatorial and polar lunar relays, equatorial LEO contacts, four ground stations, two cloud nodes and four MOCs. Its [review and per-node measurements](docs/constellation-review.md) cover contact selection, delivery, custody and resource use.
 
 The [ten-node lunar mission test](examples/lunar/README.md) exercises live video, CFDP file delivery, scheduled orbital and ground contacts, and encrypted Pause Bundles.

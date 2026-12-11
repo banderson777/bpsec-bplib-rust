@@ -2,13 +2,14 @@
 //! Each ingress socket represents one configured adjacency and its upstream identity.
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
-    host_custody::Store,
+    host_custody::{Store, MAX_FRAME},
     pause::Policy,
 };
 use std::{
     env,
     error::Error,
     fs, io,
+    io::Read,
     net::{SocketAddr, TcpListener},
     path::Path,
     thread,
@@ -129,6 +130,20 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
         thread::sleep(Duration::from_millis(5));
     }
 }
+/// Read at most one maximum-size ADU plus a sentinel byte. This also bounds
+/// non-regular files and files that grow after being opened.
+fn read_payload(input: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "input exceeds maximum frame payload",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Dispatch node service, BPv7 source encapsulation, or Houston payload extraction.
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -136,9 +151,26 @@ fn main() -> Result<()> {
  ["run",dir,epoch]=>serve(Path::new(dir),epoch.parse()?),
  ["inject",dir,source,seq,service,file]=>{
  let src:u64=source.parse()?;let seq:u64=seq.parse()?;let service=service.parse()?;
- let payload=fs::read(file)?; let b=Bundle{source:Ipn(src,service),destination:Ipn(10,service),report_to:Ipn(0,0),sequence:seq,creation_time_ms:now()? - 946684800000,lifetime_ms:86400000,payload:&payload};
+ let payload=read_payload(fs::File::open(file)?, MAX_FRAME-16)?; let b=Bundle{source:Ipn(src,service),destination:Ipn(10,service),report_to:Ipn(0,0),sequence:seq,creation_time_ms:now()? - 946684800000,lifetime_ms:86400000,payload:&payload};
  let mut frame=src.to_be_bytes().to_vec();frame.extend(seq.to_be_bytes());frame.extend(b.encode_with_crc32c());Store::open(&Path::new(dir).join("store.db"))?.accept(&frame)?;Ok(())}
  ["extract",file,out]=>{let frame=fs::read(file)?;let b=Bundle::decode(frame.get(16..).ok_or("short frame")?)?;
  if b.destination!=Ipn(10,b.source.1){return Err("wrong destination".into())}fs::write(out,b.payload)?;println!("{} {} {}",b.source.0,b.sequence,b.source.1);Ok(())}
  _=>Err("expected run DIR EPOCH_MS | inject DIR SOURCE SEQUENCE SERVICE FILE | extract FRAME OUTPUT".into())}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Accept the boundary and reject oversize streams without reading to EOF.
+    #[test]
+    fn bounded_lunar_injection() {
+        assert_eq!(read_payload(&[1; 32][..], 32).unwrap(), [1; 32]);
+        let mut source = &[2; 100][..];
+        assert_eq!(
+            read_payload(&mut source, 32).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(source.len(), 67);
+    }
 }
