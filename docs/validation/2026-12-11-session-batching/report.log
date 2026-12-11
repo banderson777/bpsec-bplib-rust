@@ -1,0 +1,60 @@
+{
+  "medians": {
+    "drain_s": {
+      "one": 114.0115,
+      "four": 75.733,
+      "change": -33.57424470338518
+    },
+    "wallops_per_pass": {
+      "one": 12.302059496567505,
+      "four": 19.80952380952381,
+      "change": 61.02607709750567
+    },
+    "wallops_pass": {
+      "one": 21.0,
+      "four": 13.0,
+      "change": -38.095238095238095
+    },
+    "wallops_last_delivery_s": {
+      "one": 114.0075,
+      "four": 73.9185,
+      "change": -35.16347608709953
+    },
+    "leo0_negotiations": {
+      "one": 517.0,
+      "four": 137.5,
+      "change": -73.40425531914893
+    }
+  },
+  "matched": {
+    "one": 13.714285714285714,
+    "four": 22.714285714285715,
+    "count": 35,
+    "higher": 29,
+    "tied": 1,
+    "lower": 5
+  },
+  "pooled": {
+    "one": {
+      "per_pass": 12.487804878048781,
+      "acked_per_session": 0.9903288201160542,
+      "last_mocs": {
+        "1": 4
+      }
+    },
+    "four": {
+      "per_pass": 20.07843137254902,
+      "acked_per_session": 3.7304189435336976,
+      "last_mocs": {
+        "1": 2,
+        "4": 2
+      }
+    }
+  },
+  "faster_pairs": 4,
+  "higher_wallops_pairs": 4,
+  "excluded_preinjection": [
+    "four1-no-injection-0",
+    "four1-startup-before-injection"
+  ]
+}

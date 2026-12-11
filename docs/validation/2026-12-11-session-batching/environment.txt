@@ -1,0 +1,13 @@
+8f86129a3329b9c366881482106ec5dd5099a13c
+rustc 1.98.0 (88d9e12ae 2026-08-18)
+binary: rustc
+commit-hash: 88d9e12ae178fab0fb5cc050a94da85685d449ea
+commit-date: 2026-08-18
+host: x86_64-unknown-linux-gnu
+release: 1.98.0
+LLVM version: 22.1.8
+cargo 1.98.0 (797e8a9bc 2026-08-05)
+Python 3.10.12
+Linux 6.18.58.1-microsoft-standard-WSL2
+CPU(s):                                  12
+Model name:                              12th Gen Intel(R) Core(TM) i5-1235U

@@ -1,0 +1,5 @@
+1 [('one1', 103.163, 19, 1, 103.158, 518), ('one2', 124.939, 23, 1, 124.935, 518), ('one3', 124.86, 23, 1, 124.857, 516), ('one4', 91.66, 17, 1, 91.657, 516)]
+medians {'drain_s': 114.011, 'wallops_pass': 21.0, 'wallops_per_pass': 12.302, 'wallops_last_delivery_s': 114.007, 'leo0_peak': 242.5, 'leo0_negotiations': 517.0}
+4 [('four1', 79.555, 14, 1, 79.551, 138), ('four2', 79.93, 14, 1, 79.7, 138), ('four3', 71.718, 12, 4, 68.286, 137), ('four4', 71.911, 11, 4, 62.827, 136)]
+medians {'drain_s': 75.733, 'wallops_pass': 13.0, 'wallops_per_pass': 19.81, 'wallops_last_delivery_s': 73.918, 'leo0_peak': 156.5, 'leo0_negotiations': 137.5}
+matched opportunities 35 means [13.714, 22.714]
