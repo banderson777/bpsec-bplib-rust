@@ -745,6 +745,38 @@ fn custody_retry_ms() -> std::io::Result<u64> {
     Ok(delay)
 }
 
+/// Bound the number of offers on one native TCPCL contact. One preserves the
+/// historical exchange with peers that close after every transfer.
+fn tcpcl_session_bundles() -> std::io::Result<usize> {
+    match configured_node("RUST_BPNODE_TCPCL_SESSION_BUNDLES")? {
+        None => Ok(1),
+        Some(n @ 1..=32) => Ok(n as usize),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "TCPCL session bundle count must be 1 through 32",
+        )),
+    }
+}
+
+/// Measure completed and failed TCPCL operations on a monotonic clock when enabled.
+fn trace_tcpcl<T>(
+    phase: &str,
+    operation: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    if std::env::var_os("RUST_BPNODE_TCPCL_TRACE").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return operation();
+    }
+    let start = Instant::now();
+    let result = operation();
+    eprintln!(
+        "TCPCL_TIME {} {} {}",
+        phase,
+        if result.is_ok() { "ok" } else { "error" },
+        start.elapsed().as_micros()
+    );
+    result
+}
+
 /// Test entry point for sending one frame on a newly opened connection.
 #[cfg(test)]
 fn send_tcpcl_frame(
@@ -765,7 +797,116 @@ fn send_tcpcl_frame(
         local_node,
         expected_peer,
         key,
+        1,
+        None,
     )
+}
+
+/// The fixed-size receipt needed to correlate an in-flight offer. Payloads
+/// stay in SQLite until the peer accepts custody or the bundle expires.
+struct CustodyOffer {
+    id: [u8; 16],
+    digest: [u8; 32],
+    transfer: bpsec_bplib_rust::custody::CustodyTransfer,
+    destination: Ipn,
+    acknowledged: bool,
+    accepted: bool,
+}
+
+impl CustodyOffer {
+    /// Correlate a repeated offer with its disposition without logging application data.
+    fn trace(&self, event: &str) {
+        if std::env::var_os("RUST_BPNODE_TCPCL_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
+        {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            eprintln!(
+                "TCPCL_CUSTODY {} {:032x} {}",
+                event,
+                u128::from_be_bytes(self.id),
+                START.get_or_init(Instant::now).elapsed().as_micros()
+            );
+        }
+    }
+
+    /// Keep the original residence-time and expiration rules for every offer in a batch.
+    fn arm(
+        store: &Store,
+        frame: &[u8],
+        wire: &[u8],
+        transfer: bpsec_bplib_rust::custody::CustodyTransfer,
+        now: u64,
+    ) -> std::io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        use std::io;
+        let subject = transit_metadata(wire).map_err(io::Error::other)?;
+        let expiry = if subject.creation_time_ms == 0 {
+            let age = bpsec_bplib_rust::bpsec::bundle_age_ms(wire)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("missing Bundle Age"))?;
+            now.saturating_add(subject.lifetime_ms.saturating_sub(age))
+        } else {
+            subject.creation_time_ms.saturating_add(subject.lifetime_ms)
+        };
+        store.arm_custody_retry(
+            frame,
+            now,
+            now.saturating_add(custody_retry_ms()?)
+                .min(expiry.saturating_add(1)),
+        )?;
+        Ok(Self {
+            id: frame[..16].try_into().unwrap(),
+            digest: Sha256::digest(frame).into(),
+            transfer,
+            destination: subject.destination,
+            acknowledged: false,
+            accepted: false,
+        })
+    }
+}
+
+/// Count a completed handoff exactly once, including successful members of a
+/// batch whose remaining transfers subsequently fail.
+fn count_forwarded() {
+    let _ = FORWARDED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        Some(n.saturating_add(1))
+    });
+}
+
+/// Release confirmed subjects and leave refusals in durable storage for retry.
+fn apply_offer_signals(
+    store: &Store,
+    subjects: &mut Vec<CustodyOffer>,
+    signals: &[bpsec_bplib_rust::custody::CustodySignal],
+) -> std::io::Result<bool> {
+    use bpsec_bplib_rust::custody::confirms_acceptance_at;
+    let mut refused = false;
+    // Every entry was offered on this authenticated/configured contact.
+    // Only the signal's matching range and destination can release it.
+    let mut index = 0;
+    while index < subjects.len() {
+        let subject = &mut subjects[index];
+        if confirms_acceptance_at(signals, subject.transfer, Some(subject.destination)) {
+            store.release_custody_digest(&subject.id, &subject.digest)?;
+            subject.trace("accepted");
+            if subject.acknowledged {
+                subjects.swap_remove(index);
+                count_forwarded();
+            } else {
+                subject.accepted = true;
+                index += 1;
+            }
+        } else if signals
+            .iter()
+            .any(|s| !s.accepted && s.covers(subject.transfer, Some(subject.destination)))
+        {
+            subject.trace("refused");
+            subjects.swap_remove(index);
+            refused = true;
+        } else {
+            index += 1;
+        }
+    }
+    Ok(refused)
 }
 
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
@@ -777,15 +918,15 @@ fn send_connected_frame(
     local_node: &str,
     expected_peer: &str,
     key: Option<&[u8; 32]>,
+    burst: usize,
+    report_node: Option<u64>,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{
         bpsec::custody_transfer,
-        custody::confirms_acceptance_at,
         tcpcl::{DuplexInbox, SessionInit},
     };
     use std::io;
-    let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
-    // Bound all socket I/O for this one-bundle session, including negotiation.
+    // Negotiation, offers, and the final custody wait share one I/O deadline.
     socket.set_nodelay(true)?;
     let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
     let limit = RustBpNode_TcpclBundleLimit();
@@ -795,74 +936,21 @@ fn send_connected_frame(
         transfer_mru: u64::from(limit),
         node_id: local_node.to_owned(),
     };
-    let (mut socket, peer) = bpsec_bplib_rust::tcpcl_tls::negotiate(
-        socket,
-        true,
-        &local,
-        tcpcl_tls_context()?.as_ref(),
-    )?;
+    let (mut socket, peer) = trace_tcpcl("egress_negotiate", || {
+        bpsec_bplib_rust::tcpcl_tls::negotiate(socket, true, &local, tcpcl_tls_context()?.as_ref())
+    })?;
     if peer.node_id != expected_peer {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected TCPCL peer identity",
         ));
     }
-    let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-    let transit = transit_destination(bundle, configured_node("RUST_BPNODE_RELAY_NODE")?);
-    let aged = match transit {
-        Some(destination) => Some(transit_wire(store, frame, now, destination)?),
-        None => aged_tcpcl_wire(store, frame, now)?,
-    };
-    let bundle = aged.as_deref().unwrap_or(bundle);
-    let administrative = Bundle::decode_legacy_admin(bundle).is_ok();
-    let custody = if administrative {
-        None
-    } else {
-        custody_transfer(bundle).map_err(io::Error::other)?
-    };
-    let custodians = custody
-        .map(|transfer| {
-            let local_admin = tcpcl_admin_eid(local_node)?;
-            let downstream = tcpcl_admin_eid(expected_peer)?;
-            if transfer.admin != local_admin {
-                return Err(io::Error::other(
-                    "custody transfer belongs to a different custodian",
-                ));
-            }
-            Ok((transfer, local_admin, downstream))
-        })
-        .transpose()?;
-    let protected;
-    let wire = if let Some(key) =
-        key.filter(|_| !administrative && !(transit.is_some() && custody.is_some()))
-    {
-        protected = bpsec_bplib_rust::bpsec::protect_for_pair(key, bundle, lunar_pair()?)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        protected.as_slice()
-    } else {
-        bundle
-    };
-    let accepted = std::cell::Cell::new(false);
+    let relay_node = configured_node("RUST_BPNODE_RELAY_NODE")?;
+    let mut duplex = DuplexInbox::default();
+    let mut id = 0u64;
     let refused = std::cell::Cell::new(false);
     let replies = std::cell::RefCell::new(std::collections::VecDeque::new());
-    let mut duplex = DuplexInbox::default();
-    if custodians.is_some() {
-        // The aged wire already includes residence time. Wake for expiry even
-        // when the configured retry period exceeds the remaining lifetime.
-        let subject = transit_metadata(bundle).map_err(io::Error::other)?;
-        let expiry = if subject.creation_time_ms == 0 {
-            let age = bpsec_bplib_rust::bpsec::bundle_age_ms(bundle)
-                .map_err(io::Error::other)?
-                .ok_or_else(|| io::Error::other("missing Bundle Age"))?;
-            now.saturating_add(subject.lifetime_ms.saturating_sub(age))
-        } else {
-            subject.creation_time_ms.saturating_add(subject.lifetime_ms)
-        };
-        let due = now
-            .saturating_add(custody_retry_ms()?)
-            .min(expiry.saturating_add(1));
-        store.arm_custody_retry(frame, now, due)?;
-    }
+    let outstanding = std::cell::RefCell::new(Vec::<CustodyOffer>::new());
     let mut commit = |incoming: &[u8]| -> io::Result<()> {
         if Bundle::decode_legacy_admin(incoming).is_ok_and(|b| b.payload.starts_with(&[0x82, 13])) {
             let time =
@@ -870,21 +958,8 @@ fn send_connected_frame(
             let local_admin = tcpcl_admin_eid(local_node)?;
             let remote = tcpcl_admin_eid(expected_peer)?;
             let signals = current_custody_signals(incoming, remote, local_admin, time)?;
-            if let Some((transfer, _, _)) = custodians {
-                let destination = Some(
-                    transit_metadata(bundle)
-                        .map_err(io::Error::other)?
-                        .destination,
-                );
-                if confirms_acceptance_at(&signals, transfer, destination) {
-                    store.release_local(frame)?;
-                    accepted.set(true);
-                } else if signals
-                    .iter()
-                    .any(|s| !s.accepted && s.covers(transfer, destination))
-                {
-                    refused.set(true);
-                }
+            if apply_offer_signals(store, &mut outstanding.borrow_mut(), &signals)? {
+                refused.set(true);
             }
             if transit_custody_enabled()
                 && tcpcl_identities()?.is_some_and(|(l, r)| l == local_node && r == expected_peer)
@@ -907,24 +982,115 @@ fn send_connected_frame(
         }
         Ok(())
     };
-    duplex.send_with_commit(&mut socket, &local, &peer, 1, 65536, wire, &mut commit)?;
-    count_transfer(&EGRESS_TOTALS, wire.len());
-    if custodians.is_none() {
-        store.release_local(frame)?;
+    let mut current = std::borrow::Cow::Borrowed(frame);
+    let mut offered = Vec::<[u8; 16]>::new();
+    loop {
+        let frame = current.as_ref();
+        let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
+        let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+        let transit = transit_destination(bundle, relay_node);
+        let aged = match transit {
+            Some(destination) => Some(transit_wire(store, frame, now, destination)?),
+            None => aged_tcpcl_wire(store, frame, now)?,
+        };
+        let bundle = aged.as_deref().unwrap_or(bundle);
+        let administrative = Bundle::decode_legacy_admin(bundle).is_ok();
+        let custody = if administrative {
+            None
+        } else {
+            custody_transfer(bundle).map_err(io::Error::other)?
+        };
+        if let Some(transfer) = custody {
+            tcpcl_admin_eid(expected_peer)?;
+            if transfer.admin != tcpcl_admin_eid(local_node)? {
+                return Err(io::Error::other(
+                    "custody transfer belongs to a different custodian",
+                ));
+            }
+        }
+        let protected;
+        let wire = if let Some(key) =
+            key.filter(|_| !administrative && !(transit.is_some() && custody.is_some()))
+        {
+            protected = bpsec_bplib_rust::bpsec::protect_for_pair(key, bundle, lunar_pair()?)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            protected.as_slice()
+        } else {
+            bundle
+        };
+        if let Some(transfer) = custody {
+            let offer = CustodyOffer::arm(store, frame, bundle, transfer, now)?;
+            offer.trace("offer");
+            outstanding.borrow_mut().push(offer);
+        }
+        id += 1;
+        trace_tcpcl("egress_ack", || {
+            duplex.send_with_commit(&mut socket, &local, &peer, id, 65536, wire, &mut commit)
+        })?;
+        count_transfer(&EGRESS_TOTALS, wire.len());
+        if custody.is_none() {
+            store.release_local(frame)?;
+            count_forwarded();
+        } else {
+            let mut subjects = outstanding.borrow_mut();
+            if let Some(index) = subjects
+                .iter()
+                .position(|subject| frame.starts_with(&subject.id))
+            {
+                subjects[index].acknowledged = true;
+                if subjects[index].accepted {
+                    subjects.swap_remove(index);
+                    count_forwarded();
+                }
+            }
+        }
+        offered.push(frame[..16].try_into().unwrap());
+        loop {
+            let reply = replies.borrow_mut().pop_front();
+            let Some(reply) = reply else { break };
+            id += 1;
+            duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
+        }
+        // Only extend a primary transit burst for its original destination. Release
+        // other routes and local traffic to the normal scheduler between sessions.
+        if offered.len() < burst
+            && transit.is_some()
+            && custody.is_some()
+            && !refused.get()
+            && contact_open(PRIMARY_CONTACT)
+        {
+            let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+            let next = store
+                .oldest_eligible(now, |candidate| {
+                    !offered.iter().any(|id| candidate.starts_with(id))
+                        && transit_destination(&candidate[16..], relay_node).is_some()
+                        && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
+                })
+                .map_err(io::Error::other)?;
+            if let Some(next) = next {
+                if !discard_expired(store, &next, now, report_node, None)? {
+                    current = std::borrow::Cow::Owned(next);
+                    continue;
+                }
+            }
+        }
+        break;
     }
-    let mut id = 1;
     loop {
         let reply = replies.borrow_mut().pop_front();
         if let Some(reply) = reply {
             id += 1;
             duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
-        } else if custodians.is_none() || accepted.get() {
+        } else if outstanding.borrow().is_empty() {
             break;
-        } else if refused.get() {
-            return Err(io::Error::other("downstream refused custody"));
         } else {
-            duplex.receive_with_commit(&mut socket, &local, &mut commit)?;
+            trace_tcpcl("egress_wait_ccs", || {
+                duplex.receive_with_commit(&mut socket, &local, &mut commit)
+            })?;
         }
+    }
+    if refused.get() {
+        return Err(io::Error::other("downstream refused custody"));
     }
     Ok(())
 }
@@ -1050,7 +1216,9 @@ impl ContactRedial {
         if !self.ready(Instant::now()) {
             return Ok(None);
         }
-        match std::net::TcpStream::connect_timeout(&address, timeout) {
+        match trace_tcpcl("dial", || {
+            std::net::TcpStream::connect_timeout(&address, timeout)
+        }) {
             Ok(socket) => {
                 self.eligible_at = None;
                 Ok(Some(socket))
@@ -1074,6 +1242,7 @@ fn forward_tcpcl_route(
     report_node: Option<u64>,
     contact: u32,
     redial: &mut ContactRedial,
+    burst: usize,
 ) -> std::io::Result<bool> {
     let Some(frame) = frame else { return Ok(false) };
     if let Some(now) = dtn_now_ms() {
@@ -1088,7 +1257,17 @@ fn forward_tcpcl_route(
     let Some(socket) = redial.connect(address, timeout)? else {
         return Ok(false);
     };
-    send_connected_frame(store, &frame, socket, timeout, local, remote, key)?;
+    send_connected_frame(
+        store,
+        &frame,
+        socket,
+        timeout,
+        local,
+        remote,
+        key,
+        burst,
+        report_node,
+    )?;
     Ok(true)
 }
 
@@ -1176,9 +1355,7 @@ fn note_forward(result: std::io::Result<bool>) {
     match result {
         Err(error) => eprintln!("Rust BPNode forward: {error}"),
         Ok(true) => {
-            let _ = FORWARDED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                Some(value.saturating_add(1))
-            });
+            count_forwarded();
         }
         Ok(false) => {}
     }
@@ -1273,6 +1450,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(report_node) = expiration_report_node() else {
         return false;
     };
+    let Ok(burst) = tcpcl_session_bundles() else {
+        return false;
+    };
     let delay = if tcpcl.is_some() {
         match configured_node("RUST_BPNODE_TCPCL_REDIAL_MS")
             .and_then(|v| u32::try_from(v.unwrap_or(1000)).map_err(std::io::Error::other))
@@ -1322,7 +1502,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             .as_ref()
                             .is_some_and(|route| uses_alternate(frame, route.destination))
                     });
-                    note_forward(primary.map_err(std::io::Error::other).and_then(|frame| {
+                    if let Err(error) = primary.map_err(std::io::Error::other).and_then(|frame| {
                         forward_tcpcl_route(
                             &store,
                             frame,
@@ -1333,24 +1513,32 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             report_node,
                             PRIMARY_CONTACT,
                             &mut primary_redial,
+                            burst,
                         )
-                    }));
+                    }) {
+                        eprintln!("Rust BPNode forward: {error}");
+                    }
                     if let Some(route) = &alternate {
                         let secondary = store
                             .oldest_eligible(now, |frame| uses_alternate(frame, route.destination));
-                        note_forward(secondary.map_err(std::io::Error::other).and_then(|frame| {
-                            forward_tcpcl_route(
-                                &store,
-                                frame,
-                                route.address,
-                                local,
-                                &route.eid,
-                                key.as_ref(),
-                                report_node,
-                                ALTERNATE_CONTACT,
-                                &mut alternate_redial,
-                            )
-                        }));
+                        if let Err(error) =
+                            secondary.map_err(std::io::Error::other).and_then(|frame| {
+                                forward_tcpcl_route(
+                                    &store,
+                                    frame,
+                                    route.address,
+                                    local,
+                                    &route.eid,
+                                    key.as_ref(),
+                                    report_node,
+                                    ALTERNATE_CONTACT,
+                                    &mut alternate_redial,
+                                    1,
+                                )
+                            })
+                        {
+                            eprintln!("Rust BPNode forward: {error}");
+                        }
                     }
                 } else {
                     let result = (|| {
@@ -1422,11 +1610,12 @@ fn receive_tcpcl(
         key,
         archive,
         RustBpNode_TcpclBundleLimit(),
+        tcpcl_session_bundles()?,
         record_ingress,
     )
 }
 
-/// Receive one bundle using a single limit snapshot for negotiation and validation.
+/// Admit successive transfers with one negotiated MRU snapshot and a single session deadline.
 fn receive_tcpcl_with_limit(
     store: &Store,
     mut socket: std::net::TcpStream,
@@ -1435,13 +1624,14 @@ fn receive_tcpcl_with_limit(
     key: Option<&[u8; 32]>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
     limit: u32,
+    max_transfers: usize,
     mut observe_admission: impl FnMut(usize, bool),
 ) -> std::io::Result<usize> {
-    use bpsec_bplib_rust::tcpcl::{receive_bundle_with_commit, SessionInit};
+    use bpsec_bplib_rust::tcpcl::{DuplexInbox, SessionInit};
     use std::io;
 
     let timeout = tcpcl_timeout()?;
-    // Bound all socket I/O for this one-bundle session, including negotiation.
+    // One deadline bounds negotiation and the whole contact, even if the peer stays idle.
     socket.set_nodelay(true)?;
     let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
     let local = SessionInit {
@@ -1469,8 +1659,15 @@ fn receive_tcpcl_with_limit(
             "unexpected TCPCL peer identity",
         ));
     }
-    let mut duplex_reply = None;
-    let (_, received) = receive_bundle_with_commit(&mut socket, &local, limit as usize, |wire| {
+    let mut duplex = DuplexInbox::default();
+    let replies = std::cell::RefCell::new(std::collections::VecDeque::new());
+    let received = std::cell::Cell::new(0usize);
+    let bytes = std::cell::Cell::new(0usize);
+    let mut commit = |wire: &[u8]| {
+        let mut duplex_reply = None;
+        if replies.borrow().len() >= 8 {
+            return Err(io::Error::other("TCPCL reply queue full"));
+        }
         let result = if downstream.is_some() {
             let destination = configured_node("RUST_BPNODE_RELAY_NODE")?
                 .ok_or_else(|| io::Error::other("missing transit destination"))?;
@@ -1497,37 +1694,28 @@ fn receive_tcpcl_with_limit(
             )
         };
         observe_admission(wire.len(), result.is_ok());
-        result
-    })?;
-    if let Some(reply) = duplex_reply {
-        let mut duplex = bpsec_bplib_rust::tcpcl::DuplexInbox::default();
-        let mut replies = std::collections::VecDeque::from([reply]);
-        let mut id = 1;
-        while let Some(reply) = replies.pop_front() {
-            duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut |wire| {
-                if replies.len() >= 8 {
-                    return Err(io::Error::other("TCPCL reply queue full"));
-                }
-                let mut response = None;
-                let result = admit_tcpcl_wire(
-                    store,
-                    wire,
-                    key,
-                    archive,
-                    local_node,
-                    expected_peer,
-                    &mut response,
-                );
-                observe_admission(wire.len(), result.is_ok());
-                if let Some(response) = response {
-                    replies.push_back(response);
-                }
-                result
-            })?;
+        result?;
+        if let Some(reply) = duplex_reply {
+            replies.borrow_mut().push_back(reply);
+        }
+        received.set(received.get().saturating_add(1));
+        bytes.set(bytes.get().saturating_add(wire.len()));
+        Ok(())
+    };
+    let mut id = 0;
+    loop {
+        // Keep the partial inbound transfer across reply ACKs. Completed data
+        // goes through the same durable admission and peer checks in either direction.
+        let reply = replies.borrow_mut().pop_front();
+        if let Some(reply) = reply {
             id += 1;
+            duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
+        } else if received.get() >= max_transfers {
+            return Ok(bytes.get());
+        } else {
+            duplex.receive_with_commit(&mut socket, &local, &mut commit)?;
         }
     }
-    Ok(received.len())
 }
 
 /// Validate and commit a fully received TCPCL wire image before acknowledging it.
@@ -1816,6 +2004,7 @@ fn stage_custody_reply(
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartIngress() -> bool {
     if tcpcl_tls_context().is_err()
+        || tcpcl_session_bundles().is_err()
         || legacy_ccs().is_err()
         || tcpcl_timeout().is_err()
         || lunar_pair().is_err()
@@ -2742,6 +2931,183 @@ mod tests {
         assert!(store.oldest().unwrap().is_none());
     }
 
+    /// A C-style peer can ACK three offers before sending any CCS. Release
+    /// only the accepted subject when a refusal and disconnect interrupt the batch.
+    #[test]
+    fn interrupted_burst_preserves_unaccepted_subjects() {
+        use bpsec_bplib_rust::{
+            custody::{encode_acceptance, encode_refusal, CustodyTransfer},
+            tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
+        };
+        use std::{net::TcpListener, path::Path};
+
+        // Mission settings are process-wide. Isolate this route from other tests.
+        if std::env::var_os("BPNODE_BURST_TEST_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::interrupted_burst_preserves_unaccepted_subjects",
+                ])
+                .env("BPNODE_BURST_TEST_CHILD", "1")
+                .env("RUST_BPNODE_RELAY_NODE", "43")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let now = dtn_now_ms().unwrap();
+        let transfer = |n| CustodyTransfer {
+            admin: Ipn(42, 0),
+            sequence_id: 7,
+            sequence_number: n,
+        };
+        let frames: Vec<_> = [0, 1, 2, 3, 4]
+            .into_iter()
+            .map(|n| {
+                let wire = Bundle {
+                    source: Ipn(41, 1),
+                    destination: Ipn(if n == 1 { 99 } else { 43 }, 1),
+                    report_to: Ipn(0, 0),
+                    creation_time_ms: now,
+                    sequence: n,
+                    lifetime_ms: 60000,
+                    payload: b"bounded burst",
+                }
+                .encode_with_custody_crc32c(transfer(n));
+                let frame = incoming_frame(&wire);
+                store.accept(&frame).unwrap();
+                frame
+            })
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
+                &mut socket,
+                Duration::from_secs(4),
+            )
+            .unwrap();
+            let local = SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 64,
+                transfer_mru: 65536,
+                node_id: "ipn:43.0".into(),
+            };
+            let peer = handshake(&mut socket, false, &local).unwrap();
+            for (id, n) in [(1, 0), (2, 2), (3, 3)] {
+                let (actual, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
+                assert_eq!(actual, id);
+                assert_eq!(
+                    bpsec_bplib_rust::bpsec::custody_transfer(&wire).unwrap(),
+                    Some(transfer(n))
+                );
+            }
+            let accept = encode_acceptance(Ipn(43, 0), transfer(3), now, 1).unwrap();
+            send_bundle(&mut socket, &peer, 1, 64, &accept).unwrap();
+            let refuse = encode_refusal(Ipn(43, 0), transfer(2), now, 2).unwrap();
+            send_bundle(&mut socket, &peer, 2, 64, &refuse).unwrap();
+        });
+        let socket = std::net::TcpStream::connect(address).unwrap();
+        assert!(send_connected_frame(
+            &store,
+            &frames[0],
+            socket,
+            Duration::from_secs(4),
+            "ipn:42.0",
+            "ipn:43.0",
+            None,
+            3,
+            None
+        )
+        .is_err());
+        peer.join().unwrap();
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!(
+                store
+                    .oldest_matching(|saved| saved == frame)
+                    .unwrap()
+                    .is_some(),
+                index != 3
+            );
+            assert_eq!(
+                store
+                    .oldest_eligible(now, |saved| saved == frame)
+                    .unwrap()
+                    .is_some(),
+                matches!(index, 1 | 4)
+            );
+        }
+        assert_eq!(RustBpNode_Forwarded(), 1);
+    }
+
+    /// A later invalid transfer on a reused ingress contact must not undo
+    /// earlier admissions or receive a successful final segment ACK.
+    #[test]
+    fn ingress_keeps_committed_prefix_after_invalid_burst_member() {
+        use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+        use std::{net::TcpListener, path::Path};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let wires = [1, 2].map(|sequence| {
+            Bundle {
+                destination: Ipn(43, 1),
+                source: Ipn(42, 1),
+                report_to: Ipn(0, 0),
+                creation_time_ms: dtn_now_ms().unwrap(),
+                sequence,
+                lifetime_ms: 60_000,
+                payload: b"durably accepted",
+            }
+            .encode_with_crc32c()
+        });
+        thread::scope(|scope| {
+            let peer = scope.spawn(|| {
+                let mut socket = std::net::TcpStream::connect(address).unwrap();
+                let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
+                    &mut socket,
+                    Duration::from_secs(2),
+                )
+                .unwrap();
+                let local = SessionInit {
+                    keepalive_seconds: 0,
+                    segment_mru: 64,
+                    transfer_mru: 4096,
+                    node_id: "ipn:42.0".into(),
+                };
+                let remote = handshake(&mut socket, true, &local).unwrap();
+                for (index, wire) in wires.iter().enumerate() {
+                    send_bundle(&mut socket, &remote, index as u64 + 1, 16, wire).unwrap();
+                }
+                assert!(send_bundle(&mut socket, &remote, 3, 16, b"invalid").is_err());
+            });
+            let inbox = Store::open(Path::new(":memory:")).unwrap();
+            let mut decisions = Vec::new();
+            let (socket, _) = listener.accept().unwrap();
+            assert!(receive_tcpcl_with_limit(
+                &inbox,
+                socket,
+                "ipn:43.0",
+                "ipn:42.0",
+                None,
+                None,
+                4096,
+                3,
+                |_, ok| decisions.push(ok)
+            )
+            .is_err());
+            assert_eq!(decisions, [true, true, false]);
+            for wire in &wires {
+                let stored = inbox.oldest().unwrap().unwrap();
+                assert_eq!(&stored[16..], wire);
+                inbox.release_local(&stored).unwrap();
+            }
+            assert!(inbox.oldest().unwrap().is_none());
+            peer.join().unwrap();
+        });
+    }
+
     /// Transport ACK, refusal, and unrelated acceptance leave custody with the sender.
     #[test]
     fn tcpcl_retains_custody_until_matching_downstream_acceptance() {
@@ -2981,6 +3347,7 @@ mod tests {
                     None,
                     None,
                     limit,
+                    1,
                     |bytes, admitted| observation = Some((bytes, admitted)),
                 );
                 assert_eq!(result.is_ok(), accepted);
@@ -3057,6 +3424,7 @@ mod tests {
                     Some(&key),
                     None,
                     RustBpNode_TcpclBundleLimit(),
+                    1,
                     |bytes, admitted| {
                         observation = Some((bytes, admitted));
                         account_ingress(bytes, admitted, &ingress, &rejected, &received);
@@ -3334,6 +3702,7 @@ mod tests {
             None,
             PRIMARY_CONTACT,
             &mut ContactRedial::default(),
+            1,
         )
         .is_err());
 
@@ -3372,6 +3741,7 @@ mod tests {
             None,
             ALTERNATE_CONTACT,
             &mut ContactRedial::default(),
+            1,
         )
         .unwrap());
         peer.join().unwrap();

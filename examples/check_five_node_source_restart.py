@@ -31,7 +31,7 @@ def rows(database, sql):
         return db.execute(sql).fetchall()
 
 
-def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500):
+def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1):
     """Build and launch one keyless native cFS custodian for adjacent C peers."""
     from test_hdtn_custody import stop_station
     (rust / 'cf').mkdir(parents=True)
@@ -50,6 +50,9 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
                RUST_BPNODE_CCS_FORMAT='legacy', RUST_BPNODE_TRANSIT_DUPLEX_CCS='1',
                RUST_BPNODE_CUSTODY_RETRY_MS=str(retry_ms),
                RUST_BPNODE_TCPCL_TIMEOUT_MS='5000', CFE_RAM_MOUNT='/ram4')
+    env['RUST_BPNODE_TCPCL_SESSION_BUNDLES'] = str(session_bundles)
+    if trace:
+        env['RUST_BPNODE_TCPCL_TRACE'] = '1'
     corelog = stack.enter_context((rust / 'core.log').open('wb'))
     relay = subprocess.Popen([build / 'install/cpu1/core-cpu1'], cwd=rust, env=env,
                              stdout=corelog, stderr=corelog)
@@ -57,7 +60,7 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
     return relay
 
 
-def run(integration, build, hdtn, work, port):
+def run(integration, build, hdtn, work, port, session_bundles):
     """Prove source restart, six-block relay admission and exactly-once publication."""
     sys.path.insert(0, str(integration / 'demo'))
     from test_custody_edges import Lab
@@ -81,7 +84,7 @@ def run(integration, build, hdtn, work, port):
              '--contact-plan-file=plan.json'], cwd=station, env=dict(os.environ, HDTN_SOURCE_ROOT=str(hdtn)),
             stdout=log, stderr=log)
         stack.callback(stop_station, hdtn_process)
-        relay = start_rust(stack, build, rust, port + 24, port + 25, 30, 40, 50)
+        relay = start_rust(stack, build, rust, port + 24, port + 25, 30, 40, 50, session_bundles=session_bundles)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         stop = threading.Event()
         adapter = pool.submit(bridge, listener, udp, port + 23, stop)
@@ -187,6 +190,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('integration', 'build', 'hdtn'):
         p.add_argument(name, type=Path)
+    p.add_argument('--session-bundles', type=int, choices=range(1, 33), default=1)
     p.add_argument('--run-dir', type=Path)
     p.add_argument('--port-base', type=int, default=39230)
     args = p.parse_args()
@@ -196,7 +200,7 @@ def main():
     if args.run_dir:
         work.mkdir(mode=0o700, parents=True)
     print(f'Evidence directory: {work}', flush=True)
-    run(args.integration.resolve(), args.build.resolve(), args.hdtn.resolve(), work, args.port_base)
+    run(args.integration.resolve(), args.build.resolve(), args.hdtn.resolve(), work, args.port_base, args.session_bundles)
 
 
 if __name__ == '__main__':

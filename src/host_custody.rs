@@ -311,6 +311,18 @@ impl Store {
         Ok(())
     }
 
+    /// Retire a durably admitted subject after the caller validates its custody
+    /// signal. Admission permanently binds the store ID to the frame digest.
+    pub fn release_custody_digest(&self, id: &[u8; ID_BYTES], digest: &[u8; 32]) -> io::Result<()> {
+        self.0
+            .execute(
+                "UPDATE records SET frame=NULL WHERE id=? AND digest=? AND frame IS NOT NULL",
+                params![id.as_slice(), digest.as_slice()],
+            )
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
     /// Atomically queue a generated report and release the subject payload.
     pub fn replace_with_report(&self, subject: &[u8], report: &[u8]) -> io::Result<()> {
         let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;

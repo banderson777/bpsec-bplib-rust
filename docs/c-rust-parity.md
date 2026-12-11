@@ -283,6 +283,38 @@ On December 10, 2026, the local WSL2 run used C integration `700058b`, HDTN `f92
 | Rust first | Rust | 60.89 s | 87.67 s | 15 |
 | Rust first | C | 1.21 s | 3.07 s | 17 |
 
-The mixed route drained more slowly in both orders. Its native Rust egress opens a new TCPCL session for each queued transfer. The C-first mixed run recorded 15 outbound connection resets and 15 refused connects. These observations motivate measuring time in TCPCL negotiation, transfers, and custody waits while testing session reuse. Four local trials do not establish the fraction of time attributable to any one of those stages, or a hardware capacity limit.
+The mixed route drained more slowly in both orders. Those measurements used one TCPCL session per queued transfer. The C-first mixed run recorded 15 outbound connection resets and 15 refused connects. These observations motivate measuring time in TCPCL negotiation, transfers, and custody waits while testing session reuse. Four local trials do not establish the fraction of time attributable to any one of those stages, or a hardware capacity limit.
 
 The ten-node capacity comparison remains separate. The C benchmark reads files in batches and limits outstanding source custody. Native Rust BPNode admits software-bus ADUs. A matched comparison needs a common source workload and measurements of offered load, admitted bundles, delivery and custody drain at the same window and batch size.
+
+
+### Bounded TCPCL sessions
+
+The native relay can now send several eligible custodial bundles on its primary contact before receiving the first custody signal. Each transfer uses a distinct TCPCL transfer ID. Its transport ACK allows the next offer. A valid downstream custody acceptance releases the matching durable record and clears its retry deadline. Refusal, disconnection and expiry retain the existing custody rules. The alternate route and noncustodial sends still use one outgoing offer. Ingress keeps segmented transfer state across duplex replies and applies the same peer policy, negotiated size limits and durable admission checks to each transfer. The receiver also services transfers already underway while sending replies.
+
+Set `RUST_BPNODE_TCPCL_SESSION_BUNDLES` to a limit from 1 to 32. The application defaults to 1. A higher value is appropriate when the peer can handle multiple transfers on one session. The limit bounds the number of outgoing subjects held for correlation. Their payloads stay in SQLite. The existing `RUST_BPNODE_TCPCL_TIMEOUT_MS` covers the entire session, including negotiation and the final wait. In-flight work can finish while a contact closes to new offers. This mode does not provide an indefinitely open, idle TCPCL connection.
+
+Run the benchmark on Linux with the native build described above. Each command runs the C and mixed routes. The benchmark enables timing on the Rust relay, uses a five-second session deadline and defaults to eight offers per session. Add `--rust-first` to reverse execution order.
+
+```sh
+python3 examples/compare_native_relay.py "$C_INTEGRATION" "$C_BUILD" --session-bundles 1
+python3 examples/compare_native_relay.py "$C_INTEGRATION" "$C_BUILD" --session-bundles 32
+python3 examples/compare_native_relay.py "$C_INTEGRATION" "$C_BUILD" --segments 32 --session-bundles 32
+python3 examples/compare_native_relay.py "$C_INTEGRATION" "$C_BUILD" --segments 4 --session-bundles 8 --drop-first-ccs
+python3 examples/check_five_node_source_restart.py "$C_INTEGRATION" "$C_BUILD" "$HDTN_SOURCE_ROOT" --session-bundles 8
+```
+
+The following local WSL2 trials used the same C file feeder and sink, a source custody window of 32, eight files per tick and a 30-second custody retry. Every trial delivered all expected bytes and drained all five stores. The data-segment count excludes one additional EOF bundle. Ranges represent observed trials.
+
+| Data segments | Rust offers per session | Rust gate to p95 publication | Rust gate to full drain | C gate to full drain |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 1, traced control | 60.43 s | 71.94 s | 3.27 s |
+| 16 | 8 | 7.93–34.87 s | 10.09–40.51 s | 3.25–5.02 s |
+| 16 | 32 | 4.44–4.53 s | 6.61–6.68 s | 3.46–4.83 s |
+| 32 | 8 | 38.70 s | 44.67 s | 6.86 s |
+| 32 | 32 | 35.65 s | 41.50 s | 5.87 s |
+| 4, one sink custody signal deliberately dropped | 8 | 6.96 s | 32.99 s | 33.56 s |
+
+In the traced 16-segment control, 18 successful negotiations took about 5 ms in total. Waiting for custody signals on successful reads took 36.77 s, and 16 further negotiations failed. With a limit of 32, a repeat delivered the 17 bundles over two successful sessions with 4.36 s of successful custody waits. In the 32-segment run, one bundle received a transport ACK, its session timed out waiting for custody, and Rust reoffered it 31.01 s later. A valid acceptance then released it. When the sink deliberately suppressed its first signal, Rust reoffered the affected subject 30.00 s later and both implementations drained. The trace establishes the elapsed retry interval. It does not identify where the signal for the unforced case was delayed.
+
+The Rust log records `TCPCL_TIME` phase, outcome and elapsed microseconds. The `egress_ack` phase includes writes and any reverse transfers serviced before the transport ACK. The `egress_wait_ccs` phase measures subsequent reads while custody remains outstanding. A CCS can also arrive during the ACK phase. `TCPCL_CUSTODY` records the subject identity and microseconds since the first traced custody event. The benchmark saves phase totals, distinct offered subjects and repeat-offer gaps in `results.json`. These timings describe the relay's egress work. Gate-to-drain includes all five nodes.
