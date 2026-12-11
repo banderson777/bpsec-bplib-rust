@@ -1,0 +1,10 @@
+# Surface relay. Each neighbor is permitted to carry final MOC node 50.
+cgr 40
+ipn:70.0 127.0.0.1:39070 transit 50
+ipn:71.0 127.0.0.1:39071 transit 50
+# link FROM TO START_DTN_MS END_DTN_MS RATE_BITS_PER_SECOND OWLT_MS
+# Shorter predicted path is via 70. Remove only the final line to lose its downlink.
+link 40 70 0 18446744073709551615 1000000 5
+link 40 71 0 18446744073709551615 1000000 5
+link 71 50 0 18446744073709551615 1000000 200
+link 70 50 0 18446744073709551615 1000000 10

@@ -1,5 +1,8 @@
 //! Startup forwarding table for native BPNode. Each unique TCPCL neighbor owns
 //! one sender. A final IPN node has at most one eligible next hop at a time, across all services.
+#[path = "contact_graph.rs"]
+mod contact_graph;
+use contact_graph::Graph;
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -32,6 +35,8 @@ struct Destination {
 pub struct Routes {
     pub contacts: Vec<Contact>,
     destinations: BTreeMap<u64, Destination>,
+    graph: Option<Graph>,
+    neighbors: BTreeMap<u64, usize>,
 }
 
 impl Routes {
@@ -51,9 +56,30 @@ impl Routes {
                 )
             };
             let fields: Vec<_> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                ["cgr", root] if table.contacts.is_empty() && table.graph.is_none() => {
+                    let root = root
+                        .parse()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| invalid("invalid graph root"))?;
+                    table.graph = Some(Graph::new(root));
+                    continue;
+                }
+                ["link", rest @ ..] => {
+                    table
+                        .graph
+                        .as_mut()
+                        .ok_or_else(|| invalid("link requires a cgr header"))?
+                        .add(rest)
+                        .map_err(|e| invalid(&e.to_string()))?;
+                    continue;
+                }
+                _ => {}
+            }
             let (start, end) = match fields.as_slice() {
                 [_, _, _, _] => (0, u64::MAX),
-                [_, _, _, _, a, b] => (
+                [_, _, _, _, a, b] if table.graph.is_none() => (
                     a.parse().map_err(|_| invalid("invalid DTN start ms"))?,
                     b.parse().map_err(|_| invalid("invalid DTN end ms"))?,
                 ),
@@ -96,6 +122,7 @@ impl Routes {
                 if i >= 32 {
                     return Err(invalid("at most 32 contacts supported"));
                 }
+                table.neighbors.insert(node.0, i);
                 table.contacts.push(Contact {
                     peer: peer.to_owned(),
                     address,
@@ -117,7 +144,9 @@ impl Routes {
                         windows: Vec::new(),
                     });
                 if route.transit != transit
-                    || route.windows.iter().any(|w| start < w.end && w.start < end)
+                    || route.windows.iter().any(|w| {
+                        (table.graph.is_none() || w.contact == id) && start < w.end && w.start < end
+                    })
                 {
                     return Err(invalid("overlap or conflicting destination policy"));
                 }
@@ -148,6 +177,28 @@ impl Routes {
         let windows = &self.destinations.get(&destination)?.windows;
         let i = windows.partition_point(|w| w.start <= now).checked_sub(1)?;
         (now < windows[i].end).then_some(windows[i].contact)
+    }
+    /// Graph mode uses the neighbor rows as an explicit first-hop allowlist per
+    /// destination. Removing graph links can withdraw all paths without changing admission.
+    pub fn graph_root(&self) -> Option<u64> {
+        self.graph.as_ref().map(|g| g.root)
+    }
+
+    pub fn graph_next(
+        &self,
+        dest: u64,
+        now: u64,
+        bytes: usize,
+        deadline: u64,
+        available: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let permitted = &self.destinations.get(&dest)?.windows;
+        self.graph
+            .as_ref()?
+            .next(dest, now, bytes, deadline, |node| {
+                let id = *self.neighbors.get(&node)?;
+                (permitted.iter().any(|w| w.contact == id) && available(id)).then_some(id)
+            })
     }
     pub fn permits_transit(&self, d: u64) -> bool {
         self.destinations.get(&d).is_some_and(|r| r.transit)
@@ -206,6 +257,15 @@ pub fn load() -> io::Result<u32> {
         }
     }
     let routes = Arc::new(Routes::parse(&read_plan(path.as_ref())?)?);
+    if let Some(root) = routes.graph_root() {
+        let local = std::env::var("RUST_BPNODE_TCPCL_LOCAL_EID").map_err(io::Error::other)?;
+        if super::tcpcl_admin_eid(&local)?.0 != root {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "cgr root must match local TCPCL node",
+            ));
+        }
+    }
     let mask = routes.mask();
     *guard = Some(routes);
     Ok(mask)
@@ -224,15 +284,16 @@ pub fn refresh(path: &std::path::Path, last: &mut String) -> io::Result<()> {
     let Some(old) = state.as_ref() else {
         return Ok(());
     };
-    if !old
-        .contacts
-        .iter()
-        .map(|c| (&c.peer, c.address))
-        .eq(next.contacts.iter().map(|c| (&c.peer, c.address)))
+    if old.graph_root() != next.graph_root()
+        || !old
+            .contacts
+            .iter()
+            .map(|c| (&c.peer, c.address))
+            .eq(next.contacts.iter().map(|c| (&c.peer, c.address)))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "restart to change provisioned contact IDs or addresses",
+            "restart to change routing mode, graph root, contact IDs or addresses",
         ));
     }
     if old.destinations.iter().any(|(dest, prior)| {
@@ -246,12 +307,84 @@ pub fn refresh(path: &std::path::Path, last: &mut String) -> io::Result<()> {
         ));
     }
     *state = Some(Arc::new(next));
+    // Identify the exact accepted snapshot so operators can correlate a reroute
+    // with the plan that reached this node, without logging contact contents.
+    use sha2::{Digest, Sha256};
+    eprintln!(
+        "Rust BPNode installed routing plan {:x}",
+        Sha256::digest(last.as_bytes())
+    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Contact withdrawal, operator gates, and graph direction constrain each
+    /// eligible path independently of the socket catalog or plan line order.
+    #[test]
+    fn graph_recomputes_after_downlink_loss() {
+        let example = include_str!("../two_orbiters.cgr");
+        let route = |text: &str, disabled: Option<usize>| {
+            Routes::parse(text)
+                .unwrap()
+                .graph_next(50, 1000, 128, 2000, |id| Some(id) != disabled)
+        };
+        assert_eq!(route(example, None), Some(0));
+        assert_eq!(route(example, Some(0)), Some(1));
+        let reversed = example.replace("link 70 50", "link 50 70");
+        assert_eq!(route(&reversed, None), Some(1));
+        assert_eq!(route(&reversed, Some(1)), None);
+        assert_eq!(
+            route(
+                &example.replace(
+                    "ipn:70.0 127.0.0.1:39070 transit 50",
+                    "ipn:70.0 127.0.0.1:39070 transit 51"
+                ),
+                None
+            ),
+            Some(1)
+        );
+    }
+
+    /// A later first hop can win. Both complete transmission within each window
+    /// and arrival before lifetime expiration are necessary, including at boundaries.
+    #[test]
+    fn graph_waits_for_earliest_feasible_arrival() {
+        let text = "cgr 40\nipn:70.0 127.0.0.1:4556 transit 50\nipn:71.0 127.0.0.1:4557 transit 50\nlink 40 70 0 200 8000 0\nlink 70 50 0 200 8000 50\nlink 40 71 10 20 8000 2\nlink 71 50 21 32 8000 1\nlink 71 40 0 200 8000 0";
+        let plan = Routes::parse(text).unwrap();
+        let next = |now, size, deadline| plan.graph_next(50, now, size, deadline, |_| true);
+        assert_eq!(next(0, 10, 200), None);
+        assert_eq!(next(10, 10, 33), Some(1));
+        assert_eq!(next(10, 10, 32), None);
+        assert_eq!(next(10, 11, 200), Some(0));
+        assert_eq!(next(20, 10, 200), Some(0));
+        assert_eq!(next(u64::MAX - 2, 10, u64::MAX), None);
+    }
+
+    /// Malformed plans cannot implicitly enable graph mode or supply invalid capacities.
+    #[test]
+    fn rejects_invalid_graph_configuration() {
+        let row = "ipn:70.0 127.0.0.1:4556 transit 50";
+        for bad in [
+            "link 40 70 1 1 2 0",
+            "link 40 40 1 2 3 0",
+            "link 40 70 0 1 0 0",
+            "link 0 70 1 2 3 0",
+            "link 40 70 0 1 3",
+            "link 40 70 -1 1 3 0",
+            "cgr 41",
+        ] {
+            assert!(Routes::parse(&format!("cgr 40\n{row}\n{bad}")).is_err());
+        }
+        for bad in [
+            format!("cgr 0\n{row}"),
+            format!("{row}\nlink 40 70 0 10 1 0"),
+            format!("cgr 40\n{row} 0 20"),
+        ] {
+            assert!(Routes::parse(&bad).is_err());
+        }
+    }
     /// Exercise the operator example as shipped and both ends of the contact mask.
     #[test]
     fn example_and_contact_limit() {

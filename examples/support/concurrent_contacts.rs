@@ -66,6 +66,11 @@ fn session(node: u64) -> SessionInit {
 
 /// Wait for native startup, then positively negotiate the named upstream peer.
 fn upstream(addr: SocketAddr, node: u64) -> (TcpStream, SessionInit) {
+    connect_nodes(addr, node, 40)
+}
+
+/// Wait for a configured TCPCL listener and verify its negotiated identity.
+fn connect_nodes(addr: SocketAddr, node: u64, expected: u64) -> (TcpStream, SessionInit) {
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut stream = loop {
         if let Ok(s) = TcpStream::connect(addr) {
@@ -75,7 +80,7 @@ fn upstream(addr: SocketAddr, node: u64) -> (TcpStream, SessionInit) {
         thread::sleep(Duration::from_millis(10));
     };
     let remote = handshake(&mut stream, true, &session(node)).unwrap();
-    assert_eq!(remote.node_id, "ipn:40.0");
+    assert_eq!(remote.node_id, format!("ipn:{expected}.0"));
     (stream, remote)
 }
 
@@ -144,6 +149,18 @@ fn delivery_via(
     dest: u64,
     n: u64,
 ) -> (TcpStream, SessionInit, CustodyTransfer) {
+    receive_from(listener, hop, 40, source, dest, n)
+}
+
+/// Verify a final delivery and the actual custodian that forwarded it to the MOC.
+fn receive_from(
+    listener: &TcpListener,
+    hop: u64,
+    previous: u64,
+    source: u64,
+    dest: u64,
+    n: u64,
+) -> (TcpStream, SessionInit, CustodyTransfer) {
     let deadline = Instant::now() + WAIT;
     let mut stream = loop {
         match listener.accept() {
@@ -158,7 +175,7 @@ fn delivery_via(
     };
     let local = session(hop);
     let peer = handshake(&mut stream, false, &local).unwrap();
-    assert_eq!(peer.node_id, "ipn:40.0");
+    assert_eq!(peer.node_id, format!("ipn:{previous}.0"));
     let (_, wire) = receive_bundle(&mut stream, &local, 65536).unwrap();
     let opened =
         unprotect_for_pair(&[42; 32], &wire, LunarPair::new((dest - 49) as u8).unwrap()).unwrap();
@@ -169,7 +186,7 @@ fn delivery_via(
     );
     assert_eq!(b.payload, [source as u8, dest as u8, n as u8, 0xff]);
     let ct = custody_transfer(&wire).unwrap().unwrap();
-    assert_eq!(ct.admin, Ipn(40, 0));
+    assert_eq!(ct.admin, Ipn(previous, 0));
     (stream, peer, ct)
 }
 
@@ -182,6 +199,11 @@ fn release((mut stream, peer, ct): (TcpStream, SessionInit, CustodyTransfer), de
 
 /// Require exact replay inventories as well as pending frames, retries and handoffs.
 fn checkpoint(dir: &Path, total: i64, pending: i64) {
+    checkpoint_with_retries(dir, total, pending, pending)
+}
+
+/// A bundle waiting for its first feasible path is durable with no retry armed.
+fn checkpoint_with_retries(dir: &Path, total: i64, pending: i64, retries: i64) {
     let deadline = Instant::now() + WAIT;
     loop {
         let snapshot = |name| {
@@ -192,7 +214,7 @@ fn checkpoint(dir: &Path, total: i64, pending: i64) {
         };
         let inbox = snapshot("rust-bpnode-in.db");
         let out = snapshot("rust-bpnode.db");
-        if inbox == (total, 0, 0, 0) && out == (total, pending, pending, 0) {
+        if inbox == (total, 0, 0, 0) && out == (total, pending, retries, 0) {
             return;
         }
         assert!(
@@ -289,6 +311,25 @@ fn start_relay(
     alternate: &TcpListener,
     plan: Option<&str>,
 ) -> Relay {
+    start_node(
+        ingress,
+        40,
+        10,
+        primary.local_addr().unwrap(),
+        alternate.local_addr().unwrap(),
+        plan,
+    )
+}
+
+/// Start one isolated relay with its own identity, listener, stores and contact plan.
+fn start_node(
+    ingress: SocketAddr,
+    local: u64,
+    upstream: u64,
+    primary: SocketAddr,
+    alternate: SocketAddr,
+    plan: Option<&str>,
+) -> Relay {
     let mut nonce = [0u8; 16];
     openssl::rand::rand_bytes(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!(
@@ -332,17 +373,11 @@ fn start_relay(
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .env("RUST_BPNODE_LISTEN", ingress.to_string())
-        .env(
-            "RUST_BPNODE_PEER",
-            primary.local_addr().unwrap().to_string(),
-        )
-        .env(
-            "RUST_BPNODE_ALT_PEER",
-            alternate.local_addr().unwrap().to_string(),
-        )
-        .env("RUST_BPNODE_TCPCL_LOCAL_EID", "ipn:40.0")
+        .env("RUST_BPNODE_PEER", primary.to_string())
+        .env("RUST_BPNODE_ALT_PEER", alternate.to_string())
+        .env("RUST_BPNODE_TCPCL_LOCAL_EID", format!("ipn:{local}.0"))
         .env("RUST_BPNODE_TCPCL_PEER_EID", "ipn:50.0")
-        .env("RUST_BPNODE_TCPCL_IN_PEER_EID", "ipn:10.0")
+        .env("RUST_BPNODE_TCPCL_IN_PEER_EID", format!("ipn:{upstream}.0"))
         .env("RUST_BPNODE_TCPCL_EXTRA_IN_PEER_EIDS", "ipn:11.0")
         .env("RUST_BPNODE_TCPCL_ALT_PEER_EID", "ipn:51.0")
         .env("RUST_BPNODE_ALT_NEXT_DESTINATION", "51")
@@ -370,6 +405,11 @@ fn start_relay(
             command.env_remove(var);
         }
         command.env("RUST_BPNODE_ROUTING_TABLE", "routes.conf");
+    }
+    if plan.is_some_and(|p| p.starts_with("cgr ")) {
+        command.stderr(Stdio::from(
+            fs::File::create(dir.join("routing.log")).unwrap(),
+        ));
     }
     let child = command.spawn().unwrap();
     Relay {
@@ -487,4 +527,110 @@ fn four_mocs_and_timed_handover() {
             .unwrap(),
         0
     );
+}
+
+/// Atomically publish a graph and wait for this exact revision to reach dispatch.
+fn install_graph(surface: &Relay, text: &str) {
+    fs::write(surface.directory.join("next.conf"), text).unwrap();
+    fs::rename(
+        surface.directory.join("next.conf"),
+        surface.directory.join("routes.conf"),
+    )
+    .unwrap();
+    // Wait for acknowledgment of this exact replacement before injecting traffic.
+    use sha2::{Digest, Sha256};
+    let installed = format!(
+        "installed routing plan {:x}",
+        Sha256::digest(text.as_bytes())
+    );
+    let until = Instant::now() + WAIT;
+    while !fs::read_to_string(surface.directory.join("routing.log"))
+        .unwrap()
+        .contains(&installed)
+    {
+        assert!(
+            Instant::now() < until,
+            "surface failed to install updated contact graph"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Withdraw just the better orbiter's downstream contact. The lunar uplinks
+/// stay operational and the surviving orbiter must carry all subsequent traffic.
+#[test]
+fn lost_orbiter_downlink_recomputes_path_and_drains_custody() {
+    let moc_a = listener();
+    let moc_b = listener();
+    let mut orbiters = Vec::new();
+    for (node, sink) in [(70, &moc_a), (71, &moc_b)] {
+        let addr = listener().local_addr().unwrap();
+        let target = sink.local_addr().unwrap();
+        let plan = format!("ipn:50.0 {target} transit 50");
+        let host = start_node(addr, node, 40, target, target, Some(&plan));
+        drop(connect_nodes(addr, 40, node));
+        orbiters.push((addr, host));
+    }
+    let surface_addr = listener().local_addr().unwrap();
+    let a = orbiters[0].0;
+    let b = orbiters[1].0;
+    let surviving = format!(
+        "cgr 40\nipn:70.0 {a} transit 50\nipn:71.0 {b} transit 50\n\
+        link 40 70 0 {end} 1000000 5\nlink 40 71 0 {end} 1000000 5\nlink 71 50 0 {end} 1000000 200",
+        end = u64::MAX
+    );
+    let original = format!("{surviving}\nlink 70 50 0 {} 1000000 10", u64::MAX);
+    let surface = start_node(surface_addr, 40, 10, a, b, Some(&original));
+    let transmit = |n| {
+        let (mut stream, peer) = upstream(surface_addr, 10);
+        submit(&mut stream, &peer, 10, 50, n);
+    };
+    transmit(0);
+    let held = receive_from(&moc_a, 50, 70, 10, 50, 0);
+    checkpoint(&surface.directory, 1, 0);
+    checkpoint(&orbiters[0].1.directory, 1, 1);
+    // Refuse new A-to-MOC connections; retain its prior in-flight custody receipt.
+    drop(moc_a);
+    install_graph(&surface, &surviving);
+    // The withdrawn downlink has no effect on A's physical lunar TCPCL listener.
+    drop(connect_nodes(a, 40, 70));
+    for n in 1..=6 {
+        transmit(n);
+        release(receive_from(&moc_b, 50, 71, 10, 50, n), 50);
+    }
+    checkpoint(&surface.directory, 7, 0);
+    checkpoint(&orbiters[1].1.directory, 6, 0);
+    checkpoint(&orbiters[0].1.directory, 1, 1);
+    release(held, 50);
+    checkpoint(&orbiters[0].1.directory, 1, 0);
+    // With both downlinks withdrawn, an admitted subject must remain in custody
+    // without a speculative uplink offer. Restore B and drain that same subject.
+    let disconnected = surviving
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("link 71 50 "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    install_graph(&surface, &disconnected);
+    transmit(7);
+    checkpoint_with_retries(&surface.directory, 8, 1, 0);
+    install_graph(&surface, &surviving);
+    release(receive_from(&moc_b, 50, 71, 10, 50, 7), 50);
+    checkpoint(&surface.directory, 8, 0);
+    checkpoint(&orbiters[0].1.directory, 1, 0);
+    checkpoint(&orbiters[1].1.directory, 7, 0);
+    for node in [&surface, &orbiters[0].1, &orbiters[1].1] {
+        for path in ["rust-bpnode-in.db", "rust-bpnode.db"] {
+            let db = Connection::open_with_flags(
+                node.directory.join(path),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM custody_offer_peers", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
 }

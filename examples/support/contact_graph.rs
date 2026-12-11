@@ -1,0 +1,143 @@
+//! Earliest predicted arrival for one whole bundle over scheduled directed links.
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    io,
+};
+
+#[derive(Debug)]
+struct Link {
+    to: u64,
+    start: u64,
+    end: u64,
+    bits_per_second: u64,
+    light_time_ms: u64,
+}
+
+/// A node label describes the earliest known arrival, the first departure and
+/// its provisioned TCPCL contact. Earlier arrivals may wait for later contacts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Label {
+    arrival: u64,
+    departure: u64,
+    contact: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct Graph {
+    pub root: u64,
+    outgoing: BTreeMap<u64, Vec<Link>>,
+}
+
+impl Graph {
+    pub fn new(root: u64) -> Self {
+        Self {
+            root,
+            outgoing: BTreeMap::new(),
+        }
+    }
+
+    /// Read a directed contact in DTN milliseconds, bits/s and milliseconds of OWLT.
+    pub fn add(&mut self, fields: &[&str]) -> io::Result<()> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected link FROM TO START END RATE_BPS OWLT_MS",
+            )
+        };
+        let [from, to, start, end, rate, owlt] = fields else {
+            return Err(invalid());
+        };
+        let number = |s: &str| s.parse::<u64>().map_err(|_| invalid());
+        let (from, to, start, end, rate, owlt) = (
+            number(from)?,
+            number(to)?,
+            number(start)?,
+            number(end)?,
+            number(rate)?,
+            number(owlt)?,
+        );
+        if from == 0 || to == 0 || from == to || start >= end || rate == 0 {
+            return Err(invalid());
+        }
+        self.outgoing.entry(from).or_default().push(Link {
+            to,
+            start,
+            end,
+            bits_per_second: rate,
+            light_time_ms: owlt,
+        });
+        Ok(())
+    }
+
+    /// Time-dependent Dijkstra search. Serialization must finish by contact end
+    /// on every hop. OWLT can extend past that boundary. A winning future local
+    /// departure leaves the bundle queued until its start. Ties favor earlier
+    /// local departure, then the lower contact ID. Arithmetic overflow rules a path out.
+    pub fn next(
+        &self,
+        dest: u64,
+        now: u64,
+        bytes: usize,
+        deadline: u64,
+        first_hop: impl Fn(u64) -> Option<usize>,
+    ) -> Option<usize> {
+        if bytes == 0 || now >= deadline || dest == self.root {
+            return None;
+        }
+        let mut best = BTreeMap::new();
+        let root = Label {
+            arrival: now,
+            departure: now,
+            contact: usize::MAX,
+        };
+        let mut pending = BinaryHeap::from([Reverse((root, self.root))]);
+        best.insert(self.root, root);
+        let bit_ms = bytes as u128 * 8000;
+        while let Some(Reverse((label, node))) = pending.pop() {
+            if best.get(&node) != Some(&label) {
+                continue;
+            }
+            if node == dest {
+                return (label.departure == now).then_some(label.contact);
+            }
+            for link in self.outgoing.get(&node).into_iter().flatten() {
+                let start = label.arrival.max(link.start);
+                if start >= link.end {
+                    continue;
+                }
+                let (contact, departure) = if node == self.root {
+                    let Some(id) = first_hop(link.to) else {
+                        continue;
+                    };
+                    (id, start)
+                } else {
+                    (label.contact, label.departure)
+                };
+                let duration = bit_ms.div_ceil(u128::from(link.bits_per_second));
+                let Ok(duration) = u64::try_from(duration) else {
+                    continue;
+                };
+                let Some(finish) = start.checked_add(duration).filter(|t| *t <= link.end) else {
+                    continue;
+                };
+                let Some(arrival) = finish
+                    .checked_add(link.light_time_ms)
+                    .filter(|t| *t <= deadline)
+                else {
+                    continue;
+                };
+                let candidate = Label {
+                    arrival,
+                    departure,
+                    contact,
+                };
+                if best.get(&link.to).is_none_or(|prev| candidate < *prev) {
+                    best.insert(link.to, candidate);
+                    pending.push(Reverse((candidate, link.to)));
+                }
+            }
+        }
+        None
+    }
+}

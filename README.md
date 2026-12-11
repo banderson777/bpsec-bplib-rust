@@ -818,7 +818,7 @@ Set `RUST_BPNODE_IN_EXPIRATION_SOURCE_NODE` alongside `RUST_BPNODE_EXPIRATION_RE
 
 Pass `inbound` as the third argument to `check_cfs_bpnode_expiration.sh` to test inbound expiry between two native cFS instances. The test injects an expired bundle over TCPCLv4, checks that the subject and handoff queues drain, and compares the archived report against the released outbound record.
 
-For four-MOC TCPCL egress, set `RUST_BPNODE_ROUTING_TABLE` to the path of the [timed destination-to-next-hop table](docs/native-routing.md). It supports independent senders, scheduled handovers, live plan replacement and delayed custody acceptance. Start with the [four-MOC configuration](examples/four_moc.routes).
+For four-MOC TCPCL egress, set `RUST_BPNODE_ROUTING_TABLE` to the path of the [timed destination-to-next-hop table](docs/native-routing.md). It supports independent senders, scheduled handovers, live plan replacement and delayed custody acceptance. Start with the [four-MOC configuration](examples/four_moc.routes). To choose between orbiters using predicted arrival across their scheduled downlinks, enable [optional contact graph routing](docs/native-routing.md#optional-contact-graph-routing) with the [two-orbiter example](examples/two_orbiters.cgr).
 
 For the legacy two-contact configuration, set `RUST_BPNODE_ALT_NEXT_DESTINATION` to the ultimate IPN destination node, `RUST_BPNODE_ALT_PEER` to the next hop's socket address, and `RUST_BPNODE_TCPCL_ALT_PEER_EID` to its session identity. Bundles for that destination use the alternate peer. The primary peer handles other destinations. The worker selects each route independently and preserves queue order within each route. This is a static startup mapping.
 

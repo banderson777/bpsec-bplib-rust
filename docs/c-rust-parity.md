@@ -59,7 +59,7 @@ endpoint list unused.
 | Area | Gap and verification required |
 | --- | --- |
 | Application channels | Runtime registration, active and passive behavior, channel lifecycle, binding and dispatch across all configured services. Exercise native commands and exact Software Bus delivery for every state. |
-| Contacts and routing | Runtime changes to the neighbor catalog, contact graph route computation, inbound lifecycle, complete route-pattern matching and channel statistics. Verify forwarding and custody at each transition, including contact loss and restart. |
+| Contacts and routing | Runtime changes to the neighbor catalog, contact capacity accounting under concurrent load, inbound lifecycle, complete route-pattern matching and channel statistics. Verify forwarding and custody at each transition, including contact loss and restart. |
 | Mission configuration | Equivalent C mission table schemas and update rules, source and node policy configuration, and table reload and persistence. Compare valid and invalid update vectors on both builds. |
 | Accounting | Complete Node MIB fields and reset selectors, source MIB data, report counters, storage and application statistics, and time recovery. Compare packet fields and counter transitions on the same workload. |
 | Storage | C storage-set selection and limits, cleanup and retention semantics, and recovery across the supported C storage modes. Compare full queues, quota boundaries, retry, exhaustion, cleanup, and restart outcomes. |
@@ -364,4 +364,4 @@ BPNODE_TEST_NATIVE_MODULE="$module_dir/rust_bpnode_app.so" \
   cargo test --locked --example cfs_bpnode_app concurrent_contacts -- --nocapture
 ```
 
-On December 11, 2026, ten consecutive native cFE runs on local WSL2 passed both stall directions and the duplicate and peer-isolation checks. The separate mixed five-node regression delivered all 32 data segments (43,016 bytes) and drained custody at all five nodes. The original two-contact fixture also runs alongside the [four-MOC timed-routing regression](native-routing.md). Five consecutive native cFE runs passed both fixtures after isolating each test host’s System V shared memory.
+On December 11, 2026, ten consecutive native cFE runs on local WSL2 passed both stall directions and the duplicate and peer-isolation checks. The separate mixed five-node regression delivered all 32 data segments (43,016 bytes) and drained custody at all five nodes. The original two-contact fixture also runs alongside the [four-MOC timed-routing regression](native-routing.md). Five consecutive native cFE runs passed both fixtures after isolating each test host’s System V shared memory. The [optional contact graph regression](native-routing.md#optional-contact-graph-routing) adds two orbiters and verifies complete delivery and custody drain after an onward link is withdrawn.

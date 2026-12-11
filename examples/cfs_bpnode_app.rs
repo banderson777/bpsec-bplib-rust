@@ -339,6 +339,23 @@ fn lifetime(
     bundle: &Bundle<'_>,
     now_ms: u64,
 ) -> std::io::Result<Lifetime> {
+    let Some(age) = current_bundle_age(store, frame, bundle, now_ms)? else {
+        return Ok(Lifetime::MissingBaseline);
+    };
+    Ok(if age <= bundle.lifetime_ms {
+        Lifetime::Current
+    } else {
+        Lifetime::Expired
+    })
+}
+
+/// Recover the same age baseline for expiry and route feasibility after restart.
+fn current_bundle_age(
+    store: &Store,
+    frame: &[u8],
+    bundle: &Bundle<'_>,
+    now_ms: u64,
+) -> std::io::Result<Option<u64>> {
     let wire = &frame[16..];
     let age = if bundle.creation_time_ms == 0 {
         match (
@@ -348,16 +365,34 @@ fn lifetime(
             (Some(age), Some(received)) => age.saturating_add(now_ms.saturating_sub(received)),
             _ => {
                 // Older queue entries without an age baseline cannot be delivered safely.
-                return Ok(Lifetime::MissingBaseline);
+                return Ok(None);
             }
         }
     } else {
         now_ms.saturating_sub(bundle.creation_time_ms)
     };
-    Ok(if age <= bundle.lifetime_ms {
-        Lifetime::Current
-    } else {
-        Lifetime::Expired
+    Ok(Some(age))
+}
+
+/// Select the first hop for this stored wire image. CGR considers the
+/// remaining lifetime and encoded bundle length at scheduling and again before sending.
+fn planned_contact(
+    plan: &native_routes::Routes,
+    store: &Store,
+    frame: &[u8],
+    now: u64,
+) -> Option<usize> {
+    if plan.graph_root().is_none() {
+        return plan.lookup(wire_destination(frame)?, now);
+    }
+    let wire = frame.get(16..)?;
+    let b = transit_metadata(wire)
+        .or_else(|_| Bundle::decode_legacy_admin(wire))
+        .ok()?;
+    let age = current_bundle_age(store, frame, &b, now).ok()??;
+    let deadline = now.saturating_add(b.lifetime_ms.checked_sub(age)?);
+    plan.graph_next(b.destination.0, now, wire.len(), deadline, |id| {
+        contact_open(1u32 << id)
     })
 }
 
@@ -377,7 +412,7 @@ fn expire_unrouted(
             else {
                 return false;
             };
-            plan.lookup(bundle.destination.0, now).is_none()
+            (plan.graph_root().is_some() || plan.lookup(bundle.destination.0, now).is_none())
                 && !DispatchClaim::held(frame)
                 && matches!(
                     lifetime(store, frame, &bundle, now),
@@ -1273,8 +1308,7 @@ fn send_connected_frame(
         let bundle = frame.get(16..).ok_or(io::ErrorKind::InvalidData)?;
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
         if let Some(plan) = native_routes::active() {
-            if wire_destination(frame).and_then(|d| plan.lookup(d, now))
-                != Some(contact.trailing_zeros() as usize)
+            if planned_contact(&plan, store, frame, now) != Some(contact.trailing_zeros() as usize)
                 || !contact_open(contact)
             {
                 break;
@@ -1364,7 +1398,7 @@ fn send_connected_frame(
                 .oldest_eligible(now, |candidate| {
                     plan.as_ref().is_none_or(|t| {
                         !DispatchClaim::held(candidate)
-                            && wire_destination(candidate).and_then(|d| t.lookup(d, now))
+                            && planned_contact(t, store, candidate, now)
                                 == Some(contact.trailing_zeros() as usize)
                     }) && !offered.iter().any(|id| candidate.starts_with(id))
                         && transit_destination(&candidate[16..], relay_node).is_some()
@@ -1877,7 +1911,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         let frame = queue.oldest_eligible(now, |frame| {
                             if let Some(t) = &snapshot {
                                 return !DispatchClaim::held(frame)
-                                    && wire_destination(frame).and_then(|d| t.lookup(d, now))
+                                    && planned_contact(t, &queue, frame, now)
                                         == Some(contact.trailing_zeros() as usize);
                             }
                             alt_dest.is_some_and(|d| uses_alternate(frame, d))
