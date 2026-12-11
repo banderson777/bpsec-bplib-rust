@@ -26,12 +26,9 @@ pub fn admit(store: &Store, bundle: &Bundle<'_>) -> io::Result<()> {
     ] {
         identity.update(field.to_be_bytes());
     }
-    let mut frame = identity.finalize()[..16].to_vec();
-    frame.extend(if bundle.report_to.0 == 0 {
-        bundle.encode_with_crc32c()
-    } else {
-        bundle.encode_with_expiration_reporting()
-    });
+    let mut id = [0; 16];
+    id.copy_from_slice(&identity.finalize()[..16]);
+    let frame = bundle.encode_flight_frame(&id);
     store.accept(&frame)
 }
 
@@ -55,6 +52,15 @@ mod tests {
         admit(&store, &bundle).unwrap();
         admit(&store, &bundle).unwrap();
         let frame = store.oldest().unwrap().unwrap();
+        assert_eq!(&frame[16..], bundle.encode_with_crc32c());
+        let reporting = Bundle {
+            report_to: Ipn(42, 0),
+            ..bundle
+        };
+        assert_eq!(
+            &reporting.encode_flight_frame(&[0xff; 16])[16..],
+            reporting.encode_with_expiration_reporting()
+        );
         assert_eq!(Bundle::decode(&frame[16..]).unwrap(), bundle);
         bundle.payload = b"different application data";
         assert!(admit(&store, &bundle).is_err());

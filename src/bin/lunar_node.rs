@@ -3,7 +3,6 @@
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
     host_custody::{Store, MAX_FRAME},
-    pause::Policy,
 };
 use std::{
     env,
@@ -33,8 +32,14 @@ struct Route {
 }
 /// Run one durable node until the scenario supervisor terminates it.
 fn serve(dir: &Path, epoch: u64) -> Result<()> {
+    #[cfg(not(feature = "pause"))]
+    if dir.join("pause.conf").try_exists()? {
+        return Err("pause.conf requires the Cargo feature `pause`".into());
+    }
+    #[cfg(feature = "pause")]
+    let policy = bpsec_bplib_rust::pause::Policy::load(&dir.join("pause.conf"))?
+        .ok_or("pause policy required")?;
     let store = Store::open(&dir.join("store.db"))?;
-    let policy = Policy::load(&dir.join("pause.conf"))?.ok_or("pause policy required")?;
     let mut inputs = Vec::new();
     let mut routes = Vec::new();
     for line in fs::read_to_string(dir.join("links"))?.lines() {
@@ -70,30 +75,39 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
         }
     }
     let timeout = Duration::from_secs(2);
-    let mut interval = Instant::now();
-    let mut limiter = bpsec_bplib_rust::pause::PauseLimiter::default();
-    let mut ingress = 0;
-    let mut sequence = 0;
+    #[cfg(feature = "pause")]
+    let (mut interval, mut limiter, mut ingress, mut sequence) = (
+        Instant::now(),
+        bpsec_bplib_rust::pause::PauseLimiter::default(),
+        0,
+        0u64,
+    );
     println!("ready");
     loop {
         for (peer, listener) in &inputs {
             match listener.accept() {
                 Ok((sock, _)) => {
-                    if interval.elapsed() >= Duration::from_secs(1) {
-                        interval = Instant::now();
-                        ingress = 0;
-                    }
-                    let mut p = policy;
-                    p.upstream = *peer;
-                    sequence += 1;
-                    if let Err(e) = store.receive_controlled(
-                        sock,
-                        timeout,
-                        Some(p),
-                        &mut ingress,
-                        sequence,
-                        &mut limiter,
-                    ) {
+                    #[cfg(not(feature = "pause"))]
+                    let result = store.receive_one(sock, timeout);
+                    #[cfg(feature = "pause")]
+                    let result = {
+                        if interval.elapsed() >= Duration::from_secs(1) {
+                            interval = Instant::now();
+                            ingress = 0;
+                        }
+                        let mut p = policy;
+                        p.upstream = *peer;
+                        sequence += 1;
+                        store.receive_controlled(
+                            sock,
+                            timeout,
+                            Some(p),
+                            &mut ingress,
+                            sequence,
+                            &mut limiter,
+                        )
+                    };
+                    if let Err(e) = result {
                         eprintln!("receive {peer}: {e}");
                     }
                 }
@@ -112,7 +126,14 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
             {
                 continue;
             }
-            match store.forward_controlled(r.addr, timeout, Some(policy.for_downstream(r.peer))) {
+            #[cfg(feature = "pause")]
+            let result =
+                store.forward_controlled(r.addr, timeout, Some(policy.for_downstream(r.peer)));
+            #[cfg(not(feature = "pause"))]
+            let result = store
+                .forward_one(r.addr, timeout)
+                .map(|sent| (sent, Duration::ZERO));
+            match result {
                 Ok((true, hold)) => {
                     r.since = Instant::now();
                     r.hold = hold;

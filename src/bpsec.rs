@@ -58,7 +58,7 @@ struct Layout<'a> {
 }
 
 /// Adds one BCB with a random 96-bit IV from the system crypto provider.
-/// Returns only complete encoded output of at most 17,000 bytes.
+/// Returns only complete encoded output within the configured BP bundle limit.
 pub fn protect(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
     protect_rfc9173(key, plain)
 }
@@ -682,6 +682,9 @@ fn start_bundle(layout: &Layout<'_>) -> Vec<u8> {
 pub(crate) fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
     let start = out.len();
     append_payload_header(out, data.len(), crc);
+    // Include the largest CRC byte string (five bytes) and the outer break
+    // before copying the payload, so the trailer cannot force a second copy.
+    out.reserve_exact(data.len() + 6);
     out.extend(data);
     crc.append(out, start);
     out.push(0xff);

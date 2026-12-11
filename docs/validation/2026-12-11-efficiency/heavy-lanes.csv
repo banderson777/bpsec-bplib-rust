@@ -1,0 +1,5 @@
+run,moc,station,last_upstream_tx_plan_s,last_station_rx_plan_s,awaiting_station_when_upstream_finished,finish_pass,moc_last_delivery_batch_s
+final1024,1,Wallops,68.381,97.425,55,18,98.59
+final1024,2,Australia,65.961,81.386,17,15,83.92
+final1024,3,Japan,66.168,105.929,93,20,106.46
+final1024,4,Alaska,65.946,73.282,115,7,78.428

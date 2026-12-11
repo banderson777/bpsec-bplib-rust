@@ -138,6 +138,8 @@ mod tests {
         assert!(wire.is_empty());
     }
 }
+/// Experimental congestion signaling, excluded from minimal builds.
+#[cfg(feature = "pause")]
 pub mod pause;
 
 pub mod tcpcl_tls;

@@ -1693,10 +1693,10 @@ fn dispatch_graph(
     let mut visited = 0;
     let mut batches = vec![std::collections::VecDeque::new(); slots.len()];
     store
-        .visit_eligible(now, |seq, frame| {
+        .visit_eligible_ref(now, |seq, frame| {
             visited += 1;
-            if !DispatchClaim::held(&frame) {
-                if let Some(id) = planned_contact(plan, store, &frame, now, key) {
+            if !DispatchClaim::held(frame) {
+                if let Some(id) = planned_contact(plan, store, frame, now, key) {
                     let bit = 1u32 << id;
                     if ready & bit != 0 {
                         batches[id].push_back(seq);
@@ -2166,7 +2166,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     if !contact_open(PRIMARY_CONTACT) {
                         return Ok(false);
                     }
-                    let (sent, _) = store.forward_measured(peer, Duration::from_secs(1), None)?;
+                    let sent = store.forward_wire_len(peer, Duration::from_secs(1))?;
                     if let Some(bytes) = sent {
                         count_transfer(&EGRESS_TOTALS, bytes);
                     }
@@ -2201,7 +2201,14 @@ use bpsec_bplib_rust::{
     host_custody::Store,
 };
 const INBOX: &str = "rust-bpnode-in.db";
-static INGRESS: Mutex<Option<Workers>> = Mutex::new(None);
+/// One delivery reader per ingress generation. Relay-only nodes never open it.
+/// Keep the reader separate from the lifecycle lock so a software bus callback
+/// can query or stop the node without blocking on its own delivery operation.
+struct Ingress {
+    _workers: Workers,
+    delivery: std::sync::Arc<Mutex<Option<Store>>>,
+}
+static INGRESS: Mutex<Option<Ingress>> = Mutex::new(None);
 
 /// Accept a supported BPv7 bundle and commit the exact wire bytes before the final ACK.
 fn receive_tcpcl(
@@ -2661,8 +2668,12 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(address) = address.parse::<std::net::SocketAddr>() else {
         return false;
     };
-    let Ok(listener) = std::net::TcpListener::bind(address) else {
-        return false;
+    let listener = match std::net::TcpListener::bind(address) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("BPNode ingress bind {address}: {error}");
+            return false;
+        }
     };
     let count = match configured_node("RUST_BPNODE_INGRESS_WORKERS") {
         Ok(None) => 4,
@@ -2676,8 +2687,12 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let archive = std::sync::Arc::new(archive);
     let mut workers = Workers::default();
     for index in 0..count {
-        let Ok(store) = Store::open(std::path::Path::new(INBOX)) else {
-            return false;
+        let store = match Store::open(std::path::Path::new(INBOX)) {
+            Ok(store) => store,
+            Err(error) => {
+                eprintln!("BPNode ingress worker {index} inbox open: {error}");
+                return false;
+            }
         };
         let listener = listener.clone();
         let archive = archive.clone();
@@ -2713,7 +2728,10 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
             return false;
         }
     }
-    *worker = Some(workers);
+    *worker = Some(Ingress {
+        _workers: workers,
+        delivery: Default::default(),
+    });
     true
 }
 
@@ -2742,12 +2760,44 @@ pub extern "C" fn RustBpNode_Deliver(
     node: u64,
     publish: extern "C" fn(*const u8, usize) -> i32,
 ) -> i32 {
-    if INGRESS.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+    let reader = INGRESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|active| active.delivery.clone());
+    let Some(reader) = reader else {
         return 0;
-    }
-    let Ok(store) = Store::open(std::path::Path::new(INBOX)) else {
-        return -1;
     };
+    poll_delivery(&reader, std::path::Path::new(INBOX), node, publish)
+}
+
+/// Serialize application delivery without blocking concurrent ingress. A
+/// reentrant poll leaves the current ADU to its original publisher. Discard
+/// a failed connection so the next poll can recover as it did before reuse.
+fn poll_delivery(
+    reader: &Mutex<Option<Store>>,
+    path: &std::path::Path,
+    node: u64,
+    publish: extern "C" fn(*const u8, usize) -> i32,
+) -> i32 {
+    let Ok(mut slot) = reader.try_lock() else {
+        return 0;
+    };
+    if slot.is_none() {
+        let Ok(store) = Store::open(path) else {
+            return -1;
+        };
+        *slot = Some(store);
+    }
+    let result = deliver_one(slot.as_ref().unwrap(), node, publish);
+    if result < 0 {
+        *slot = None;
+    }
+    result
+}
+
+/// Read one committed ADU. No SQLite statement or transaction spans publish.
+fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize) -> i32) -> i32 {
     let frame = match store.oldest() {
         Ok(Some(frame)) => frame,
         Ok(None) => return 0,
@@ -2768,7 +2818,7 @@ pub extern "C" fn RustBpNode_Deliver(
         } else {
             (None, None)
         };
-        match discard_expired(&store, &frame, now, report_node, inbound) {
+        match discard_expired(store, &frame, now, report_node, inbound) {
             Ok(true) => return 0,
             Ok(false) => {}
             Err(_) => return -1,
@@ -2800,6 +2850,54 @@ pub extern "C" fn RustBpNode_Deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cached empty poll must see later WAL commits. Backpressure, a busy
+    /// publisher and an ingress restart must not drop or duplicate the ADU.
+    #[test]
+    fn delivery_reader_sees_concurrent_commits_and_retries_after_restart() {
+        extern "C" fn retry(_: *const u8, _: usize) -> i32 {
+            0
+        }
+        extern "C" fn accept(_: *const u8, len: usize) -> i32 {
+            len as i32
+        }
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "bpnode-poll-{:032x}.db",
+            u128::from_be_bytes(suffix)
+        ));
+        let writer = Store::open(&path).unwrap();
+        let reader = Mutex::new(None);
+        assert_eq!(poll_delivery(&reader, &path, 50, accept), 0);
+        let wire = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 1,
+            lifetime_ms: 180_000,
+            payload: b"abc",
+        }
+        .encode_with_crc32c();
+        let frame = incoming_frame(&wire);
+        writer.accept(&frame).unwrap();
+        {
+            let slot = reader.lock().unwrap();
+            assert!(slot.is_some());
+            assert_eq!(poll_delivery(&reader, &path, 50, accept), 0);
+        }
+        assert_eq!(poll_delivery(&reader, &path, 50, retry), 0);
+        assert!(writer.is_pending(&frame).unwrap());
+        drop(reader);
+        let restarted = Mutex::new(None);
+        assert_eq!(poll_delivery(&restarted, &path, 50, accept), 3);
+        assert_eq!(poll_delivery(&restarted, &path, 50, accept), 0);
+        assert!(!writer.is_pending(&frame).unwrap());
+        drop(restarted);
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+    }
 
     /// A failed primary dial defers only that contact. Reaching its deadline
     /// permits a connection and restores immediate eligibility for new traffic.

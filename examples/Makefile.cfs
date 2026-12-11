@@ -4,6 +4,29 @@ RUST_TARGET_DIR ?= target
 # A native test can link its mission-specific module directly into its private runtime.
 BPNODE_MODULE ?= $(RUST_TARGET_DIR)/rust_bpnode_app.so
 
+# Keep the existing debug workflow unless a deployment profile is explicit.
+# Cargo writes dev artifacts under debug; named profiles use their own name.
+BPNODE_PROFILE ?= dev
+# Size and protocol selection are independent. Do not silently accept typos.
+BPNODE_PAUSE ?= 1
+ifeq ($(BPNODE_PAUSE),0)
+BPNODE_FEATURES := --no-default-features
+else ifneq ($(BPNODE_PAUSE),1)
+$(error BPNODE_PAUSE must be 0 or 1)
+endif
+ifeq ($(BPNODE_PROFILE),dev)
+BPNODE_DIR := debug
+else ifeq ($(BPNODE_PROFILE),release)
+BPNODE_DIR := release
+else ifeq ($(BPNODE_PROFILE),compact)
+BPNODE_DIR := compact
+# Only publish the app API from the Linux DSO. Otherwise the dynamic linker
+# retains unrelated symbols from Rust and bundled SQLite as public roots.
+BPNODE_LINK := -Wl,--version-script=examples/bpnode.exports,--gc-sections,-s
+else
+$(error BPNODE_PROFILE must be dev, release or compact)
+endif
+
 ifndef CFE_FLAGS
 $(error Set CFE_FLAGS to the generated sample_app.dir/flags.make)
 endif
@@ -11,17 +34,17 @@ include $(CFE_FLAGS)
 
 .PHONY: cfs_stcp_app
 cfs_stcp_app:
-	$(CARGO) build --locked --example cfs_stcp_app --target-dir "$(RUST_TARGET_DIR)"
+	$(CARGO) build --locked $(BPNODE_FEATURES) --example cfs_stcp_app --target-dir "$(RUST_TARGET_DIR)"
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
 		-o "$(RUST_TARGET_DIR)/rust_stcp_app.so" examples/cfs_stcp_app.c \
 		"$(RUST_TARGET_DIR)/debug/examples/libcfs_stcp_app.a" -lpthread -ldl -lm -lssl -lcrypto
 
 .PHONY: cfs_bpnode_app
 cfs_bpnode_app:
-	$(CARGO) build --locked --example cfs_bpnode_app --target-dir "$(RUST_TARGET_DIR)"
+	$(CARGO) build --locked $(BPNODE_FEATURES) --profile $(BPNODE_PROFILE) --example cfs_bpnode_app --target-dir "$(RUST_TARGET_DIR)"
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
 		$(BPNODE_FLAGS) -o "$(BPNODE_MODULE)" examples/cfs_bpnode_app.c \
-		"$(RUST_TARGET_DIR)/debug/examples/libcfs_bpnode_app.a" -lpthread -ldl -lm -lssl -lcrypto
+		"$(RUST_TARGET_DIR)/$(BPNODE_DIR)/examples/libcfs_bpnode_app.a" $(BPNODE_LINK) -lpthread -ldl -lm -lssl -lcrypto
 
 .PHONY: cfs_bpnode_route
 cfs_bpnode_route:

@@ -42,6 +42,36 @@ const DOWNSTREAM: CustodyTransfer = CustodyTransfer {
     admin: Ipn(30, 0),
 };
 
+/// Pause thresholds count rewritten BP bytes, not file headers or temporary
+/// files. A corrupt committed record must not result in a lower estimate.
+#[cfg(feature = "pause")]
+#[test]
+fn pending_volume_validates_each_wire_image() {
+    let temp = TestDirectory::new();
+    let store = RelayStore::open(&temp.0).unwrap();
+    assert_eq!(store.pending_wire_bytes().unwrap(), 0);
+    let source =
+        Bundle::decode_legacy_lab(include_bytes!("fixtures/legacy-bpnode-data.cbor")).unwrap();
+    let mut total = 0;
+    for n in [1, 24, 256] {
+        let wire = protect(&[5; 32], &source.encode_with_custody(7, n, Ipn(20, 0))).unwrap();
+        let record = store
+            .accept(
+                &wire,
+                CustodyTransfer {
+                    sequence_number: n,
+                    ..DOWNSTREAM
+                },
+            )
+            .unwrap();
+        total += record.wire.len() as u64;
+    }
+    std::fs::write(temp.0.join("ignored.tmp"), b"partial").unwrap();
+    assert_eq!(store.pending_wire_bytes().unwrap(), total);
+    std::fs::write(temp.0.join("20-0-7-24.pending"), b"bad").unwrap();
+    assert!(store.pending_wire_bytes().is_err());
+}
+
 #[test]
 fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
     let temp = TestDirectory::new();
@@ -126,6 +156,8 @@ fn acceptance_survives_restart_without_requeuing_upstream_retries() {
     let accepted = path.join("20-0-7-3.accepted");
     // Recreate the crash window after linking acceptance but before cleanup.
     fs::hard_link(&accepted, path.join("20-0-7-3.pending")).unwrap();
+    #[cfg(feature = "pause")]
+    assert_eq!(restarted.pending_wire_bytes().unwrap(), 0);
     assert!(restarted.pending().unwrap().is_empty());
     assert_eq!(
         restarted.accepted().unwrap().as_slice(),
@@ -150,6 +182,8 @@ fn expired_terminal_record_suppresses_interrupted_pending_cleanup() {
     drop(store);
 
     let reopened = RelayStore::open(&path).unwrap();
+    #[cfg(feature = "pause")]
+    assert_eq!(reopened.pending_wire_bytes().unwrap(), 0);
     assert!(reopened.pending().unwrap().is_empty());
     assert_eq!(reopened.expired().unwrap(), [record.downstream]);
     assert_eq!(

@@ -141,11 +141,9 @@ impl Store {
     /// Return the first durable receipt time, when available for the stored frame.
     pub fn receipt_time_ms(&self, frame: &[u8]) -> io::Result<Option<u64>> {
         self.0
-            .query_row(
-                "SELECT dtn_ms FROM receipt_times WHERE id=?",
-                [id(frame)?],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT dtn_ms FROM receipt_times WHERE id=?")
+            .map_err(io::Error::other)?
+            .query_row([id(frame)?], |row| row.get(0))
             .optional()
             .map_err(io::Error::other)
     }
@@ -192,13 +190,13 @@ impl Store {
         Ok(())
     }
 
+    /// Reuse the empty-inbox poll statement, taking a fresh snapshot on each call.
     pub fn oldest(&self) -> rusqlite::Result<Option<Vec<u8>>> {
         self.0
-            .query_row(
+            .prepare_cached(
                 "SELECT frame FROM records WHERE frame IS NOT NULL ORDER BY sequence LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
+            )?
+            .query_row([], |row| row.get(0))
             .optional()
     }
 
@@ -212,9 +210,9 @@ impl Store {
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            let frame: Vec<u8> = row.get(0)?;
-            if matches(&frame) {
-                return Ok(Some(frame));
+            let frame = row.get_ref(0)?.as_blob()?;
+            if matches(frame) {
+                return Ok(Some(frame.to_vec()));
             }
         }
         Ok(None)
@@ -230,11 +228,8 @@ impl Store {
     /// Read a single still-live subject; a concurrent acceptance may have cleared it.
     pub fn pending_frame(&self, sequence: i64) -> rusqlite::Result<Option<Vec<u8>>> {
         self.0
-            .query_row(
-                "SELECT frame FROM records WHERE sequence=? AND frame IS NOT NULL",
-                [sequence],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT frame FROM records WHERE sequence=? AND frame IS NOT NULL")?
+            .query_row([sequence], |r| r.get(0))
             .optional()
     }
 
@@ -280,9 +275,9 @@ impl Store {
         )?;
         let mut rows = stmt.query([peer])?;
         while let Some(r) = rows.next()? {
-            let f: Vec<u8> = r.get(0)?;
-            if matches(&f) {
-                return Ok(Some(f));
+            let frame = r.get_ref(0)?.as_blob()?;
+            if matches(frame) {
+                return Ok(Some(frame.to_vec()));
             }
         }
         Ok(None)
@@ -307,9 +302,9 @@ impl Store {
         mut matches: impl FnMut(&[u8]) -> bool,
     ) -> rusqlite::Result<Option<Vec<u8>>> {
         let mut selected = None;
-        self.visit_eligible(now, |_, frame| {
-            if matches(&frame) {
-                selected = Some(frame);
+        self.visit_eligible_ref(now, |_, frame| {
+            if matches(frame) {
+                selected = Some(frame.to_vec());
                 false
             } else {
                 true
@@ -324,6 +319,17 @@ impl Store {
         &self,
         now: u64,
         mut visit: impl FnMut(i64, Vec<u8>) -> bool,
+    ) -> rusqlite::Result<()> {
+        self.visit_eligible_ref(now, |seq, frame| visit(seq, frame.to_vec()))
+    }
+
+    /// Inspect SQLite's current row without copying each potential payload.
+    /// The slice expires on return from the callback. Return false to stop;
+    /// retain only sequence IDs and recheck pending state before transmission.
+    pub fn visit_eligible_ref(
+        &self,
+        now: u64,
+        mut visit: impl FnMut(i64, &[u8]) -> bool,
     ) -> rusqlite::Result<()> {
         // Select by time waiting for service. An older retained frame can
         // already be due again after a slow contact, even though a later frame
@@ -341,8 +347,9 @@ impl Store {
         let mut rows = stmt.query([now])?;
         while let Some(row) = rows.next()? {
             let sequence: i64 = row.get(0)?;
-            let frame: Vec<u8> = body.query_row([sequence], |r| r.get(0))?;
-            if !visit(sequence, frame) {
+            if !body.query_row([sequence], |r| {
+                Ok(visit(sequence, r.get_ref(0)?.as_blob()?))
+            })? {
                 break;
             }
         }
@@ -352,10 +359,21 @@ impl Store {
     /// A failed send, invalid ACK, or lost connection leaves the row pending.
     /// Only the matching durable acceptance lets this node discard its bytes.
     pub fn forward_one(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
-        Ok(self.forward_controlled(peer, timeout, None)?.0)
+        Ok(self.forward_wire_len(peer, timeout)?.is_some())
+    }
+
+    /// Return the acknowledged BP length without reading optional controls.
+    /// This ordinary custody path is available in every build.
+    pub fn forward_wire_len(
+        &self,
+        peer: SocketAddr,
+        timeout: Duration,
+    ) -> io::Result<Option<usize>> {
+        self.forward_after_ack(peer, timeout, |_, _| {})
     }
 
     /// Forward one frame and return an optional post-acceptance pause for this neighbor.
+    #[cfg(feature = "pause")]
     pub fn forward_controlled(
         &self,
         peer: SocketAddr,
@@ -367,14 +385,34 @@ impl Store {
     }
 
     /// Return the acknowledged bundle wire length, excluding the host transfer ID.
+    #[cfg(feature = "pause")]
     pub fn forward_measured(
         &self,
         peer: SocketAddr,
         timeout: Duration,
         policy: Option<crate::pause::Policy>,
     ) -> io::Result<(Option<usize>, Duration)> {
+        let mut delay = Duration::ZERO;
+        let sent = self.forward_after_ack(peer, timeout, |link, key| {
+            if let Some(p) = policy {
+                if let Ok(wire) = link.receive_bounded(256) {
+                    delay = p.delay(&wire, key).unwrap_or_default();
+                }
+            }
+        })?;
+        Ok((sent, delay))
+    }
+
+    /// Share one durable ACK check across builds. The optional observer runs
+    /// only after release, so a missing control message cannot undo custody.
+    fn forward_after_ack(
+        &self,
+        peer: SocketAddr,
+        timeout: Duration,
+        after_ack: impl FnOnce(&mut StcpConnection, &[u8]),
+    ) -> io::Result<Option<usize>> {
         let Some(frame) = self.oldest().map_err(io::Error::other)? else {
-            return Ok((None, Duration::ZERO));
+            return Ok(None);
         };
         let key = id(&frame)?;
         let tcp = TcpStream::connect_timeout(&peer, timeout)?;
@@ -387,15 +425,8 @@ impl Store {
         self.0
             .execute("UPDATE records SET frame=NULL WHERE id=?", [key])
             .map_err(io::Error::other)?;
-        let delay = if let Some(p) = policy {
-            match link.receive_bounded(256) {
-                Ok(wire) if wire.len() <= 256 => p.delay(&wire, key).unwrap_or_default(),
-                _ => Duration::ZERO,
-            }
-        } else {
-            Duration::ZERO
-        };
-        Ok((Some(frame.len() - ID_BYTES), delay))
+        after_ack(&mut link, key);
+        Ok(Some(frame.len() - ID_BYTES))
     }
 
     /// Release a pending frame after local delivery, retaining its replay record.
@@ -675,11 +706,9 @@ impl Store {
     pub fn flush_report_handoff(&self, output: &Store) -> io::Result<()> {
         let item: Option<(i64, Vec<u8>)> = self
             .0
-            .query_row(
-                "SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .prepare_cached("SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT 1")
+            .map_err(io::Error::other)?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()
             .map_err(io::Error::other)?;
         if let Some((sequence, frame)) = item {
@@ -746,6 +775,7 @@ impl Store {
     }
 
     /// Commit and ACK first, then evaluate logical pending storage and the ingress meter.
+    #[cfg(feature = "pause")]
     pub fn receive_controlled(
         &self,
         stream: TcpStream,

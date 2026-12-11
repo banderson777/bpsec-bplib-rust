@@ -1,5 +1,16 @@
 # BPSec and BPLib integration in Rust
 
+## Build with or without experimental Pause Bundles
+
+The default Cargo build includes `pause` for compatibility. To exclude the protocol at compile time and build the smallest supported host executables:
+
+```sh
+cargo build --locked --profile compact --no-default-features --bins
+make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags.make BPNODE_PROFILE=compact BPNODE_PAUSE=0
+```
+
+`compact` selects optimization and stripping; `--no-default-features` selects code. They are independent. Use `--no-default-features --features pause` to opt back in explicitly. For the separate STCP relay make target use `BPNODE_PAUSE=0` as well. See [configuration compatibility and checks](docs/pause-bundles.md#compile-time-selection) and [measured sizes and network results](docs/validation/2026-12-11-efficiency/README.md).
+
 ## Space mission profile
 
 This implementation uses the published CCSDS BPv7 constraints and the CCSDS
@@ -765,6 +776,15 @@ The [twenty-node Rust constellation test](examples/constellation/README.md) mode
 The [ten-node lunar mission test](examples/lunar/README.md) exercises live video, CFDP file delivery, scheduled orbital and ground contacts, and encrypted Pause Bundles.
 
 ### Rust BPNode flight-interface prototype
+
+The [Rust efficiency review and measurements](docs/validation/2026-12-11-efficiency/README.md) compare CPU, memory, delivery, custody drain and deployment size. The Linux makefile defaults to `BPNODE_PROFILE=dev` for debugging. Select `release` for normal optimization, or `compact` for a stripped module with only the BPNode application API exported. Keep a matching build with symbols for diagnosis. Use mission-specific `BPNODE_FLAGS` when building a deployable module; the smoke script builds its own test configuration.
+
+```sh
+make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags.make BPNODE_PROFILE=compact
+# Module: target/rust_bpnode_app.so. For the separate host utilities:
+cargo build --locked --profile compact --bins
+# Executables: target/compact/custody_node and target/compact/lunar_node
+```
 
 Run the Software Bus smoke test against the native Linux cFS build for the C BPNode mission. Pass the installed core executable and the generated compiler flags for BPNode.
 

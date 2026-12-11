@@ -113,6 +113,10 @@ fn dtn_time(now: SystemTime) -> Result<u64, Box<dyn std::error::Error>> {
 /// Runs node 3 between the legacy node 2 and node 4 contacts.
 /// This finite test uses one upstream custodian and one outstanding bundle.
 pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(feature = "pause"))]
+    if std::env::var_os("RUST_BPSEC_RELAY_PAUSE_CONFIG").is_some() {
+        return Err("RUST_BPSEC_RELAY_PAUSE_CONFIG requires the Cargo feature `pause`".into());
+    }
     if !(1024..=65530).contains(&base) || count == 0 {
         return Err("invalid relay test configuration".into());
     }
@@ -285,16 +289,21 @@ fn run_contacts(
     let mut next_index = next_sequence;
     let mut reconnects = 0;
     let mut inbox = DuplexInbox::default();
+    #[cfg(feature = "pause")]
     let pause_policy = std::env::var_os("RUST_BPSEC_RELAY_PAUSE_CONFIG")
         .map(|path| bpsec_bplib_rust::pause::Policy::load(Path::new(&path)))
         .transpose()?
         .flatten();
+    #[cfg(feature = "pause")]
     if pause_policy.is_some_and(|p| p.local != NODE.0 || p.upstream != 20) {
         return Err("Pause policy must match the local and upstream contact EIDs".into());
     }
-    let mut limiter = bpsec_bplib_rust::pause::PauseLimiter::default();
-    let mut ingress_bytes = 0u64;
-    let mut ingress_window = Instant::now();
+    #[cfg(feature = "pause")]
+    let (mut limiter, mut ingress_bytes, mut ingress_window) = (
+        bpsec_bplib_rust::pause::PauseLimiter::default(),
+        0u64,
+        Instant::now(),
+    );
     let mut remaining = count as u64 - next_sequence;
     let mut reply_id = next_sequence + 1;
     while remaining != 0 {
@@ -392,6 +401,7 @@ fn run_contacts(
             }
         }
         // A Pause is a separate TCPCL transfer after the ordinary custody signal.
+        #[cfg(feature = "pause")]
         if let Some(policy) = pause_policy {
             let instant = Instant::now();
             if instant.duration_since(ingress_window) >= Duration::from_secs(1) {
@@ -399,7 +409,7 @@ fn run_contacts(
                 ingress_bytes = 0;
             }
             ingress_bytes = ingress_bytes.saturating_add(wire.len() as u64);
-            let stored = store.pending()?.iter().map(|r| r.wire.len() as u64).sum();
+            let stored = store.pending_wire_bytes()?;
             let mut correlation = [0; 16];
             correlation[..8].copy_from_slice(&record.upstream.sequence_id.to_be_bytes());
             correlation[8..].copy_from_slice(&record.upstream.sequence_number.to_be_bytes());

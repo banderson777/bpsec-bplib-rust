@@ -1,0 +1,3 @@
+run,bundles,per_moc,drain_s,bundles_per_s,last_moc,moc1_s,moc2_s,moc3_s,moc4_s,leo0_peak,wallops_peak,wallops_pass,after_last_delivery_s,outstanding,rejected
+minimal_1,256,64,49.206,5.2,1,49.203,33.707,30.322,15.783,62,2,9,0.003,0,0
+default_1,256,64,38.108,6.72,1,38.106,28.246,30.485,23.518,68,2,7,0.002,0,0

@@ -34,6 +34,13 @@ impl Drop for Relay {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // CGR uses stderr for route activation checks. Keep the evidence in
+        // the test output if startup or a later checkpoint fails.
+        if thread::panicking() {
+            if let Ok(log) = fs::read_to_string(self.directory.join("routing.log")) {
+                eprintln!("Relay {:?}: {log}", self.directory);
+            }
+        }
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
@@ -229,7 +236,8 @@ fn checkpoint_with_retries(dir: &Path, total: i64, pending: i64, retries: i64) {
 #[test]
 fn slow_peers_do_not_block_other_contacts() {
     if std::env::var_os("BPNODE_WORKER_CHILD").is_some() {
-        assert!(RustBpNode_StartEgress() && RustBpNode_StartIngress());
+        assert!(RustBpNode_StartEgress(), "relay egress startup");
+        assert!(RustBpNode_StartIngress(), "relay ingress startup");
         let _ = io::stdin().read(&mut [0u8]);
         RustBpNode_StopIngress();
         RustBpNode_StopEgress();

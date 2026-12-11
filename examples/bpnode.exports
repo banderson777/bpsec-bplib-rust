@@ -1,0 +1,6 @@
+/* Native cFE entry points and the BPNode C ABI. Do not export internals of
+   statically linked libraries into the shared process symbol namespace. */
+{
+    global: RustBpNode_*; RustBp_SmokeMain;
+    local: *;
+};

@@ -9,6 +9,41 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Borrowing a queue row must allow nested metadata reads and preserve the
+/// retry filter, early termination and owned visitor's fairness order.
+#[test]
+fn borrowed_selection_respects_retry_and_does_not_pin_released_rows() {
+    let queue = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let frames = [vec![1; 8192], vec![2; 8192], vec![3; 8192]];
+    for frame in &frames {
+        queue.accept(frame).unwrap();
+    }
+    queue.arm_custody_retry(&frames[0], 5, 100).unwrap();
+    let mut seen = Vec::new();
+    queue
+        .visit_eligible_ref(99, |seq, frame| {
+            assert!(queue.receipt_time_ms(frame).unwrap().is_some());
+            assert_eq!(frame, frames[1]);
+            seen.push(seq);
+            false
+        })
+        .unwrap();
+    assert_eq!(seen.len(), 1);
+    queue.release_local(&frames[1]).unwrap();
+    let mut owned = Vec::new();
+    queue
+        .visit_eligible(100, |_, frame| {
+            owned.push(frame);
+            true
+        })
+        .unwrap();
+    assert_eq!(owned, [frames[0].clone(), frames[2].clone()]);
+    assert_eq!(
+        queue.oldest_eligible(100, |f| f[0] == 3).unwrap().unwrap(),
+        frames[2]
+    );
+}
+
 #[test]
 fn recover_backlog_after_outage_restart_and_lost_ack() {
     let timeout = Duration::from_secs(5);

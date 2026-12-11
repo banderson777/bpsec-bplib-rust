@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
+[features]
+# Preserve existing builds. Minimal deployments omit experimental Pause v2.
+default = ["pause"]
+pause = []
+
 [[example]]
 name = "cfs_stcp_smoke"
 crate-type = ["cdylib"]
@@ -22,3 +27,12 @@ x509-parser = { version = "0.18.1", default-features = false }
 [[example]]
 name = "cfs_bpnode_app"
 crate-type = ["staticlib"]
+
+# Size-oriented host executables and opt-in native cFE deployment builds.
+# Ordinary release builds retain their existing optimization and symbols.
+[profile.compact]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

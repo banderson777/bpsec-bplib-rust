@@ -271,6 +271,21 @@ impl RelayStore {
         self.load("pending", |record| record)
     }
 
+    /// Sum pending wire bytes for Pause decisions without retaining the
+    /// backlog or sorting it. Apply the same validation and interrupted
+    /// terminal-state cleanup as restart recovery, even during an outage.
+    #[cfg(feature = "pause")]
+    pub fn pending_wire_bytes(&self) -> io::Result<u64> {
+        let mut total = 0u64;
+        self.visit_records("pending", |record| {
+            total = total
+                .checked_add(record.wire.len() as u64)
+                .ok_or_else(|| invalid_data("pending byte count overflow"))?;
+            Ok(())
+        })?;
+        Ok(total)
+    }
+
     /// Loads durably accepted records for sequence recovery and deduplication.
     pub fn accepted(&self) -> io::Result<Vec<RelayRecord>> {
         self.load("accepted", |record| record)
@@ -350,9 +365,24 @@ impl RelayStore {
         Ok(transfers)
     }
 
-    /// Loads one state, validating paths and resolving interrupted cleanup.
+    /// Collect projected recovery data in downstream sequence order.
     fn load<T>(&self, extension: &str, project: impl Fn(RelayRecord) -> T) -> io::Result<Vec<T>> {
         let mut records = Vec::new();
+        self.visit_records(extension, |record| {
+            records.push((record.downstream.sequence_number, project(record)));
+            Ok(())
+        })?;
+        records.sort_by_key(|(sequence, _)| *sequence);
+        Ok(records.into_iter().map(|(_, value)| value).collect())
+    }
+
+    /// Validate a single state one record at a time, resolving interrupted
+    /// cleanup before visiting each record. Directory order is unspecified.
+    fn visit_records(
+        &self,
+        extension: &str,
+        mut visit: impl FnMut(RelayRecord) -> io::Result<()>,
+    ) -> io::Result<()> {
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
             if entry.path().extension().is_none_or(|ext| ext != extension) {
@@ -374,10 +404,9 @@ impl RelayStore {
                     continue;
                 }
             }
-            records.push((record.downstream.sequence_number, project(record)));
+            visit(record)?;
         }
-        records.sort_by_key(|(sequence, _)| *sequence);
-        Ok(records.into_iter().map(|(_, value)| value).collect())
+        Ok(())
     }
 }
 

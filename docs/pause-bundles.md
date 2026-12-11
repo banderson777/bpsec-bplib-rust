@@ -1,5 +1,24 @@
 # Experimental Pause Bundle v2
 
+## Compile-time selection
+
+The `pause` Cargo feature is enabled by default. Runtime `enabled=false` disables a policy in a capable host; it does not remove code. `--no-default-features` omits the module, policy parser, limiter, Pause authentication/encryption, controlled send/receive APIs and live relay notification path. It preserves ordinary custody ACKs, TCPCL custody signals, scheduled routing and BPSec. A peer that requires Pause behavior must use a capable build. A smaller build does not negotiate this feature with peers.
+
+```sh
+# Standard release with no experimental Pause protocol
+cargo build --locked --release --no-default-features --bins
+# Compact host with Pause explicitly included
+cargo build --locked --profile compact --no-default-features --features pause --bins
+# Verify both compiler dependency lists and both all-target test suites
+bash examples/check_build_features.sh
+```
+
+Use separate `--target-dir` paths when keeping both variants of the same profile. For Cargo consumers, set `default-features = false` on this dependency and check that no other dependency enables `pause`. Use `Store::forward_one`, `forward_wire_len`, `receive_one` or `receive_measured` in portable code. `forward_controlled`, `forward_measured`, `receive_controlled` and `RelayStore::pending_wire_bytes` require the feature.
+
+For either `cfs_bpnode_app` or `cfs_stcp_app` in `examples/Makefile.cfs`, `BPNODE_PAUSE=0` omits the feature and `1` retains it. `BPNODE_PROFILE` applies to the BPNode target only. The STCP live relay is the native path that sends optional Pause notifications. The standalone BPNode module does not enable a Pause scheduler just because the library was built with the feature.
+
+Minimal deployments must omit the final policy argument to `custody_node run`, omit `pause.conf` from `lunar_node run` directories and unset `RUST_BPSEC_RELAY_PAUSE_CONFIG` for the live relay. Supplying any of these inputs, even a disabled policy file, fails startup rather than silently removing mission behavior. The ten-node `examples/lunar` supervisor generates and verifies Pause policies and requires the default build. The 20-node constellation can run without them.
+
 ## Deployment and configuration
 
 Run `custody_node run DB LISTEN NEXT_ADDR_OR_sink pause.conf`. Omit the final argument or use a file containing `enabled=false` to disable generation, processing and alternate routing. Configuration is read at startup. Enabled peers use the Rust host custody transport. The native Rust cFE custody relay can send a separate TCPCL Pause after upstream CCS acceptance when RUST_BPSEC_RELAY_PAUSE_CONFIG names a policy file. Its correlation field contains the upstream custody sequence ID and number as two big-endian u64 values. Legacy C peers acknowledge TCPCL transfers and have no Pause scheduler.

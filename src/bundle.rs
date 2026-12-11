@@ -238,7 +238,34 @@ impl<'a> Bundle<'a> {
         extension: &[u8],
         flags: u64,
     ) -> Vec<u8> {
-        let mut out = vec![0x9f];
+        self.encode_prefixed(&[], primary_crc, payload_crc, extension, flags)
+    }
+
+    /// Build the host envelope and BP image in one allocation. The transport
+    /// ID precedes the outer array and is never included in a block checksum.
+    pub(crate) fn encode_flight_frame(&self, id: &[u8; 16]) -> Vec<u8> {
+        let flags = if self.report_to.0 == 0 {
+            0
+        } else {
+            REPORT_DELETION | REPORT_STATUS_TIME
+        };
+        self.encode_prefixed(id, Crc::Crc32c, Crc::Crc32c, &[], flags)
+    }
+
+    /// Share the wire encoder between bare bundles and prefixed host frames.
+    fn encode_prefixed(
+        &self,
+        prefix: &[u8],
+        primary_crc: Crc,
+        payload_crc: Crc,
+        extension: &[u8],
+        flags: u64,
+    ) -> Vec<u8> {
+        // Reserve the payload plus bounded primary and canonical headers. In
+        // particular, appending the CRC and break must not double a large ADU.
+        let mut out = Vec::with_capacity(prefix.len() + self.payload.len() + extension.len() + 128);
+        out.extend(prefix);
+        out.push(0x9f);
         self.append_primary(&mut out, primary_crc, flags);
         out.extend(extension);
         let payload_start = out.len();
@@ -485,14 +512,45 @@ pub(crate) fn decode_uint(wire: &mut &[u8], kind: u8) -> Result<u64, &'static st
     Ok(u64::from_be_bytes(value))
 }
 
+/// Advance one reflected byte at compile time. Both polynomials use the same
+/// low-bit-first recurrence; the narrower table only needs 16 bits per entry.
+const fn reflected_byte(mut value: u32, polynomial: u32) -> u32 {
+    let mut bits = 8;
+    while bits != 0 {
+        value = (value >> 1) ^ (polynomial * (value & 1));
+        bits -= 1;
+    }
+    value
+}
+
+/// Read-only lookup tables cost 1,536 bytes across both BPv7 CRC profiles.
+/// They require no runtime initialization, heap storage or CPU-specific ISA.
+static X25: [u16; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = reflected_byte(i as u32, 0x8408) as u16;
+        i += 1;
+    }
+    table
+};
+
+/// CRC-32C uses the reflected Castagnoli polynomial, not IEEE CRC-32.
+static CASTAGNOLI: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = reflected_byte(i as u32, 0x82f6_3b78);
+        i += 1;
+    }
+    table
+};
+
 /// Computes the reflected CRC-16/X-25 used by the primary-block profile.
 fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
     let mut crc = u16::MAX;
     for byte in bytes {
-        crc ^= u16::from(byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0x8408 * (crc & 1));
-        }
+        crc = (crc >> 8) ^ X25[usize::from(crc as u8 ^ byte)];
     }
     !crc
 }
@@ -501,10 +559,7 @@ fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
 fn crc32c(bytes: impl IntoIterator<Item = u8>) -> u32 {
     let mut crc = u32::MAX;
     for byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0x82f6_3b78 * (crc & 1));
-        }
+        crc = (crc >> 8) ^ CASTAGNOLI[usize::from(crc as u8 ^ byte)];
     }
     !crc
 }
@@ -512,6 +567,28 @@ fn crc32c(bytes: impl IntoIterator<Item = u8>) -> u32 {
 #[cfg(test)]
 mod crc_tests {
     use super::*;
+
+    /// Compare with the pre-optimization bit-at-a-time implementation across
+    /// empty, CBOR length boundaries, and constellation-size inputs.
+    #[test]
+    fn both_crc_tables_match_serial_checksums() {
+        assert_eq!(crc16(*b"123456789"), 0x906e);
+        let data: Vec<_> = (0..=65536).map(|i| i as u8).collect();
+        for size in [0, 1, 23, 24, 255, 256, 8192, 65535, 65536] {
+            let bytes = &data[..size];
+            let (mut x, mut c) = (u16::MAX, u32::MAX);
+            for &byte in bytes {
+                x ^= u16::from(byte);
+                c ^= u32::from(byte);
+                for _ in 0..8 {
+                    x = (x >> 1) ^ (0x8408 * (x & 1));
+                    c = (c >> 1) ^ (0x82f6_3b78 * (c & 1));
+                }
+            }
+            assert_eq!(crc16(bytes.iter().copied()), !x);
+            assert_eq!(crc32c(bytes.iter().copied()), !c);
+        }
+    }
 
     /// Verifies the standard Castagnoli check value and detects corruption.
     #[test]
