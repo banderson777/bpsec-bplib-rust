@@ -781,6 +781,8 @@ The [ten-node lunar mission test](examples/lunar/README.md) exercises live video
 
 ### Rust BPNode flight-interface prototype
 
+Native BPNode uses [event-driven worker scheduling](docs/validation/2026-12-11-worker-events/README.md). Unix listeners wait for connections or shutdown. Queue commits, available senders, contact changes and retry deadlines wake outbound work. `BPNODE_WORKER_SLEEP_MS` remains the pacing floor (default 1 ms). Idle workers also resynchronize periodically for out-of-process writers and clock changes. The linked comparison includes replay instructions and per-node CPU, latency and custody checks.
+
 The [Rust efficiency review and measurements](docs/validation/2026-12-11-efficiency/README.md) compare CPU, memory, delivery, custody drain and deployment size. The Linux makefile defaults to `BPNODE_PROFILE=dev` for debugging. Select `release` for normal optimization, or `compact` for a stripped module with only the BPNode application API exported. Keep a matching build with symbols for diagnosis. Use mission-specific `BPNODE_FLAGS` when building a deployable module; the smoke script builds its own test configuration.
 
 ```sh

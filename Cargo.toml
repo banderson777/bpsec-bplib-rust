@@ -8,7 +8,7 @@ license = "Apache-2.0"
 # Preserve existing builds. Minimal deployments omit experimental Pause v2.
 default = ["pause", "stcp", "tcpcl"]
 # Only build the native transport app when a CLA brings in this target.
-native-node = []
+native-node = ["dep:libc"]
 stcp = ["native-node"]
 tcpcl = ["native-node", "dep:x509-parser", "dep:socket2"]
 pause = []
@@ -24,6 +24,7 @@ required-features = ["stcp"]
 crate-type = ["staticlib"]
 
 [dependencies]
+libc = { version = "0.2", optional = true }
 openssl = "0.10.82"
 socket2 = { version = "0.5.7", optional = true }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }

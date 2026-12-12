@@ -277,6 +277,9 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
         },
     )
     .is_ok();
+    if accepted {
+        events::SEND.notify();
+    }
     if accepted && !identity.is_null() {
         unsafe {
             identity.write(BundleIdentity {
@@ -521,6 +524,9 @@ fn discard_expired(
         Lifetime::Current => return Ok(false),
         Lifetime::MissingBaseline => {
             store.release_local(frame)?;
+            if inbound.is_none() {
+                events::SEND.notify();
+            }
             return Ok(true);
         }
         Lifetime::Expired => {}
@@ -562,14 +568,19 @@ fn discard_expired(
             report.extend(wire);
             if inbound.is_some() {
                 store.stage_report_handoff(frame, &report)?;
+                events::HANDOFF.notify();
             } else {
                 store.replace_with_report(frame, &report)?;
+                events::SEND.notify();
             }
             reported = true;
         }
     }
     if !reported {
         store.release_local(frame)?;
+        if inbound.is_none() {
+            events::SEND.notify();
+        }
     }
     count_expired();
     Ok(true)
@@ -589,6 +600,8 @@ pub extern "C" fn RustBpNode_Deletions() -> u64 {
     (u64::from(counters.deleted) << 32) | u64::from(counters.expired)
 }
 
+#[path = "support/worker_events.rs"]
+mod events;
 #[path = "support/native_routes.rs"]
 // The cFE ABI still exposes contact configuration when no CGR senders exist.
 #[cfg_attr(not(feature = "tcpcl"), allow(dead_code))]
@@ -626,10 +639,12 @@ static OPEN_CONTACTS: AtomicU32 = AtomicU32::new(u32::MAX);
 /// Apply the validated cFE contact table to future dispatch attempts.
 #[no_mangle]
 pub extern "C" fn RustBpNode_SetContacts(mask: u32) {
-    OPEN_CONTACTS.store(mask, Ordering::Release);
+    if OPEN_CONTACTS.swap(mask, Ordering::AcqRel) != mask {
+        events::SEND.notify();
+    }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct ContactWindow {
     start: u64,
     end: u64,
@@ -654,9 +669,7 @@ pub extern "C" fn RustBpNode_SetSchedule(
     alternate_start: u64,
     alternate_end: u64,
 ) {
-    *CONTACT_WINDOWS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = [
+    let replacement = [
         ContactWindow {
             start: primary_start,
             end: primary_end,
@@ -666,6 +679,12 @@ pub extern "C" fn RustBpNode_SetSchedule(
             end: alternate_end,
         },
     ];
+    let mut current = CONTACT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    if *current != replacement {
+        *current = replacement;
+        drop(current);
+        events::SEND.notify();
+    }
 }
 
 /// Expose the native lab DTN clock to the cFS schedule test.
@@ -692,7 +711,11 @@ static FORWARDED: AtomicU32 = AtomicU32::new(0);
 /// A native app owns every worker it starts. On partial startup failure or
 /// shutdown, signal every worker before joining any in-flight contact.
 #[derive(Default)]
-struct Workers(Vec<(Sender<()>, JoinHandle<()>)>);
+struct Workers {
+    threads: Vec<(Sender<()>, JoinHandle<()>)>,
+    #[cfg(unix)]
+    listener_shutdown: Option<std::os::unix::net::UnixStream>,
+}
 
 impl Workers {
     /// Register a named worker only after its thread starts successfully.
@@ -705,17 +728,22 @@ impl Workers {
         let handle = thread::Builder::new()
             .name(name)
             .spawn(move || run(receiver))?;
-        self.0.push((stop, handle));
+        self.threads.push((stop, handle));
         Ok(())
     }
 }
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        for (stop, _) in &self.0 {
+        for (stop, _) in &self.threads {
             let _ = stop.send(());
         }
-        for (_, handle) in self.0.drain(..) {
+        // Signal before waking, including partially started generations.
+        #[cfg(unix)]
+        drop(self.listener_shutdown.take());
+        events::HANDOFF.notify();
+        events::SEND.notify();
+        for (_, handle) in self.threads.drain(..) {
             let _ = handle.join();
         }
     }
@@ -2036,7 +2064,10 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             let mut expiry_cursor = 0;
             let mut next_expiry = Instant::now();
             let mut next_cleanup = Instant::now();
-            while wait_for_worker_cycle(&stop, pacing) {
+            let mut seen = 0;
+            let mut idle = Duration::ZERO;
+            while events::HANDOFF.wait(&stop, &mut seen, pacing, idle) {
+                idle = events::RESYNC;
                 let result = (|| {
                     if let Some(path) = path
                         .as_ref()
@@ -2056,6 +2087,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 report_node,
                                 &mut expiry_cursor,
                             )?;
+                            if full {
+                                idle = Duration::ZERO;
+                            }
                             next_expiry = Instant::now()
                                 + if full {
                                     Duration::ZERO
@@ -2071,7 +2105,10 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         );
                     }
                     if let Some(input) = &inbox {
-                        input.flush_report_handoff(&output)?;
+                        if input.try_flush_report_handoff(&output)? {
+                            events::SEND.notify();
+                            idle = Duration::ZERO;
+                        }
                         if Instant::now() >= next_cleanup {
                             next_cleanup = Instant::now() + Duration::from_secs(1);
                             input
@@ -2083,6 +2120,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                 })();
                 if let Err(error) = result {
                     eprintln!("Rust BPNode report handoff: {error}");
+                }
+                if path.is_some() {
+                    idle = idle.min(next_expiry.saturating_duration_since(Instant::now()));
                 }
             }
         })
@@ -2128,32 +2168,32 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         delay,
                         eligible_at: None,
                     };
-                    'worker: while wait_for_worker_cycle(&stop, pacing) {
-                        let Some(now) = dtn_now_ms() else { continue };
-                        let snapshot = native_routes::active();
+                    let mut seen = 0;
+                    let mut idle = Duration::ZERO;
+                    loop {
                         let mut scheduled = std::collections::VecDeque::new();
                         let frame = if graph_mode {
-                            // Wake directly on dispatch after the configured pacing
-                            // interval. Check shutdown even while the route is idle.
-                            loop {
-                                match receiver.recv_timeout(Duration::from_millis(50)) {
-                                    Ok(mut ids) => {
-                                        let Some(seq) = ids.pop_front() else { continue };
-                                        scheduled = ids;
-                                        break queue.pending_frame(seq);
-                                    }
-                                    Err(mpsc::RecvTimeoutError::Disconnected) => break 'worker,
-                                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                                        if !matches!(
-                                            stop.try_recv(),
-                                            Err(mpsc::TryRecvError::Empty)
-                                        ) {
-                                            break 'worker;
-                                        }
-                                    }
-                                }
+                            // The dispatcher owns every sender. Its exit disconnects
+                            // blocked receivers, including during partial startup.
+                            if !wait_for_worker_cycle(&stop, pacing) {
+                                break;
                             }
+                            let Ok(mut ids) = receiver.recv() else { break };
+                            if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                                break;
+                            }
+                            let Some(seq) = ids.pop_front() else { continue };
+                            scheduled = ids;
+                            queue.pending_frame(seq)
                         } else {
+                            if !events::SEND.wait(&stop, &mut seen, pacing, idle) {
+                                break;
+                            }
+                            idle = events::RESYNC;
+                            let Some(now) = dtn_now_ms() else {
+                                continue;
+                            };
+                            let snapshot = native_routes::active();
                             queue.oldest_eligible(now, |frame| {
                                 if let Some(t) = &snapshot {
                                     return !DispatchClaim::held(frame)
@@ -2164,7 +2204,8 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                     == (contact == ALTERNATE_CONTACT)
                             })
                         };
-                        if let Err(error) = frame.map_err(std::io::Error::other).and_then(|frame| {
+
+                        let result = frame.map_err(std::io::Error::other).and_then(|frame| {
                             forward_tcpcl_route(
                                 &queue,
                                 frame,
@@ -2178,10 +2219,32 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 batch,
                                 graph_mode.then_some(&mut scheduled),
                             )
-                        }) {
+                        });
+                        if let Err(error) = &result {
                             eprintln!("Rust BPNode forward: {error}");
                         }
-                        ready.store(true, Ordering::Release);
+                        if graph_mode {
+                            // The graph maintenance worker still expires bundles
+                            // while this particular peer waits to redial.
+                            if let Some(at) = redial.eligible_at.take() {
+                                if !wait_for_worker_cycle(
+                                    &stop,
+                                    at.saturating_duration_since(Instant::now()),
+                                ) {
+                                    break;
+                                }
+                            }
+                            ready.store(true, Ordering::Release);
+                            events::SEND.notify();
+                        } else if matches!(result, Ok(true)) {
+                            idle = Duration::ZERO;
+                        } else if let Some(now) = dtn_now_ms() {
+                            // Static senders own expiry, even during long outages.
+                            idle = events::dispatch_delay(&queue, now);
+                            if let Some(at) = redial.eligible_at {
+                                idle = idle.min(at.saturating_duration_since(Instant::now()));
+                            }
+                        }
                     }
                 })
                 .is_err()
@@ -2195,13 +2258,17 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             };
             if workers
                 .start("bpnode-graph-dispatch".into(), move |stop| {
-                    while wait_for_worker_cycle(&stop, pacing) {
+                    let mut seen = 0;
+                    let mut idle = Duration::ZERO;
+                    while events::SEND.wait(&stop, &mut seen, pacing, idle) {
+                        idle = events::RESYNC;
                         if let (Some(now), Some(plan)) = (dtn_now_ms(), native_routes::active()) {
                             if let Err(err) = trace_tcpcl("queue_select", || {
                                 dispatch_graph(&queue, &plan, now, key.as_ref(), &slots, burst)
                             }) {
                                 eprintln!("Rust BPNode graph dispatch: {err}");
                             }
+                            idle = events::dispatch_delay(&queue, now);
                         }
                     }
                 })
@@ -2216,7 +2283,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     #[cfg(feature = "stcp")]
     if workers
         .start("bpnode-egress".into(), move |stop| {
-            while wait_for_worker_cycle(&stop, pacing) {
+            let mut seen = 0;
+            let mut idle = Duration::ZERO;
+            while events::SEND.wait(&stop, &mut seen, pacing, idle) {
                 let result = (|| {
                     if let (Some(now), Some(frame)) =
                         (dtn_now_ms(), store.oldest().map_err(std::io::Error::other)?)
@@ -2234,6 +2303,13 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     }
                     Ok(sent.is_some())
                 })();
+                idle = if matches!(result, Ok(true)) {
+                    Duration::ZERO
+                } else {
+                    dtn_now_ms()
+                        .map(|now| events::dispatch_delay(&store, now))
+                        .unwrap_or(events::RESYNC)
+                };
                 note_forward(result);
             }
         })
@@ -2581,44 +2657,50 @@ fn stage_transit_custody(
     let frame_id: [u8; 16] = identity[..16].try_into().expect("16-byte transit identity");
     let admin_sequence =
         u64::from_be_bytes(identity[16..24].try_into().expect("eight-byte sequence"));
-    store.with_transit_sequence(&frame_id, admin_sequence, |sequence_id, sequence_number| {
-        let (_, forwarded) = replace_custody(
-            wire,
-            CustodyTransfer {
-                admin: local,
-                sequence_id,
-                sequence_number,
-            },
-        )
-        .map_err(io::Error::other)?;
-        let frame = [frame_id.as_ref(), &forwarded].concat();
-        let received = store.receipt_time_ms(&frame)?.unwrap_or(now);
-        prepare_forwarding(&forwarded, now.saturating_sub(received), now)
+    let staged = store.with_transit_sequence(
+        &frame_id,
+        admin_sequence,
+        |sequence_id, sequence_number| {
+            let (_, forwarded) = replace_custody(
+                wire,
+                CustodyTransfer {
+                    admin: local,
+                    sequence_id,
+                    sequence_number,
+                },
+            )
             .map_err(io::Error::other)?;
-        let reply = custody_reply(
-            local,
-            transfer,
-            transit_metadata(wire)
-                .map_err(io::Error::other)?
-                .destination,
-            now,
-            admin_sequence,
-            true,
-        )?;
-        if duplex {
-            store.stage_transit_custody(&frame, None, &frame_id, now, fingerprint.as_ref())?;
-            Ok(Some(reply))
-        } else {
-            store.stage_transit_custody(
-                &frame,
-                Some(&incoming_frame(&reply)),
-                &frame_id,
+            let frame = [frame_id.as_ref(), &forwarded].concat();
+            let received = store.receipt_time_ms(&frame)?.unwrap_or(now);
+            prepare_forwarding(&forwarded, now.saturating_sub(received), now)
+                .map_err(io::Error::other)?;
+            let reply = custody_reply(
+                local,
+                transfer,
+                transit_metadata(wire)
+                    .map_err(io::Error::other)?
+                    .destination,
                 now,
-                fingerprint.as_ref(),
+                admin_sequence,
+                true,
             )?;
-            Ok(None)
-        }
-    })
+            if duplex {
+                store.stage_transit_custody(&frame, None, &frame_id, now, fingerprint.as_ref())?;
+                Ok(Some(reply))
+            } else {
+                store.stage_transit_custody(
+                    &frame,
+                    Some(&incoming_frame(&reply)),
+                    &frame_id,
+                    now,
+                    fingerprint.as_ref(),
+                )?;
+                Ok(None)
+            }
+        },
+    )?;
+    events::HANDOFF.notify();
+    Ok(staged)
 }
 
 /// Commit wire bytes with a stable replay identity before acknowledgment.
@@ -2680,6 +2762,7 @@ fn stage_custody_reply(
         now,
         accepted,
     )?;
+    events::HANDOFF.notify();
     if accepted {
         Ok(())
     } else {
@@ -2772,10 +2855,22 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         return false;
     }
     let listener = std::sync::Arc::new(listener);
+    #[cfg(unix)]
+    let Ok((writer, shutdown)) = std::os::unix::net::UnixStream::pair() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let shutdown = std::sync::Arc::new(shutdown);
     #[cfg(feature = "tcpcl")]
     let archive = std::sync::Arc::new(archive);
     let mut workers = Workers::default();
+    #[cfg(unix)]
+    {
+        workers.listener_shutdown = Some(writer);
+    }
     for index in 0..count {
+        #[cfg(unix)]
+        let shutdown = shutdown.clone();
         let store = match Store::open(std::path::Path::new(INBOX)) {
             Ok(store) => store,
             Err(error) => {
@@ -2790,6 +2885,10 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         if workers
             .start(format!("bpnode-ingress-{index}"), move |stop| {
                 while wait_for_worker_cycle(&stop, pacing) {
+                    #[cfg(unix)]
+                    if !events::readable(&listener, &shutdown) {
+                        break;
+                    }
                     if let Ok((socket, _)) = listener.accept() {
                         let result: std::io::Result<()> = match &tcpcl {
                             #[cfg(feature = "tcpcl")]
@@ -2924,6 +3023,7 @@ fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize
         .is_some_and(|destination| destination != node)
     {
         return if store.stage_transit_handoff(&frame).is_ok() {
+            events::HANDOFF.notify();
             0
         } else {
             -1

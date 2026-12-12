@@ -24,3 +24,5 @@ Each source offers a burst of uniquely identified payloads with its own endpoint
 See the [peer review and measured results](../../docs/constellation-review.md).
 
 The [higher-load runbook](../../docs/validation/2026-12-11-higher-load/README.md) reproduces the five 256–1,024-bundle runs and includes the per-node measurements, payload manifests and final custody inventories. The [TCPCL batching comparison](../../docs/validation/2026-12-11-session-batching/README.md) measures Wallops arrivals per contact and end-to-end custody drain with session limits of one and four.
+
+See the [event-driven scheduling comparison](../../docs/validation/2026-12-11-worker-events/README.md) for the 64-bundle fixed-phase baseline, CPU usage by node, ACK timing and verified custody inventories.

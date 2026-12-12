@@ -66,6 +66,7 @@ dependencies = [
 name = "bpsec-bplib-rust"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "openssl",
  "rusqlite",
  "sha2",

@@ -59,6 +59,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS custody_retry (
                 id BLOB PRIMARY KEY, due_ms INTEGER NOT NULL
             ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS retry_timer ON custody_retry(due_ms);
             CREATE TRIGGER IF NOT EXISTS clear_custody_retry AFTER UPDATE OF frame ON records
                 WHEN NEW.frame IS NULL BEGIN DELETE FROM custody_retry WHERE id=NEW.id; END;
             CREATE TABLE IF NOT EXISTS custody_offer_peers (
@@ -242,6 +243,14 @@ impl Store {
             .prepare_cached("SELECT frame FROM records WHERE sequence=? AND frame IS NOT NULL")?
             .query_row([sequence], |r| r.get(0))
             .optional()
+    }
+
+    /// Find the first retry not yet considered by a dispatch pass. Ignore
+    /// already due rows: their route may still be closed or busy.
+    pub fn next_retry_after(&self, now: u64) -> rusqlite::Result<Option<u64>> {
+        self.0
+            .prepare_cached("SELECT MIN(due_ms) FROM custody_retry WHERE due_ms>?")?
+            .query_row([now], |row| row.get(0))
     }
 
     /// Arm one durable deadline for the current send attempt. Repeated signals
@@ -729,6 +738,12 @@ impl Store {
     /// Move one staged report to the outbound queue. A retry after an interrupted
     /// handoff reuses the same frame ID and bytes and is idempotent.
     pub fn flush_report_handoff(&self, output: &Store) -> io::Result<()> {
+        self.try_flush_report_handoff(output).map(|_| ())
+    }
+
+    /// Return true only after moving a staged item. The native owner uses
+    /// this result to wake senders and keep draining without an idle timeout.
+    pub fn try_flush_report_handoff(&self, output: &Store) -> io::Result<bool> {
         let item: Option<(i64, Vec<u8>)> = self
             .0
             .prepare_cached("SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT 1")
@@ -756,8 +771,9 @@ impl Store {
                     params![sequence, frame],
                 )
                 .map_err(io::Error::other)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 }
 

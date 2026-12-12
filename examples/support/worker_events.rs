@@ -1,0 +1,225 @@
+//! Native worker coordination. Notifications are hints; SQLite remains authoritative.
+use super::{dtn_now_ms, native_routes, wait_for_worker_cycle, Store};
+use std::{
+    sync::{mpsc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+pub(super) static SEND: Event = Event::new();
+pub(super) static HANDOFF: Event = Event::new();
+
+/// A generation rather than a Boolean lets every sender observe the same change.
+/// Snapshot it before the SQLite scan so a commit racing with sleep is not lost.
+pub(super) struct Event {
+    generation: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl Event {
+    const fn new() -> Self {
+        Self {
+            generation: Mutex::new(0),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Coalesce a burst of commits without allocating one notification per frame.
+    pub(super) fn notify(&self) {
+        let mut generation = self.generation.lock().unwrap_or_else(|e| e.into_inner());
+        *generation = generation.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    /// Enforce the configured pacing floor, then sleep only until the first
+    /// event or deadline. Shutdown sends the stop message before notifying.
+    pub(super) fn wait(
+        &self,
+        stop: &mpsc::Receiver<()>,
+        seen: &mut u64,
+        pacing: Duration,
+        idle: Duration,
+    ) -> bool {
+        let started = Instant::now();
+        if !wait_for_worker_cycle(stop, pacing) {
+            return false;
+        }
+        let mut generation = self.generation.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                return false;
+            }
+            let remaining = idle.saturating_sub(started.elapsed());
+            if *generation != *seen || remaining.is_zero() {
+                *seen = *generation;
+                return true;
+            }
+            generation = self
+                .changed
+                .wait_timeout(generation, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// A periodic resync catches out-of-process database writers, advancing wall
+/// clocks and plan-dependent feasibility changes not caused by an insertion.
+pub(super) const RESYNC: Duration = Duration::from_millis(100);
+
+/// Include both edges of route windows. A closing preferred contact can make
+/// another path eligible even when no other contact opens at that instant.
+pub(super) fn dispatch_delay(store: &Store, scanned_at: u64) -> Duration {
+    let mut due = scanned_at.saturating_add(RESYNC.as_millis() as u64);
+    if let Some(routes) = native_routes::active() {
+        if let Some(t) = routes.next_boundary(scanned_at) {
+            due = due.min(t);
+        }
+    }
+    for window in super::CONTACT_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+    {
+        for edge in [window.start, window.end] {
+            if edge > scanned_at {
+                due = due.min(edge);
+            }
+        }
+    }
+    if let Ok(Some(t)) = store.next_retry_after(scanned_at) {
+        due = due.min(t);
+    }
+    Duration::from_millis(due.saturating_sub(dtn_now_ms().unwrap_or(scanned_at))).min(RESYNC)
+}
+
+/// Linux cFE: wait on the listening socket and an independent shutdown pipe.
+/// Several workers can observe one connection; accept remains nonblocking.
+#[cfg(unix)]
+pub(super) fn readable(
+    listener: &std::net::TcpListener,
+    shutdown: &std::os::unix::net::UnixStream,
+) -> bool {
+    use std::os::fd::AsRawFd;
+    let descriptor = |fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut fds = [
+        descriptor(listener.as_raw_fd()),
+        descriptor(shutdown.as_raw_fd()),
+    ];
+    loop {
+        // SAFETY: both borrowed descriptors stay live throughout poll, and
+        // the writable array contains exactly the number of entries supplied.
+        let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if result >= 0 {
+            return fds[1].revents == 0 && fds[0].revents & libc::POLLIN != 0;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            eprintln!("BPNode listener wait failed: {err}");
+            return false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Arc, thread};
+
+    /// A notification between the scan and the wait must survive coalescing.
+    /// The next idle wait must then block, and shutdown must interrupt it.
+    #[test]
+    fn commit_before_wait_and_stop_while_idle() {
+        let event = Arc::new(Event::new());
+        let (stop, rx) = mpsc::channel();
+        let (sent, done) = mpsc::channel();
+        event.notify();
+        event.notify();
+        let worker = event.clone();
+        let thread = thread::spawn(move || {
+            let mut seen = 0;
+            for _ in 0..2 {
+                let active = worker.wait(&rx, &mut seen, Duration::ZERO, Duration::from_secs(30));
+                sent.send(active).unwrap();
+            }
+        });
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert_eq!(
+            done.recv_timeout(Duration::from_millis(20)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        stop.send(()).unwrap();
+        event.notify();
+        assert!(!done.recv_timeout(Duration::from_secs(2)).unwrap());
+        thread.join().unwrap();
+    }
+
+    /// Every static contact has its own cursor, including a sender still busy
+    /// when the other worker consumes the same queue change.
+    #[test]
+    fn notifications_reach_independent_senders_and_expire() {
+        let event = Event::new();
+        let (_stop, rx) = mpsc::channel();
+        let mut cursors = [0, 0];
+        event.notify();
+        for seen in &mut cursors {
+            assert!(event.wait(&rx, seen, Duration::ZERO, Duration::from_secs(1)));
+            assert_eq!(*seen, 1);
+        }
+        let start = Instant::now();
+        assert!(event.wait(
+            &rx,
+            &mut cursors[0],
+            Duration::ZERO,
+            Duration::from_millis(20)
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(20));
+    }
+
+    /// A real connection wakes the listener; closing the stop endpoint wakes
+    /// every idle acceptor without opening a synthetic network connection.
+    #[cfg(unix)]
+    #[test]
+    fn listener_wakes_on_socket_and_shutdown() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (tx, rx) = std::os::unix::net::UnixStream::pair().unwrap();
+        let _peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(readable(&listener, &rx));
+        drop(listener.accept().unwrap());
+        let (sent, done) = mpsc::channel();
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| sent.send(readable(&listener, &rx)).unwrap());
+            }
+            assert_eq!(
+                done.recv_timeout(Duration::from_millis(20)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            drop(tx);
+            for _ in 0..4 {
+                assert!(!done.recv_timeout(Duration::from_secs(2)).unwrap());
+            }
+        });
+    }
+
+    /// Due retries cannot hide the next future deadline. A matching durable
+    /// release must remove its timer from the next wakeup calculation.
+    #[test]
+    fn released_or_already_due_retries_do_not_wake_idle_workers() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        for n in 1..=3u8 {
+            let frame = [n; 17];
+            store.accept(&frame).unwrap();
+            store
+                .arm_custody_retry(&frame, 0, u64::from(n) * 100)
+                .unwrap();
+        }
+        assert_eq!(store.next_retry_after(100).unwrap(), Some(200));
+        store.release_local(&[2; 17]).unwrap();
+        assert_eq!(store.next_retry_after(100).unwrap(), Some(300));
+        assert_eq!(store.next_retry_after(300).unwrap(), None);
+    }
+}

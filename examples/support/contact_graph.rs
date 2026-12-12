@@ -48,6 +48,15 @@ impl Graph {
             .map(|link| link.to)
     }
 
+    /// Expose scheduled edges for the dispatcher timer, including downstream
+    /// changes that can alter the best route without changing local visibility.
+    pub fn boundaries(&self) -> impl Iterator<Item = u64> + '_ {
+        self.outgoing
+            .values()
+            .flatten()
+            .flat_map(|link| [link.start, link.end])
+    }
+
     /// Read a directed contact in DTN milliseconds, bits/s and milliseconds of OWLT.
     pub fn add(&mut self, fields: &[&str]) -> io::Result<()> {
         let invalid = || {

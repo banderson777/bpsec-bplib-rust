@@ -48,6 +48,7 @@ fn feed(node: u64, count: u64, bytes: usize) {
         store
             .accept(&incoming_frame(&b.encode_with_custody_crc32c(ct)))
             .unwrap();
+        events::SEND.notify();
     }
 }
 

@@ -36,6 +36,7 @@ pub struct Routes {
     pub contacts: Vec<Contact>,
     destinations: BTreeMap<u64, Destination>,
     graph: Option<Graph>,
+    edges: Vec<u64>,
     neighbors: BTreeMap<u64, usize>,
 }
 
@@ -169,7 +170,25 @@ impl Routes {
         for d in table.destinations.values_mut() {
             d.windows.sort_by_key(|w| w.start);
         }
+        table.edges = match &table.graph {
+            Some(graph) => graph.boundaries().collect(),
+            None => table
+                .destinations
+                .values()
+                .flat_map(|d| d.windows.iter().flat_map(|w| [w.start, w.end]))
+                .collect(),
+        };
+        table.edges.sort_unstable();
+        table.edges.dedup();
         Ok(table)
+    }
+
+    /// Return the first strict future boundary, using the same immutable
+    /// snapshot as the routing table. An edge at now is already effective.
+    pub fn next_boundary(&self, now: u64) -> Option<u64> {
+        self.edges
+            .get(self.edges.partition_point(|edge| *edge <= now))
+            .copied()
     }
 
     /// Select the active route using DTN-epoch milliseconds; gaps leave work queued.
@@ -317,6 +336,8 @@ pub fn refresh(path: &std::path::Path, last: &mut String) -> io::Result<()> {
         ));
     }
     *state = Some(Arc::new(next));
+    drop(state);
+    super::events::SEND.notify();
     // Identify the exact accepted snapshot so operators can correlate a reroute
     // with the plan that reached this node, without logging contact contents.
     use sha2::{Digest, Sha256};
@@ -330,6 +351,17 @@ pub fn refresh(path: &std::path::Path, last: &mut String) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Downstream-only changes and equal close/open edges must schedule
+    /// exactly one new dispatch pass even when the local hop stays available.
+    #[test]
+    fn timers_follow_all_graph_edges_in_order() {
+        let graph=Routes::parse("cgr 40\nipn:70.0 127.0.0.1:4000 transit 50\nlink 70 50 15 30 100000 1\nlink 40 70 5 40 100000 1\nlink 70 50 30 35 100000 1").unwrap();
+        assert_eq!(
+            [4, 5, 15, 30, 35, 40].map(|t| graph.next_boundary(t)),
+            [Some(5), Some(15), Some(30), Some(35), Some(40), None]
+        );
+    }
+
     /// Contact withdrawal, operator gates, and graph direction constrain each
     /// eligible path independently of the socket catalog or plan line order.
     #[test]
@@ -428,6 +460,10 @@ mod tests {
         let a = "ipn:70.0 127.0.0.1:4000 transit 50";
         let b = "ipn:71.0 127.0.0.1:4100 transit 50";
         let plan = Routes::parse(&format!("{a} 30 40\n{b} 20 30\n{a} 5 15")).unwrap();
+        assert_eq!(
+            [5, 15, 30, 40].map(|t| plan.next_boundary(t)),
+            [Some(15), Some(20), Some(40), None]
+        );
         assert!(plan.permits_transit(50));
         assert_eq!(
             [4, 5, 14, 15, 19, 20, 29, 30, 39, 40].map(|ms| plan.lookup(50, ms)),
