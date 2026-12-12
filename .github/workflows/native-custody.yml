@@ -1,0 +1,32 @@
+name: Native SQLite custody comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/native-custody-4096]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Check rollback and aggregate signal matching
+        run: cargo test --locked --release --test host_custody --example cfs_bpnode_app aggregate_
+      - name: Compare baseline and candidate in ABBA order
+        run: bash docs/validation/2026-12-12-native-custody/replay.sh "$RUNNER_TEMP/custody"
+      - name: Save sanitized audit tables only
+        uses: actions/upload-artifact@v4
+        with:
+          name: custody-audit
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/custody/audit/*.csv
+            ${{ runner.temp }}/custody/environment.txt
