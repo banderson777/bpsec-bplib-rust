@@ -94,7 +94,41 @@ This example allows 384 KiB of charged transfer workspace. It bounds concurrent 
 * A reservation charges four times the frame capacity as an allowance for the frame, encoding, forwarding and protection work. This is a conservative policy estimate, not an allocation trace. Flight input budgets the ADU plus 256 bytes. SQLite copies include the 16-byte host ID. TCPCL charges reassembly capacity before reading segment data, including geometric growth. Workers release reservations on completion, refusal teardown or error.
 * Frames over 4,096 bytes may consume at most the total minus `min(total / 8, 65536)` in aggregate with existing charges. Smaller requests can use the remainder for custody and other short messages. Eligibility depends on size, so small data can also consume the reserve. This does not guarantee a control slot.
 * TCPCL advertises at most `floor((total - reserve) / 4) - 16` wire bytes, subject to the existing configured MRU. At 384 KiB the budget allows 86,000 wire bytes per transfer. Allow space for simultaneous contacts, handoffs, batch selection and duplex replies. A budget that cannot accommodate even one existing queue entry can stall that queue. Raise the budget and restart before retrying. Reducing the limit never authorizes deletion of accepted custody.
-* Under temporary pressure workers decline more work instead of waiting while holding a database row or outstanding ACK. TCPCL sends [XFER_REFUSE reason 0x02](https://www.rfc-editor.org/rfc/rfc9174.html) and discards the failed session without a final ACK. STCP closes without an admission ACK. Durable records and staged handoffs remain available for retry. A full outbound batch can end early to service custody signals. Flight callers must retry a declined admission.
+* Workers release database rows before waiting on memory. If pressure persists, they decline additional work. TCPCL sends [XFER_REFUSE reason 0x02](https://www.rfc-editor.org/rfc/rfc9174.html) and discards the failed session without a final ACK. STCP closes without an admission ACK. Durable records and staged handoffs remain available for retry. A full outbound batch can end early to service custody signals. Flight callers must retry a declined admission.
 * The scope is the native BPNode data path. Standalone codecs and caller-managed buffers do not implicitly acquire a node reservation. Custom TCPCL integrations can pass a shared `Budget` to `DuplexInbox::with_budget` and use the commit callback to keep the lease through processing. For returning APIs the caller takes responsibility for the returned bytes.
 
 Inspect `Budget::node()?.usage()` for current and peak charges in bytes and denied attempts. A denial can occur during scheduling, so it is not a lost bundle count. In the [twenty-node lab](../examples/constellation/README.md), set `--memory-bytes 393216` explicitly. See [the pressure tests and paired measurements](validation/2026-12-11-memory/README.md).
+
+### Memory-aware scheduling and backpressure
+
+Setting `RUST_BPNODE_MEMORY_BYTES` also enables admission-aware dispatch. There is no extra feature flag or dependency. With the variable unset, workers skip budget waits and apply no new concurrency limits.
+
+| Worker | Behavior when memory is scarce |
+| --- | --- |
+| Bulk senders | The first frame over 4,096 bytes can use the full data allowance if it fits. Additional simultaneous bulk sends must fit together within half the data allowance. Every admission is still subject to the pool's overall ceiling. |
+| Contact graph dispatcher | Skip candidates that cannot be copied now, keep scanning for smaller work, then recheck after the SQLite read snapshot closes. The sender rechecks the selected row and route before transmission. |
+| Queue workers | A local capacity error carries the original request size and direction. Retry after a release or return to the existing pacing, contact and retry schedule. The capacity wait is bounded at 10 ms. |
+| TCPCL and STCP receivers | On fresh admission, delay reading the body by at most 25 ms or a tenth of the applicable timeout, whichever is shorter. The original socket deadline still applies. A partial TCPCL transfer never waits to grow. |
+| Constellation source | Wait for the capacity predicate instead of polling every 5 ms. The existing five-second fixture admission deadline still applies. |
+
+For example, with 128 KiB total, the small-message reserve is 16 KiB. Half of the remaining 112 KiB is 56 KiB. One 8,320-byte frame charges 33,280 bytes and a second simultaneous bulk send would exceed the share. At 384 KiB, five such frames fit the outbound share. This is local resource scheduling. It does not send a Pause Bundle or require changes on a peer.
+
+TCPCL drops the current data buffers after the transfer ACK and before selecting another subject or waiting for custody. Queued custodial bytes stay durable until a valid custody disposition or expiry. An admitted partial transfer never waits on itself. On timeout the original refusal and retry rules still apply. Large individual transfers can use more than the half-share when alone, so the scheduler does not guarantee that every simultaneous peer can make progress.
+
+`Budget::usage()` reports `outbound` for active bulk-send charges, `waiting` for currently sleeping workers and `waits` for cumulative waits. A wait may succeed or time out. `denied` counts actual failed reservations. Neither counter measures unique bundles or loss. The [paired pressure and load comparison](validation/2026-12-11-backpressure/README.md) includes replay commands and final database checks.
+
+### Protected source retries
+
+A TCPCL transfer ACK can arrive even if the downstream custody signal is lost. A relay without the endpoint key can recognize a replay of the same encrypted bytes. Encrypting the same plaintext again generates a new random IV and changes those bytes. The relay must still reject conflicting data under a known identity.
+
+For a timestamped, locally protected custodial source subject with an unchanged wire image before protection, native TCPCL now saves the first encrypted bundle in `custody_protected_wire`. It writes the retry deadline, authorized peer when routing tables apply, and protected bytes in the same transaction before transmission. A retry after restart authenticates the stored bundle with the current key and endpoint policy and checks the original primary block, extensions and plaintext payload. Only the original ciphertext is resent. A conflicting key, subject or downgrade fails closed. The relay receives no new keys. Forwarded traffic and clockless subjects with changing Bundle Age retain their previous processing.
+
+Allow space for up to one extra protected wire image per such pending source subject plus SQLite and WAL overhead. This shares the configured database page limit. The stored plaintext still needs local filesystem protection. A successful release or expiry clears the wire image in the same transaction. Rolling back a failed deletion report also rolls back this cleanup. Replay identities retain their separate lifetime. Opening an existing database adds the table and trigger. Drain protected offers before upgrading or rotating keys when possible. The upgrade cannot reconstruct IVs already sent by older builds.
+
+### Source sessions and writer contention
+
+With `RUST_BPNODE_TCPCL_SESSION_BUNDLES` above one, a graph sender can use subsequent eligible subjects from the same source batch. It verifies exact protected size and route eligibility individually. No additional payload queue is kept in memory. The default remains one and the maximum remains 32.
+
+A TCPCL custody offer waits for the SQLite writer for at most the smaller of 25 ms and one tenth of the configured session timeout. This busy timeout bounds lock acquisition only. Durable writes can take longer. On contention a first offer stays eligible. A later contention ends the batch and allows outstanding signals to be processed. After a successful commit the sender rechecks contact and route before starting transmission. If the route closed, the subject remains armed until retry or expiration. SQLite still uses WAL with FULL synchronization. The `arm` phase in `RUST_BPNODE_TCPCL_TRACE` includes setup, writer acquisition and durable commit.
+
+See the [source ACK and contact analysis](validation/2026-12-11-source-ack/README.md) for the tests and deployment tradeoffs.

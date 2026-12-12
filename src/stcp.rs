@@ -16,7 +16,14 @@ pub fn read_stcp_frame_into(
     max_len: usize,
     bundle: &mut Vec<u8>,
 ) -> io::Result<()> {
-    read_reserved(reader, max_len, bundle, &crate::memory::Budget::default()).map(drop)
+    read_reserved(
+        reader,
+        max_len,
+        bundle,
+        &crate::memory::Budget::default(),
+        std::time::Duration::ZERO,
+    )
+    .map(drop)
 }
 
 /// Read the prefix first, then secure shared workspace before growing storage.
@@ -26,6 +33,7 @@ pub(crate) fn read_reserved(
     max_len: usize,
     bundle: &mut Vec<u8>,
     budget: &crate::memory::Budget,
+    wait: std::time::Duration,
 ) -> io::Result<crate::memory::Lease> {
     bundle.clear();
     let mut header = [0; 4];
@@ -37,7 +45,7 @@ pub(crate) fn read_reserved(
             "invalid STCP frame length",
         ));
     }
-    let lease = budget.reserve(length)?;
+    let lease = budget.reserve_wait(length, wait)?;
     bundle.try_reserve_exact(length).map_err(io::Error::other)?;
     bundle.resize(length, 0);
     if let Err(error) = reader.read_exact(bundle) {

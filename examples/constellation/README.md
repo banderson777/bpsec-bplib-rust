@@ -9,7 +9,7 @@ python3 examples/constellation/scenario.py --redundant --hours 12 "$HOME/dtn-20-
 python3 examples/constellation/scenario.py --count 64 "$HOME/dtn-20-load"
 ```
 
-Set `--memory-bytes 393216` for a 384 KiB [transfer budget](../../docs/storage-and-transports.md#native-bpnode-transfer-memory) per node. The minimum is 65,536 bytes. Each enabled worker reports peak and current reservations in bytes and the number of denied attempts in `memory.csv` and `result.json`. The supervisor checks the peak against the budget and requires zero active reservations at shutdown. RSS is sampled separately. A source retries temporary admission pressure for up to five seconds per payload before failing the test. For 4,096 bundles use the [paired replay](../../docs/validation/2026-12-11-memory/README.md), which extends the test payload lifetime for both builds.
+Set `--memory-bytes 393216` for a 384 KiB [transfer budget](../../docs/storage-and-transports.md#native-bpnode-transfer-memory) per node. The minimum is 65,536 bytes. Each enabled worker reports peak and current reservations in bytes and the counts of capacity waits and denied attempts in `memory.csv` and `result.json`. The worker also checks for lingering waiters or bulk send reservations at shutdown. The supervisor checks the peak against the budget and requires zero active reservations at shutdown. RSS is sampled separately. A source retries temporary admission pressure for up to five seconds per payload before failing the test. For 4,096 bundles use the [paired replay](../../docs/validation/2026-12-11-memory/README.md), which extends the test payload lifetime for both builds.
 
 Use `--tcpcl-only` for a host compiled without STCP or Pause. Set `--db-max-pages 8192 --replay-seconds 604800` to exercise [bounded queues](../../docs/storage-and-transports.md). These optional flags apply to every worker and appear in `result.json`. The supervisor ignores ambient BPNode settings. Contact acceleration does not accelerate replay protection.
 
@@ -28,3 +28,7 @@ See the [peer review and measured results](../../docs/constellation-review.md).
 The [higher-load runbook](../../docs/validation/2026-12-11-higher-load/README.md) reproduces the five 256–1,024-bundle runs and includes the per-node measurements, payload manifests and final custody inventories. The [TCPCL batching comparison](../../docs/validation/2026-12-11-session-batching/README.md) measures Wallops arrivals per contact and end-to-end custody drain with session limits of one and four.
 
 See the [event-driven scheduling comparison](../../docs/validation/2026-12-11-worker-events/README.md) for the 64-bundle fixed-phase baseline, CPU usage by node, ACK timing and verified custody inventories.
+
+See the [memory-aware scheduling comparison](../../docs/validation/2026-12-11-backpressure/README.md) for three matched 128 KiB pressure trials per build, the 384 KiB load sweep, and per-node memory, custody and timing results.
+
+For the follow-up, use the [source ACK and contact comparison](../../docs/validation/2026-12-11-source-ack/README.md). It includes the alternating build order, exact release phase, disk and memory-backed controls, per-window data and an independent audit of 40 SQLite databases. Its 600-second fixture lifetime is confined to the disposable hosts. The regular scenario keeps its original lifetime.

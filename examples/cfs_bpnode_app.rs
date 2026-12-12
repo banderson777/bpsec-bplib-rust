@@ -1252,6 +1252,8 @@ impl CustodyOffer {
         transfer: bpsec_bplib_rust::custody::CustodyTransfer,
         now: u64,
         peer: &str,
+        writer_wait: Duration,
+        protected: Option<&[u8]>,
     ) -> std::io::Result<Self> {
         use sha2::{Digest, Sha256};
         use std::io;
@@ -1267,12 +1269,9 @@ impl CustodyOffer {
         let due = now
             .saturating_add(custody_retry_ms()?)
             .min(expiry.saturating_add(1));
-        if native_routes::active().is_some() {
-            if !store.arm_peer_offer(frame, peer, now, due)? {
-                return Err(io::Error::other("custody offer no longer eligible"));
-            }
-        } else {
-            store.arm_custody_retry(frame, now, due)?;
+        let authorized_peer = native_routes::active().is_some().then_some(peer);
+        if !store.arm_transmission(frame, authorized_peer, now, due, writer_wait, protected)? {
+            return Err(io::Error::other("custody offer no longer eligible"));
         }
         Ok(Self {
             id: frame[..16].try_into().unwrap(),
@@ -1365,6 +1364,23 @@ impl Drop for DispatchClaim {
     }
 }
 
+/// A queue reservation may lose a race with another worker after scheduling.
+/// Wait only outside SQLite and after the failed operation drops its leases.
+/// Limit the wait to keep stop, expiry and contact changes responsive.
+fn retry_queue_pressure(error: &std::io::Error) -> bool {
+    let Some(rusqlite::Error::FromSqlConversionFailure(_, _, cause)) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<rusqlite::Error>())
+    else {
+        return false;
+    };
+    cause
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|request| {
+            Budget::node().is_ok_and(|b| b.retry_ready(request, Duration::from_millis(10)))
+        })
+}
+
 /// A second frame is optional: finish receiving outstanding custody signals
 /// when no more workspace is available instead of aborting the active batch.
 #[cfg(feature = "tcpcl")]
@@ -1382,11 +1398,42 @@ fn burst_candidate(
     }
 }
 
+/// Materialize the first BCB once. On retransmission recover its exact wire
+/// representation across restarts, authenticating it under the current policy.
+/// This never exports source key material to an intermediate relay.
+#[cfg(feature = "tcpcl")]
+fn protected_source_image(
+    store: &Store,
+    frame: &[u8],
+    subject: &[u8],
+    key: &[u8; 32],
+    pin: bool,
+) -> std::io::Result<Vec<u8>> {
+    use bpsec_bplib_rust::bpsec::{protect_for_pair, validate_protected_retry};
+    let pair = lunar_pair()?;
+    if pin {
+        if let Some(wire) = store.protected_retry(frame)? {
+            validate_protected_retry(key, subject, &wire, pair).map_err(std::io::Error::other)?;
+            return Ok(wire);
+        }
+    }
+    protect_for_pair(key, subject, pair).map_err(std::io::Error::other)
+}
+
+/// Only locally originated, unprotected stored subjects with local custody
+/// qualify for a source batch. Every member must name the same endpoint,
+/// including service. Endpoint protection is applied separately at transmit.
+#[cfg(feature = "tcpcl")]
+fn source_batch_destination(wire: &[u8], local: Ipn) -> Option<Ipn> {
+    let (bundle, transfer) = Bundle::decode_local_with_custody(wire).ok()?;
+    (bundle.source.0 == local.0 && transfer?.admin == local).then_some(bundle.destination)
+}
+
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 #[cfg(feature = "tcpcl")]
 fn send_connected_frame(
     store: &Store,
-    frame: &[u8],
+    initial: impl AsRef<[u8]>,
     mut socket: std::net::TcpStream,
     timeout: Duration,
     local_node: &str,
@@ -1421,7 +1468,21 @@ fn send_connected_frame(
             "unexpected TCPCL peer identity",
         ));
     }
-    let relay_node = configured_transit(frame.get(16..).ok_or(io::ErrorKind::InvalidData)?)?;
+    let relay_node = configured_transit(
+        initial
+            .as_ref()
+            .get(16..)
+            .ok_or(io::ErrorKind::InvalidData)?,
+    )?;
+    // Only graph dispatch supplies pre-ranked IDs for source batching.
+    // Static and alternate routes retain their existing session policy.
+    let source_batch = if scheduled.is_some() && relay_node.is_none() && burst > 1 {
+        tcpcl_admin_eid(local_node).ok().and_then(|local| {
+            source_batch_destination(initial.as_ref().get(16..)?, local).map(|dest| (local, dest))
+        })
+    } else {
+        None
+    };
     let mut duplex = DuplexInbox::with_budget(Budget::node()?);
     let mut id = 0u64;
     let refused = std::cell::Cell::new(false);
@@ -1456,19 +1517,26 @@ fn send_connected_frame(
         }
         Ok(())
     };
+    let mut first = Some(initial);
     let mut current: Option<bpsec_bplib_rust::host_custody::QueuedFrame> = None;
     let mut claims = Vec::new();
     let mut offered = Vec::<[u8; 16]>::new();
     loop {
-        let frame = current.as_deref().unwrap_or(frame);
+        let frame = current
+            .as_deref()
+            .or_else(|| first.as_ref().map(AsRef::as_ref))
+            .expect("scheduled frame");
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
         let image = egress_image(store, frame, now, relay_node)?;
+        // A keyless custodian recognizes exact replay bytes. A fresh BCB
+        // for an unchanged subject would be rejected after a lost signal.
+        // Never freeze mutable age/forwarding metadata on a clockless frame.
+        let pin_wire = image.custody.is_some()
+            && image.transit.is_none()
+            && matches!(image.subject, std::borrow::Cow::Borrowed(_));
         let protected = key
             .filter(|_| image.apply_bcb)
-            .map(|k| {
-                bpsec_bplib_rust::bpsec::protect_for_pair(k, &image.subject, lunar_pair()?)
-                    .map_err(io::Error::other)
-            })
+            .map(|k| protected_source_image(store, frame, &image.subject, k, pin_wire))
             .transpose()?;
         let wire = protected.as_deref().unwrap_or(image.subject.as_ref());
         let custody = image.custody;
@@ -1499,7 +1567,38 @@ fn send_connected_frame(
             }
         }
         if let Some(transfer) = custody {
-            let offer = CustodyOffer::arm(store, frame, bundle, transfer, now, expected_peer)?;
+            // Source admission can otherwise hold this session behind the
+            // default 10 s database busy timeout. End a busy batch promptly
+            // and collect earlier signals without exposing an unarmed offer.
+            let writer_wait = (timeout / 10).min(Duration::from_millis(25));
+            let offer = match trace_tcpcl("arm", || {
+                CustodyOffer::arm(
+                    store,
+                    frame,
+                    bundle,
+                    transfer,
+                    now,
+                    expected_peer,
+                    writer_wait,
+                    protected.as_deref().filter(|_| pin_wire),
+                )
+            }) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && !offered.is_empty() => break,
+                other => other?,
+            };
+            // A durable commit can straddle a contact boundary even if lock
+            // acquisition was fast. Never send on an obsolete route. Keep
+            // the durable retry if the link closed during the commit.
+            if let Some(plan) = native_routes::active() {
+                let send_at =
+                    dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+                if !contact_open(contact)
+                    || wire_contact(&plan, store, frame, send_at, wire.len())
+                        != Some(contact.trailing_zeros() as usize)
+                {
+                    break;
+                }
+            }
             offer.trace("offer");
             outstanding.borrow_mut().push(offer);
         }
@@ -1525,16 +1624,24 @@ fn send_connected_frame(
             }
         }
         offered.push(frame[..16].try_into().unwrap());
+        // Only the durable subject and its compact offer metadata are needed
+        // to match CCS now. Free both wire images and the sender slot before
+        // waiting for a reply or selecting the next member of this batch.
+        drop(protected);
+        drop(image);
+        drop(first.take());
+        drop(current.take());
         loop {
             let reply = replies.borrow_mut().pop_front();
             let Some(reply) = reply else { break };
             id += 1;
             duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
         }
-        // Only extend a primary transit burst for its original destination. Release
-        // other routes and local traffic to the normal scheduler between sessions.
+        // Extend only the original transit lane or local graph destination.
+        // Each new subject goes through the entire route, security and durable
+        // offer path again. A TCPCL ACK alone cannot retire a custody subject.
         if offered.len() < burst
-            && transit.is_some()
+            && (transit.is_some() || source_batch.is_some())
             && custody.is_some()
             && !refused.get()
             && contact_open(contact)
@@ -1546,13 +1653,31 @@ fn send_connected_frame(
                 // Re-read each still-pending row and check route/window again in the send loop.
                 let mut next = None;
                 while let Some(id) = ids.pop_front() {
-                    if let Some(candidate) = burst_candidate(store.reserved_frame(Some(id)))? {
-                        if transit_destination(&candidate[16..], relay_node).is_some()
-                            && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
-                        {
+                    // A stale row can be skipped, but pressure ends this burst.
+                    // Do not retry every remaining ID against a saturated pool.
+                    let candidate = match store.reserved_send(Some(id)) {
+                        Ok(None) => continue,
+                        other => burst_candidate(other)?,
+                    };
+                    if let Some(candidate) = candidate {
+                        let Some(wire) = candidate.get(16..) else {
+                            continue;
+                        };
+                        let compatible = match source_batch {
+                            Some((local, dest)) => {
+                                source_batch_destination(wire, local) == Some(dest)
+                            }
+                            None => {
+                                transit_destination(wire, relay_node).is_some()
+                                    && custody_transfer(wire).is_ok_and(|ct| ct.is_some())
+                            }
+                        };
+                        if compatible {
                             next = Some(candidate);
                             break;
                         }
+                    } else {
+                        break;
                     }
                 }
                 next
@@ -1781,12 +1906,20 @@ fn dispatch_graph(
     if ready == 0 {
         return Ok(0);
     }
+    let budget = Budget::node()?;
+    let mut deferred = None;
     let mut visited = 0;
     let mut batches = vec![std::collections::VecDeque::new(); slots.len()];
     store
         .visit_eligible_ref(now, |seq, frame| {
             visited += 1;
             if !DispatchClaim::held(frame) {
+                // A saturated bulk sender must not block shorter traffic.
+                // Skip costly wire sizing for rows we cannot currently copy.
+                if !budget.outbound_ready(frame.len(), Duration::ZERO) {
+                    deferred = Some(deferred.map_or(frame.len(), |n: usize| n.min(frame.len())));
+                    return true;
+                }
                 if let Some(id) = planned_contact(plan, store, frame, now, key) {
                     let bit = 1u32 << id;
                     if ready & bit != 0 {
@@ -1808,6 +1941,11 @@ fn dispatch_graph(
                 slot.ready.store(true, Ordering::Release);
             }
         }
+    }
+    // A lease may have been released between the scan and this wait. Check
+    // capacity under the allocator lock instead of relying on an edge alone.
+    if deferred.is_some_and(|n| budget.outbound_ready(n, Duration::from_millis(10))) {
+        events::SEND.notify();
     }
     Ok(visited)
 }
@@ -1843,7 +1981,7 @@ fn forward_tcpcl_route(
     };
     send_connected_frame(
         store,
-        frame,
+        owned,
         socket,
         timeout,
         local,
@@ -2145,7 +2283,11 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     Ok::<_, std::io::Error>(())
                 })();
                 if let Err(error) = result {
-                    eprintln!("Rust BPNode report handoff: {error}");
+                    if retry_queue_pressure(&error) {
+                        idle = Duration::ZERO;
+                    } else {
+                        eprintln!("Rust BPNode report handoff: {error}");
+                    }
                 }
                 if path.is_some() {
                     idle = idle.min(next_expiry.saturating_duration_since(Instant::now()));
@@ -2210,7 +2352,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             }
                             let Some(seq) = ids.pop_front() else { continue };
                             scheduled = ids;
-                            queue.reserved_frame(Some(seq))
+                            queue.reserved_send(Some(seq))
                         } else {
                             if !events::SEND.wait(&stop, &mut seen, pacing, idle) {
                                 break;
@@ -2246,8 +2388,11 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 graph_mode.then_some(&mut scheduled),
                             )
                         });
+                        let retry = result.as_ref().err().is_some_and(retry_queue_pressure);
                         if let Err(error) = &result {
-                            eprintln!("Rust BPNode forward: {error}");
+                            if !retry {
+                                eprintln!("Rust BPNode forward: {error}");
+                            }
                         }
                         if graph_mode {
                             // The graph maintenance worker still expires bundles
@@ -2262,7 +2407,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             }
                             ready.store(true, Ordering::Release);
                             events::SEND.notify();
-                        } else if matches!(result, Ok(true)) {
+                        } else if retry || matches!(result, Ok(true)) {
                             idle = Duration::ZERO;
                         } else if let Some(now) = dtn_now_ms() {
                             // Static senders own expiry, even during long outages.
@@ -2330,7 +2475,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     }
                     Ok(sent.is_some())
                 })();
-                idle = if matches!(result, Ok(true)) {
+                idle = if matches!(result, Ok(true))
+                    || result.as_ref().err().is_some_and(retry_queue_pressure)
+                {
                     Duration::ZERO
                 } else {
                     dtn_now_ms()
@@ -2443,7 +2590,12 @@ fn receive_tcpcl_with_limit(
             "unexpected TCPCL peer identity",
         ));
     }
-    let mut duplex = DuplexInbox::with_budget(Budget::node()?);
+    // This worker holds no outbound data permit. Briefly backpressure the
+    // stream on a fresh transfer. The absolute socket deadline still applies.
+    let mut duplex = DuplexInbox::with_ingress_wait(
+        Budget::node()?,
+        (timeout / 10).min(Duration::from_millis(25)),
+    );
     let replies = std::cell::RefCell::new(std::collections::VecDeque::new());
     let received = std::cell::Cell::new(0usize);
     let bytes = std::cell::Cell::new(0usize);
@@ -3610,6 +3762,166 @@ mod tests {
         assert!(inbox.oldest().unwrap().is_none());
     }
 
+    /// SQLite stores a wall-clock deadline. A monotonic sleep can finish
+    /// early against a slewing wall clock, so recheck the actual predicate.
+    /// A stopped or regressing test clock must fail within a finite interval.
+    fn wait_until_retry(due: u64) {
+        let start = Instant::now();
+        loop {
+            let remaining = due.saturating_sub(dtn_now_ms().unwrap());
+            if remaining == 0 {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "retry clock stalled"
+            );
+            thread::sleep(Duration::from_millis(remaining.min(100)));
+        }
+    }
+
+    /// A keyless relay that durably accepts a protected bundle but loses its
+    /// reply must see identical bytes after a source restart. TCPCL ACK alone
+    /// leaves both the source frame and the stable ciphertext pending.
+    #[test]
+    fn protected_source_restarts_after_lost_keyless_acceptance() {
+        use bpsec_bplib_rust::{
+            custody::CustodyTransfer,
+            tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
+        };
+        use std::net::TcpListener;
+        if std::env::var_os("BPNODE_SOURCE_RETRY_CHILD").is_none() {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            for (name, _) in std::env::vars_os() {
+                if name.to_string_lossy().starts_with("RUST_BPNODE_") {
+                    cmd.env_remove(name);
+                }
+            }
+            let output = cmd
+                .args([
+                    "--exact",
+                    "tests::protected_source_restarts_after_lost_keyless_acceptance",
+                ])
+                .env("BPNODE_SOURCE_RETRY_CHILD", "1")
+                .env("RUST_BPNODE_CUSTODY_RETRY_MS", "1")
+                .env("RUST_BPNODE_TCPCL_TIMEOUT_MS", "4000")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+        let now = dtn_now_ms().unwrap();
+        let source = Ipn(10, 0);
+        let relay = Ipn(20, 0);
+        let ct = CustodyTransfer {
+            admin: source,
+            sequence_id: 1,
+            sequence_number: 27,
+        };
+        let mut subject = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: now,
+            sequence: 27,
+            lifetime_ms: 60000,
+            payload: b"restart after a lost signal",
+        };
+        let plain = subject.encode_with_custody_crc32c(ct);
+        let frame = incoming_frame(&plain);
+        let path = std::env::temp_dir().join(format!("bp-retry-{}-{now}.db", std::process::id()));
+        let key = [77; 32];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let inbox = Store::open(":memory:".as_ref()).unwrap();
+            let outbox = Store::open(":memory:".as_ref()).unwrap();
+            let mut first = None;
+            for attempt in 0..2 {
+                let (mut tcp, _) = listener.accept().unwrap();
+                let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
+                    &mut tcp,
+                    Duration::from_secs(4),
+                )
+                .unwrap();
+                let local = SessionInit {
+                    node_id: "ipn:20.0".into(),
+                    keepalive_seconds: 0,
+                    segment_mru: 65536,
+                    transfer_mru: 65536,
+                };
+                let peer = handshake(&mut socket, false, &local).unwrap();
+                let (_, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
+                let reply = stage_transit_custody(
+                    &inbox,
+                    &wire,
+                    relay,
+                    source,
+                    dtn_now_ms().unwrap(),
+                    true,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+                if attempt == 0 {
+                    first = Some(wire);
+                    assert!(inbox.try_flush_report_handoff(&outbox).unwrap());
+                    continue; // Drop the socket after transfer ACK, before sending CCS.
+                }
+                assert_eq!(Some(wire), first);
+                assert!(!inbox.try_flush_report_handoff(&outbox).unwrap());
+                send_bundle(&mut socket, &peer, 1, 65536, &reply).unwrap();
+            }
+            assert_eq!(outbox.pending_sequences(0, 2).unwrap().len(), 1);
+        });
+        let transmit =
+            |db: &Store| send_tcpcl_frame(db, &frame, address, "ipn:10.0", "ipn:20.0", Some(&key));
+        {
+            let db = Store::open(&path).unwrap();
+            db.accept(&frame).unwrap();
+            assert!(transmit(&db).is_err());
+            assert!(db.is_pending(&frame).unwrap());
+            assert!(db.protected_retry(&frame).unwrap().is_some());
+        }
+        let reopened = Store::open(&path).unwrap();
+        assert!(protected_source_image(&reopened, &frame, &plain, &[55; 32], true).is_err());
+        let due = reopened.next_retry_after(0).unwrap().unwrap();
+        subject.payload = b"changed";
+        assert!(protected_source_image(
+            &reopened,
+            &frame,
+            &subject.encode_with_custody_crc32c(ct),
+            &key,
+            true
+        )
+        .is_err());
+        assert!(reopened
+            .arm_transmission(&frame, None, due, due + 200, Duration::ZERO, None)
+            .is_err());
+        assert!(reopened
+            .arm_transmission(
+                &frame,
+                None,
+                due,
+                due + 200,
+                Duration::ZERO,
+                Some(&[11; 40])
+            )
+            .is_err());
+        assert_eq!(reopened.next_retry_after(0).unwrap(), Some(due));
+        wait_until_retry(due);
+        transmit(&reopened).unwrap();
+        worker.join().unwrap();
+        assert!(!reopened.is_pending(&frame).unwrap());
+        assert!(reopened.protected_retry(&frame).unwrap().is_none());
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// Losing the first reply and reopening the store must not assign custody twice.
     #[test]
     fn native_transit_retries_with_a_fresh_bcb_iv_after_restart() {
@@ -3846,10 +4158,14 @@ mod tests {
         let frame = incoming_frame(&original);
         let store = Store::open(Path::new(":memory:")).unwrap();
         store.accept(&frame).unwrap();
+        // Native ingress has opened the inbox before the contact starts.
+        // Keep an independent connection for the peer's durability check.
+        // Schema creation must not consume the timed exchange's I/O budget.
+        let observer = Store::open(Path::new(INBOX)).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::scope(|scope| {
-            let peer = scope.spawn(|| {
+            let peer = scope.spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(2)))
@@ -3867,11 +4183,7 @@ mod tests {
                 let mut reverse = socket.try_clone().unwrap();
                 let (_, actual) = receive_bundle_with_commit(&mut socket, &local, 17000, |_| {
                     send_bundle(&mut reverse, &remote, 7, 64, &incoming)?;
-                    let durable = Store::open(Path::new(INBOX))
-                        .unwrap()
-                        .oldest()
-                        .unwrap()
-                        .unwrap();
+                    let durable = observer.oldest().unwrap().unwrap();
                     assert_eq!(Bundle::decode(&durable[16..]).unwrap(), bundle);
                     Ok(())
                 })
@@ -3896,18 +4208,36 @@ mod tests {
 
         // Mission settings are process-wide. Isolate this route from other tests.
         if std::env::var_os("BPNODE_BURST_TEST_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "tests::interrupted_burst_preserves_unaccepted_subjects",
-                ])
-                .env("BPNODE_BURST_TEST_CHILD", "1")
-                .env("RUST_BPNODE_RELAY_NODE", "43")
-                .status()
-                .unwrap();
-            assert!(status.success());
+            for mode in ["normal", "constrained", "source"] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child
+                    .args([
+                        "--exact",
+                        "tests::interrupted_burst_preserves_unaccepted_subjects",
+                    ])
+                    .env("BPNODE_BURST_TEST_CHILD", mode)
+                    .env("RUST_BPNODE_RELAY_NODE", "43")
+                    .env_remove("RUST_BPNODE_MEMORY_BYTES");
+                if mode == "source" {
+                    child.env_remove("RUST_BPNODE_RELAY_NODE");
+                }
+                if mode != "normal" {
+                    child.env("RUST_BPNODE_MEMORY_BYTES", "65536");
+                }
+                let result = child.output().unwrap();
+                assert!(
+                    result.status.success()
+                        && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                    "{mode}: {result:?}"
+                );
+            }
             return;
         }
+        // Only one 8 KiB send fits. The next transfer must reuse that space
+        // while previous subjects still await CCS on the same connection.
+        let mode = std::env::var("BPNODE_BURST_TEST_CHILD").unwrap();
+        let constrained = mode != "normal";
+        let source = mode == "source";
         let store = Store::open(Path::new(":memory:")).unwrap();
         let now = dtn_now_ms().unwrap();
         let transfer = |n| CustodyTransfer {
@@ -3919,13 +4249,21 @@ mod tests {
             .into_iter()
             .map(|n| {
                 let wire = Bundle {
-                    source: Ipn(41, 1),
-                    destination: Ipn(if n == 1 { 99 } else { 43 }, 1),
+                    source: Ipn(if source { 42 } else { 41 }, 1),
+                    destination: if source && n == 1 {
+                        Ipn(43, 2)
+                    } else {
+                        Ipn(if n == 1 { 99 } else { 43 }, 1)
+                    },
                     report_to: Ipn(0, 0),
                     creation_time_ms: now,
                     sequence: n,
                     lifetime_ms: 60000,
-                    payload: b"bounded burst",
+                    payload: if constrained {
+                        &[42; 8192]
+                    } else {
+                        b"bounded burst"
+                    },
                 }
                 .encode_with_custody_crc32c(transfer(n));
                 let frame = incoming_frame(&wire);
@@ -3944,7 +4282,7 @@ mod tests {
             .unwrap();
             let local = SessionInit {
                 keepalive_seconds: 0,
-                segment_mru: 64,
+                segment_mru: if constrained { 65536 } else { 64 },
                 transfer_mru: 65536,
                 node_id: "ipn:43.0".into(),
             };
@@ -3963,9 +4301,13 @@ mod tests {
             send_bundle(&mut socket, &peer, 2, 64, &refuse).unwrap();
         });
         let socket = std::net::TcpStream::connect(address).unwrap();
+        // Model one graph batch, including a different service on the
+        // same node. That service must retain its original queue position.
+        let mut ids = std::collections::VecDeque::from(store.pending_sequences(0, 10).unwrap());
+        ids.pop_front();
         assert!(send_connected_frame(
             &store,
-            &frames[0],
+            store.reserved_send(None).unwrap().unwrap(),
             socket,
             Duration::from_secs(4),
             "ipn:42.0",
@@ -3974,10 +4316,16 @@ mod tests {
             3,
             None,
             PRIMARY_CONTACT,
-            None,
+            source.then_some(&mut ids),
         )
         .is_err());
         peer.join().unwrap();
+        let usage = Budget::node().unwrap().usage();
+        assert_eq!(usage.denied, 0);
+        assert_eq!(usage.current, 0);
+        if constrained {
+            assert!(usage.peak >= 8192 * 4);
+        }
         for (index, frame) in frames.iter().enumerate() {
             assert_eq!(
                 store
@@ -4096,6 +4444,9 @@ mod tests {
         assert_eq!(transit_wire(&store, &frame, now, 43).unwrap(), wire);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        // Keep the first connection open after the transport ACK. The sender
+        // must end its own wait even when the peer never sends a disposition.
+        let (timed_out, release) = mpsc::channel();
         let receiver = thread::spawn(move || {
             let admin = Ipn(43, 0);
             let mut replies = [
@@ -4149,6 +4500,9 @@ mod tests {
                     continue;
                 }
                 assert_eq!(receive_bundle(&mut socket, &local, 65536).unwrap().1, wire);
+                if index == 0 {
+                    release.recv_timeout(Duration::from_secs(4)).unwrap();
+                }
                 if let Some(reply) = reply.take() {
                     assert_eq!(
                         send_bundle(&mut socket, &peer, 2, 4096, &reply).is_ok(),
@@ -4157,11 +4511,25 @@ mod tests {
                 }
             }
         });
-        for _ in 0..4 {
-            assert!(
-                send_tcpcl_frame(&store, &frame, address, "ipn:42.0", "ipn:43.0", None).is_err()
-            );
+        for index in 0..4 {
+            let error = send_tcpcl_frame(&store, &frame, address, "ipn:42.0", "ipn:43.0", None)
+                .unwrap_err();
+            assert_ne!(error.to_string(), "custody offer no longer eligible");
+            if index == 0 {
+                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+                timed_out.send(()).unwrap();
+            }
             assert_eq!(store.oldest().unwrap().as_deref(), Some(frame.as_slice()));
+            // This test calls the sender directly. Reproduce the scheduler's
+            // eligibility check instead of racing a still-armed offer. A
+            // declined early attempt must never stand in for a peer refusal.
+            let due = store.next_retry_after(0).unwrap().unwrap();
+            assert!(store.oldest_eligible(due - 1, |_| true).unwrap().is_none());
+            assert_eq!(
+                store.oldest_eligible(due, |_| true).unwrap().as_deref(),
+                Some(frame.as_slice())
+            );
+            wait_until_retry(due);
         }
 
         // Expiration works independently of any downstream signal.
@@ -4674,6 +5042,71 @@ mod tests {
         assert_eq!(selected.try_recv().unwrap(), ids);
         assert!(closed.try_recv().is_err());
         assert_eq!(store.pending_sequences(0, 10).unwrap().len(), 3);
+    }
+
+    /// A full outbound allowance must not hide short traffic later in the
+    /// same SQLite snapshot. Re-evaluate the deferred row after permit release.
+    #[test]
+    fn graph_pressure_skips_bulk_without_losing_it() {
+        if std::env::var_os("BPNODE_GRAPH_PRESSURE_CHILD").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::graph_pressure_skips_bulk_without_losing_it",
+                ])
+                .env("BPNODE_GRAPH_PRESSURE_CHILD", "1")
+                .env("RUST_BPNODE_MEMORY_BYTES", "65536")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        }
+        let store = Store::open(":memory:".as_ref()).unwrap();
+        let plan=native_routes::Routes::parse(
+            "cgr 40\nipn:70.0 127.0.0.1:4570 send 50\nlink 40 70 0 50000 10000000 0\nlink 70 50 0 50000 10000000 0"
+        ).unwrap();
+        for sequence in 0..2 {
+            let frame = incoming_frame(
+                &Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: Ipn(0, 0),
+                    creation_time_ms: 900,
+                    sequence,
+                    lifetime_ms: 20000,
+                    payload: if sequence == 0 { &[42; 8192] } else { b"short" },
+                }
+                .encode_with_crc32c(),
+            );
+            store.accept(&frame).unwrap();
+        }
+        let rows = store.pending_sequences(0, 2).unwrap();
+        let (sender, rx) = mpsc::sync_channel(1);
+        let slots = [DispatchSlot {
+            sender,
+            ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }];
+        let pool = Budget::node().unwrap();
+        let permit = pool.reserve_outbound(8192).unwrap();
+        let select = || dispatch_graph(&store, &plan, 1000, None, &slots, 1).unwrap();
+        assert_eq!(select(), 2);
+        assert_eq!(rx.try_recv().unwrap()[0], rows[1]);
+        assert_eq!(pool.usage().denied, 0);
+        let failed = store.reserved_send(Some(rows[0])).err().unwrap();
+        drop(permit);
+        assert!(retry_queue_pressure(&std::io::Error::other(failed)));
+        assert!(!retry_queue_pressure(
+            &std::io::ErrorKind::WouldBlock.into()
+        ));
+        slots[0].ready.store(true, Ordering::Release);
+        assert_eq!(select(), 1);
+        assert_eq!(rx.try_recv().unwrap()[0], rows[0]);
+        assert_eq!(store.pending_sequences(0, 2).unwrap(), rows);
+        assert_eq!(pool.usage().current, 0);
     }
 
     /// Control both algorithms against the same SQLite backlog. Only one of four

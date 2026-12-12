@@ -10,6 +10,8 @@ use std::{io, path::Path, time::Duration};
 
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 const ID_BYTES: usize = 16;
+/// Normal wait for writers outside time-sensitive contact admission.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(feature = "stcp")]
 const ACK: &[u8] = b"ACK1";
 
@@ -53,9 +55,15 @@ impl AsRef<[u8]> for QueuedFrame {
 }
 impl QueuedFrame {
     /// Keep temporary pressure distinguishable from malformed or missing rows.
-    fn copy(frame: &[u8]) -> rusqlite::Result<Self> {
+    fn copy(frame: &[u8], outbound: bool) -> rusqlite::Result<Self> {
         let lease = crate::memory::Budget::node()
-            .and_then(|b| b.reserve(frame.len()))
+            .and_then(|b| {
+                if outbound {
+                    b.reserve_outbound(frame.len())
+                } else {
+                    b.reserve(frame.len())
+                }
+            })
             .map_err(|e| {
                 rusqlite::Error::FromSqlConversionFailure(
                     0,
@@ -82,7 +90,7 @@ impl Store {
     /// Explicit policy for embedded consumers and independent mission queues.
     pub fn open_with_policy(path: &Path, policy: StoragePolicy) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(10))?;
+        db.busy_timeout(WRITE_TIMEOUT)?;
         policy.limit_pages(&db)?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -98,6 +106,11 @@ impl Store {
             CREATE INDEX IF NOT EXISTS retry_timer ON custody_retry(due_ms);
             CREATE TRIGGER IF NOT EXISTS clear_custody_retry AFTER UPDATE OF frame ON records
                 WHEN NEW.frame IS NULL BEGIN DELETE FROM custody_retry WHERE id=NEW.id; END;
+            CREATE TABLE IF NOT EXISTS custody_protected_wire (
+                id BLOB PRIMARY KEY, wire BLOB NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS clear_protected_wire AFTER UPDATE OF frame ON records
+                WHEN NEW.frame IS NULL BEGIN DELETE FROM custody_protected_wire WHERE id=NEW.id; END;
             CREATE TABLE IF NOT EXISTS custody_offer_peers (
                 id BLOB NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(peer,id)
             ) WITHOUT ROWID;
@@ -241,6 +254,21 @@ impl Store {
     /// Copy the oldest live frame for delivery or a nominated dispatch ID.
     /// In both cases reserve only after verifying the row is still live.
     pub fn reserved_frame(&self, sequence: Option<i64>) -> rusqlite::Result<Option<QueuedFrame>> {
+        self.copy_row(sequence, false)
+    }
+
+    /// Reserve an egress row under the concurrent bulk-send allowance.
+    pub fn reserved_send(&self, sequence: Option<i64>) -> rusqlite::Result<Option<QueuedFrame>> {
+        self.copy_row(sequence, true)
+    }
+
+    /// Inspect and copy one row under the same snapshot. Admission never
+    /// waits with a SQLite statement open.
+    fn copy_row(
+        &self,
+        sequence: Option<i64>,
+        outbound: bool,
+    ) -> rusqlite::Result<Option<QueuedFrame>> {
         let sql = if sequence.is_some() {
             "SELECT frame FROM records WHERE frame IS NOT NULL AND sequence=?"
         } else {
@@ -249,7 +277,7 @@ impl Store {
         self.0
             .prepare_cached(sql)?
             .query_row(rusqlite::params_from_iter(sequence), |row| {
-                QueuedFrame::copy(row.get_ref(0)?.as_blob()?)
+                QueuedFrame::copy(row.get_ref(0)?.as_blob()?, outbound)
             })
             .optional()
     }
@@ -265,7 +293,7 @@ impl Store {
             if !matches(frame) {
                 return true;
             }
-            selected = Some(QueuedFrame::copy(frame));
+            selected = Some(QueuedFrame::copy(frame, true));
             false
         })?;
         selected.transpose()
@@ -357,19 +385,108 @@ impl Store {
     /// Record the actual next hop with the retry deadline before exposing the
     /// wire to that peer. A later route change does not change signal authority.
     pub fn arm_peer_offer(&self, frame: &[u8], peer: &str, now: u64, due: u64) -> io::Result<bool> {
-        let tx =
-            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+        self.arm_peer_offer_with_wait(frame, peer, now, due, WRITE_TIMEOUT)
+    }
+
+    /// Bound acquisition of the WAL writer lock during a short contact.
+    /// The normal busy handler is restored on both success and failure. Once
+    /// acquired, the write still commits with FULL durability before exposure.
+    /// A busy writer leaves the frame eligible without arming a phantom retry.
+    pub fn arm_peer_offer_with_wait(
+        &self,
+        frame: &[u8],
+        peer: &str,
+        now: u64,
+        due: u64,
+        wait: Duration,
+    ) -> io::Result<bool> {
+        self.arm_transmission(frame, Some(peer), now, due, wait, None)
+    }
+
+    /// Read a protected source retry under the caller's frame reservation.
+    /// Do not allocate for an oversized or corrupt database entry. The caller
+    /// must authenticate this candidate against the current key and subject.
+    pub fn protected_retry(&self, frame: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.0
+            .prepare_cached("SELECT wire FROM custody_protected_wire WHERE id=?")
+            .map_err(io::Error::other)?
+            .query_row([id(frame)?], |r| {
+                let data = r.get_ref(0)?.as_blob()?;
+                // The native lab profile adds one bounded BCB and no other
+                // extension. Retain the frame's existing workspace ceiling.
+                if data.is_empty() || data.len() > frame.len().saturating_add(256) {
+                    return Err(rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Blob,
+                        Box::new(invalid("invalid protected retry length")),
+                    ));
+                }
+                Ok(data.to_vec())
+            })
+            .optional()
+            .map_err(io::Error::other)
+    }
+
+    /// Atomically arm an offer and pin the original encrypted representation
+    /// before any bytes leave this node. An intervening writer cannot replace
+    /// the protected bytes or silently switch to an unprotected retry. Peer
+    /// authority is recorded only for routing-table deployments.
+    pub fn arm_transmission(
+        &self,
+        frame: &[u8],
+        peer: Option<&str>,
+        now: u64,
+        due: u64,
+        wait: Duration,
+        protected: Option<&[u8]>,
+    ) -> io::Result<bool> {
+        let key = id(frame)?;
+        if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256)) {
+            return Err(invalid("invalid protected retry length"));
+        }
+        let bounded = wait < WRITE_TIMEOUT;
+        if bounded {
+            self.0.busy_timeout(wait).map_err(io::Error::other)?;
+        }
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate);
+        if bounded {
+            self.0
+                .busy_timeout(WRITE_TIMEOUT)
                 .map_err(io::Error::other)?;
+        }
+        let tx = transaction.map_err(|err| {
+            if bounded && err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+                io::Error::new(io::ErrorKind::WouldBlock, err)
+            } else {
+                io::Error::other(err)
+            }
+        })?;
         let armed = tx
             .execute(ARM_RETRY, params![id(frame)?, due, frame, now])
             .map_err(io::Error::other)?
             != 0;
         if armed {
-            tx.execute(
-                "INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)",
-                params![id(frame)?, peer],
-            )
-            .map_err(io::Error::other)?;
+            if let Some(wire) = protected {
+                tx.execute(
+                    "INSERT OR IGNORE INTO custody_protected_wire(id,wire) VALUES (?,?)",
+                    params![key, wire],
+                )
+                .map_err(io::Error::other)?;
+            }
+            let conflict: bool=tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1 AND wire IS NOT ?2)",
+                params![key, protected], |r|r.get(0)).map_err(io::Error::other)?;
+            if conflict {
+                return Err(invalid("conflicting protected custody representation"));
+            }
+            if let Some(peer) = peer {
+                tx.execute(
+                    "INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)",
+                    params![key, peer],
+                )
+                .map_err(io::Error::other)?;
+            }
         }
         tx.commit().map_err(io::Error::other)?;
         Ok(armed)
@@ -526,7 +643,7 @@ impl Store {
         timeout: Duration,
         after_ack: impl FnOnce(&mut StcpConnection, &[u8]),
     ) -> io::Result<Option<usize>> {
-        let Some(frame) = self.reserved_frame(None).map_err(io::Error::other)? else {
+        let Some(frame) = self.reserved_send(None).map_err(io::Error::other)? else {
             return Ok(None);
         };
         let key = id(&frame)?;
@@ -841,7 +958,10 @@ impl Store {
             .prepare_cached("SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT 1")
             .map_err(io::Error::other)?
             .query_row([], |row| {
-                Ok((row.get(0)?, QueuedFrame::copy(row.get_ref(1)?.as_blob()?)?))
+                Ok((
+                    row.get(0)?,
+                    QueuedFrame::copy(row.get_ref(1)?.as_blob()?, false)?,
+                ))
             })
             .optional()
             .map_err(io::Error::other)?;

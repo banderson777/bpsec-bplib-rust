@@ -1,0 +1,364 @@
+--- a/examples/cfs_bpnode_app.rs
++++ b/examples/cfs_bpnode_app.rs
+@@ -1256 +1255,0 @@
+-        protected: Option<&[u8]>,
+@@ -1272,3 +1271,6 @@
+-        let authorized_peer = native_routes::active().is_some().then_some(peer);
+-        if !store.arm_transmission(frame, authorized_peer, now, due, writer_wait, protected)? {
+-            return Err(io::Error::other("custody offer no longer eligible"));
++        if native_routes::active().is_some() {
++            if !store.arm_peer_offer_with_wait(frame, peer, now, due, writer_wait)? {
++                return Err(io::Error::other("custody offer no longer eligible"));
++            }
++        } else {
++            store.arm_custody_retry(frame, now, due)?;
+@@ -1401,22 +1402,0 @@
+-/// Materialize the first BCB once. On retransmission recover its exact wire
+-/// representation across restarts, authenticating it under the current policy.
+-/// This never exports source key material to an intermediate relay.
+-#[cfg(feature = "tcpcl")]
+-fn protected_source_image(
+-    store: &Store,
+-    frame: &[u8],
+-    subject: &[u8],
+-    key: &[u8; 32],
+-    pin: bool,
+-) -> std::io::Result<Vec<u8>> {
+-    use bpsec_bplib_rust::bpsec::{protect_for_pair, validate_protected_retry};
+-    let pair = lunar_pair()?;
+-    if pin {
+-        if let Some(wire) = store.protected_retry(frame)? {
+-            validate_protected_retry(key, subject, &wire, pair).map_err(std::io::Error::other)?;
+-            return Ok(wire);
+-        }
+-    }
+-    protect_for_pair(key, subject, pair).map_err(std::io::Error::other)
+-}
+-
+@@ -1531,6 +1510,0 @@
+-        // A keyless custodian recognizes exact replay bytes. A fresh BCB
+-        // for an unchanged subject would be rejected after a lost signal.
+-        // Never freeze mutable age/forwarding metadata on a clockless frame.
+-        let pin_wire = image.custody.is_some()
+-            && image.transit.is_none()
+-            && matches!(image.subject, std::borrow::Cow::Borrowed(_));
+@@ -1539 +1513,4 @@
+-            .map(|k| protected_source_image(store, frame, &image.subject, k, pin_wire))
++            .map(|k| {
++                bpsec_bplib_rust::bpsec::protect_for_pair(k, &image.subject, lunar_pair()?)
++                    .map_err(io::Error::other)
++            })
+@@ -1583 +1559,0 @@
+-                    protected.as_deref().filter(|_| pin_wire),
+@@ -3765,160 +3740,0 @@
+-    /// SQLite stores a wall-clock deadline. A monotonic sleep can finish
+-    /// early against a slewing wall clock, so recheck the actual predicate.
+-    /// A stopped or regressing test clock must fail within a finite interval.
+-    fn wait_until_retry(due: u64) {
+-        let start = Instant::now();
+-        loop {
+-            let remaining = due.saturating_sub(dtn_now_ms().unwrap());
+-            if remaining == 0 {
+-                return;
+-            }
+-            assert!(
+-                start.elapsed() < Duration::from_secs(4),
+-                "retry clock stalled"
+-            );
+-            thread::sleep(Duration::from_millis(remaining.min(100)));
+-        }
+-    }
+-
+-    /// A keyless relay that durably accepts a protected bundle but loses its
+-    /// reply must see identical bytes after a source restart. TCPCL ACK alone
+-    /// leaves both the source frame and the stable ciphertext pending.
+-    #[test]
+-    fn protected_source_restarts_after_lost_keyless_acceptance() {
+-        use bpsec_bplib_rust::{
+-            custody::CustodyTransfer,
+-            tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
+-        };
+-        use std::net::TcpListener;
+-        if std::env::var_os("BPNODE_SOURCE_RETRY_CHILD").is_none() {
+-            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+-            for (name, _) in std::env::vars_os() {
+-                if name.to_string_lossy().starts_with("RUST_BPNODE_") {
+-                    cmd.env_remove(name);
+-                }
+-            }
+-            let output = cmd
+-                .args([
+-                    "--exact",
+-                    "tests::protected_source_restarts_after_lost_keyless_acceptance",
+-                ])
+-                .env("BPNODE_SOURCE_RETRY_CHILD", "1")
+-                .env("RUST_BPNODE_CUSTODY_RETRY_MS", "1")
+-                .env("RUST_BPNODE_TCPCL_TIMEOUT_MS", "4000")
+-                .output()
+-                .unwrap();
+-            assert!(
+-                output.status.success()
+-                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+-                "{output:?}"
+-            );
+-            return;
+-        }
+-        let now = dtn_now_ms().unwrap();
+-        let source = Ipn(10, 0);
+-        let relay = Ipn(20, 0);
+-        let ct = CustodyTransfer {
+-            admin: source,
+-            sequence_id: 1,
+-            sequence_number: 27,
+-        };
+-        let mut subject = Bundle {
+-            source: Ipn(10, 1),
+-            destination: Ipn(50, 1),
+-            report_to: Ipn(0, 0),
+-            creation_time_ms: now,
+-            sequence: 27,
+-            lifetime_ms: 60000,
+-            payload: b"restart after a lost signal",
+-        };
+-        let plain = subject.encode_with_custody_crc32c(ct);
+-        let frame = incoming_frame(&plain);
+-        let path = std::env::temp_dir().join(format!("bp-retry-{}-{now}.db", std::process::id()));
+-        let key = [77; 32];
+-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+-        let address = listener.local_addr().unwrap();
+-        let worker = thread::spawn(move || {
+-            let inbox = Store::open(":memory:".as_ref()).unwrap();
+-            let outbox = Store::open(":memory:".as_ref()).unwrap();
+-            let mut first = None;
+-            for attempt in 0..2 {
+-                let (mut tcp, _) = listener.accept().unwrap();
+-                let mut socket = bpsec_bplib_rust::connection::DeadlineStream::new(
+-                    &mut tcp,
+-                    Duration::from_secs(4),
+-                )
+-                .unwrap();
+-                let local = SessionInit {
+-                    node_id: "ipn:20.0".into(),
+-                    keepalive_seconds: 0,
+-                    segment_mru: 65536,
+-                    transfer_mru: 65536,
+-                };
+-                let peer = handshake(&mut socket, false, &local).unwrap();
+-                let (_, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
+-                let reply = stage_transit_custody(
+-                    &inbox,
+-                    &wire,
+-                    relay,
+-                    source,
+-                    dtn_now_ms().unwrap(),
+-                    true,
+-                    None,
+-                )
+-                .unwrap()
+-                .unwrap();
+-                if attempt == 0 {
+-                    first = Some(wire);
+-                    assert!(inbox.try_flush_report_handoff(&outbox).unwrap());
+-                    continue; // Drop the socket after transfer ACK, before sending CCS.
+-                }
+-                assert_eq!(Some(wire), first);
+-                assert!(!inbox.try_flush_report_handoff(&outbox).unwrap());
+-                send_bundle(&mut socket, &peer, 1, 65536, &reply).unwrap();
+-            }
+-            assert_eq!(outbox.pending_sequences(0, 2).unwrap().len(), 1);
+-        });
+-        let transmit =
+-            |db: &Store| send_tcpcl_frame(db, &frame, address, "ipn:10.0", "ipn:20.0", Some(&key));
+-        {
+-            let db = Store::open(&path).unwrap();
+-            db.accept(&frame).unwrap();
+-            assert!(transmit(&db).is_err());
+-            assert!(db.is_pending(&frame).unwrap());
+-            assert!(db.protected_retry(&frame).unwrap().is_some());
+-        }
+-        let reopened = Store::open(&path).unwrap();
+-        assert!(protected_source_image(&reopened, &frame, &plain, &[55; 32], true).is_err());
+-        let due = reopened.next_retry_after(0).unwrap().unwrap();
+-        subject.payload = b"changed";
+-        assert!(protected_source_image(
+-            &reopened,
+-            &frame,
+-            &subject.encode_with_custody_crc32c(ct),
+-            &key,
+-            true
+-        )
+-        .is_err());
+-        assert!(reopened
+-            .arm_transmission(&frame, None, due, due + 200, Duration::ZERO, None)
+-            .is_err());
+-        assert!(reopened
+-            .arm_transmission(
+-                &frame,
+-                None,
+-                due,
+-                due + 200,
+-                Duration::ZERO,
+-                Some(&[11; 40])
+-            )
+-            .is_err());
+-        assert_eq!(reopened.next_retry_after(0).unwrap(), Some(due));
+-        wait_until_retry(due);
+-        transmit(&reopened).unwrap();
+-        worker.join().unwrap();
+-        assert!(!reopened.is_pending(&frame).unwrap());
+-        assert!(reopened.protected_retry(&frame).unwrap().is_none());
+-        drop(reopened);
+-        std::fs::remove_file(path).unwrap();
+-    }
+-
+@@ -4161,4 +3976,0 @@
+-        // Native ingress has opened the inbox before the contact starts.
+-        // Keep an independent connection for the peer's durability check.
+-        // Schema creation must not consume the timed exchange's I/O budget.
+-        let observer = Store::open(Path::new(INBOX)).unwrap();
+@@ -4168 +3980 @@
+-            let peer = scope.spawn(move || {
++            let peer = scope.spawn(|| {
+@@ -4186 +3998,5 @@
+-                    let durable = observer.oldest().unwrap().unwrap();
++                    let durable = Store::open(Path::new(INBOX))
++                        .unwrap()
++                        .oldest()
++                        .unwrap()
++                        .unwrap();
+@@ -4447,3 +4262,0 @@
+-        // Keep the first connection open after the transport ACK. The sender
+-        // must end its own wait even when the peer never sends a disposition.
+-        let (timed_out, release) = mpsc::channel();
+@@ -4503,3 +4315,0 @@
+-                if index == 0 {
+-                    release.recv_timeout(Duration::from_secs(4)).unwrap();
+-                }
+@@ -4514,8 +4324,4 @@
+-        for index in 0..4 {
+-            let error = send_tcpcl_frame(&store, &frame, address, "ipn:42.0", "ipn:43.0", None)
+-                .unwrap_err();
+-            assert_ne!(error.to_string(), "custody offer no longer eligible");
+-            if index == 0 {
+-                assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+-                timed_out.send(()).unwrap();
+-            }
++        for _ in 0..4 {
++            assert!(
++                send_tcpcl_frame(&store, &frame, address, "ipn:42.0", "ipn:43.0", None).is_err()
++            );
+@@ -4523,10 +4328,0 @@
+-            // This test calls the sender directly. Reproduce the scheduler's
+-            // eligibility check instead of racing a still-armed offer. A
+-            // declined early attempt must never stand in for a peer refusal.
+-            let due = store.next_retry_after(0).unwrap().unwrap();
+-            assert!(store.oldest_eligible(due - 1, |_| true).unwrap().is_none());
+-            assert_eq!(
+-                store.oldest_eligible(due, |_| true).unwrap().as_deref(),
+-                Some(frame.as_slice())
+-            );
+-            wait_until_retry(due);
+--- a/src/host_custody.rs
++++ b/src/host_custody.rs
+@@ -109,5 +108,0 @@
+-            CREATE TABLE IF NOT EXISTS custody_protected_wire (
+-                id BLOB PRIMARY KEY, wire BLOB NOT NULL
+-            ) WITHOUT ROWID;
+-            CREATE TRIGGER IF NOT EXISTS clear_protected_wire AFTER UPDATE OF frame ON records
+-                WHEN NEW.frame IS NULL BEGIN DELETE FROM custody_protected_wire WHERE id=NEW.id; END;
+@@ -403,44 +397,0 @@
+-        self.arm_transmission(frame, Some(peer), now, due, wait, None)
+-    }
+-
+-    /// Read a protected source retry under the caller's frame reservation.
+-    /// Do not allocate for an oversized or corrupt database entry. The caller
+-    /// must authenticate this candidate against the current key and subject.
+-    pub fn protected_retry(&self, frame: &[u8]) -> io::Result<Option<Vec<u8>>> {
+-        self.0
+-            .prepare_cached("SELECT wire FROM custody_protected_wire WHERE id=?")
+-            .map_err(io::Error::other)?
+-            .query_row([id(frame)?], |r| {
+-                let data = r.get_ref(0)?.as_blob()?;
+-                // The native lab profile adds one bounded BCB and no other
+-                // extension. Retain the frame's existing workspace ceiling.
+-                if data.is_empty() || data.len() > frame.len().saturating_add(256) {
+-                    return Err(rusqlite::Error::FromSqlConversionFailure(
+-                        0,
+-                        rusqlite::types::Type::Blob,
+-                        Box::new(invalid("invalid protected retry length")),
+-                    ));
+-                }
+-                Ok(data.to_vec())
+-            })
+-            .optional()
+-            .map_err(io::Error::other)
+-    }
+-
+-    /// Atomically arm an offer and pin the original encrypted representation
+-    /// before any bytes leave this node. An intervening writer cannot replace
+-    /// the protected bytes or silently switch to an unprotected retry. Peer
+-    /// authority is recorded only for routing-table deployments.
+-    pub fn arm_transmission(
+-        &self,
+-        frame: &[u8],
+-        peer: Option<&str>,
+-        now: u64,
+-        due: u64,
+-        wait: Duration,
+-        protected: Option<&[u8]>,
+-    ) -> io::Result<bool> {
+-        let key = id(frame)?;
+-        if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256)) {
+-            return Err(invalid("invalid protected retry length"));
+-        }
+@@ -470,20 +421,5 @@
+-            if let Some(wire) = protected {
+-                tx.execute(
+-                    "INSERT OR IGNORE INTO custody_protected_wire(id,wire) VALUES (?,?)",
+-                    params![key, wire],
+-                )
+-                .map_err(io::Error::other)?;
+-            }
+-            let conflict: bool=tx.query_row(
+-                "SELECT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1 AND wire IS NOT ?2)",
+-                params![key, protected], |r|r.get(0)).map_err(io::Error::other)?;
+-            if conflict {
+-                return Err(invalid("conflicting protected custody representation"));
+-            }
+-            if let Some(peer) = peer {
+-                tx.execute(
+-                    "INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)",
+-                    params![key, peer],
+-                )
+-                .map_err(io::Error::other)?;
+-            }
++            tx.execute(
++                "INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)",
++                params![id(frame)?, peer],
++            )
++            .map_err(io::Error::other)?;
+--- a/src/bpsec.rs
++++ b/src/bpsec.rs
+@@ -97,22 +96,0 @@
+-}
+-
+-/// Reuse exact ciphertext only after verifying the current key, pair, primary
+-/// block, extension bytes (including custody), and payload. Local decryption
+-/// regenerates the payload CRC, so compare data rather than that CRC encoding.
+-/// A failed check must never fall back to a new IV for the same pending offer.
+-pub fn validate_protected_retry(
+-    key: &[u8; 32],
+-    plain: &[u8],
+-    wire: &[u8],
+-    pair: LunarPair,
+-) -> Result<(), &'static str> {
+-    let (original, _) = pair_layout(plain, pair)?;
+-    let opened = unprotect_for_pair(key, wire, pair)?;
+-    let decoded = parse(&opened)?;
+-    if original.primary != decoded.primary
+-        || original.extensions != decoded.extensions
+-        || original.payload != decoded.payload
+-    {
+-        return Err("protected retry does not match custody subject");
+-    }
+-    Ok(())

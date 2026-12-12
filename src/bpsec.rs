@@ -96,6 +96,28 @@ pub fn protect_for_pair(
     Ok(out)
 }
 
+/// Reuse exact ciphertext only after verifying the current key, pair, primary
+/// block, extension bytes (including custody), and payload. Local decryption
+/// regenerates the payload CRC, so compare data rather than that CRC encoding.
+/// A failed check must never fall back to a new IV for the same pending offer.
+pub fn validate_protected_retry(
+    key: &[u8; 32],
+    plain: &[u8],
+    wire: &[u8],
+    pair: LunarPair,
+) -> Result<(), &'static str> {
+    let (original, _) = pair_layout(plain, pair)?;
+    let opened = unprotect_for_pair(key, wire, pair)?;
+    let decoded = parse(&opened)?;
+    if original.primary != decoded.primary
+        || original.extensions != decoded.extensions
+        || original.payload != decoded.payload
+    {
+        return Err("protected retry does not match custody subject");
+    }
+    Ok(())
+}
+
 /// Validate that the configured pair can protect this outbound bundle.
 fn pair_layout(plain: &[u8], pair: LunarPair) -> Result<(Layout<'_>, u64), &'static str> {
     let layout = parse(plain)?;

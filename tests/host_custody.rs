@@ -573,3 +573,99 @@ fn accepted_frame_is_not_replaced_by_a_late_expiration_report() {
     store.replace_with_report(&subject, &report).unwrap();
     assert!(store.oldest().unwrap().is_none());
 }
+
+/// A locked source database must not consume a complete contact, authorize
+/// an unsent downstream peer, or make the retained bundle ineligible.
+#[test]
+fn bounded_offer_lock_preserves_eligibility_and_retry_authority() {
+    let path = std::env::temp_dir().join(format!(
+        "bpnode-busy-{}-{}.db",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = Store::open(&path).unwrap();
+    let frame = [23; 128];
+    store.accept(&frame).unwrap();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let peer = "ipn:70.0";
+    let start = std::time::Instant::now();
+    let error = store
+        .arm_peer_offer_with_wait(&frame, peer, 10, 60, Duration::from_millis(5))
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(store.oldest_eligible(10, |_| true).unwrap().unwrap(), frame);
+    assert!(store
+        .oldest_offered_match(peer, |_| true)
+        .unwrap()
+        .is_none());
+    other.execute_batch("ROLLBACK").unwrap();
+    assert!(store
+        .arm_peer_offer_with_wait(&frame, peer, 11, 61, Duration::ZERO)
+        .unwrap());
+    drop(other);
+    drop(store);
+    let reopened = Store::open(&path).unwrap();
+    assert!(reopened.oldest_eligible(60, |_| true).unwrap().is_none());
+    assert_eq!(
+        reopened
+            .oldest_offered_match(peer, |_| true)
+            .unwrap()
+            .unwrap(),
+        frame
+    );
+    assert_eq!(
+        reopened.oldest_eligible(61, |_| true).unwrap().unwrap(),
+        frame
+    );
+    drop(reopened);
+    fs::remove_file(path).unwrap();
+}
+
+/// Protected wire images follow the retained subject through expiry. A
+/// conflicting report must roll back retirement and all its cleanup triggers.
+/// Subsequent successful retirement must leave only the report deliverable.
+#[test]
+fn protected_wire_expiry_is_atomic_with_deletion_report() {
+    let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let subject = [51; 128];
+    let wire = [84; 192];
+    let peer = "ipn:20.0";
+    store.accept(&subject).unwrap();
+    for invalid in [&[][..], &[0; 385][..]] {
+        assert!(store
+            .arm_transmission(&subject, Some(peer), 1, 50, Duration::ZERO, Some(invalid))
+            .is_err());
+        assert!(store.protected_retry(&subject).unwrap().is_none());
+        assert_eq!(store.next_retry_after(0).unwrap(), None);
+    }
+    assert!(store
+        .arm_transmission(&subject, Some(peer), 1, 50, Duration::ZERO, Some(&wire))
+        .unwrap());
+
+    let mut conflicting = subject;
+    conflicting[32] ^= 1;
+    assert!(store.replace_with_report(&subject, &conflicting).is_err());
+    assert!(store.is_pending(&subject).unwrap());
+    assert_eq!(store.protected_retry(&subject).unwrap().unwrap(), wire);
+    assert_eq!(store.next_retry_after(0).unwrap(), Some(50));
+    assert_eq!(
+        store.oldest_offered_match(peer, |_| true).unwrap().unwrap(),
+        subject
+    );
+
+    let report = [52; 128];
+    store.replace_with_report(&subject, &report).unwrap();
+    assert_eq!(store.oldest().unwrap().unwrap(), report);
+    assert!(!store.is_pending(&subject).unwrap());
+    assert!(store.protected_retry(&subject).unwrap().is_none());
+    assert_eq!(store.next_retry_after(0).unwrap(), None);
+    assert!(store
+        .oldest_offered_match(peer, |_| true)
+        .unwrap()
+        .is_none());
+}

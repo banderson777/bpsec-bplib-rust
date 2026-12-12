@@ -43,11 +43,14 @@ impl StcpConnection {
     pub(crate) fn receive_reserved(&mut self) -> io::Result<(Vec<u8>, crate::memory::Lease)> {
         self.transfer(|stream, limit| {
             let mut frame = Vec::new();
+            // Only fresh data admissions wait, never the custody ACK reader.
+            let wait = (stream.remaining()? / 10).min(Duration::from_millis(25));
             let lease = crate::stcp::read_reserved(
                 stream,
                 limit,
                 &mut frame,
                 crate::memory::Budget::node()?,
+                wait,
             )?;
             Ok((frame, lease))
         })

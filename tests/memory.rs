@@ -221,3 +221,209 @@ fn tcpcl_growth_refusal_then_retry() {
     assert_eq!(budget.usage().denied, 1);
     assert_eq!(budget.usage().current, 0);
 }
+
+/// Coordinate using the recorded wait state rather than guessing thread timing.
+fn await_waiter(pool: &Budget) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while pool.usage().waiting == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected a blocked worker"
+        );
+        thread::yield_now();
+    }
+}
+
+/// Keep one large-frame path available even when the frame exceeds half the
+/// data allowance. Parallel senders must leave room for simultaneous ingress.
+#[test]
+fn outgoing_limit_scales_and_preserves_control_space() {
+    use std::time::Duration;
+    let pool = Budget::new(131072).unwrap();
+    let bulk = pool.reserve_outbound(8320).unwrap();
+    let denied = pool.reserve_outbound(8320).err().unwrap();
+    assert_eq!(denied.kind(), io::ErrorKind::WouldBlock);
+    assert!(!pool.retry_ready(&denied, Duration::ZERO));
+    let input = pool.reserve(8320).unwrap();
+    let handoff = pool.reserve(8320).unwrap();
+    let signal = pool.reserve_outbound(4096).unwrap();
+    assert_eq!(pool.usage().outbound, 33280);
+    drop((bulk, input, handoff, signal));
+    assert!(pool.retry_ready(&denied, Duration::ZERO));
+    assert!(!pool.retry_ready(&io::Error::from(io::ErrorKind::WouldBlock), Duration::ZERO));
+    let largest = pool.reserve_outbound(28672).unwrap();
+    assert!(pool.reserve_outbound(4096).is_ok());
+    drop(largest);
+    assert_eq!(pool.usage().outbound, 0);
+    assert_eq!(pool.usage().current, 0);
+    let roomy = Budget::new(393216).unwrap();
+    let senders: Vec<_> = (0..5)
+        .map(|_| roomy.reserve_outbound(8320).unwrap())
+        .collect();
+    assert!(roomy.reserve_outbound(8320).is_err());
+    drop(senders);
+    assert_eq!(roomy.usage().outbound, 0);
+    let unlimited = Budget::default();
+    assert!(unlimited.outbound_ready(usize::MAX, Duration::MAX));
+}
+
+/// A late release must neither strand the sender nor become an unconditional
+/// permit. Unrelated smaller releases cannot satisfy an outbound quota.
+#[test]
+fn release_wakes_only_eligible_senders() {
+    use std::time::Duration;
+    let pool = Budget::new(65536).unwrap();
+    let held = pool.reserve_outbound(8000).unwrap();
+    let other = pool.reserve(100).unwrap();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| pool.outbound_ready(8000, Duration::from_secs(3)));
+        await_waiter(&pool);
+        drop(other);
+        assert!(!pool.outbound_ready(8000, Duration::ZERO));
+        drop(held);
+        assert!(waiter.join().unwrap());
+    });
+    assert_eq!(pool.usage().waiting, 0);
+    assert_eq!(pool.usage().waits, 1);
+    assert!(pool.outbound_ready(8000, Duration::MAX));
+    assert_eq!(pool.usage().waits, 1);
+}
+
+/// Check finite pressure timeout and impossible requests. Neither case may
+/// leak a waiter or inflate the charge of the successful worker.
+#[test]
+fn bounded_admission_times_out_and_overflow_never_sleeps() {
+    use std::time::Duration;
+    let pool = Budget::new(65536).unwrap();
+    let held = pool.reserve(14000).unwrap();
+    assert_eq!(
+        pool.reserve_wait(8192, Duration::from_millis(5))
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!pool.outbound_ready(usize::MAX, Duration::from_secs(1)));
+    assert!(pool.reserve_wait(14337, Duration::from_secs(1)).is_err());
+    assert_eq!(pool.usage().waits, 1);
+    assert_eq!(pool.usage().denied, 2);
+    assert_eq!(pool.usage().waiting, 0);
+    assert_eq!(pool.usage().current, 56000);
+    drop(held);
+    assert_eq!(pool.usage().current, 0);
+}
+
+/// Exercise a complete TCPCL transfer blocked on a different worker. The peer
+/// should see exactly one final ACK after durable acceptance and no refusal.
+#[cfg(all(feature = "tcpcl", unix))]
+#[test]
+fn tcpcl_release_during_admission_avoids_refusal() {
+    use bpsec_bplib_rust::{
+        host_custody::Store,
+        tcpcl::{send_bundle, DuplexInbox, SessionInit},
+    };
+    use std::{os::unix::net::UnixStream, time::Duration};
+    let pool = Budget::new(65536).unwrap();
+    let held = pool.reserve(8192).unwrap();
+    let (mut tx, mut rx) = UnixStream::pair().unwrap();
+    let timeout = Duration::from_secs(4);
+    for stream in [&tx, &rx] {
+        stream.set_read_timeout(Some(timeout)).unwrap();
+        stream.set_write_timeout(Some(timeout)).unwrap();
+    }
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 8192,
+        transfer_mru: 8192,
+        node_id: "ipn:1.0".into(),
+    };
+    let payload = vec![15; 8192];
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| send_bundle(&mut tx, &local, 7, 8192, &payload));
+        let receiver = scope.spawn(|| {
+            let sink = Store::open(":memory:".as_ref()).unwrap();
+            let mut inbox = DuplexInbox::with_ingress_wait(&pool, Duration::from_secs(3));
+            inbox
+                .receive_with_commit(&mut rx, &local, &mut |frame| sink.accept(frame))
+                .unwrap();
+            assert_eq!(sink.oldest().unwrap().unwrap(), payload);
+        });
+        await_waiter(&pool);
+        assert!(!sender.is_finished());
+        drop(held);
+        sender.join().unwrap().unwrap();
+        receiver.join().unwrap();
+    });
+    assert_eq!(pool.usage().waits, 1);
+    assert_eq!(pool.usage().denied, 0);
+    assert_eq!(pool.usage().current, 0);
+}
+
+/// Two endpoints sending simultaneously must never wait for their own bulk
+/// leases to be released before handling the reverse transfer. A constrained
+/// pair refuses promptly. With more room both commit before their final ACK.
+#[cfg(all(feature = "tcpcl", unix))]
+#[test]
+fn crossed_tcpcl_offers_cannot_wait_for_each_others_memory() {
+    use bpsec_bplib_rust::tcpcl::{DuplexInbox, SessionInit};
+    use std::{os::unix::net::UnixStream, sync::mpsc, time::Duration};
+    for (limit, succeeds) in [(65536, false), (131072, true)] {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (done, results) = mpsc::channel();
+        let mut workers = Vec::new();
+        for (mut socket, id) in [(a, 1u8), (b, 2u8)] {
+            let done = done.clone();
+            workers.push(thread::spawn(move || {
+                let timeout = Duration::from_secs(3);
+                socket.set_read_timeout(Some(timeout)).unwrap();
+                socket.set_write_timeout(Some(timeout)).unwrap();
+                let init = |node| SessionInit {
+                    keepalive_seconds: 0,
+                    segment_mru: 8192,
+                    transfer_mru: 8192,
+                    node_id: format!("ipn:{node}.0"),
+                };
+                let pool = Budget::new(limit).unwrap();
+                let held = pool.reserve_outbound(8192).unwrap();
+                let mut inbox = DuplexInbox::with_budget(&pool);
+                let mut commits = 0;
+                let result = inbox.send_with_commit(
+                    &mut socket,
+                    &init(id),
+                    &init(3 - id),
+                    u64::from(id),
+                    8192,
+                    &[id; 8192],
+                    &mut |bytes| {
+                        assert_eq!(bytes, &[3 - id; 8192]);
+                        commits += 1;
+                        Ok(())
+                    },
+                );
+                drop(inbox);
+                drop(held);
+                done.send((result, commits, pool.usage())).unwrap();
+                // Keep both sockets open until both refusal writes finish.
+                socket
+            }));
+        }
+        drop(done);
+        for _ in 0..2 {
+            let (outcome, commits, usage) = results.recv_timeout(Duration::from_secs(2)).unwrap();
+            if succeeds {
+                outcome.unwrap();
+            } else {
+                assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            }
+            assert_eq!(commits, usize::from(succeeds));
+            assert_eq!(
+                (usage.waits, usage.waiting, usage.current, usage.outbound),
+                (0, 0, 0, 0)
+            );
+            assert_eq!(usage.denied, u64::from(!succeeds));
+        }
+        for worker in workers {
+            drop(worker.join().unwrap());
+        }
+    }
+}

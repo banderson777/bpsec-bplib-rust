@@ -1,0 +1,162 @@
+--- a/examples/cfs_bpnode_app.rs
++++ b/examples/cfs_bpnode_app.rs
+@@ -1255 +1254,0 @@
+-        writer_wait: Duration,
+@@ -1272 +1271 @@
+-            if !store.arm_peer_offer_with_wait(frame, peer, now, due, writer_wait)? {
++            if !store.arm_peer_offer(frame, peer, now, due)? {
+@@ -1403,9 +1401,0 @@
+-/// Only locally originated, unprotected stored subjects with local custody
+-/// qualify for a source batch. Every member must name the same endpoint,
+-/// including service. Endpoint protection is applied separately at transmit.
+-#[cfg(feature = "tcpcl")]
+-fn source_batch_destination(wire: &[u8], local: Ipn) -> Option<Ipn> {
+-    let (bundle, transfer) = Bundle::decode_local_with_custody(wire).ok()?;
+-    (bundle.source.0 == local.0 && transfer?.admin == local).then_some(bundle.destination)
+-}
+-
+@@ -1457,9 +1446,0 @@
+-    // Only graph dispatch supplies pre-ranked IDs for source batching.
+-    // Static and alternate routes retain their existing session policy.
+-    let source_batch = if scheduled.is_some() && relay_node.is_none() && burst > 1 {
+-        tcpcl_admin_eid(local_node).ok().and_then(|local| {
+-            source_batch_destination(initial.as_ref().get(16..)?, local).map(|dest| (local, dest))
+-        })
+-    } else {
+-        None
+-    };
+@@ -1547,31 +1528 @@
+-            // Source admission can otherwise hold this session behind the
+-            // default 10 s database busy timeout. End a busy batch promptly
+-            // and collect earlier signals without exposing an unarmed offer.
+-            let writer_wait = (timeout / 10).min(Duration::from_millis(25));
+-            let offer = match trace_tcpcl("arm", || {
+-                CustodyOffer::arm(
+-                    store,
+-                    frame,
+-                    bundle,
+-                    transfer,
+-                    now,
+-                    expected_peer,
+-                    writer_wait,
+-                )
+-            }) {
+-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && !offered.is_empty() => break,
+-                other => other?,
+-            };
+-            // A durable commit can straddle a contact boundary even if lock
+-            // acquisition was fast. Never send on an obsolete route. Keep
+-            // the durable retry if the link closed during the commit.
+-            if let Some(plan) = native_routes::active() {
+-                let send_at =
+-                    dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+-                if !contact_open(contact)
+-                    || wire_contact(&plan, store, frame, send_at, wire.len())
+-                        != Some(contact.trailing_zeros() as usize)
+-                {
+-                    break;
+-                }
+-            }
++            let offer = CustodyOffer::arm(store, frame, bundle, transfer, now, expected_peer)?;
+@@ -1616,3 +1567,2 @@
+-        // Extend only the original transit lane or local graph destination.
+-        // Each new subject goes through the entire route, security and durable
+-        // offer path again. A TCPCL ACK alone cannot retire a custody subject.
++        // Only extend a primary transit burst for its original destination. Release
++        // other routes and local traffic to the normal scheduler between sessions.
+@@ -1620 +1570 @@
+-            && (transit.is_some() || source_batch.is_some())
++            && transit.is_some()
+@@ -1639,13 +1589,3 @@
+-                        let Some(wire) = candidate.get(16..) else {
+-                            continue;
+-                        };
+-                        let compatible = match source_batch {
+-                            Some((local, dest)) => {
+-                                source_batch_destination(wire, local) == Some(dest)
+-                            }
+-                            None => {
+-                                transit_destination(wire, relay_node).is_some()
+-                                    && custody_transfer(wire).is_ok_and(|ct| ct.is_some())
+-                            }
+-                        };
+-                        if compatible {
++                        if transit_destination(&candidate[16..], relay_node).is_some()
++                            && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
++                        {
+@@ -4027 +3967 @@
+-            for mode in ["normal", "constrained", "source"] {
++            for mode in ["normal", "constrained"] {
+@@ -4037,4 +3977 @@
+-                if mode == "source" {
+-                    child.env_remove("RUST_BPNODE_RELAY_NODE");
+-                }
+-                if mode != "normal" {
++                if mode == "constrained" {
+@@ -4054,3 +3991 @@
+-        let mode = std::env::var("BPNODE_BURST_TEST_CHILD").unwrap();
+-        let constrained = mode != "normal";
+-        let source = mode == "source";
++        let constrained = std::env::var("BPNODE_BURST_TEST_CHILD").unwrap() == "constrained";
+@@ -4068,6 +4003,2 @@
+-                    source: Ipn(if source { 42 } else { 41 }, 1),
+-                    destination: if source && n == 1 {
+-                        Ipn(43, 2)
+-                    } else {
+-                        Ipn(if n == 1 { 99 } else { 43 }, 1)
+-                    },
++                    source: Ipn(41, 1),
++                    destination: Ipn(if n == 1 { 99 } else { 43 }, 1),
+@@ -4120,4 +4050,0 @@
+-        // Model one graph batch, including a different service on the
+-        // same node. That service must retain its original queue position.
+-        let mut ids = std::collections::VecDeque::from(store.pending_sequences(0, 10).unwrap());
+-        ids.pop_front();
+@@ -4135 +4062 @@
+-            source.then_some(&mut ids),
++            None,
+--- a/src/host_custody.rs
++++ b/src/host_custody.rs
+@@ -13,2 +12,0 @@
+-/// Normal wait for writers outside time-sensitive contact admission.
+-const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+@@ -93 +91 @@
+-        db.busy_timeout(WRITE_TIMEOUT)?;
++        db.busy_timeout(Duration::from_secs(10))?;
+@@ -383,33 +381,3 @@
+-        self.arm_peer_offer_with_wait(frame, peer, now, due, WRITE_TIMEOUT)
+-    }
+-
+-    /// Bound acquisition of the WAL writer lock during a short contact.
+-    /// The normal busy handler is restored on both success and failure. Once
+-    /// acquired, the write still commits with FULL durability before exposure.
+-    /// A busy writer leaves the frame eligible without arming a phantom retry.
+-    pub fn arm_peer_offer_with_wait(
+-        &self,
+-        frame: &[u8],
+-        peer: &str,
+-        now: u64,
+-        due: u64,
+-        wait: Duration,
+-    ) -> io::Result<bool> {
+-        let bounded = wait < WRITE_TIMEOUT;
+-        if bounded {
+-            self.0.busy_timeout(wait).map_err(io::Error::other)?;
+-        }
+-        let transaction =
+-            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate);
+-        if bounded {
+-            self.0
+-                .busy_timeout(WRITE_TIMEOUT)
+-                .map_err(io::Error::other)?;
+-        }
+-        let tx = transaction.map_err(|err| {
+-            if bounded && err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+-                io::Error::new(io::ErrorKind::WouldBlock, err)
+-            } else {
+-                io::Error::other(err)
+-            }
+-        })?;
++        let tx =
++            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
++                .map_err(io::Error::other)?;

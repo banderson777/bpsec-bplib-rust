@@ -291,6 +291,15 @@ impl DuplexInbox {
         }
     }
 
+    /// A dedicated ingress worker can defer a fresh transfer briefly instead
+    /// of refusing it immediately. Never enable this on an outbound session
+    /// holding a data reservation. Growth of a partial transfer never waits.
+    pub fn with_ingress_wait(budget: &Budget, wait: std::time::Duration) -> Self {
+        let mut inbox = Self::with_budget(budget);
+        inbox.transfer.admission_wait = wait;
+        inbox
+    }
+
     /// Return an already received bundle or continue reading its segments.
     pub fn receive(
         &mut self,
@@ -542,6 +551,7 @@ fn receive_segments(
 #[derive(Default)]
 struct InboundTransfer {
     budget: Budget,
+    admission_wait: std::time::Duration,
     lease: Option<Lease>,
     declared_length: Option<u64>,
     bundle: Vec<u8>,
@@ -644,7 +654,7 @@ impl InboundTransfer {
                 Some(permit) => permit.grow(next),
                 None => self
                     .budget
-                    .reserve(next)
+                    .reserve_wait(next, self.admission_wait)
                     .map(|permit| self.lease = Some(permit)),
             };
             if let Err(error) = reserve {

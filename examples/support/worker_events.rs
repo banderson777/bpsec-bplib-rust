@@ -222,4 +222,51 @@ mod tests {
         assert_eq!(store.next_retry_after(100).unwrap(), Some(300));
         assert_eq!(store.next_retry_after(300).unwrap(), None);
     }
+
+    /// Graph contacts can be blocked on empty channels when stop begins.
+    /// The dispatcher owns their senders and is joined last. It must be
+    /// signalled before any earlier receiver is joined, even at maximum pacing.
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn graph_shutdown_wakes_receivers_before_joining_dispatcher() {
+        use super::super::Workers;
+        for pacing in [Duration::ZERO, Duration::from_millis(u32::MAX.into())] {
+            let mut workers = Workers::default();
+            let (started, ready) = mpsc::channel();
+            let (finished, done) = mpsc::channel();
+            let mut slots = Vec::new();
+            for id in 0..4 {
+                let (tx, rx) = mpsc::sync_channel::<u64>(1);
+                slots.push(tx);
+                let started = started.clone();
+                let finished = finished.clone();
+                workers
+                    .start(format!("blocked-{id}"), move |_stop| {
+                        started.send(()).unwrap();
+                        assert!(rx.recv().is_err());
+                        finished.send(()).unwrap();
+                    })
+                    .unwrap();
+            }
+            workers
+                .start("idle-dispatch".into(), move |stop| {
+                    let mut seen = 0;
+                    started.send(()).unwrap();
+                    while SEND.wait(&stop, &mut seen, pacing, Duration::from_secs(60)) {}
+                    drop(slots);
+                })
+                .unwrap();
+            for _ in 0..5 {
+                ready.recv_timeout(Duration::from_secs(2)).unwrap();
+            }
+            let joiner = thread::spawn(move || {
+                drop(workers);
+                finished.send(()).unwrap();
+            });
+            for _ in 0..5 {
+                done.recv_timeout(Duration::from_secs(2)).unwrap();
+            }
+            joiner.join().unwrap();
+        }
+    }
 }

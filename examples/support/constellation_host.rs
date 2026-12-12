@@ -33,18 +33,9 @@ fn feed(node: u64, count: u64, bytes: usize) {
         // here, before creating a frame or opening a transaction. A worker
         // waiting for an ACK or holding another permit must never do this.
         let pool = Budget::node().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let _permit = loop {
-            match pool.reserve(bytes + 256) {
-                Ok(permit) => break permit,
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(e) => panic!("source {node} cannot admit payload {seq}: {e}"),
-            }
-        };
+        let _permit = pool
+            .reserve_wait(bytes + 256, Duration::from_secs(5))
+            .unwrap_or_else(|e| panic!("source {node} cannot admit payload {seq}: {e}"));
         let mut payload = node.to_be_bytes().to_vec();
         payload.extend(seq.to_be_bytes());
         payload.extend((16..bytes).map(|i| (node + seq + i as u64) as u8));
@@ -123,12 +114,14 @@ fn run_node() {
     RustBpNode_StopIngress();
     RustBpNode_StopEgress();
     let memory = Budget::node().unwrap().usage();
+    assert_eq!(memory.waiting, 0, "worker still waiting at shutdown");
+    assert_eq!(memory.outbound, 0, "sender reservation leaked at shutdown");
     assert_eq!(memory.current, 0, "transfer reservation leaked at shutdown");
     fs::write(
         "memory.csv",
         format!(
-            "peak_bytes,current_bytes,denied\n{},{},{}\n",
-            memory.peak, memory.current, memory.denied
+            "peak_bytes,current_bytes,denied,waits\n{},{},{},{}\n",
+            memory.peak, memory.current, memory.denied, memory.waits
         ),
     )
     .unwrap();
