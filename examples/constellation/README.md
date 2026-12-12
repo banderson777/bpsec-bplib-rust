@@ -4,6 +4,8 @@ Use the [BPNode user manual](../../docs/user-manual.md) to select resource limit
 
 See the [4,096-bundle comparison](../../docs/validation/2026-12-12-node-load/README.md) and the [test case register](../../TEST-CASES.md) for the fixed-phase workload, per-node results and test environment.
 
+The [Wallops tracing runbook](../../docs/validation/2026-12-12-wallops/README.md) repeats two disk pairs in opposite order and accounts for overlapping custody work.
+
 Run from the Rust repository on Linux with Cargo, Python 3 and the project's normal build dependencies. Each invocation needs a new output directory.
 
 ```sh

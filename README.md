@@ -2,7 +2,7 @@
 
 Use the [BPNode performance user manual](docs/user-manual.md) to size a node for available CPU, RAM and storage, then evaluate network settings separately.
 
-See the [test case register](TEST-CASES.md) for individual test descriptions, prerequisites, network conditions, outcomes and measured durations. The [latest 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) includes per-node CPU, workspace, storage, throughput and delivery evidence.
+See the [test case register](TEST-CASES.md) for individual test descriptions, prerequisites, network conditions, outcomes and measured durations. The [alternating disk trials and Wallops trace](docs/validation/2026-12-12-wallops/README.md) investigate the [original 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) with per-node CPU, workspace, storage, throughput and delivery evidence.
 
 ## Select convergence layers, Pause and storage limits
 

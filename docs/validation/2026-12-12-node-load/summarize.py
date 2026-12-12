@@ -52,7 +52,7 @@ def phases(folder):
                 queue_select_p95_ms=prior["percentile"](values["queue_select"]))
 
 
-def summarize(work):
+def summarize(work, trial_labels=labels):
     """Reject missing evidence or inconsistent workloads before exporting CSV."""
     out = work / "audit"
     inventory = list(csv.DictReader((out / "custody.csv").open()))
@@ -61,7 +61,8 @@ def summarize(work):
         assert row["quick_check"] == "ok"
         assert all(int(row[k]) == 0 for k in ("pending", "retries", "handoffs", "offers", "protected_frames"))
     records, trials = [], []
-    for label in labels:
+    assert len(trial_labels) == len(set(trial_labels)) == 4
+    for label in trial_labels:
         root = work / label
         r = json.loads((root / "result.json").read_text())
         phase = json.loads((root / "phase.json").read_text())

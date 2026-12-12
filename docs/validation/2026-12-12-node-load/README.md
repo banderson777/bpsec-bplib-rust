@@ -2,6 +2,8 @@
 
 All four trials delivered every subject byte-for-byte to its assigned destination and cleared all custody work. The new node used **8.5% less aggregate CPU time on disk**, while disk drain took **16.3% longer**. In the memory-backed control both CPU time and drain time fell. Keep these observations separate when deciding how to size a node or schedule a contact.
 
+The [follow-up investigation](../2026-12-12-wallops/README.md) reconstructs the original Wallops passes and compares two more disk pairs with reversed order and directed custody timing.
+
 ## Results
 
 Each row covers 20 Rust processes and 1,024 distinct deliveries to each of four MOCs. Relative schedules, endpoint workload and final file digests matched across all four runs. Results appear in execution order.

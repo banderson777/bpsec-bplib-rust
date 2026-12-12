@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 432" role="img">
+<title>LEO-0 to Wallops cumulative successful transfers</title>
+<desc>Each panel compares the earlier and single-copy builds by contact, including empty openings.</desc>
+<rect width="1140" height="432" fill="#fbfcff"/>
+<g fill="#172942" font-family="sans-serif" font-size="14">
+<text x="32" y="36" font-size="22" font-weight="bold">LEO-0 to Wallops</text>
+<text x="32" y="61">Cumulative successful transfers by contact opening</text>
+<path d="M783 44 h40" stroke="#1555a1" stroke-width="3" stroke-dasharray="7 4"/>
+<text x="831" y="49">Previous</text>
+<path d="M937 44 h40" stroke="#b84515" stroke-width="3" stroke-dasharray="none"/>
+<text x="985" y="49">Single copy</text>
+<text x="218" y="105" font-weight="bold" text-anchor="middle">Original comparison</text>
+<path d="M68 356.0h310" stroke="#cfdbe7"/>
+<text x="61" y="361.0" text-anchor="end" font-size="12">0</text>
+<path d="M68 301.0h310" stroke="#cfdbe7"/>
+<text x="61" y="306.0" text-anchor="end" font-size="12">256</text>
+<path d="M68 246.0h310" stroke="#cfdbe7"/>
+<text x="61" y="251.0" text-anchor="end" font-size="12">512</text>
+<path d="M68 191.0h310" stroke="#cfdbe7"/>
+<text x="61" y="196.0" text-anchor="end" font-size="12">768</text>
+<path d="M68 136.0h310" stroke="#cfdbe7"/>
+<text x="61" y="141.0" text-anchor="end" font-size="12">1024</text>
+<text x="68.0" y="379" text-anchor="middle">0</text>
+<text x="130.0" y="379" text-anchor="middle">5</text>
+<text x="192.0" y="379" text-anchor="middle">10</text>
+<text x="254.0" y="379" text-anchor="middle">15</text>
+<text x="316.0" y="379" text-anchor="middle">20</text>
+<text x="378.0" y="379" text-anchor="middle">25</text>
+<polyline points="68.00,356.00 80.40,355.36 92.80,354.93 105.20,342.25 117.60,340.10 130.00,322.27 142.40,319.91 154.80,291.55 167.20,284.03 179.60,281.02 192.00,272.00 204.40,264.26 216.80,249.87 229.20,243.85 241.60,230.53 254.00,224.52 266.40,218.50 278.80,206.90 291.20,201.31 303.60,193.36 316.00,173.38 328.40,154.69 340.80,147.82 353.20,140.51 365.60,139.22 378.00,136.00" stroke="#b84515" fill="none" stroke-width="3" />
+<circle cx="378.0" cy="136.0" r="4" fill="#b84515"/>
+<polyline points="68.00,356.00 80.40,355.79 92.80,350.63 105.20,335.16 117.60,324.85 130.00,311.31 142.40,306.80 154.80,291.33 167.20,285.96 179.60,280.16 192.00,264.26 204.40,258.89 216.80,239.34 229.20,235.90 241.60,219.57 254.00,213.77 266.40,207.54 278.80,193.36 291.20,184.77 303.60,179.61 316.00,159.20 328.40,136.00" stroke="#1555a1" fill="none" stroke-width="3" stroke-dasharray="7 4"/>
+<circle cx="328.4" cy="136.0" r="3" fill="#1555a1"/>
+<text x="583" y="105" font-weight="bold" text-anchor="middle">Repeat 1  ·  previous first</text>
+<path d="M433 356.0h310" stroke="#cfdbe7"/>
+<text x="426" y="361.0" text-anchor="end" font-size="12">0</text>
+<path d="M433 301.0h310" stroke="#cfdbe7"/>
+<text x="426" y="306.0" text-anchor="end" font-size="12">256</text>
+<path d="M433 246.0h310" stroke="#cfdbe7"/>
+<text x="426" y="251.0" text-anchor="end" font-size="12">512</text>
+<path d="M433 191.0h310" stroke="#cfdbe7"/>
+<text x="426" y="196.0" text-anchor="end" font-size="12">768</text>
+<path d="M433 136.0h310" stroke="#cfdbe7"/>
+<text x="426" y="141.0" text-anchor="end" font-size="12">1024</text>
+<text x="433.0" y="379" text-anchor="middle">0</text>
+<text x="495.0" y="379" text-anchor="middle">5</text>
+<text x="557.0" y="379" text-anchor="middle">10</text>
+<text x="619.0" y="379" text-anchor="middle">15</text>
+<text x="681.0" y="379" text-anchor="middle">20</text>
+<text x="743.0" y="379" text-anchor="middle">25</text>
+<polyline points="433.00,356.00 445.40,354.93 457.80,329.14 470.20,314.32 482.60,296.70 495.00,296.06 507.40,286.82 519.80,276.72 532.20,269.85 544.60,247.50 557.00,242.13 569.40,230.75 581.80,222.58 594.20,219.14 606.60,209.91 619.00,201.10 631.40,190.57 643.80,180.47 656.20,171.23 668.60,161.35 681.00,150.61 693.40,136.00" stroke="#b84515" fill="none" stroke-width="3" />
+<circle cx="693.4" cy="136.0" r="4" fill="#b84515"/>
+<polyline points="433.00,356.00 445.40,355.36 457.80,338.60 470.20,315.18 482.60,307.45 495.00,303.15 507.40,293.05 519.80,285.96 532.20,285.53 544.60,263.62 557.00,257.17 569.40,250.08 581.80,244.28 594.20,243.42 606.60,242.56 619.00,211.20 631.40,202.60 643.80,196.59 656.20,187.35 668.60,161.35 681.00,144.59 693.40,136.00" stroke="#1555a1" fill="none" stroke-width="3" stroke-dasharray="7 4"/>
+<circle cx="693.4" cy="136.0" r="3" fill="#1555a1"/>
+<text x="948" y="105" font-weight="bold" text-anchor="middle">Repeat 2  ·  single copy first</text>
+<path d="M798 356.0h310" stroke="#cfdbe7"/>
+<text x="791" y="361.0" text-anchor="end" font-size="12">0</text>
+<path d="M798 301.0h310" stroke="#cfdbe7"/>
+<text x="791" y="306.0" text-anchor="end" font-size="12">256</text>
+<path d="M798 246.0h310" stroke="#cfdbe7"/>
+<text x="791" y="251.0" text-anchor="end" font-size="12">512</text>
+<path d="M798 191.0h310" stroke="#cfdbe7"/>
+<text x="791" y="196.0" text-anchor="end" font-size="12">768</text>
+<path d="M798 136.0h310" stroke="#cfdbe7"/>
+<text x="791" y="141.0" text-anchor="end" font-size="12">1024</text>
+<text x="798.0" y="379" text-anchor="middle">0</text>
+<text x="860.0" y="379" text-anchor="middle">5</text>
+<text x="922.0" y="379" text-anchor="middle">10</text>
+<text x="984.0" y="379" text-anchor="middle">15</text>
+<text x="1046.0" y="379" text-anchor="middle">20</text>
+<text x="1108.0" y="379" text-anchor="middle">25</text>
+<polyline points="798.00,356.00 810.40,355.14 822.80,336.45 835.20,316.47 847.60,295.63 860.00,287.46 872.40,279.95 884.80,276.72 897.20,248.79 909.60,241.92 922.00,214.63 934.40,204.96 946.80,172.52 959.20,164.79 971.60,143.09 984.00,136.00" stroke="#b84515" fill="none" stroke-width="3" />
+<circle cx="984.0" cy="136.0" r="4" fill="#b84515"/>
+<polyline points="798.00,356.00 810.40,355.36 822.80,340.32 835.20,332.37 847.60,329.79 860.00,321.41 872.40,314.96 884.80,305.08 897.20,296.49 909.60,291.55 922.00,263.83 934.40,255.24 946.80,237.41 959.20,231.18 971.60,225.16 984.00,217.43 996.40,208.40 1008.80,198.09 1021.20,189.93 1033.60,180.04 1046.00,169.95 1058.40,149.96 1070.80,136.00" stroke="#1555a1" fill="none" stroke-width="3" stroke-dasharray="7 4"/>
+<circle cx="1070.8" cy="136.0" r="3" fill="#1555a1"/>
+<text x="570" y="413" text-anchor="middle">Contact number, including unused openings through the last transfer</text>
+</g>
+</svg>

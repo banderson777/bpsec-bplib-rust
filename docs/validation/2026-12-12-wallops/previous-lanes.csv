@@ -1,0 +1,5 @@
+run,peer,passes,acked,outside,ack_failures,matched,ack_p95_ms,admission_p95_ms,residual_p95_ms,admissions_s,paired_ack_s,first_21,last_ack_s,arm_calls,arm_errors,arm_p95_ms,egress_negotiate_calls,egress_negotiate_errors,egress_negotiate_p95_ms,egress_wait_ccs_calls,egress_wait_ccs_errors,egress_wait_ccs_p95_ms,ccs_apply_calls,ccs_apply_errors,ccs_apply_p95_ms,ccs_transit_calls,ccs_transit_errors,ccs_transit_p95_ms,duration_ms,peer_only_ms,peer_and_ccs_ms,ccs_in_ack_ms,ack_other_ms,arm_ms,wait_ms,negotiation_ms,other_ms
+before_4096_1,Wallops,21,1024,0,0,1024,28.039,27.225,0.913,10.639328,11.319694,1024,284.52,,,,,,,,,,,,,,,,19225.0,10504.986,,,675.827,,,,8044.187
+before_4096_1,Japan,21,1024,0,0,1024,52.648,50.249,1.898,15.084406,16.101365,1024,277.907,,,,,,,,,,,,,,,,28925.0,14843.867,,,795.58,,,,13285.553
+after_4096_1,Wallops,25,1024,0,0,1024,36.034,33.458,0.968,12.011741,12.60683,937,338.41,,,,,,,,,,,,,,,,22875.0,11322.128,,,558.106,,,,10994.766
+after_4096_1,Japan,21,1024,0,0,1024,49.256,48.937,1.49,15.291342,15.8977,1024,278.042,,,,,,,,,,,,,,,,28925.0,14591.808,,,577.851,,,,13755.341

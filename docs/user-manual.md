@@ -2,7 +2,7 @@
 
 Use this guide to size a native Rust BPNode and to decide when a network change is worth testing. Start by measuring a single node with a known input, a reachable receiver and a fixed contact plan. Change one setting per test. Verify recovery and custody drain before deploying a faster configuration.
 
-The [test case register](../TEST-CASES.md) lists the checks to repeat when changing a profile. In the [4,096-bundle comparison](validation/2026-12-12-node-load/README.md), the single-copy build used 8.5% less aggregate CPU on disk but took four more Wallops passes. Include contact utilization and the final custody inventory in a deployment decision.
+The [test case register](../TEST-CASES.md) lists the checks to repeat when changing a profile. In the [4,096-bundle comparison](validation/2026-12-12-node-load/README.md), the single-copy build used 8.5% less aggregate CPU on disk but took four more Wallops passes. The [alternating disk trials](validation/2026-12-12-wallops/README.md) show how to distinguish a missed pass from a persistent change in processing cost. Include contact utilization and the final custody inventory in a deployment decision.
 
 ## Choose a node profile
 
@@ -88,6 +88,12 @@ Network choices depend on the peer, delay and contact plan. Apply these separate
 | Limit congestion across hops | Pace source injection, stagger bursts and test alternate paths. Only use [experimental Pause](pause-bundles.md) on supported applications and provisioned peers. | Verify that ordinary custody acceptance continues even when a peer ignores Pause. Never assume that compiling Pause enables end-to-end flow control. |
 
 The [one-versus-four comparison](validation/2026-12-11-session-batching/README.md) measured a median change from 114.011 to 75.733 seconds in a specific 1,024-bundle scenario. Session size is independent of SQLite handoff batching. Use successful bundles per open contact, retransmissions, end-to-end drain time and delivery per destination to assess a network change.
+
+### Diagnose a slow scheduled downlink
+
+Compare identical contact numbers before comparing the overall drain time. Record how many subjects were waiting when each window opened, when the first successful transfer started, how many completed and which contact carried the last subject. An empty queue points upstream. If work is waiting, compare the duration of the local durable offer with the peer's admission time and the transport ACK. A custody response for an earlier subject can overlap the next ACK. Counting both durations as serial work overstates utilization.
+
+Keep the offered load, relative plan, security policy and clock configuration fixed. Run the builds in both orders with separate stores. Compare each build to itself across repetitions. If the same executable varies substantially, measure host write latency, scheduling and clock drift before changing routing, pacing or custody timers. Never weaken durable admission to meet a contact target.
 
 ## Validate and roll back
 

@@ -1,6 +1,6 @@
 # Rust BPNode and BPLib test cases
 
-This is the test register for the Rust repository. The [load report](docs/validation/2026-12-12-node-load/README.md) covers the current 4,096-bundle comparison, including per-node measurements. The [operator manual](docs/user-manual.md) explains deployment settings.
+This is the test register for the Rust repository. The [load report](docs/validation/2026-12-12-node-load/README.md) covers the original 4,096-bundle comparison. The [follow-up](#alternating-disk-comparison-and-trace-validation) adds directed timing and seven analysis cases. The [operator manual](docs/user-manual.md) explains deployment settings.
 
 ## Scope and acceptance
 
@@ -496,4 +496,27 @@ Earlier reports use their own locked revisions, test environments and contact pl
 | [ACK and contact timing](docs/validation/2026-12-11-source-ack/README.md) | Compare source ACK spans, peer commits and utilization per pass with synchronized release. |
 | [SQLite policies](docs/validation/2026-12-12-sqlite/README.md) | Four builds on disk and tmpfs plus four isolated backlog trials. All eight network runs drained, but the checkpoint alternatives did not justify new defaults. |
 | [Local admission](docs/validation/2026-12-12-node/README.md) | Two frame sizes with four runs each. Check every stored frame, receipt and replay row. Single-copy admission reduced write-call bytes by 15.6% and 29.4%. The separate 48-subject network smoke test delivered all and drained. |
-| [Current 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) | Matched single-copy and prior builds on disk and tmpfs, 20 nodes per trial. Compare CPU, workspace, RSS, database footprint, ACK and queue delays, throughput, exact arrivals and durable drain. |
+| [Original 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) | Matched single-copy and prior builds on disk and tmpfs, 20 nodes per trial. Compare CPU, workspace, RSS, database footprint, ACK and queue delays, throughput, exact arrivals and durable drain. |
+
+## Alternating disk comparison and trace validation
+
+The [Wallops investigation](docs/validation/2026-12-12-wallops/README.md) uses the same 20 processes, Linux storage, fixed relative contact plan and deterministic endpoint data as the disk arms above. A is the previous admission path and B is single-copy admission. No tmpfs trials are included in this repeat. Each run uses a fresh directory. Test probes record peer-specific negotiation, durable offers, ACK spans, custody application and final custody waits on the Wallops and Japan legs. Each run requires four sets of 1,024 correct files, all 40 queue images intact and empty of active custody, and matching normalized workload signatures across the comparison. The [trial results](docs/validation/2026-12-12-wallops/runs.csv) record CPU, delivery, drain and clock variation. The [node measurements](docs/validation/2026-12-12-wallops/nodes.csv) retain per-process results.
+
+| Run | Order | Delivered per MOC | Outstanding custody | Elapsed s | Result |
+|---|---|---:|---:|---:|---|
+| A1 | Previous, position 1 | 1,024 | 0 | 293.957 | Pass |
+| B1 | Single copy, position 2 | 1,024 | 0 | 294.454 | Pass |
+| B2 | Single copy, position 3 | 1,024 | 0 | 210.289 | Pass |
+| A2 | Previous, position 4 | 1,024 | 0 | 308.764 | Pass |
+
+Run `python3 -B docs/validation/2026-12-12-wallops/test_analysis.py -v` from the repository root. These additional Python cases exercise the analysis offline using synthetic microsecond spans and private temporary files. No network or timing threshold is involved. They check the attribution logic separately from the earlier geometry tests. [Case definitions](docs/validation/2026-12-12-wallops/test_analysis.py)
+
+| Case | Input and required result | Outcome |
+|---|---|---|
+| `test_repeated_digest_requires_unique_unused_admission` | Reuse a digest across attempts. Pair only distinct, successful, contained admissions and leave ambiguous or unmatched records out. | Pass |
+| `test_overlap_and_contact_boundaries` | Cross both window edges with nested custody work. Charge each interval once and verify all eight category totals. | Pass |
+| `test_empty_and_overlapping_clock_spans` | Overlap sender timestamps and supply an idle window. Utilization stays within the window length. | Pass |
+| `test_empty_pass_and_failed_ack` | Start with a failed ACK, then succeed on the exact next opening and finish beyond closure. Count both openings, one failure, one success and no fabricated historical offer span. | Pass |
+| `test_incomplete_period_is_not_normalized` | End the series at pass nine. Report the full first period but omit per-start averages for the incomplete next interval. | Pass |
+| `test_probe_integrity_and_interleaving` | Split the sender record with a SQLite log event. Reassemble the span and reject a zero-length payload ACK. | Pass |
+| `test_measurement_cannot_omit_sender_instrumentation` | Supply paired wire data without directed sender instrumentation. The extended audit must fail. | Pass |
