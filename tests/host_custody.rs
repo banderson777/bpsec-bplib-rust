@@ -794,3 +794,88 @@ fn handoff_batch_respects_destination_page_ceiling() {
     drop(output);
     fs::remove_file(path).unwrap();
 }
+
+/// A failed aggregate must restore the first release and all its triggers.
+/// Retry the same prepared statements after rollback and after replay.
+#[test]
+fn aggregate_custody_release_survives_abort_and_reopen() {
+    use sha2::{Digest, Sha256};
+    let dir = std::env::temp_dir().join(format!(
+        "custody-batch-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("queue.db");
+    let frames = [[1; 64], [2; 64], [3; 64]];
+    let mut receipts = frames.map(|f| (f[..16].try_into().unwrap(), Sha256::digest(f).into()));
+    receipts[2].1 = [0; 32]; // same ID, wrong digest
+    let peer = "ipn:41.0";
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    {
+        let store = Store::open(&path).unwrap();
+        for f in &frames {
+            store.accept(f).unwrap();
+            assert!(store
+                .arm_transmission(f, Some(peer), 10, 20, Duration::ZERO, Some(f))
+                .unwrap());
+        }
+        let mut stale = frames[0];
+        stale[63] ^= 1;
+        assert!(!store
+            .arm_transmission(&stale, Some(peer), 20, 30, Duration::ZERO, Some(&stale))
+            .unwrap());
+        sql.execute_batch(
+            "CREATE TRIGGER stop_second BEFORE UPDATE OF frame ON records
+            WHEN OLD.sequence=2 BEGIN SELECT RAISE(ABORT, 'stop'); END;",
+        )
+        .unwrap();
+        assert!(store.release_custody_batch(&receipts).is_err());
+        sql.execute_batch("DROP TRIGGER stop_second").unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let check = |frame: &[u8], pending| {
+        assert_eq!(store.is_pending(frame).unwrap(), pending);
+        assert_eq!(store.protected_retry(frame).unwrap().is_some(), pending);
+        assert_eq!(
+            store
+                .oldest_offered_match(peer, |f| f == frame)
+                .unwrap()
+                .is_some(),
+            pending
+        );
+        assert_eq!(
+            sql.query_row(
+                "SELECT EXISTS(SELECT 1 FROM custody_retry WHERE id=? AND due_ms=20)",
+                [&frame[..16]],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+            pending
+        );
+    };
+    for f in &frames {
+        check(f, true);
+    }
+    store.release_custody_batch(&[]).unwrap();
+    for _ in 0..2 {
+        store.release_custody_batch(&receipts).unwrap();
+        check(&frames[0], false);
+        check(&frames[1], false);
+        check(&frames[2], true);
+    }
+    drop(store);
+    drop(sql);
+    let recovered = Store::open(&path).unwrap();
+    assert_eq!(recovered.oldest().unwrap().unwrap(), frames[2]);
+    for f in &frames[..2] {
+        recovered.accept(f).unwrap();
+        assert!(!recovered.is_pending(f).unwrap());
+    }
+    drop(recovered);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

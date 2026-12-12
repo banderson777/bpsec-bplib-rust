@@ -452,6 +452,20 @@ impl Store {
         if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256)) {
             return Err(invalid("invalid protected retry length"));
         }
+        // Compile the hot statements before taking the single WAL writer.
+        // Keep the full byte comparison in ARM_RETRY. A stale selection with
+        // the right ID must never authorize a different pending frame.
+        let prepare = |sql| self.0.prepare_cached(sql).map_err(io::Error::other);
+        let mut arm = prepare(ARM_RETRY)?;
+        let mut pin = protected
+            .map(|_| prepare("INSERT OR IGNORE INTO custody_protected_wire(id,wire) VALUES (?,?)"))
+            .transpose()?;
+        let mut check = prepare(
+            "SELECT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1 AND wire IS NOT ?2)",
+        )?;
+        let mut record = peer
+            .map(|_| prepare("INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)"))
+            .transpose()?;
         let bounded = wait < WRITE_TIMEOUT;
         if bounded {
             self.0.busy_timeout(wait).map_err(io::Error::other)?;
@@ -470,30 +484,22 @@ impl Store {
                 io::Error::other(err)
             }
         })?;
-        let armed = tx
-            .execute(ARM_RETRY, params![id(frame)?, due, frame, now])
+        let armed = arm
+            .execute(params![key, due, frame, now])
             .map_err(io::Error::other)?
             != 0;
         if armed {
-            if let Some(wire) = protected {
-                tx.execute(
-                    "INSERT OR IGNORE INTO custody_protected_wire(id,wire) VALUES (?,?)",
-                    params![key, wire],
-                )
-                .map_err(io::Error::other)?;
+            if let (Some(stmt), Some(wire)) = (&mut pin, protected) {
+                stmt.execute(params![key, wire]).map_err(io::Error::other)?;
             }
-            let conflict: bool=tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1 AND wire IS NOT ?2)",
-                params![key, protected], |r|r.get(0)).map_err(io::Error::other)?;
+            let conflict: bool = check
+                .query_row(params![key, protected], |r| r.get(0))
+                .map_err(io::Error::other)?;
             if conflict {
                 return Err(invalid("conflicting protected custody representation"));
             }
-            if let Some(peer) = peer {
-                tx.execute(
-                    "INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)",
-                    params![key, peer],
-                )
-                .map_err(io::Error::other)?;
+            if let (Some(stmt), Some(peer)) = (&mut record, peer) {
+                stmt.execute(params![key, peer]).map_err(io::Error::other)?;
             }
         }
         tx.commit().map_err(io::Error::other)?;
@@ -523,11 +529,9 @@ impl Store {
     /// Recheck a queued selection after taking a contact's in-flight reservation.
     pub fn is_pending(&self, frame: &[u8]) -> io::Result<bool> {
         self.0
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM records WHERE id=? AND frame IS NOT NULL)",
-                [id(frame)?],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM records WHERE id=? AND frame IS NOT NULL)")
+            .map_err(io::Error::other)?
+            .query_row([id(frame)?], |r| r.get(0))
             .map_err(io::Error::other)
     }
 
@@ -688,12 +692,36 @@ impl Store {
     /// Retire a durably admitted subject after the caller validates its custody
     /// signal. During replay protection, admission binds the store ID to the frame digest.
     pub fn release_custody_digest(&self, id: &[u8; ID_BYTES], digest: &[u8; 32]) -> io::Result<()> {
-        self.0
-            .execute(
+        self.release_custody_batch(&[(*id, *digest)])
+    }
+
+    /// Retire the validated in-session matches of one custody signal together.
+    /// Supply only subjects accepted by the authorized downstream peer. The
+    /// digest predicate makes stale matches and repeated signals harmless.
+    /// SQLite commits a singleton implicitly. For a range, one FULL commit
+    /// covers every update and its cleanup triggers, or all changes roll back.
+    pub fn release_custody_batch(&self, accepted: &[([u8; ID_BYTES], [u8; 32])]) -> io::Result<()> {
+        if accepted.is_empty() {
+            return Ok(());
+        }
+        let mut release = self
+            .0
+            .prepare_cached(
                 "UPDATE records SET frame=NULL WHERE id=? AND digest=? AND frame IS NOT NULL",
-                params![id.as_slice(), digest.as_slice()],
             )
             .map_err(io::Error::other)?;
+        let tx = (accepted.len() > 1)
+            .then(|| self.0.unchecked_transaction())
+            .transpose()
+            .map_err(io::Error::other)?;
+        for (id, digest) in accepted {
+            release
+                .execute(params![id.as_slice(), digest.as_slice()])
+                .map_err(io::Error::other)?;
+        }
+        if let Some(tx) = tx {
+            tx.commit().map_err(io::Error::other)?;
+        }
         Ok(())
     }
 

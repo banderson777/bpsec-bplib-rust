@@ -1303,11 +1303,28 @@ fn apply_offer_signals(
     let mut refused = false;
     // Every entry was offered on this authenticated/configured contact.
     // Only the signal's matching range and destination can release it.
+    // Collect compact receipts only for an aggregate CCS. Keep the common
+    // singleton allocation-free. Do not advance counters or forget any
+    // outstanding offer until all matched releases have committed.
+    let accepted = |subject: &CustodyOffer| {
+        confirms_acceptance_at(signals, subject.transfer, Some(subject.destination))
+    };
+    let mut matches = subjects.iter().filter(|s| accepted(s));
+    if let Some(first) = matches.next() {
+        if let Some(second) = matches.next() {
+            let mut batch = Vec::with_capacity(subjects.len());
+            batch.push((first.id, first.digest));
+            batch.push((second.id, second.digest));
+            batch.extend(matches.map(|s| (s.id, s.digest)));
+            store.release_custody_batch(&batch)?;
+        } else {
+            store.release_custody_digest(&first.id, &first.digest)?;
+        }
+    }
     let mut index = 0;
     while index < subjects.len() {
         let subject = &mut subjects[index];
-        if confirms_acceptance_at(signals, subject.transfer, Some(subject.destination)) {
-            store.release_custody_digest(&subject.id, &subject.digest)?;
+        if accepted(subject) {
             subject.trace("accepted");
             if subject.acknowledged {
                 subjects.swap_remove(index);
@@ -4225,6 +4242,51 @@ mod tests {
             peer.join().unwrap();
         });
         assert!(store.oldest().unwrap().is_none());
+    }
+
+    /// One destination-scoped range accepts two offers. A conflicting
+    /// refusal wins and another destination keeps its independent subject.
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn aggregate_release_respects_scope_and_conflicting_refusals() {
+        use bpsec_bplib_rust::custody::{CustodySignal, CustodyTransfer};
+        use sha2::{Digest, Sha256};
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let frames = [[1; 64], [2; 64], [3; 64], [4; 64]];
+        let mut subjects = Vec::new();
+        for f in &frames {
+            store.accept(f).unwrap();
+            assert!(store.arm_peer_offer(f, "ipn:41.0", 10, 20).unwrap());
+            subjects.push(CustodyOffer {
+                id: f[..16].try_into().unwrap(),
+                digest: Sha256::digest(f).into(),
+                destination: Ipn(if f[0] == 4 { 51 } else { 50 }, 1),
+                transfer: CustodyTransfer {
+                    sequence_id: 0,
+                    sequence_number: f[0].into(),
+                    admin: Ipn(30, 0),
+                },
+                acknowledged: false,
+                accepted: false,
+            });
+        }
+        let signal = |accepted, range| CustodySignal {
+            sequence_id: 0,
+            destination: Some(Ipn(50, 1)),
+            accepted,
+            ranges: vec![range],
+        };
+        let signals = [signal(true, 1..=4), signal(false, 2..=2)];
+        assert!(apply_offer_signals(&store, &mut subjects, &signals).unwrap());
+        assert_eq!(subjects.len(), 3);
+        for f in &frames {
+            let retained = matches!(f[0], 2 | 4);
+            assert_eq!(store.is_pending(f).unwrap(), retained);
+            assert_eq!(
+                subjects.iter().any(|s| s.id[0] == f[0] && s.accepted),
+                !retained
+            );
+        }
     }
 
     /// A C-style peer can ACK three offers before sending any CCS. Release
