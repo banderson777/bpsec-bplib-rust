@@ -31,7 +31,7 @@ def rows(database, sql):
         return db.execute(sql).fetchall()
 
 
-def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1):
+def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='legacy'):
     """Build and launch one keyless native cFS custodian for adjacent C peers."""
     from test_hdtn_custody import stop_station
     (rust / 'cf').mkdir(parents=True)
@@ -47,7 +47,7 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
                RUST_BPNODE_PEER=f'127.0.0.1:{peer}', RUST_BPNODE_RELAY_NODE='50',
                RUST_BPNODE_TCPCL_LOCAL_EID=f'ipn:{local}.0', RUST_BPNODE_TCPCL_PEER_EID=f'ipn:{downstream}.0',
                RUST_BPNODE_TCPCL_IN_PEER_EID=f'ipn:{upstream}.0', RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY='1',
-               RUST_BPNODE_CCS_FORMAT='legacy', RUST_BPNODE_TRANSIT_DUPLEX_CCS='1',
+               RUST_BPNODE_CCS_FORMAT=ccs_format, RUST_BPNODE_TRANSIT_DUPLEX_CCS='1',
                RUST_BPNODE_CUSTODY_RETRY_MS=str(retry_ms),
                RUST_BPNODE_TCPCL_TIMEOUT_MS='5000', CFE_RAM_MOUNT='/ram4')
     env['RUST_BPNODE_TCPCL_SESSION_BUNDLES'] = str(session_bundles)

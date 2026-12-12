@@ -38,6 +38,25 @@ def phase_totals(log):
     return {'phases': totals, 'distinct_offered': len(offers), 'repeat_offer_gaps_us': retry_gaps_us}
 
 
+def process_usage(pid):
+    """Read cumulative CPU ticks and instantaneous RSS for the native Linux relay."""
+    with Path(f'/proc/{pid}/stat').open() as f:
+        fields = f.read().rsplit(')', 1)[1].split()
+    return int(fields[11]) + int(fields[12]), int(fields[21]) * os.sysconf('SC_PAGE_SIZE')
+
+
+def check_rust_drain(folder):
+    """Reject orphaned retention rows in either queue after delivery and drain."""
+    for name in ('rust-bpnode.db', 'rust-bpnode-in.db'):
+        db = folder / name
+        if rows(db, 'PRAGMA quick_check') != [('ok',)]:
+            raise AssertionError(f'failed SQLite quick_check on {name}')
+        for table in ('custody_retry', 'report_handoff', 'custody_offer_peers',
+                      'custody_protected_wire', 'pending_acceptances'):
+            if rows(db, f'SELECT count(*) FROM {table}') != [(0,)]:
+                raise AssertionError(f'undrained {table} on {name}')
+
+
 def trial(args, work, implementation, segments):
     """Change only relay 4 and time publication from a common source-gate release."""
     from five_node import node_command, prepare, verify, wait_for_nodes
@@ -58,7 +77,8 @@ def trial(args, work, implementation, segments):
         for node in (5, 4, 3, 2, 1):
             if node == 4 and implementation == 'rust':
                 relay = start_rust(stack, args.build, rust, args.port_base + 4, args.port_base + 5,
-                                   30, 40, 50, retry_ms=30000, trace=True, session_bundles=args.session_bundles)
+                                   30, 40, 50, retry_ms=30000, trace=not args.no_trace, session_bundles=args.session_bundles,
+                                   ccs_format=args.ccs_format)
                 continue
             cmd, env = node_command(runtime, node, args.port_base)
             env = {k: v for k, v in env.items() if not k.startswith('BPNODE_DEMO_')}
@@ -83,19 +103,33 @@ def trial(args, work, implementation, segments):
         output = runtime / 'node5/output'
         observed = {}
         peak = [0]*5
+        pid = (relay if implementation == 'rust' else c_nodes[4]).pid
+        ticks, rss = process_usage(pid)
+        current_ticks = ticks
         started = time.monotonic()
         gate.touch()
         custody = [None] * 5
         while True:
             elapsed = time.monotonic() - started
             if elapsed > args.timeout:
+                # Retain partial performance evidence without classifying a
+                # published payload as a successful custody drain.
+                times = sorted(observed.values())
                 (work / 'timeout.json').write_text(json.dumps(dict(
+                    segments=args.segments, relay_cpu_seconds=(current_ticks-ticks)/os.sysconf('SC_CLK_TCK'),
+                    relay_peak_rss_bytes=rss,
+                    gate_to_publication_p95_seconds=(times[math.ceil(len(times)*.95)-1]
+                                                     if len(times) == args.segments else None),
                     elapsed_seconds=elapsed, published=sorted(observed),
+                    relay=implementation, ccs_format=args.ccs_format if implementation == "rust" else None,
+                    complete=(output/"complete").exists(),
                     observed_peak_custody=peak, last_custody=custody), indent=2) + '\n')
                 raise TimeoutError(f'{implementation}: {len(observed)} segments delivered; inspect {work}')
             if any(proc.poll() is not None for proc in c_nodes.values()) or (
                     implementation == 'rust' and relay.poll() is not None):
                 raise RuntimeError(f'native process exited; inspect {work}')
+            current_ticks, current_rss = process_usage(pid)
+            rss = max(rss, current_rss)
             for f in output.glob('ground-*.ts'):
                 observed.setdefault(f.name, elapsed)
             custody = [custody_count(runtime, n) if n in c_nodes else None for n in range(1, 6)]
@@ -111,9 +145,19 @@ def trial(args, work, implementation, segments):
                                 rows(rust/'rust-bpnode-in.db', 'SELECT count(*) FROM report_handoff') == [(0,)])
             peak = [max(v, c or 0) for v,c in zip(peak, custody)]
             if (output/'complete').exists() and len(observed) >= args.segments and custody == [0]*5 and rust_drained:
+                # Charge the last inventory scan and keep validation outside the timed region.
+                current_ticks, current_rss = process_usage(pid)
+                rss = max(rss, current_rss)
+                elapsed = time.monotonic() - started
                 break
             time.sleep(.05)
         verify(runtime, 0)
+        if implementation == 'rust':
+            check_rust_drain(rust)
+        for n in c_nodes:
+            db = runtime / f'node{n}/bplib-storage.db'
+            if rows(db, 'PRAGMA quick_check') != [('ok',)]:
+                raise AssertionError(f'failed SQLite quick_check at C node {n}')
         expected = {f'ground-{i:06}.ts' for i in range(args.segments)}
         receipts = {f.name for f in (runtime/'node5/receipts').glob('*.adu')}
         if set(observed) != expected or receipts != {f'{i:06}-00000.adu' for i in range(args.segments)}:
@@ -124,9 +168,12 @@ def trial(args, work, implementation, segments):
         times = sorted(observed.values())
         return dict(relay=implementation, dropped_sink_signals=drops, segments=args.segments, custody_window=args.window, feeder_batch=args.batch,
                     rust_session_bundles=args.session_bundles if implementation == 'rust' else None,
+                    ccs_format=args.ccs_format if implementation == "rust" else None,
+                    relay_cpu_seconds=(current_ticks-ticks)/os.sysconf('SC_CLK_TCK'),
+                    relay_peak_rss_bytes=rss, trace_enabled=implementation == 'rust' and not args.no_trace,
                     custody_retry_ms=30000, delivered_bytes=sum(f.stat().st_size for f in segments.iterdir()), drain_seconds=elapsed,
                     gate_to_publication_p95_seconds=times[math.ceil(len(times)*.95)-1],
-                    rust_tcpcl_trace=phase_totals(rust/'core.log') if implementation == 'rust' else None,
+                    rust_tcpcl_trace=phase_totals(rust/'core.log') if implementation == 'rust' and not args.no_trace else None,
                     observed_peak_custody=peak, final_custody=custody)
 
 
@@ -143,6 +190,9 @@ def main():
     parser.add_argument('--timeout', type=int, default=300)
     parser.add_argument('--port-base', type=int, default=39390)
     parser.add_argument('--drop-first-ccs', action='store_true', help='suppress one outbound custody signal at the C sink in each arm')
+    parser.add_argument('--ccs-format', choices=('legacy', 'ccsds'), default='legacy',
+                        help='Rust upstream custody signal encoding. Use ccsds only as a diagnostic with C peers.')
+    parser.add_argument('--no-trace', action='store_true', help='disable Rust-only per-transfer timing for matched comparisons')
     parser.add_argument('--rust-first', action='store_true', help='reverse the order for a repeat')
     parser.add_argument('--run-dir', type=Path)
     args = parser.parse_args()

@@ -5,6 +5,8 @@ vendored by the native integration build. The Rust comparison covers the native
 BPNode shim, the Rust library, and the separate host and relay examples. A
 capability exercised by an example still needs verification in BPNode itself.
 
+See the [mixed C and Rust trials](validation/2026-12-12-c-interop/README.md) for the original findings. The [custody rerun](validation/2026-12-12-c-interop/recovery.md) covers updated C CCS decoding and Rust retry recognition.
+
 ## Remaining BPNode commands
 
 | Area | Commands absent from the Rust flight dispatcher |
@@ -63,7 +65,7 @@ endpoint list unused.
 | Mission configuration | Equivalent C mission table schemas and update rules, source and node policy configuration, and table reload and persistence. Compare valid and invalid update vectors on both builds. |
 | Accounting | Complete Node MIB fields and reset selectors, source MIB data, report counters, storage and application statistics, and time recovery. Compare packet fields and counter transitions on the same workload. |
 | Storage | C storage-set selection and limits, cleanup and retention semantics, and recovery across the supported C storage modes. Compare full queues, quota boundaries, retry, exhaustion, cleanup, and restart outcomes. |
-| Custody | Native Rust supports protected local custody dispositions and retains bundles with an assigned local custody block until matching CCS or expiration. Opt-in native protected transit supports downstream assignment and separate TCPCL custody signals. Live mixed-node verification and general custody profiles remain open. |
+| Custody | Native Rust supports protected local custody dispositions and retains bundles with an assigned local custody block until matching CCS or expiration. Opt-in native protected transit supports downstream assignment and separate TCPCL custody signals. The five-node mixed path has been exercised with both numeric CCS layouts. General custody profiles remain open. |
 | Bundle processing | Compare endpoint and block profiles, policy outcomes, status and compressed reports, lifetime, hop count, and unknown-block handling across native ingress, transit, and delivery. Fragmentation remains deferred. |
 | Convergence layers | Compare the full C contact configuration and session behavior with Rust's bounded lab TCPCL sessions. Verify persistent duplex traffic, reconnection, and sustained mixed-node workloads. |
 | Security integration | Compare supported BIB and BCB contexts, endpoint and relay policy, combined protection, and key configuration across native deployment paths. Use shared positive and negative vectors. |
@@ -186,7 +188,7 @@ the matching custody sequence before egress releases the payload. Refusal,
 unrelated signals, and a lost reply leave it queued. Bundle lifetime
 expiration continues to retire pending payloads independently. This path
 requires a trusted contact and a preassigned local custody block. The opt-in transit profile supplies that assignment and allows signals on
-separate sessions. Mixed C live validation remains open.
+separate sessions. The mixed C tests below cover the duplex reply path.
 
 Set `RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY=1` for protected keyless transit
 on trusted contacts. Configure `RUST_BPNODE_RELAY_NODE` for the transit
@@ -204,8 +206,10 @@ CCS only and applies matching acceptance to the configured transit route.
 The regression reopens both SQLite stores, verifies a stable assignment and
 unchanged endpoint authentication after rewriting, and checks that refusal,
 wrong-peer CCS, and duplicate acceptance produce the correct queue outcomes.
-Exact upstream retries are supported in this native profile. Changes to
-mutable upstream blocks and additional native refusal causes still require verification.
+A keyless upstream retry may advance Bundle Age. The relay checks the original
+receipt deadline, requires nondecreasing age and verifies the original frame
+digest after restoring just the age and its CRC. Other changes to mutable
+blocks and additional native refusal causes remain outside this profile.
 
 For a C upstream peer that expects a reply on its existing contact, set
 `RUST_BPNODE_TRANSIT_DUPLEX_CCS=1` on the Rust relay. It replies after the
@@ -228,8 +232,8 @@ the original custody record. A fresh IV can then match an existing
 assignment even after a restart. The original protected frame remains
 the one forwarded. Bundle Age may change on timestamped bundles, whose
 expiration is driven by their creation time. Clockless Bundle Age and Hop
-Count must match the original authenticated metadata. Keyless contacts
-continue using exact wire retries. Changed authenticated data or expired
+Count must match the original authenticated metadata. Keyless contacts use
+the age-only exception above and require unchanged ciphertext. Changed authenticated data or expired
 subjects fail admission.
 
 The restart regression discards the first generated acceptance, reopens

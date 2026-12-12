@@ -95,6 +95,22 @@ Network choices depend on the peer, delay and contact plan. Apply these separate
 
 The [one-versus-four comparison](validation/2026-12-11-session-batching/README.md) measured a median change from 114.011 to 75.733 seconds in a specific 1,024-bundle scenario. Session size is independent of SQLite handoff batching. Use successful bundles per open contact, retransmissions, end-to-end drain time and delivery per destination to assess a network change.
 
+### Connect a Rust custodian to C BPNode
+
+On a trusted duplex contact, configure the upstream administrative identity,
+enable protected transit custody and use `RUST_BPNODE_TRANSIT_DUPLEX_CCS=1`.
+The updated C decoder accepts the Rust default `RUST_BPNODE_CCS_FORMAT=ccsds`
+for the numeric streams it assigns. For older direct-triple peers select
+`legacy` on the Rust instance. This setting is instance-wide. Verify the C
+installation actually includes the rebuilt BPLib module before switching.
+
+Drain queues before upgrading where possible. The Rust SQLite upgrade adds
+a small table keyed by transit identity and a cleanup trigger. Allow space
+under the configured page cap. Existing digests without age metadata require
+an exact replay to establish the baseline. A new age alone cannot prove a
+match against that older digest. Never erase custody state to force a drain.
+See [recovery tests](validation/2026-12-12-c-interop/recovery.md).
+
 ### Diagnose a slow scheduled downlink
 
 Compare identical contact numbers before comparing the overall drain time. Record how many subjects were waiting when each window opened, when the first successful transfer started, how many completed and which contact carried the last subject. An empty queue points upstream. If work is waiting, compare the duration of the local durable offer with the peer's admission time and the transport ACK. A custody response for an earlier subject can overlap the next ACK. Counting both durations as serial work overstates utilization.

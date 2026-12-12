@@ -2876,9 +2876,14 @@ fn stage_transit_custody(
                 },
             )
             .map_err(io::Error::other)?;
-            let frame = [frame_id.as_ref(), &forwarded].concat();
+            let mut frame = [frame_id.as_ref(), &forwarded].concat();
+            if retry_key.is_none() {
+                // Compare the candidate to the original frame, including all
+                // ciphertext and block headers. Charge local residence once.
+                store.restore_transit_age(&mut frame)?;
+            }
             let received = store.receipt_time_ms(&frame)?.unwrap_or(now);
-            prepare_forwarding(&forwarded, now.saturating_sub(received), now)
+            prepare_forwarding(&frame[frame_id.len()..], now.saturating_sub(received), now)
                 .map_err(io::Error::other)?;
             let reply = custody_reply(
                 local,
@@ -3965,6 +3970,93 @@ mod tests {
         worker.join().unwrap();
         assert!(!reopened.is_pending(&frame).unwrap());
         assert!(reopened.protected_retry(&frame).unwrap().is_none());
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// C uses a clockless primary block. A lost CCS must permit a later
+    /// age without resetting the expiration clock or duplicating the handoff.
+    #[test]
+    fn native_clockless_retry_preserves_custody_and_expiry_after_restart() {
+        use bpsec_bplib_rust::{
+            bpsec::{bundle_age_ms, protect, update_forwarding_blocks},
+            custody::{confirms_acceptance, decode_ccs_bundle, CustodyTransfer},
+        };
+        let mut suffix = [0; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "native-clockless-{:032x}.db",
+            u128::from_be_bytes(suffix)
+        ));
+        let now = dtn_now_ms().unwrap();
+        let local = Ipn(40, 0);
+        let ct = CustodyTransfer {
+            admin: Ipn(30, 0),
+            sequence_id: 1,
+            sequence_number: 7,
+        };
+        let data = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Ipn(0, 0),
+            creation_time_ms: 0,
+            sequence: 2,
+            lifetime_ms: 60_000,
+            payload: b"clockless",
+        };
+        let mut plain = data.encode_with_custody_crc32c(ct);
+        let offset = plain.windows(3).position(|w| w == [0x86, 13, 2]).unwrap();
+        // Bundle Age block 3, no flags or CRC, original age 13 ms.
+        plain.splice(offset..offset, [0x85, 7, 3, 0, 0, 0x41, 13]);
+        let original = protect(&[7; 32], &plain).unwrap();
+        let retry = update_forwarding_blocks(&original, 30_000).unwrap();
+        let send = |inbox: &Store, wire: &[u8], at| {
+            stage_transit_custody(inbox, wire, local, ct.admin, at, true, None)
+        };
+        let outbox = Store::open(":memory:".as_ref()).unwrap();
+        let received;
+        {
+            let inbox = Store::open(&path).unwrap();
+            assert!(send(&inbox, &original, now).unwrap().is_some());
+            inbox.flush_report_handoff(&outbox).unwrap();
+            let frame = outbox.oldest().unwrap().unwrap();
+            received = inbox.receipt_time_ms(&frame).unwrap().unwrap();
+            assert_eq!(bundle_age_ms(&frame[16..]), Ok(Some(13)));
+            outbox.release_local(&frame).unwrap();
+        }
+        let inbox = Store::open(&path).unwrap();
+        // A failed candidate must roll back its high-water mark.
+        let mut changed = update_forwarding_blocks(&original, 40_000).unwrap();
+        let last = changed.len() - 2;
+        changed[last] ^= 1;
+        assert!(send(&inbox, &changed, received + 30_000).is_err());
+        assert!(stage_transit_custody(
+            &inbox,
+            &retry,
+            local,
+            Ipn(31, 0),
+            received + 30_000,
+            true,
+            None
+        )
+        .is_err());
+        let expired = update_forwarding_blocks(&original, 60_000).unwrap();
+        assert!(send(&inbox, &expired, received + 30_000).is_err());
+        // Adding 30 s residence to the already advanced 30.013 s would
+        // erroneously expire this retry. Its original deadline is unchanged.
+        let reply = send(&inbox, &retry, received + 30_000).unwrap().unwrap();
+        assert!(confirms_acceptance(
+            &decode_ccs_bundle(&reply, local, ct.admin).unwrap(),
+            ct
+        ));
+        drop(inbox);
+        let reopened = Store::open(&path).unwrap();
+        assert!(send(&reopened, &original, received + 30_001).is_err());
+        assert!(send(&reopened, &retry, received + 30_001)
+            .unwrap()
+            .is_some());
+        assert!(send(&reopened, &retry, received + 59_988).is_err());
+        assert!(!reopened.try_flush_report_handoff(&outbox).unwrap());
         drop(reopened);
         std::fs::remove_file(path).unwrap();
     }

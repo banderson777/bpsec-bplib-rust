@@ -129,6 +129,11 @@ impl Store {
             CREATE TABLE IF NOT EXISTS transit_sequence_assignments (
                 number INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE
             );
+            CREATE TABLE IF NOT EXISTS transit_retry_age (
+                id BLOB PRIMARY KEY, original BLOB NOT NULL, latest BLOB NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS clear_transit_age AFTER DELETE ON records
+                BEGIN DELETE FROM transit_retry_age WHERE id=OLD.id; END;
             CREATE TABLE IF NOT EXISTS pending_acceptances (
                 id BLOB PRIMARY KEY, handoff INTEGER NOT NULL UNIQUE
             ) WITHOUT ROWID;
@@ -907,6 +912,37 @@ impl Store {
         let result = admit(bsid, number)?;
         tx.commit().map_err(io::Error::other)?;
         Ok(result)
+    }
+
+    /// Bind keyless retries to the first age and the greatest valid age seen.
+    /// Run inside with_transit_sequence so a later digest or lifetime failure
+    /// rolls back the high-water mark along with the attempted admission.
+    /// Big-endian blobs preserve the entire unsigned BPv7 age range.
+    pub fn restore_transit_age(&self, frame: &mut Vec<u8>) -> io::Result<()> {
+        if self.0.is_autocommit() {
+            return Err(invalid("transit age requires an admission transaction"));
+        }
+        let key = id(frame)?;
+        let Some(age) = crate::bpsec::transit_age(&frame[ID_BYTES..]).map_err(invalid)? else {
+            return Ok(());
+        };
+        let value = age.value.to_be_bytes();
+        let original: [u8; 8] = self
+            .0
+            .prepare_cached(
+                "INSERT INTO transit_retry_age(id, original, latest) VALUES(?1, ?2, ?2)
+             ON CONFLICT(id) DO UPDATE SET latest=excluded.latest
+             WHERE excluded.latest >= transit_retry_age.latest RETURNING original",
+            )
+            .map_err(io::Error::other)?
+            .query_row(params![key, value], |row| row.get(0))
+            .optional()
+            .map_err(io::Error::other)?
+            .ok_or_else(|| invalid("transit retry age decreased"))?;
+        if original != value {
+            age.restore(frame, ID_BYTES, u64::from_be_bytes(original));
+        }
+        Ok(())
     }
 
     /// Atomically accept transit custody, stage the upstream signal, and queue forwarding.

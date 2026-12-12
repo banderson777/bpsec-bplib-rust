@@ -113,6 +113,71 @@ fn paired_transit_cleanup_preserves_sequence_across_restart() {
     );
 }
 
+/// Upgrade a queue containing a released pre-age replay identity. A changed
+/// candidate cannot establish its own baseline. Only an exact replay can.
+#[test]
+fn upgrade_keyless_retry_history_without_replacing_old_digests() {
+    use bpsec_bplib_rust::{
+        bpsec::{protect, update_forwarding_blocks},
+        bundle::{Bundle, Ipn},
+    };
+    let dir = Dir::new();
+    let path = dir.0.join("old-inbox");
+    let key = [4; 16];
+    let bundle = Bundle {
+        source: Ipn(10, 1),
+        destination: Ipn(50, 1),
+        report_to: Ipn(0, 0),
+        creation_time_ms: 0,
+        sequence: 1,
+        lifetime_ms: 60_000,
+        payload: b"retained",
+    };
+    let mut plain = bundle.encode_with_custody(1, 7, Ipn(40, 0));
+    let offset = plain.windows(3).position(|w| w == [0x86, 13, 2]).unwrap();
+    plain.splice(offset..offset, [0x85, 7, 3, 0, 0, 0x41, 13]);
+    let wire = protect(&[7; 32], &plain).unwrap();
+    let frame = [key.as_slice(), &wire].concat();
+    let original = Store::open_with_policy(&path, POLICY).unwrap();
+    original
+        .with_transit_sequence(&key, 1, |_, _| {
+            original.stage_transit_custody(&frame, None, &key, 0, None)
+        })
+        .unwrap();
+    let out = Store::open_with_policy(&dir.0.join("out"), POLICY).unwrap();
+    original.flush_report_handoff(&out).unwrap();
+    out.release_local(&frame).unwrap();
+    let received = original.receipt_time_ms(&frame).unwrap();
+    drop(original);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TRIGGER clear_transit_age; DROP TABLE transit_retry_age;")
+        .unwrap();
+    let store = Store::open_with_policy(&path, POLICY).unwrap();
+    let replay = |ms| {
+        let candidate = update_forwarding_blocks(&wire, ms).unwrap();
+        let mut copy = [key.as_slice(), &candidate].concat();
+        store.with_transit_sequence(&key, 1, |_, _| {
+            store.restore_transit_age(&mut copy)?;
+            store.stage_transit_custody(&copy, None, &key, ms, None)
+        })
+    };
+    let ages = || {
+        db.query_row("SELECT count(*) FROM transit_retry_age", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert!(replay(1000).is_err());
+    assert_eq!(ages(), 0);
+    replay(0).unwrap();
+    replay(1000).unwrap();
+    assert_eq!(ages(), 1);
+    assert_eq!(store.receipt_time_ms(&frame).unwrap(), received);
+    assert!(!store.try_flush_report_handoff(&out).unwrap());
+    db.execute("DELETE FROM records WHERE id=?", [key]).unwrap();
+    assert_eq!(ages(), 0);
+}
+
 /// Filled databases refuse new work without invalidating earlier durable custody.
 #[test]
 fn page_budget_refuses_oversized_admission_and_reuses_space() {

@@ -1,0 +1,264 @@
+{
+  "boundary": {
+    "phases": {
+      "dial": {
+        "ok": {
+          "count": 3,
+          "total_us": 488
+        },
+        "error": {
+          "count": 1,
+          "total_us": 206
+        }
+      },
+      "egress_negotiate": {
+        "ok": {
+          "count": 2,
+          "total_us": 907
+        },
+        "error": {
+          "count": 1,
+          "total_us": 194235
+        }
+      },
+      "arm": {
+        "ok": {
+          "count": 33,
+          "total_us": 72943
+        }
+      },
+      "egress_ack": {
+        "ok": {
+          "count": 33,
+          "total_us": 565984
+        }
+      },
+      "egress_wait_ccs": {
+        "ok": {
+          "count": 2,
+          "total_us": 3989048
+        }
+      }
+    },
+    "distinct_offered": 33,
+    "repeat_offer_gaps_us": []
+  },
+  "loss": {
+    "phases": {
+      "dial": {
+        "ok": {
+          "count": 6,
+          "total_us": 1347
+        },
+        "error": {
+          "count": 2,
+          "total_us": 247
+        }
+      },
+      "egress_negotiate": {
+        "ok": {
+          "count": 4,
+          "total_us": 1028
+        },
+        "error": {
+          "count": 2,
+          "total_us": 359512
+        }
+      },
+      "arm": {
+        "ok": {
+          "count": 8,
+          "total_us": 23417
+        }
+      },
+      "egress_ack": {
+        "ok": {
+          "count": 8,
+          "total_us": 843486
+        }
+      },
+      "egress_wait_ccs": {
+        "error": {
+          "count": 1,
+          "total_us": 4828586
+        },
+        "ok": {
+          "count": 3,
+          "total_us": 6002642
+        }
+      }
+    },
+    "distinct_offered": 5,
+    "repeat_offer_gaps_us": [
+      30637855,
+      30639054,
+      33536088
+    ]
+  },
+  "profile-legacy": {
+    "phases": {
+      "dial": {
+        "ok": {
+          "count": 1,
+          "total_us": 204
+        }
+      },
+      "egress_negotiate": {
+        "ok": {
+          "count": 1,
+          "total_us": 300
+        }
+      },
+      "arm": {
+        "ok": {
+          "count": 5,
+          "total_us": 9422
+        }
+      },
+      "egress_ack": {
+        "ok": {
+          "count": 5,
+          "total_us": 221661
+        }
+      },
+      "egress_wait_ccs": {
+        "ok": {
+          "count": 1,
+          "total_us": 2189225
+        }
+      }
+    },
+    "distinct_offered": 5,
+    "repeat_offer_gaps_us": []
+  },
+  "profile-ccsds": {
+    "phases": {
+      "dial": {
+        "ok": {
+          "count": 3,
+          "total_us": 579
+        },
+        "error": {
+          "count": 1,
+          "total_us": 95
+        }
+      },
+      "egress_negotiate": {
+        "ok": {
+          "count": 2,
+          "total_us": 448
+        },
+        "error": {
+          "count": 1,
+          "total_us": 194358
+        }
+      },
+      "arm": {
+        "ok": {
+          "count": 5,
+          "total_us": 14353
+        }
+      },
+      "egress_ack": {
+        "ok": {
+          "count": 5,
+          "total_us": 422004
+        }
+      },
+      "egress_wait_ccs": {
+        "ok": {
+          "count": 2,
+          "total_us": 3993544
+        }
+      }
+    },
+    "distinct_offered": 5,
+    "repeat_offer_gaps_us": []
+  },
+  "upstream/experiment": {
+    "phases": {
+      "dial": {
+        "ok": {
+          "count": 1,
+          "total_us": 433
+        }
+      },
+      "egress_negotiate": {
+        "ok": {
+          "count": 1,
+          "total_us": 763
+        }
+      },
+      "arm": {
+        "ok": {
+          "count": 2,
+          "total_us": 6547
+        }
+      },
+      "egress_ack": {
+        "ok": {
+          "count": 2,
+          "total_us": 210253
+        }
+      },
+      "egress_wait_ccs": {
+        "ok": {
+          "count": 1,
+          "total_us": 2201374
+        }
+      }
+    },
+    "distinct_offered": 2,
+    "repeat_offer_gaps_us": []
+  },
+  "larger-trace": {
+    "phases": {
+      "dial": {
+        "ok": {
+          "count": 11,
+          "total_us": 2801
+        },
+        "error": {
+          "count": 4,
+          "total_us": 585
+        }
+      },
+      "egress_negotiate": {
+        "ok": {
+          "count": 7,
+          "total_us": 2801
+        },
+        "error": {
+          "count": 4,
+          "total_us": 778101
+        }
+      },
+      "arm": {
+        "ok": {
+          "count": 130,
+          "total_us": 260544
+        }
+      },
+      "egress_ack": {
+        "ok": {
+          "count": 130,
+          "total_us": 2057916
+        }
+      },
+      "egress_wait_ccs": {
+        "ok": {
+          "count": 7,
+          "total_us": 13401692
+        },
+        "error": {
+          "count": 1,
+          "total_us": 3029981
+        }
+      }
+    },
+    "distinct_offered": 129,
+    "repeat_offer_gaps_us": [
+      30646572
+    ]
+  }
+}

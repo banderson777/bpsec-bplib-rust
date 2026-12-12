@@ -538,6 +538,66 @@ pub fn requested_deletion_report(
     .map(Some)
 }
 
+/// Locate the one mutable age in a validated protected transit bundle. Only
+/// payload-only BCB and combined payload/BIB profiles leave this block outside
+/// security targets. Rebuild just its data and CRC for exact replay comparison.
+pub(crate) fn transit_age(wire: &[u8]) -> Result<Option<TransitAge>, &'static str> {
+    let layout = parse_relay(wire)?;
+    if !layout.combined {
+        decode_lab_asb(
+            layout.security.ok_or("missing BCB")?.1,
+            layout.subject.source,
+        )?;
+    }
+    for block in layout.extensions {
+        let mut fields = &block[1..];
+        if decode_uint(&mut fields, 0)? != 7 {
+            continue;
+        }
+        let number = decode_uint(&mut fields, 0)?;
+        let flags = decode_uint(&mut fields, 0)?;
+        let crc = Crc::decode(&mut fields, block[0] == 0x86)?;
+        let mut data = bytes(&mut fields)?;
+        let value = decode_uint(&mut data, 0)?;
+        if !data.is_empty() || value > layout.lifetime_ms {
+            return Err("invalid or expired transit age");
+        }
+        let start = block.as_ptr() as usize - wire.as_ptr() as usize;
+        return Ok(Some(TransitAge {
+            value,
+            start,
+            len: block.len(),
+            number,
+            flags,
+            crc,
+        }));
+    }
+    Ok(None)
+}
+
+/// Checked offsets are relative to the wire immediately following the frame ID.
+pub(crate) struct TransitAge {
+    pub value: u64,
+    start: usize,
+    len: usize,
+    number: u64,
+    flags: u64,
+    crc: Crc,
+}
+
+impl TransitAge {
+    /// Restore the first age in a temporary replay candidate. The stored
+    /// forwarding copy and original receipt timestamp are never overwritten.
+    pub fn restore(&self, frame: &mut Vec<u8>, prefix: usize, original: u64) {
+        let mut data = Vec::new();
+        encode_uint(&mut data, 0, original);
+        let mut block = Vec::new();
+        append_crc_block(&mut block, 7, self.number, self.flags, self.crc, &data);
+        let start = prefix + self.start;
+        frame.splice(start..start + self.len, block);
+    }
+}
+
 /// Return the advertised age from a checked IPN data bundle.
 pub fn bundle_age_ms(wire: &[u8]) -> Result<Option<u64>, &'static str> {
     let layout = parse_blocks(wire, true, None).or_else(|_| parse_relay(wire))?;

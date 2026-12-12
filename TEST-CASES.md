@@ -2,6 +2,8 @@
 
 This is the test register for the Rust repository. The [load report](docs/validation/2026-12-12-node-load/README.md) covers the original 4,096-bundle comparison. The [follow-up](#alternating-disk-comparison-and-trace-validation) adds directed timing and seven analysis cases. The [native Ubuntu comparison](docs/validation/2026-12-12-native-custody/README.md) measures the custody statements and checks the downloaded evidence. The [operator manual](docs/user-manual.md) explains deployment settings.
 
+The [C interoperability audit](docs/validation/2026-12-12-c-interop/README.md) adds mixed relay timings, custody failures, direct socket probes and expanded TCPCL vectors. The [custody rerun](docs/validation/2026-12-12-c-interop/recovery.md) adds native clockless replay, database upgrade, C decoder and sender regressions. Times in the original case table predate the new vectors.
+
 ## Scope and acceptance
 
 The register covers test functions under `src/`, `tests/` and `examples/`, the Python geometry suite, the standalone integration launchers, the two admission benchmarks and the scenario and historical performance suites. A parameterized test has one entry for its function with variants described together. A helper, data fixture or subprocess invoked inside a case is part of its parent. C, cFE, BSL, HDTN and the web viewer have separate repositories. This document covers their interactions exercised by this Rust project, excluding their internal suites.
@@ -61,49 +63,50 @@ The default release regression passed 182 cases with four delegated to external 
 
 | Test and source | Fixture | Stimulus and expected behavior | Result | Wall ms |
 |---|---|---|---|---:|
-| [`native_handoff_batching_follows_build_selection`](examples/cfs_bpnode_app.rs#L3261) | Store | Both builds deliver the same two items and report an empty pass once drained. Only the opt-in worker is allowed to coalesce them. | Pass | 5.183 |
-| [`delivery_reader_sees_concurrent_commits_and_retries_after_restart`](examples/cfs_bpnode_app.rs#L3281) | Store | A cached empty poll must see later WAL commits. Backpressure, a busy publisher and an ingress restart must not drop or duplicate the ADU. | Pass | 40.051 |
-| [`independent_redial_deadlines_and_recovery`](examples/cfs_bpnode_app.rs#L3329) | TCP | A failed primary dial defers only that contact. Reaching its deadline permits a connection and restores immediate eligibility for new traffic. | Pass | 2.182 |
-| [`local_custody_reply_survives_restart_and_duplicate_admission`](examples/cfs_bpnode_app.rs#L3362) | Store | A lost TCPCL acknowledgment and a restart must leave one recoverable CCS. | Pass | 49.951 |
-| [`tcpcl_local_custody_acceptance_and_refusal`](examples/cfs_bpnode_app.rs#L3447) | TCP | Run a configured local custodian in an isolated process. Accept a valid request, refuse the expired one and verify reply disposition and delivery queue contents. | Pass | 366.235 |
-| [`native_custody_return_retries_until_tcpcl_ack`](examples/cfs_bpnode_app.rs#L3548) | TCP | Retry native CCS egress over a separate TCPCL session after a peer mismatch and a lost final ACK. | Pass | 176.763 |
-| [`expired_local_custody_stages_one_refusal_without_admission`](examples/cfs_bpnode_app.rs#L3669) | Store | Expired requests stage one durable refusal and never enter local delivery. | Pass | 41.468 |
-| [`worker_sleep_config_accepts_only_supported_milliseconds`](examples/cfs_bpnode_app.rs#L3723) | Local | Parse valid decimal worker delays, including zero and u32 maximum. Reject malformed or overflowing input. | Pass | 4.823 |
-| [`worker_shutdown_interrupts_maximum_sleep`](examples/cfs_bpnode_app.rs#L3738) | Local | Interrupt the longest permitted pacing wait on shutdown and require the worker to return. | Pass | 25.246 |
-| [`zero_worker_sleep_still_checks_for_shutdown`](examples/cfs_bpnode_app.rs#L3761) | Local | Signal stop when pacing is zero and require the worker to notice it. | Pass | 2.53 |
-| [`correlates_valid_clocks_to_the_dtn_epoch`](examples/cfs_bpnode_app.rs#L3769) | Local | Convert fixture clock values to milliseconds since the DTN epoch and verify the correlation. | Pass | 1.931 |
-| [`tcpcl_ingress_bounds_total_contact_time`](examples/cfs_bpnode_app.rs#L3786) | TCP | A partially received contact header must release the sole ingress worker even while the peer continues to make progress between socket reads. | Pass | 1832.44 |
-| [`protected_source_restarts_after_lost_keyless_acceptance`](examples/cfs_bpnode_app.rs#L3834) | TCP | A keyless relay that durably accepts a protected bundle but loses its reply must see identical bytes after a source restart. TCPCL ACK alone leaves both the source frame and the stable ciphertext pending. | Pass | 195.379 |
-| [`native_transit_retries_with_a_fresh_bcb_iv_after_restart`](examples/cfs_bpnode_app.rs#L3974) | Store | Losing the first reply and reopening the store must not assign custody twice. | Pass | 50.933 |
-| [`native_transit_custody_handoff_and_separate_acceptance_survive_restart`](examples/cfs_bpnode_app.rs#L4082) | Store | Persist native protected transit ownership and reconcile a separate downstream CCS. | Pass | 121.997 |
-| [`inbound_data_commits_while_outbound_ack_is_pending`](examples/cfs_bpnode_app.rs#L4160) | TCP | Exercise the egress worker's normal data-ingress policy in a private directory. A peer waits for durable receipt before sending the outbound ACK. | Pass | 218.214 |
-| [`duplicate_dispatch_preserves_owner`](examples/cfs_bpnode_app.rs#L4251) | Store | In a child process, claim one ID twice. The second attempt must return within the four-second watchdog and preserve ownership until the first guard drops. | Pass | 7.529 |
-| [`aggregate_release_respects_scope_and_conflicting_refusals`](examples/cfs_bpnode_app.rs#L4289) | Store | Process a destination-scoped CCS for four in-memory offers before TCPCL ACK. Release two, retain the conflicting refusal and the unrelated destination. | Pass | 3.56 |
-| [`interrupted_burst_preserves_unaccepted_subjects`](examples/cfs_bpnode_app.rs#L4333) | TCP | A C-style peer can ACK three offers before sending any CCS. Release only the accepted subject when a refusal and disconnect interrupt the batch. | Pass | 422.721 |
-| [`ingress_keeps_committed_prefix_after_invalid_burst_member`](examples/cfs_bpnode_app.rs#L4482) | TCP | A later invalid transfer on a reused ingress contact must not undo earlier admissions or receive a successful final segment ACK. | Pass | 4.092 |
-| [`tcpcl_retains_custody_until_matching_downstream_acceptance`](examples/cfs_bpnode_app.rs#L4548) | TCP | Transport ACK, refusal, and unrelated acceptance leave custody with the sender. | Pass | 4581.176 |
-| [`tcpcl_releases_only_after_transfer_acknowledgment`](examples/cfs_bpnode_app.rs#L4679) | TCP | Hold a queued transmission through a missing or invalid ACK. A matching transfer ACK permits ordinary release. | Pass | 48.662 |
-| [`tcpcl_receiver_commits_valid_bundles_and_rejects_invalid_wire`](examples/cfs_bpnode_app.rs#L4730) | TCP | Send a valid bundle and malformed input. Only the valid wire image can enter the durable queue. | Pass | 5.233 |
-| [`tcpcl_receiver_enforces_advertised_bundle_limit`](examples/cfs_bpnode_app.rs#L4768) | TCP | Send at the advertised maximum and then exceed it. Accept only the in-limit bundle and leave no durable oversized subject. | Pass | 222.057 |
-| [`tcpcl_receiver_requires_configured_bcb_and_deduplicates_fresh_ivs`](examples/cfs_bpnode_app.rs#L4848) | TCP | Require the configured BCB policy at admission and deduplicate a retry encrypted with a different IV. | Pass | 10.897 |
-| [`expiry_releases_payload_after_the_lifetime_boundary`](examples/cfs_bpnode_app.rs#L4934) | Store | Check the lifetime boundary and retire the expired subject while retaining its replay identity. | Pass | 2.836 |
-| [`old_wal_tcpcl`](examples/cfs_bpnode_app.rs#L4959) | TCP | Resume a real TCPCL custody transfer from a crash snapshot produced by the old writer. Only the matching CCS can retire its persisted offer. | Upgrade harness | — |
-| [`cgr_uses_protected_boundary_for_selection_and_dispatch`](examples/cfs_bpnode_app.rs#L5041) | Plan | One missing byte of contact capacity must switch even the initial selection to another peer, before the transfer or custody offer starts. | Pass | 9.85 |
-| [`outage_expiry_keeps_up_with_repeated_arrivals`](examples/cfs_bpnode_app.rs#L5083) | Store | Multiple arrivals during a blackout must expire behind an older live prefix. Replay rows survive while outstanding retries and offers drain. | Pass | 8.645 |
-| [`graph_dispatch_waits_for_a_ready_open_first_hop`](examples/cfs_bpnode_app.rs#L5131) | Plan | A reverse link, an unconfigured neighbor and a future first hop cannot justify reading queued bodies. Opening a provisioned link resumes service even when an onward contact is still in the future. | Pass | 2.844 |
-| [`graph_pressure_skips_bulk_without_losing_it`](examples/cfs_bpnode_app.rs#L5181) | Plan | A full outbound allowance must not hide short traffic later in the same SQLite snapshot. Re-evaluate the deferred row after permit release. | Pass | 15.704 |
-| [`shared_selection_scans_one_backlog_for_four_contacts`](examples/cfs_bpnode_app.rs#L5246) | Store | Control both algorithms against the same SQLite backlog. Only one of four neighbors carries this traffic. Three independent full scans are redundant. | Pass | 4.511 |
-| [`expiry_continues_in_a_routing_gap`](examples/cfs_bpnode_app.rs#L5309) | Store | Close the usable route and advance time past expiry. The subject must leave the pending queue during the gap. | Pass | 2.905 |
-| [`expiry_atomically_replaces_an_authorized_subject_with_a_report`](examples/cfs_bpnode_app.rs#L5331) | Store | Expire an authorized subject. A report must replace it transactionally without a double disposition. | Pass | 3.275 |
-| [`expiration_report_reaches_archive_over_tcpcl`](examples/cfs_bpnode_app.rs#L5354) | TCP | Deliver the expiration report to a TCPCL archive peer and verify its subject. | Pass | 12.33 |
-| [`persisted_residence_contributes_to_zero_timestamp_expiration`](examples/cfs_bpnode_app.rs#L5420) | Store | Restart with a zero creation timestamp. Include the stored residence interval in the expiration decision. | Pass | 4.11 |
-| [`inbound_expiration_reports_as_the_receiving_node_and_hands_off_once`](examples/cfs_bpnode_app.rs#L5466) | Store | Expire an inbound subject and check that only the receiving node's authorized report is handed off once. | Pass | 4.235 |
-| [`alternate_peer_drains_its_destination_while_primary_is_down`](examples/cfs_bpnode_app.rs#L5496) | TCP | Keep the primary peer down while delivering the alternate destination. Its independent queue must drain. | Pass | 50.875 |
-| [`scheduled_contacts_open_at_start_and_close_at_end`](examples/cfs_bpnode_app.rs#L5592) | Plan | Evaluate contact start and end exactly. The start is eligible and the end is excluded. | Pass | 2.436 |
-| [`transit_handoff_keeps_the_wire_and_original_receipt_time`](examples/cfs_bpnode_app.rs#L5606) | Store | Transfer ownership between inbox and outbox. Compare the exact wire bytes and initial receipt timestamp. | Pass | 8.446 |
-| [`deletion_counter_resets_are_independent`](examples/cfs_bpnode_app.rs#L5637) | Local | Total and expiration deletions are independently resettable. | Pass | 1.603 |
-| [`commands_update_and_reset_state`](examples/cfs_bpnode_app.rs#L5652) | Local | Exercise command handlers and counter reset. Check the state visible to telemetry after each operation. | Pass | 2.14 |
-| [`missing_cla_rejects_both_workers`](examples/cfs_bpnode_app.rs#L5679) | Local | Configure a transport excluded at compile time. Neither worker may start or create a queue. | Pass | 4.313 |
+| [`native_handoff_batching_follows_build_selection`](examples/cfs_bpnode_app.rs#L3266) | Store | Both builds deliver the same two items and report an empty pass once drained. Only the opt-in worker is allowed to coalesce them. | Pass | 5.183 |
+| [`delivery_reader_sees_concurrent_commits_and_retries_after_restart`](examples/cfs_bpnode_app.rs#L3286) | Store | A cached empty poll must see later WAL commits. Backpressure, a busy publisher and an ingress restart must not drop or duplicate the ADU. | Pass | 40.051 |
+| [`independent_redial_deadlines_and_recovery`](examples/cfs_bpnode_app.rs#L3334) | TCP | A failed primary dial defers only that contact. Reaching its deadline permits a connection and restores immediate eligibility for new traffic. | Pass | 2.182 |
+| [`local_custody_reply_survives_restart_and_duplicate_admission`](examples/cfs_bpnode_app.rs#L3367) | Store | A lost TCPCL acknowledgment and a restart must leave one recoverable CCS. | Pass | 49.951 |
+| [`tcpcl_local_custody_acceptance_and_refusal`](examples/cfs_bpnode_app.rs#L3452) | TCP | Run a configured local custodian in an isolated process. Accept a valid request, refuse the expired one and verify reply disposition and delivery queue contents. | Pass | 366.235 |
+| [`native_custody_return_retries_until_tcpcl_ack`](examples/cfs_bpnode_app.rs#L3553) | TCP | Retry native CCS egress over a separate TCPCL session after a peer mismatch and a lost final ACK. | Pass | 176.763 |
+| [`expired_local_custody_stages_one_refusal_without_admission`](examples/cfs_bpnode_app.rs#L3674) | Store | Expired requests stage one durable refusal and never enter local delivery. | Pass | 41.468 |
+| [`worker_sleep_config_accepts_only_supported_milliseconds`](examples/cfs_bpnode_app.rs#L3728) | Local | Parse valid decimal worker delays, including zero and u32 maximum. Reject malformed or overflowing input. | Pass | 4.823 |
+| [`worker_shutdown_interrupts_maximum_sleep`](examples/cfs_bpnode_app.rs#L3743) | Local | Interrupt the longest permitted pacing wait on shutdown and require the worker to return. | Pass | 25.246 |
+| [`zero_worker_sleep_still_checks_for_shutdown`](examples/cfs_bpnode_app.rs#L3766) | Local | Signal stop when pacing is zero and require the worker to notice it. | Pass | 2.53 |
+| [`correlates_valid_clocks_to_the_dtn_epoch`](examples/cfs_bpnode_app.rs#L3774) | Local | Convert fixture clock values to milliseconds since the DTN epoch and verify the correlation. | Pass | 1.931 |
+| [`tcpcl_ingress_bounds_total_contact_time`](examples/cfs_bpnode_app.rs#L3791) | TCP | A partially received contact header must release the sole ingress worker even while the peer continues to make progress between socket reads. | Pass | 1832.44 |
+| [`protected_source_restarts_after_lost_keyless_acceptance`](examples/cfs_bpnode_app.rs#L3839) | TCP | A keyless relay that durably accepts a protected bundle but loses its reply must see identical bytes after a source restart. TCPCL ACK alone leaves both the source frame and the stable ciphertext pending. | Pass | 195.379 |
+| [`native_clockless_retry_preserves_custody_and_expiry_after_restart`](examples/cfs_bpnode_app.rs#L3980) | Store | Restart after a lost acceptance. Require one handoff and reject expired, altered, wrong-peer and decreasing-age retries. | Pass | — |
+| [`native_transit_retries_with_a_fresh_bcb_iv_after_restart`](examples/cfs_bpnode_app.rs#L4066) | Store | Losing the first reply and reopening the store must not assign custody twice. | Pass | 50.933 |
+| [`native_transit_custody_handoff_and_separate_acceptance_survive_restart`](examples/cfs_bpnode_app.rs#L4174) | Store | Persist native protected transit ownership and reconcile a separate downstream CCS. | Pass | 121.997 |
+| [`inbound_data_commits_while_outbound_ack_is_pending`](examples/cfs_bpnode_app.rs#L4252) | TCP | Exercise the egress worker's normal data-ingress policy in a private directory. A peer waits for durable receipt before sending the outbound ACK. | Pass | 218.214 |
+| [`duplicate_dispatch_preserves_owner`](examples/cfs_bpnode_app.rs#L4343) | Store | In a child process, claim one ID twice. The second attempt must return within the four-second watchdog and preserve ownership until the first guard drops. | Pass | 7.529 |
+| [`aggregate_release_respects_scope_and_conflicting_refusals`](examples/cfs_bpnode_app.rs#L4381) | Store | Process a destination-scoped CCS for four in-memory offers before TCPCL ACK. Release two, retain the conflicting refusal and the unrelated destination. | Pass | 3.56 |
+| [`interrupted_burst_preserves_unaccepted_subjects`](examples/cfs_bpnode_app.rs#L4425) | TCP | A C-style peer can ACK three offers before sending any CCS. Release only the accepted subject when a refusal and disconnect interrupt the batch. | Pass | 422.721 |
+| [`ingress_keeps_committed_prefix_after_invalid_burst_member`](examples/cfs_bpnode_app.rs#L4574) | TCP | A later invalid transfer on a reused ingress contact must not undo earlier admissions or receive a successful final segment ACK. | Pass | 4.092 |
+| [`tcpcl_retains_custody_until_matching_downstream_acceptance`](examples/cfs_bpnode_app.rs#L4640) | TCP | Transport ACK, refusal, and unrelated acceptance leave custody with the sender. | Pass | 4581.176 |
+| [`tcpcl_releases_only_after_transfer_acknowledgment`](examples/cfs_bpnode_app.rs#L4771) | TCP | Hold a queued transmission through a missing or invalid ACK. A matching transfer ACK permits ordinary release. | Pass | 48.662 |
+| [`tcpcl_receiver_commits_valid_bundles_and_rejects_invalid_wire`](examples/cfs_bpnode_app.rs#L4822) | TCP | Send a valid bundle and malformed input. Only the valid wire image can enter the durable queue. | Pass | 5.233 |
+| [`tcpcl_receiver_enforces_advertised_bundle_limit`](examples/cfs_bpnode_app.rs#L4860) | TCP | Send at the advertised maximum and then exceed it. Accept only the in-limit bundle and leave no durable oversized subject. | Pass | 222.057 |
+| [`tcpcl_receiver_requires_configured_bcb_and_deduplicates_fresh_ivs`](examples/cfs_bpnode_app.rs#L4940) | TCP | Require the configured BCB policy at admission and deduplicate a retry encrypted with a different IV. | Pass | 10.897 |
+| [`expiry_releases_payload_after_the_lifetime_boundary`](examples/cfs_bpnode_app.rs#L5026) | Store | Check the lifetime boundary and retire the expired subject while retaining its replay identity. | Pass | 2.836 |
+| [`old_wal_tcpcl`](examples/cfs_bpnode_app.rs#L5051) | TCP | Resume a real TCPCL custody transfer from a crash snapshot produced by the old writer. Only the matching CCS can retire its persisted offer. | Upgrade harness | — |
+| [`cgr_uses_protected_boundary_for_selection_and_dispatch`](examples/cfs_bpnode_app.rs#L5133) | Plan | One missing byte of contact capacity must switch even the initial selection to another peer, before the transfer or custody offer starts. | Pass | 9.85 |
+| [`outage_expiry_keeps_up_with_repeated_arrivals`](examples/cfs_bpnode_app.rs#L5175) | Store | Multiple arrivals during a blackout must expire behind an older live prefix. Replay rows survive while outstanding retries and offers drain. | Pass | 8.645 |
+| [`graph_dispatch_waits_for_a_ready_open_first_hop`](examples/cfs_bpnode_app.rs#L5223) | Plan | A reverse link, an unconfigured neighbor and a future first hop cannot justify reading queued bodies. Opening a provisioned link resumes service even when an onward contact is still in the future. | Pass | 2.844 |
+| [`graph_pressure_skips_bulk_without_losing_it`](examples/cfs_bpnode_app.rs#L5273) | Plan | A full outbound allowance must not hide short traffic later in the same SQLite snapshot. Re-evaluate the deferred row after permit release. | Pass | 15.704 |
+| [`shared_selection_scans_one_backlog_for_four_contacts`](examples/cfs_bpnode_app.rs#L5338) | Store | Control both algorithms against the same SQLite backlog. Only one of four neighbors carries this traffic. Three independent full scans are redundant. | Pass | 4.511 |
+| [`expiry_continues_in_a_routing_gap`](examples/cfs_bpnode_app.rs#L5401) | Store | Close the usable route and advance time past expiry. The subject must leave the pending queue during the gap. | Pass | 2.905 |
+| [`expiry_atomically_replaces_an_authorized_subject_with_a_report`](examples/cfs_bpnode_app.rs#L5423) | Store | Expire an authorized subject. A report must replace it transactionally without a double disposition. | Pass | 3.275 |
+| [`expiration_report_reaches_archive_over_tcpcl`](examples/cfs_bpnode_app.rs#L5446) | TCP | Deliver the expiration report to a TCPCL archive peer and verify its subject. | Pass | 12.33 |
+| [`persisted_residence_contributes_to_zero_timestamp_expiration`](examples/cfs_bpnode_app.rs#L5512) | Store | Restart with a zero creation timestamp. Include the stored residence interval in the expiration decision. | Pass | 4.11 |
+| [`inbound_expiration_reports_as_the_receiving_node_and_hands_off_once`](examples/cfs_bpnode_app.rs#L5558) | Store | Expire an inbound subject and check that only the receiving node's authorized report is handed off once. | Pass | 4.235 |
+| [`alternate_peer_drains_its_destination_while_primary_is_down`](examples/cfs_bpnode_app.rs#L5588) | TCP | Keep the primary peer down while delivering the alternate destination. Its independent queue must drain. | Pass | 50.875 |
+| [`scheduled_contacts_open_at_start_and_close_at_end`](examples/cfs_bpnode_app.rs#L5684) | Plan | Evaluate contact start and end exactly. The start is eligible and the end is excluded. | Pass | 2.436 |
+| [`transit_handoff_keeps_the_wire_and_original_receipt_time`](examples/cfs_bpnode_app.rs#L5698) | Store | Transfer ownership between inbox and outbox. Compare the exact wire bytes and initial receipt timestamp. | Pass | 8.446 |
+| [`deletion_counter_resets_are_independent`](examples/cfs_bpnode_app.rs#L5729) | Local | Total and expiration deletions are independently resettable. | Pass | 1.603 |
+| [`commands_update_and_reset_state`](examples/cfs_bpnode_app.rs#L5744) | Local | Exercise command handlers and counter reset. Check the state visible to telemetry after each operation. | Pass | 2.14 |
+| [`missing_cla_rejects_both_workers`](examples/cfs_bpnode_app.rs#L5771) | Local | Configure a transport excluded at compile time. Neither worker may start or create a queue. | Pass | 4.313 |
 
 ### `examples/cfs_stcp_app.rs`
 
@@ -183,19 +186,19 @@ The default release regression passed 182 cases with four delegated to external 
 
 | Test and source | Fixture | Stimulus and expected behavior | Result | Wall ms |
 |---|---|---|---|---:|
-| [`lunar_policy_binds_source_destination_and_security_source`](src/bpsec.rs#L866) | Local | Equal keys across missions must not make other endpoint pairs acceptable. | Pass | 3.047 |
-| [`plain_forwarding_applies_unknown_block_flags`](src/bpsec.rs#L900) | Local | Check unknown block retention, removal, and deletion across all CRC types. | Pass | 1.94 |
-| [`protected_local_delivery_preserves_age_and_consumes_custody`](src/bpsec.rs#L931) | Local | The C source combines hop custody with Bundle Age for a clockless source. | Pass | 3.079 |
-| [`relay_custody_retry_preserves_original_assignment_when_age_advances`](src/bpsec.rs#L955) | Store | A timestamped retry may advance age without changing the protected bytes. | Pass | 10.489 |
-| [`plain_forwarding_applies_age_and_hop_limits`](src/bpsec.rs#L1004) | Local | Exercise the plain relay profile with a zero creation timestamp and both mutable blocks. | Pass | 1.976 |
-| [`authentication_rejects_wrong_key_and_modified_ciphertext`](src/bpsec.rs#L1041) | Local | Change the key or ciphertext of a protected fixture. Authentication must fail before plaintext delivery. | Pass | 2.988 |
-| [`ciphertext_crc_profiles_are_explicit_and_incompatible`](src/bpsec.rs#L1073) | Local | Compare alternate ciphertext CRC profiles. Require the configured profile and reject the incompatible encoding. | Pass | 3.104 |
-| [`crc32c_survives_custody_hop_count_and_bcb_processing`](src/bpsec.rs#L1102) | Local | Rewrites custody and Hop Count without downgrading their CRC types. | Pass | 3.153 |
-| [`applies_unsupported_block_flags_without_changing_the_bcb_target`](src/bpsec.rs#L1152) | Local | Checks unsupported-block precedence and authentication after removal. | Pass | 2.929 |
-| [`mutable_blocks_update_without_invalidating_bcb`](src/bpsec.rs#L1182) | Local | Update hop-local fields while preserving verification of the BCB-protected target. | Pass | 3.245 |
-| [`authenticates_bcb_with_implicit_parameters`](src/bpsec.rs#L1218) | Local | Removing optional AES and scope parameters leaves the full-scope GCM ciphertext authenticatable. Corrupting the tag still blocks delivery. | Pass | 3.395 |
-| [`forwards_complete_bundle_with_fragmentation_prohibited`](src/bpsec.rs#L1244) | Local | The do-not-fragment bit is valid on an ordinary, unfragmented bundle. | Pass | 2.258 |
-| [`bcb_reordered_and_implicit_parameters_match_pinned_policy`](src/bpsec.rs#L1262) | Local | Check the explicit and omitted RFC 9173 AES/scope defaults and reject duplicates. | Pass | 3.049 |
+| [`lunar_policy_binds_source_destination_and_security_source`](src/bpsec.rs#L926) | Local | Equal keys across missions must not make other endpoint pairs acceptable. | Pass | 3.047 |
+| [`plain_forwarding_applies_unknown_block_flags`](src/bpsec.rs#L960) | Local | Check unknown block retention, removal, and deletion across all CRC types. | Pass | 1.94 |
+| [`protected_local_delivery_preserves_age_and_consumes_custody`](src/bpsec.rs#L991) | Local | The C source combines hop custody with Bundle Age for a clockless source. | Pass | 3.079 |
+| [`relay_custody_retry_preserves_original_assignment_when_age_advances`](src/bpsec.rs#L1015) | Store | A timestamped retry may advance age without changing the protected bytes. | Pass | 10.489 |
+| [`plain_forwarding_applies_age_and_hop_limits`](src/bpsec.rs#L1064) | Local | Exercise the plain relay profile with a zero creation timestamp and both mutable blocks. | Pass | 1.976 |
+| [`authentication_rejects_wrong_key_and_modified_ciphertext`](src/bpsec.rs#L1101) | Local | Change the key or ciphertext of a protected fixture. Authentication must fail before plaintext delivery. | Pass | 2.988 |
+| [`ciphertext_crc_profiles_are_explicit_and_incompatible`](src/bpsec.rs#L1133) | Local | Compare alternate ciphertext CRC profiles. Require the configured profile and reject the incompatible encoding. | Pass | 3.104 |
+| [`crc32c_survives_custody_hop_count_and_bcb_processing`](src/bpsec.rs#L1162) | Local | Rewrites custody and Hop Count without downgrading their CRC types. | Pass | 3.153 |
+| [`applies_unsupported_block_flags_without_changing_the_bcb_target`](src/bpsec.rs#L1212) | Local | Checks unsupported-block precedence and authentication after removal. | Pass | 2.929 |
+| [`mutable_blocks_update_without_invalidating_bcb`](src/bpsec.rs#L1242) | Local | Update hop-local fields while preserving verification of the BCB-protected target. | Pass | 3.245 |
+| [`authenticates_bcb_with_implicit_parameters`](src/bpsec.rs#L1278) | Local | Removing optional AES and scope parameters leaves the full-scope GCM ciphertext authenticatable. Corrupting the tag still blocks delivery. | Pass | 3.395 |
+| [`forwards_complete_bundle_with_fragmentation_prohibited`](src/bpsec.rs#L1304) | Local | The do-not-fragment bit is valid on an ordinary, unfragmented bundle. | Pass | 2.258 |
+| [`bcb_reordered_and_implicit_parameters_match_pinned_policy`](src/bpsec.rs#L1322) | Local | Check the explicit and omitted RFC 9173 AES/scope defaults and reject duplicates. | Pass | 3.049 |
 
 ### `src/bundle.rs`
 
@@ -386,12 +389,13 @@ The default release regression passed 182 cases with four delegated to external 
 |---|---|---|---|---:|
 | [`migrate_and_reclaim_without_touching_pending_or_resetting_replay_early`](tests/retention.rs#L30) | Store | A delayed release must not be reaped just because receipt occurred long ago. | Pass | 53.275 |
 | [`paired_transit_cleanup_preserves_sequence_across_restart`](tests/retention.rs#L61) | Store | An unflushed handoff, live downstream frame, and most recent BSN all pin history. | Pass | 102.772 |
-| [`page_budget_refuses_oversized_admission_and_reuses_space`](tests/retention.rs#L118) | Store | Filled databases refuse new work without invalidating earlier durable custody. | Pass | 345.497 |
-| [`refusal_history_expires_only_after_the_boundary`](tests/retention.rs#L168) | Store | Expired refusals stop consuming storage without shortening the live window. | Pass | 43.571 |
-| [`reclaim_at_the_page_ceiling`](tests/retention.rs#L200) | Store | At a ceiling with no spare pages, an expired history batch must create space for the next payload before SQLite tries to allocate its overflow. | Pass | 58.726 |
-| [`transit_uses_one_payload_at_the_page_ceiling`](tests/retention.rs#L240) | Store | A 256 KiB payload fits once in this 512 KiB queue. The transient second copy in records would overflow the page budget before the handoff commit. Set an earlier inbox receipt to 42 DTN ms and require it to survive restart and handoff with the single payload. | Pass | 85.311 |
-| [`failed_transit_handoff_rolls_back_all_admission_state`](tests/retention.rs#L287) | Store | Fail the subject insert after the upstream reply is staged. Neither a success signal nor a replay identity can survive a failed admission. | Pass | 79.308 |
-| [`transit_date_survives_switch_to_indefinite_retention`](tests/retention.rs#L330) | Store | Disabling cleanup on a migrated database must keep dating new receipts. A standalone authenticated admission without a BSN is also transit history. | Pass | 44.908 |
+| [`upgrade_keyless_retry_history_without_replacing_old_digests`](tests/retention.rs#L119) | Store | Upgrade a digest-only database. Check rollback, original-byte binding, unchanged receipt time and cleanup. | Pass | — |
+| [`page_budget_refuses_oversized_admission_and_reuses_space`](tests/retention.rs#L183) | Store | Filled databases refuse new work without invalidating earlier durable custody. | Pass | 345.497 |
+| [`refusal_history_expires_only_after_the_boundary`](tests/retention.rs#L233) | Store | Expired refusals stop consuming storage without shortening the live window. | Pass | 43.571 |
+| [`reclaim_at_the_page_ceiling`](tests/retention.rs#L265) | Store | At a ceiling with no spare pages, an expired history batch must create space for the next payload before SQLite tries to allocate its overflow. | Pass | 58.726 |
+| [`transit_uses_one_payload_at_the_page_ceiling`](tests/retention.rs#L305) | Store | A 256 KiB payload fits once in this 512 KiB queue. The transient second copy in records would overflow the page budget before the handoff commit. Set an earlier inbox receipt to 42 DTN ms and require it to survive restart and handoff with the single payload. | Pass | 85.311 |
+| [`failed_transit_handoff_rolls_back_all_admission_state`](tests/retention.rs#L352) | Store | Fail the subject insert after the upstream reply is staged. Neither a success signal nor a replay identity can survive a failed admission. | Pass | 79.308 |
+| [`transit_date_survives_switch_to_indefinite_retention`](tests/retention.rs#L395) | Store | Disabling cleanup on a migrated database must keep dating new receipts. A standalone authenticated admission without a BSN is also transit history. | Pass | 44.908 |
 
 ### `tests/sqlite_upgrade.rs`
 
@@ -404,14 +408,14 @@ The default release regression passed 182 cases with four delegated to external 
 | Test and source | Fixture | Stimulus and expected behavior | Result | Wall ms |
 |---|---|---|---|---:|
 | [`active_and_passive_exchange_parameters`](tests/tcpcl.rs#L7) | Pair | Exchange TCPCL session parameters in active and passive roles over a connected stream pair. | Pass | 1.815 |
-| [`single_segment_checks_ack_id_and_length`](tests/tcpcl.rs#L37) | Pair | Return wrong and matching transfer IDs and lengths. Only a matching segment acknowledgment succeeds. | Pass | 1.849 |
-| [`receives_and_acknowledges_only_a_complete_bounded_segment`](tests/tcpcl.rs#L84) | Pair | Feed complete, truncated and oversized segments. Only complete bounded input earns the final ACK. | Pass | 1.69 |
-| [`segmented_sender_checks_cumulative_acknowledgements`](tests/tcpcl.rs#L144) | Pair | Split the transfer across segments. Validate cumulative acknowledged lengths at the sender. | Pass | 1.574 |
-| [`reassembles_multiple_segments_and_enforces_the_cumulative_limit`](tests/tcpcl.rs#L194) | Pair | Reassemble multiple segments and reject total size above the configured transfer limit. | Pass | 3.102 |
-| [`duplex_reply_buffers_segments_without_losing_ack_framing`](tests/tcpcl.rs#L232) | Local | A peer may send a segmented bundle before acknowledging our reply. | Pass | 1.019 |
-| [`control_frames_and_transfer_extensions_preserve_framing`](tests/tcpcl.rs#L293) | Local | Pins RFC 9174 §5 framing and the disposition sent before closing a refused transfer. | Pass | 1.17 |
-| [`session_extension_criticality_selects_termination`](tests/tcpcl.rs#L349) | Local | A plaintext local policy negotiates with a TLS-capable peer. Elective items are skipped and an unknown critical session item gets a Contact Failure. | Pass | 1.237 |
-| [`forwards_ten_mib_encoded_bundle_and_rejects_one_extra_byte`](tests/tcpcl.rs#L374) | Pair | Exercise the CCSDS 734.20-O-1 §3.6 total encoded bundle boundary on a segmented contact, through the actual forwarder and durable handoff queue. | Pass | 147.918 |
+| [`single_segment_checks_ack_id_and_length`](tests/tcpcl.rs#L37) | Pair | Check transfer ID, cumulative count and START/END flag combinations, including reserved bits. | Pass | 1.849 |
+| [`receives_and_acknowledges_only_a_complete_bounded_segment`](tests/tcpcl.rs#L94) | Pair | Feed complete, truncated and oversized segments. Only complete bounded input earns the final ACK. | Pass | 1.69 |
+| [`segmented_sender_checks_cumulative_acknowledgements`](tests/tcpcl.rs#L154) | Pair | Split the transfer across segments. Validate cumulative acknowledged lengths at the sender. | Pass | 1.574 |
+| [`reassembles_multiple_segments_and_enforces_the_cumulative_limit`](tests/tcpcl.rs#L204) | Pair | Reassemble multiple segments and reject total size above the configured transfer limit. | Pass | 3.102 |
+| [`duplex_reply_buffers_segments_without_losing_ack_framing`](tests/tcpcl.rs#L242) | Local | A peer may send a segmented bundle before acknowledging our reply. | Pass | 1.019 |
+| [`control_frames_and_transfer_extensions_preserve_framing`](tests/tcpcl.rs#L303) | Local | Check RFC 9174 §5 framing and critical versus elective extensions, including type 0xfffe. | Pass | 1.17 |
+| [`session_extension_criticality_selects_termination`](tests/tcpcl.rs#L362) | Local | A plaintext local policy negotiates with a TLS-capable peer. Elective items are skipped and an unknown critical session item gets a Contact Failure. | Pass | 1.237 |
+| [`forwards_ten_mib_encoded_bundle_and_rejects_one_extra_byte`](tests/tcpcl.rs#L387) | Pair | Exercise the CCSDS 734.20-O-1 §3.6 total encoded bundle boundary on a segmented contact, through the actual forwarder and durable handoff queue. | Pass | 147.918 |
 
 ### `tests/tcpcl_tls.rs`
 

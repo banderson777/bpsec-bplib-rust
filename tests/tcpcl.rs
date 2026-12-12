@@ -44,7 +44,17 @@ fn single_segment_checks_ack_id_and_length() {
         transfer_mru: 3,
         node_id: String::new(),
     };
-    for (id, count, succeeds) in [(9_u64, 3_u64, true), (8, 3, false), (9, 2, false)] {
+    // Compare the C socket-pair fixture. START and END must describe
+    // this segment. Ignore reserved bits while checking ID and byte count.
+    for (id, count, flags, succeeds) in [
+        (9_u64, 3_u64, 3, true),
+        (8, 3, 3, false),
+        (9, 2, 3, false),
+        (9, 3, 0, false),
+        (9, 3, 1, false),
+        (9, 3, 2, false),
+        (9, 3, 0x83, true),
+    ] {
         let (mut sender, mut receiver) = UnixStream::pair().unwrap();
         for socket in [&sender, &receiver] {
             socket
@@ -68,7 +78,7 @@ fn single_segment_checks_ack_id_and_length() {
                     segment,
                     *b"\x01\x03\0\0\0\0\0\0\0\x09\0\0\0\0\0\0\0\0\0\0\0\x03DTN"
                 );
-                receiver.write_all(&[2, 3]).unwrap();
+                receiver.write_all(&[2, flags]).unwrap();
                 receiver.write_all(&id.to_be_bytes()).unwrap();
                 receiver.write_all(&count.to_be_bytes()).unwrap();
             });
@@ -306,6 +316,9 @@ fn control_frames_and_transfer_extensions_preserve_framing() {
     mismatch[12] = 1;
     for (items, reason) in [
         (vec![0, 0, 99, 0, 1, 88], 0),
+        // Match the noncritical and critical extension in the C probe.
+        (vec![0, 0xff, 0xfe, 0, 1, 88], 0),
+        (vec![1, 0xff, 0xfe, 0, 1, 88], 5),
         (length, 0),
         (vec![1, 0, 99, 0, 0], 5),
         (excessive, 2),
