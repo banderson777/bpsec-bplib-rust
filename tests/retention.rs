@@ -248,7 +248,21 @@ fn transit_uses_one_payload_at_the_page_ceiling() {
             input.stage_transit_custody(&frame, None, &id, 0, None)
         })
         .unwrap();
-    let received = input.receipt_time_ms(&frame).unwrap().unwrap();
+    // The handoff preserves the earlier of the two database receipt times.
+    // Stage a known older inbox receipt so a host wall-clock correction
+    // between admission and forwarding cannot invert this test's premise.
+    assert!(input.receipt_time_ms(&frame).unwrap().unwrap() > 0);
+    let received = 42u64;
+    assert_eq!(
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE receipt_times SET dtn_ms=? WHERE id=?",
+                rusqlite::params![received, id.as_slice()],
+            )
+            .unwrap(),
+        1
+    );
     drop(input);
     let input = Store::open_with_policy(&path, POLICY).unwrap();
     assert!(input.oldest().unwrap().is_none());
