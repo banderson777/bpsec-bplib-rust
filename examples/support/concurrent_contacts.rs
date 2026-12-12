@@ -34,7 +34,7 @@ impl Drop for Relay {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // CGR uses stderr for route activation checks. Keep the evidence in
+        // Routing tests use stderr for route activation checks. Keep the evidence in
         // the test output if startup or a later checkpoint fails.
         if thread::panicking() {
             if let Ok(log) = fs::read_to_string(self.directory.join("routing.log")) {
@@ -414,7 +414,7 @@ fn start_node(
         }
         command.env("RUST_BPNODE_ROUTING_TABLE", "routes.conf");
     }
-    if plan.is_some_and(|p| p.starts_with("cgr ")) {
+    if plan.is_some() {
         command.stderr(Stdio::from(
             fs::File::create(dir.join("routing.log")).unwrap(),
         ));
@@ -498,17 +498,22 @@ fn four_mocs_and_timed_handover() {
         row(1, 50),
         u64::MAX
     );
-    fs::write(relay.directory.join("next.conf"), updated).unwrap();
-    fs::rename(
-        relay.directory.join("next.conf"),
-        relay.directory.join("routes.conf"),
-    )
-    .unwrap();
-    thread::sleep(Duration::from_millis(
-        (close + 100).saturating_sub(dtn_now_ms().unwrap()),
-    ));
+    install_plan(&relay, &updated);
+    // Contact windows use DTN wall time. A single relative monotonic sleep
+    // can return on the wrong side of the boundary when those clocks drift.
+    // Require an observed gap and fail if installation missed it altogether.
+    let until = Instant::now() + WAIT;
+    while dtn_now_ms().unwrap() < close + 100 {
+        assert!(Instant::now() < until, "old window did not close");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(dtn_now_ms().unwrap() + 100 < reopen, "missed contact gap");
     send(50, 17);
     let deadline = Instant::now() + WAIT;
+    assert!(
+        dtn_now_ms().unwrap() + 30 < reopen,
+        "gap injection ran late"
+    );
     while dtn_now_ms().unwrap() < reopen {
         assert!(matches!(links[0].accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
         // Only sample the new socket while comfortably inside the closed interval.
@@ -537,8 +542,8 @@ fn four_mocs_and_timed_handover() {
     );
 }
 
-/// Atomically publish a graph and wait for this exact revision to reach dispatch.
-fn install_graph(surface: &Relay, text: &str) {
+/// Atomically publish a routing plan and wait for this exact revision to reach dispatch.
+fn install_plan(surface: &Relay, text: &str) {
     fs::write(surface.directory.join("next.conf"), text).unwrap();
     fs::rename(
         surface.directory.join("next.conf"),
@@ -558,7 +563,7 @@ fn install_graph(surface: &Relay, text: &str) {
     {
         assert!(
             Instant::now() < until,
-            "surface failed to install updated contact graph"
+            "relay failed to install updated plan"
         );
         thread::sleep(Duration::from_millis(10));
     }
@@ -599,7 +604,7 @@ fn lost_orbiter_downlink_recomputes_path_and_drains_custody() {
     checkpoint(&orbiters[0].1.directory, 1, 1);
     // Refuse new A-to-MOC connections; retain its prior in-flight custody receipt.
     drop(moc_a);
-    install_graph(&surface, &surviving);
+    install_plan(&surface, &surviving);
     // The withdrawn downlink has no effect on A's physical lunar TCPCL listener.
     drop(connect_nodes(a, 40, 70));
     for n in 1..=6 {
@@ -618,10 +623,10 @@ fn lost_orbiter_downlink_recomputes_path_and_drains_custody() {
         .filter(|line| !line.trim_start().starts_with("link 71 50 "))
         .collect::<Vec<_>>()
         .join("\n");
-    install_graph(&surface, &disconnected);
+    install_plan(&surface, &disconnected);
     transmit(7);
     checkpoint_with_retries(&surface.directory, 8, 1, 0);
-    install_graph(&surface, &surviving);
+    install_plan(&surface, &surviving);
     release(receive_from(&moc_b, 50, 71, 10, 50, 7), 50);
     checkpoint(&surface.directory, 8, 0);
     checkpoint(&orbiters[0].1.directory, 1, 0);

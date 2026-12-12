@@ -1365,11 +1365,10 @@ impl DispatchClaim {
 
     fn take(frame: &[u8]) -> Option<Self> {
         let id = frame.get(..16)?.try_into().ok()?;
-        CLAIMS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id)
-            .then_some(Self(id))
+        // Never construct a losing guard. Its destructor would try to lock
+        // CLAIMS again and remove the other sender's reservation.
+        let inserted = CLAIMS.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+        inserted.then(|| Self(id))
     }
 }
 impl Drop for DispatchClaim {
@@ -4242,6 +4241,45 @@ mod tests {
             peer.join().unwrap();
         });
         assert!(store.oldest().unwrap().is_none());
+    }
+
+    /// A second dispatch of one subject must return immediately without
+    /// removing the original owner's reservation. Isolate a possible lock
+    /// regression so a test timeout cannot leave other dispatch tests stuck.
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn duplicate_dispatch_preserves_owner() {
+        const CHILD: &str = "BPNODE_DUPLICATE_DISPATCH_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::duplicate_dispatch_preserves_owner"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("duplicate dispatch blocked");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let result = child.wait_with_output().unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        }
+        let frame = [0xac; 17];
+        let owner = DispatchClaim::take(&frame).unwrap();
+        assert!(DispatchClaim::take(&frame).is_none());
+        assert!(DispatchClaim::held(&frame));
+        drop(owner);
+        assert!(DispatchClaim::take(&frame).is_some());
     }
 
     /// One destination-scoped range accepts two offers. A conflicting
