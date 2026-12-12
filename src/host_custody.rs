@@ -34,6 +34,42 @@ const ARM_RETRY: &str =
 mod retention;
 pub use retention::StoragePolicy;
 
+/// Owned SQLite frame plus its node-wide transfer reservation. A borrowed
+/// row is inspected first, so a refused read never makes a Rust payload copy.
+pub struct QueuedFrame {
+    bytes: Vec<u8>,
+    _lease: crate::memory::Lease,
+}
+impl std::ops::Deref for QueuedFrame {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+impl AsRef<[u8]> for QueuedFrame {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+impl QueuedFrame {
+    /// Keep temporary pressure distinguishable from malformed or missing rows.
+    fn copy(frame: &[u8]) -> rusqlite::Result<Self> {
+        let lease = crate::memory::Budget::node()
+            .and_then(|b| b.reserve(frame.len()))
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Blob,
+                    Box::new(e),
+                )
+            })?;
+        Ok(Self {
+            bytes: frame.to_vec(),
+            _lease: lease,
+        })
+    }
+}
+
 /// A durable queue. Each writer must use the same mission policy.
 pub struct Store(Connection, StoragePolicy);
 
@@ -200,6 +236,62 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Copy the oldest live frame for delivery or a nominated dispatch ID.
+    /// In both cases reserve only after verifying the row is still live.
+    pub fn reserved_frame(&self, sequence: Option<i64>) -> rusqlite::Result<Option<QueuedFrame>> {
+        let sql = if sequence.is_some() {
+            "SELECT frame FROM records WHERE frame IS NOT NULL AND sequence=?"
+        } else {
+            "SELECT frame FROM records WHERE frame IS NOT NULL ORDER BY sequence LIMIT 1"
+        };
+        self.0
+            .prepare_cached(sql)?
+            .query_row(rusqlite::params_from_iter(sequence), |row| {
+                QueuedFrame::copy(row.get_ref(0)?.as_blob()?)
+            })
+            .optional()
+    }
+
+    /// Keep the ownership charge across a complete static-route TCPCL offer.
+    pub fn reserved_eligible(
+        &self,
+        now: u64,
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> rusqlite::Result<Option<QueuedFrame>> {
+        let mut selected = None;
+        self.visit_eligible_ref(now, |_, frame| {
+            if !matches(frame) {
+                return true;
+            }
+            selected = Some(QueuedFrame::copy(frame));
+            false
+        })?;
+        selected.transpose()
+    }
+
+    /// Return only the validated subject ID and immutable digest. A custody
+    /// signal can retire even a very large subject without copying its payload.
+    pub fn matching_subject(
+        &self,
+        peer: Option<&str>,
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> rusqlite::Result<Option<([u8; 16], [u8; 32])>> {
+        let sql = if peer.is_some() {
+            "SELECT id,digest,frame FROM records JOIN custody_offer_peers USING(id)
+             WHERE frame IS NOT NULL AND peer=? ORDER BY sequence"
+        } else {
+            "SELECT id,digest,frame FROM records WHERE frame IS NOT NULL ORDER BY sequence"
+        };
+        let mut stmt = self.0.prepare_cached(sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(peer))?;
+        while let Some(row) = rows.next()? {
+            if matches(row.get_ref(2)?.as_blob()?) {
+                return Ok(Some((row.get(0)?, row.get(1)?)));
+            }
+        }
+        Ok(None)
     }
 
     /// Reuse the empty-inbox poll statement, taking a fresh snapshot on each call.
@@ -434,7 +526,7 @@ impl Store {
         timeout: Duration,
         after_ack: impl FnOnce(&mut StcpConnection, &[u8]),
     ) -> io::Result<Option<usize>> {
-        let Some(frame) = self.oldest().map_err(io::Error::other)? else {
+        let Some(frame) = self.reserved_frame(None).map_err(io::Error::other)? else {
             return Ok(None);
         };
         let key = id(&frame)?;
@@ -448,7 +540,7 @@ impl Store {
         self.0
             .execute(
                 "UPDATE records SET frame=NULL WHERE id=? AND frame=?",
-                params![key, &frame],
+                params![key, frame.as_ref()],
             )
             .map_err(io::Error::other)?;
         after_ack(&mut link, key);
@@ -744,11 +836,13 @@ impl Store {
     /// Return true only after moving a staged item. The native owner uses
     /// this result to wake senders and keep draining without an idle timeout.
     pub fn try_flush_report_handoff(&self, output: &Store) -> io::Result<bool> {
-        let item: Option<(i64, Vec<u8>)> = self
+        let item: Option<(i64, QueuedFrame)> = self
             .0
             .prepare_cached("SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT 1")
             .map_err(io::Error::other)?
-            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row([], |row| {
+                Ok((row.get(0)?, QueuedFrame::copy(row.get_ref(1)?.as_blob()?)?))
+            })
             .optional()
             .map_err(io::Error::other)?;
         if let Some((sequence, frame)) = item {
@@ -768,7 +862,7 @@ impl Store {
             self.0
                 .execute(
                     "DELETE FROM report_handoff WHERE sequence=? AND frame=?",
-                    params![sequence, frame],
+                    params![sequence, frame.as_ref()],
                 )
                 .map_err(io::Error::other)?;
             return Ok(true);
@@ -809,7 +903,7 @@ impl Store {
         observe: impl FnOnce(usize, bool),
     ) -> io::Result<(StcpConnection, Vec<u8>)> {
         let mut link = StcpConnection::new(stream, MAX_FRAME, timeout)?;
-        let frame = link.receive()?;
+        let (frame, _lease) = link.receive_reserved()?;
         let key = id(&frame)?;
         let result = self.accept(&frame);
         observe(frame.len() - ID_BYTES, result.is_ok());

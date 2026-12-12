@@ -1,4 +1,5 @@
 //! Rust command state for the initial cFS BPNode interface.
+use bpsec_bplib_rust::memory::Budget;
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -430,6 +431,8 @@ fn planned_contact(
         return plan.lookup(wire_destination(frame)?, now);
     }
     let relay = wire_destination(frame).filter(|d| plan.permits_transit(*d));
+    // Sizing can rewrite a borrowed row, so budget this computation too.
+    let _lease = Budget::node().ok()?.reserve(frame.len()).ok()?;
     let image = egress_image(store, frame, now, relay).ok()?;
     let len = if key.is_some() && image.apply_bcb {
         bpsec_bplib_rust::bpsec::protected_len_for_pair(&image.subject, lunar_pair().ok()?).ok()?
@@ -478,7 +481,10 @@ fn expire_unrouted(
     let full = ids.len() == PAGE as usize;
     for seq in ids {
         *cursor = seq;
-        let Some(frame) = store.pending_frame(seq).map_err(std::io::Error::other)? else {
+        let Some(frame) = store
+            .reserved_frame(Some(seq))
+            .map_err(std::io::Error::other)?
+        else {
             continue;
         };
         let Some(wire) = frame.get(16..) else {
@@ -834,7 +840,7 @@ fn forward_tcpcl(
 ) -> std::io::Result<bool> {
     use std::io;
 
-    let Some(frame) = store.oldest().map_err(io::Error::other)? else {
+    let Some(frame) = store.reserved_frame(None).map_err(io::Error::other)? else {
         return Ok(false);
     };
     send_tcpcl_frame(store, &frame, address, local_node, expected_peer, key)?;
@@ -1359,6 +1365,23 @@ impl Drop for DispatchClaim {
     }
 }
 
+/// A second frame is optional: finish receiving outstanding custody signals
+/// when no more workspace is available instead of aborting the active batch.
+#[cfg(feature = "tcpcl")]
+fn burst_candidate(
+    result: rusqlite::Result<Option<bpsec_bplib_rust::host_custody::QueuedFrame>>,
+) -> std::io::Result<Option<bpsec_bplib_rust::host_custody::QueuedFrame>> {
+    match result {
+        Err(rusqlite::Error::FromSqlConversionFailure(_, _, ref e))
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) =>
+        {
+            Ok(None)
+        }
+        other => other.map_err(std::io::Error::other),
+    }
+}
+
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 #[cfg(feature = "tcpcl")]
 fn send_connected_frame(
@@ -1382,7 +1405,7 @@ fn send_connected_frame(
     // Negotiation, offers, and the final custody wait share one I/O deadline.
     socket.set_nodelay(true)?;
     let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
-    let limit = RustBpNode_TcpclBundleLimit();
+    let limit = Budget::node()?.wire_limit(RustBpNode_TcpclBundleLimit());
     let local = SessionInit {
         keepalive_seconds: 0,
         segment_mru: u64::from(limit.min(65536)),
@@ -1399,7 +1422,7 @@ fn send_connected_frame(
         ));
     }
     let relay_node = configured_transit(frame.get(16..).ok_or(io::ErrorKind::InvalidData)?)?;
-    let mut duplex = DuplexInbox::default();
+    let mut duplex = DuplexInbox::with_budget(Budget::node()?);
     let mut id = 0u64;
     let refused = std::cell::Cell::new(false);
     let replies = std::cell::RefCell::new(std::collections::VecDeque::new());
@@ -1433,11 +1456,11 @@ fn send_connected_frame(
         }
         Ok(())
     };
-    let mut current = std::borrow::Cow::Borrowed(frame);
+    let mut current: Option<bpsec_bplib_rust::host_custody::QueuedFrame> = None;
     let mut claims = Vec::new();
     let mut offered = Vec::<[u8; 16]>::new();
     loop {
-        let frame = current.as_ref();
+        let frame = current.as_deref().unwrap_or(frame);
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
         let image = egress_image(store, frame, now, relay_node)?;
         let protected = key
@@ -1523,7 +1546,7 @@ fn send_connected_frame(
                 // Re-read each still-pending row and check route/window again in the send loop.
                 let mut next = None;
                 while let Some(id) = ids.pop_front() {
-                    if let Some(candidate) = store.pending_frame(id).map_err(io::Error::other)? {
+                    if let Some(candidate) = burst_candidate(store.reserved_frame(Some(id)))? {
                         if transit_destination(&candidate[16..], relay_node).is_some()
                             && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
                         {
@@ -1534,21 +1557,19 @@ fn send_connected_frame(
                 }
                 next
             } else {
-                store
-                    .oldest_eligible(now, |candidate| {
-                        plan.as_ref().is_none_or(|t| {
-                            !DispatchClaim::held(candidate)
-                                && planned_contact(t, store, candidate, now, key)
-                                    == Some(contact.trailing_zeros() as usize)
-                        }) && !offered.iter().any(|id| candidate.starts_with(id))
-                            && transit_destination(&candidate[16..], relay_node).is_some()
-                            && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
-                    })
-                    .map_err(io::Error::other)?
+                burst_candidate(store.reserved_eligible(now, |candidate| {
+                    plan.as_ref().is_none_or(|t| {
+                        !DispatchClaim::held(candidate)
+                            && planned_contact(t, store, candidate, now, key)
+                                == Some(contact.trailing_zeros() as usize)
+                    }) && !offered.iter().any(|id| candidate.starts_with(id))
+                        && transit_destination(&candidate[16..], relay_node).is_some()
+                        && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
+                }))?
             };
             if let Some(next) = next {
                 if !discard_expired(store, &next, now, report_node, None)? {
-                    current = std::borrow::Cow::Owned(next);
+                    current = Some(next);
                     continue;
                 }
             }
@@ -1629,16 +1650,16 @@ fn apply_transit_ccs(
             })
         };
         let frame = match scope {
-            CustodyScope::RecordedOffers => store.oldest_offered_match(&peer, matches),
-            CustodyScope::Destination(destination) => store.oldest_matching(|frame| {
+            CustodyScope::RecordedOffers => store.matching_subject(Some(&peer), matches),
+            CustodyScope::Destination(destination) => store.matching_subject(None, |frame| {
                 transit_destination(&frame[16..], Some(destination)).is_some() && matches(frame)
             }),
         }
         .map_err(io::Error::other)?;
-        let Some(frame) = frame else {
+        let Some((id, digest)) = frame else {
             break;
         };
-        store.release_local(&frame)?;
+        store.release_custody_digest(&id, &digest)?;
     }
     Ok(())
 }
@@ -1795,7 +1816,7 @@ fn dispatch_graph(
 #[cfg(feature = "tcpcl")]
 fn forward_tcpcl_route(
     store: &Store,
-    frame: Option<Vec<u8>>,
+    frame: Option<impl AsRef<[u8]>>,
     address: std::net::SocketAddr,
     local: &str,
     remote: &str,
@@ -1806,9 +1827,10 @@ fn forward_tcpcl_route(
     burst: usize,
     scheduled: Option<&mut std::collections::VecDeque<i64>>,
 ) -> std::io::Result<bool> {
-    let Some(frame) = frame else { return Ok(false) };
+    let Some(owned) = frame else { return Ok(false) };
+    let frame = owned.as_ref();
     if let Some(now) = dtn_now_ms() {
-        if discard_expired(store, &frame, now, report_node, None)? {
+        if discard_expired(store, frame, now, report_node, None)? {
             return Ok(false);
         }
     }
@@ -1821,7 +1843,7 @@ fn forward_tcpcl_route(
     };
     send_connected_frame(
         store,
-        &frame,
+        frame,
         socket,
         timeout,
         local,
@@ -1967,6 +1989,10 @@ fn wait_for_worker_cycle(stop: &mpsc::Receiver<()>, mut delay: Duration) -> bool
 /// Start one sender per provisioned contact plus the durable handoff worker.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartEgress() -> bool {
+    if let Err(error) = Budget::node() {
+        eprintln!("BPNode: {error}");
+        return false;
+    }
     if legacy_ccs().is_err()
         || tcpcl_timeout().is_err()
         || custody_retry_ms().is_err()
@@ -2184,7 +2210,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             }
                             let Some(seq) = ids.pop_front() else { continue };
                             scheduled = ids;
-                            queue.pending_frame(seq)
+                            queue.reserved_frame(Some(seq))
                         } else {
                             if !events::SEND.wait(&stop, &mut seen, pacing, idle) {
                                 break;
@@ -2194,7 +2220,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 continue;
                             };
                             let snapshot = native_routes::active();
-                            queue.oldest_eligible(now, |frame| {
+                            queue.reserved_eligible(now, |frame| {
                                 if let Some(t) = &snapshot {
                                     return !DispatchClaim::held(frame)
                                         && planned_contact(t, &queue, frame, now, key.as_ref())
@@ -2287,9 +2313,10 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             let mut idle = Duration::ZERO;
             while events::SEND.wait(&stop, &mut seen, pacing, idle) {
                 let result = (|| {
-                    if let (Some(now), Some(frame)) =
-                        (dtn_now_ms(), store.oldest().map_err(std::io::Error::other)?)
-                    {
+                    if let (Some(now), Some(frame)) = (
+                        dtn_now_ms(),
+                        store.reserved_frame(None).map_err(std::io::Error::other)?,
+                    ) {
                         if discard_expired(&store, &frame, now, report_node, None)? {
                             return Ok(false);
                         }
@@ -2365,7 +2392,7 @@ fn receive_tcpcl(
         expected_peer,
         key,
         archive,
-        RustBpNode_TcpclBundleLimit(),
+        Budget::node()?.wire_limit(RustBpNode_TcpclBundleLimit()),
         tcpcl_session_bundles()?,
         record_ingress,
     )
@@ -2416,7 +2443,7 @@ fn receive_tcpcl_with_limit(
             "unexpected TCPCL peer identity",
         ));
     }
-    let mut duplex = DuplexInbox::default();
+    let mut duplex = DuplexInbox::with_budget(Budget::node()?);
     let replies = std::cell::RefCell::new(std::collections::VecDeque::new());
     let received = std::cell::Cell::new(0usize);
     let bytes = std::cell::Cell::new(0usize);
@@ -2776,6 +2803,10 @@ fn stage_custody_reply(
 /// Share the listener across bounded workers, each with its own SQLite connection.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartIngress() -> bool {
+    if let Err(error) = Budget::node() {
+        eprintln!("BPNode: {error}");
+        return false;
+    }
     #[cfg(not(feature = "tcpcl"))]
     if [
         "RUST_BPNODE_TCPCL_TLS_CA",
@@ -2991,7 +3022,7 @@ fn poll_delivery(
 
 /// Read one committed ADU. No SQLite statement or transaction spans publish.
 fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize) -> i32) -> i32 {
-    let frame = match store.oldest() {
+    let frame = match store.reserved_frame(None) {
         Ok(Some(frame)) => frame,
         Ok(None) => return 0,
         Err(_) => return -1,

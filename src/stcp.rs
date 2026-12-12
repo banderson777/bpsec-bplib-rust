@@ -16,6 +16,17 @@ pub fn read_stcp_frame_into(
     max_len: usize,
     bundle: &mut Vec<u8>,
 ) -> io::Result<()> {
+    read_reserved(reader, max_len, bundle, &crate::memory::Budget::default()).map(drop)
+}
+
+/// Read the prefix first, then secure shared workspace before growing storage.
+/// The caller holds the permit through durable admission and acknowledgment.
+pub(crate) fn read_reserved(
+    reader: &mut impl Read,
+    max_len: usize,
+    bundle: &mut Vec<u8>,
+    budget: &crate::memory::Budget,
+) -> io::Result<crate::memory::Lease> {
     bundle.clear();
     let mut header = [0; 4];
     reader.read_exact(&mut header)?;
@@ -26,13 +37,14 @@ pub fn read_stcp_frame_into(
             "invalid STCP frame length",
         ));
     }
+    let lease = budget.reserve(length)?;
     bundle.try_reserve_exact(length).map_err(io::Error::other)?;
     bundle.resize(length, 0);
     if let Err(error) = reader.read_exact(bundle) {
         bundle.clear();
         return Err(error);
     }
-    Ok(())
+    Ok(lease)
 }
 
 /// Writes an encoded bundle with its four-byte big-endian STCP length.

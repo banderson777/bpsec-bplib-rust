@@ -13,6 +13,8 @@ make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags
 
 **Build change:** `--no-default-features` alone now selects the core library with neither CLA. To repeat earlier Pause-free builds, add `--features stcp,tcpcl`. The host executables require STCP. For a default build, omit the feature flags entirely.
 
+Set `RUST_BPNODE_MEMORY_BYTES` to share a [transfer memory budget](docs/storage-and-transports.md#native-bpnode-transfer-memory) across native workers. It is optional and independent of process RSS. The [20-node comparison](docs/validation/2026-12-11-memory/README.md) covers loads through 4,096 bundles.
+
 Use `RUST_BPNODE_DB_MAX_PAGES` to cap each SQLite database, `RUST_BPNODE_REPLAY_SECONDS` to opt into delayed reclamation of released history, and `RUST_BPSEC_RELAY_MAX_RECORDS` to limit lab relay files. None is set by default. Read the [transport matrix, storage sizing and replay guarantees](docs/storage-and-transports.md) before setting a replay horizon. See also [Pause configuration](docs/pause-bundles.md#compile-time-selection) and the [earlier size and performance measurements](docs/validation/2026-12-11-efficiency/README.md).
 
 ## Space mission profile

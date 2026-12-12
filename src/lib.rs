@@ -8,6 +8,7 @@ pub mod connection;
 pub mod custody;
 pub mod flight_ingress;
 pub mod host_custody;
+pub mod memory;
 pub mod relay_store;
 pub mod report_archive;
 mod report_body;

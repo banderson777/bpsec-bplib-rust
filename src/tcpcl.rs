@@ -1,5 +1,6 @@
 //! TCPCLv4 startup for the legacy BPNode lab's loopback profile.
 
+use crate::memory::{Budget, Lease};
 use std::io::{self, Read, Write};
 
 const CONTACT: [u8; 6] = *b"dtn!\x04\0";
@@ -265,10 +266,31 @@ fn segment_size(peer: &SessionInit, segment_cap: usize, bundle: &[u8]) -> io::Re
 #[derive(Default)]
 pub struct DuplexInbox {
     transfer: InboundTransfer,
-    ready: std::collections::VecDeque<(u64, Vec<u8>)>,
+    ready: std::collections::VecDeque<Received>,
+}
+
+/// Keep queued transfers charged until ownership passes to the caller.
+struct Received(u64, Vec<u8>, Lease);
+impl Received {
+    fn into_parts(self) -> (u64, Vec<u8>) {
+        let Self(id, bytes, _permit) = self;
+        (id, bytes)
+    }
 }
 
 impl DuplexInbox {
+    /// Apply the same pool to partial and complete transfers on this contact,
+    /// including reverse traffic while an outbound transfer is awaiting ACK.
+    pub fn with_budget(budget: &Budget) -> Self {
+        Self {
+            transfer: InboundTransfer {
+                budget: budget.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     /// Return an already received bundle or continue reading its segments.
     pub fn receive(
         &mut self,
@@ -277,7 +299,7 @@ impl DuplexInbox {
         limit: usize,
     ) -> io::Result<(u64, Vec<u8>)> {
         if let Some(bundle) = self.ready.pop_front() {
-            return Ok(bundle);
+            return Ok(bundle.into_parts());
         }
         loop {
             let prefix = transfer_prefix(stream)?;
@@ -285,7 +307,7 @@ impl DuplexInbox {
                 self.transfer
                     .read_segment(stream, prefix, local, limit, false, &mut |_| Ok(()))?
             {
-                return Ok(bundle);
+                return Ok(bundle.into_parts());
             }
         }
     }
@@ -511,7 +533,7 @@ fn receive_segments(
             single_only,
             &mut commit,
         )? {
-            return Ok(bundle);
+            return Ok(bundle.into_parts());
         }
     }
 }
@@ -519,6 +541,8 @@ fn receive_segments(
 /// Bounded reassembly state for one non-interleaved inbound transfer.
 #[derive(Default)]
 struct InboundTransfer {
+    budget: Budget,
+    lease: Option<Lease>,
     declared_length: Option<u64>,
     bundle: Vec<u8>,
     transfer_id: Option<u64>,
@@ -534,7 +558,7 @@ impl InboundTransfer {
         max_bundle_bytes: usize,
         single_only: bool,
         commit: &mut dyn FnMut(&[u8]) -> io::Result<()>,
-    ) -> io::Result<Option<(u64, Vec<u8>)>> {
+    ) -> io::Result<Option<Received>> {
         let flags = prefix[1];
         let first = self.transfer_id.is_none();
         if prefix[0] != 1
@@ -614,6 +638,19 @@ impl InboundTransfer {
                 .saturating_mul(2)
                 .min(ceiling)
                 .max(offset + length);
+            // Reserve before allocating or reading a segment. RFC 9174
+            // XFER_REFUSE 0x02: no resources. Never ACK refused bytes.
+            let reserve = match self.lease.as_mut() {
+                Some(permit) => permit.grow(next),
+                None => self
+                    .budget
+                    .reserve(next)
+                    .map(|permit| self.lease = Some(permit)),
+            };
+            if let Err(error) = reserve {
+                refuse(stream, id, 2)?;
+                return Err(error);
+            }
             self.bundle
                 .try_reserve_exact(next - offset)
                 .map_err(io::Error::other)?;
@@ -633,7 +670,11 @@ impl InboundTransfer {
         stream.flush()?;
         if flags & 1 != 0 {
             self.transfer_id = None;
-            return Ok(Some((id, std::mem::take(&mut self.bundle))));
+            return Ok(Some(Received(
+                id,
+                std::mem::take(&mut self.bundle),
+                self.lease.take().expect("nonempty transfer"),
+            )));
         }
         Ok(None)
     }

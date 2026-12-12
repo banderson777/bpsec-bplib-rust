@@ -28,6 +28,23 @@ extern "C" fn save_payload(data: *const u8, len: usize) -> i32 {
 fn feed(node: u64, count: u64, bytes: usize) {
     let store = Store::open(Path::new("rust-bpnode.db")).unwrap();
     for seq in 0..count {
+        // Fixture data is generated only after reserving its working space.
+        // The test producer can overlap egress on larger loads. Wait only
+        // here, before creating a frame or opening a transaction. A worker
+        // waiting for an ACK or holding another permit must never do this.
+        let pool = Budget::node().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let _permit = loop {
+            match pool.reserve(bytes + 256) {
+                Ok(permit) => break permit,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("source {node} cannot admit payload {seq}: {e}"),
+            }
+        };
         let mut payload = node.to_be_bytes().to_vec();
         payload.extend(seq.to_be_bytes());
         payload.extend((16..bytes).map(|i| (node + seq + i as u64) as u8));
@@ -105,4 +122,14 @@ fn run_node() {
     }
     RustBpNode_StopIngress();
     RustBpNode_StopEgress();
+    let memory = Budget::node().unwrap().usage();
+    assert_eq!(memory.current, 0, "transfer reservation leaked at shutdown");
+    fs::write(
+        "memory.csv",
+        format!(
+            "peak_bytes,current_bytes,denied\n{},{},{}\n",
+            memory.peak, memory.current, memory.denied
+        ),
+    )
+    .unwrap();
 }

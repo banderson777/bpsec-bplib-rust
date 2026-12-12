@@ -17,6 +17,8 @@ pub fn admit(store: &Store, bundle: &Bundle<'_>) -> io::Result<()> {
         ));
     }
 
+    // Allow for the transport ID and encoded primary/header/CRC fields.
+    let _lease = crate::memory::Budget::node()?.reserve(bundle.payload.len() + 256)?;
     let mut identity = Sha256::new();
     for field in [
         bundle.source.0,

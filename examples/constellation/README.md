@@ -9,6 +9,8 @@ python3 examples/constellation/scenario.py --redundant --hours 12 "$HOME/dtn-20-
 python3 examples/constellation/scenario.py --count 64 "$HOME/dtn-20-load"
 ```
 
+Set `--memory-bytes 393216` for a 384 KiB [transfer budget](../../docs/storage-and-transports.md#native-bpnode-transfer-memory) per node. The minimum is 65,536 bytes. Each enabled worker reports peak and current reservations in bytes and the number of denied attempts in `memory.csv` and `result.json`. The supervisor checks the peak against the budget and requires zero active reservations at shutdown. RSS is sampled separately. A source retries temporary admission pressure for up to five seconds per payload before failing the test. For 4,096 bundles use the [paired replay](../../docs/validation/2026-12-11-memory/README.md), which extends the test payload lifetime for both builds.
+
 Use `--tcpcl-only` for a host compiled without STCP or Pause. Set `--db-max-pages 8192 --replay-seconds 604800` to exercise [bounded queues](../../docs/storage-and-transports.md). These optional flags apply to every worker and appear in `result.json`. The supervisor ignores ambient BPNode settings. Contact acceleration does not accelerate replay protection.
 
 The supervisor starts 20 optimized Rust processes with independent queues and TCPCL listeners. Each invokes the native Rust BPNode ingress and egress entry points. At each MOC the Rust delivery callback saves authenticated payloads. Python computes the contact plan, supplies configuration, observes resources and verifies every byte. The cloud and MOC roles run locally. These runs exercise the Rust worker layer on a Linux host. The separate native cFE regression exercises the loadable flight module.

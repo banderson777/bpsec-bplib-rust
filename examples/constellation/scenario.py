@@ -9,6 +9,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import subprocess
+import sys
 import time
 from geometry import LANES, NAMES, windows
 
@@ -82,10 +83,23 @@ def expected(node,seq,size):
     return node.to_bytes(8,'big')+seq.to_bytes(8,'big')+bytes((node+seq+i)%256 for i in range(16,size))
 
 
+def validate_memory(memory, payload_bytes):
+    """Fail before building or starting workers if the fixture cannot fit."""
+    if memory is None:
+        return
+    if not 65536 <= memory <= 2 * sys.maxsize + 1:
+        raise ValueError("memory budget must be at least 65536 and fit the worker platform")
+    # Include host framing. Passing this check does not guarantee concurrency.
+    if (payload_bytes + 256) * 4 > memory - min(memory // 8, 65536):
+        raise ValueError("memory budget too small for the configured payload plus framing")
+
+
 def run(args):
     """Start all roles, collect synchronized samples, verify every payload and wait for drain."""
     # Historical fixed-phase replay drivers provide a no-argument host factory.
     tcpcl_only=getattr(args,'tcpcl_only',False)
+    memory=getattr(args,'memory_bytes',None)
+    validate_memory(memory,args.bytes)
     exe=compile_host(True) if tcpcl_only else compile_host()
     pages=getattr(args,'db_max_pages',None)
     replay=getattr(args,'replay_seconds',None)
@@ -117,6 +131,8 @@ def run(args):
             upstream=[a for a,peers in policies.items() if n in peers]
             env={k:v for k,v in os.environ.items() if not k.startswith(('RUST_BPNODE_','BPNODE_'))}
             # Deliberately do not inherit a workstation policy or lab keys.
+            if memory is not None:
+                env['RUST_BPNODE_MEMORY_BYTES']=str(memory)
             if pages is not None:
                 env['RUST_BPNODE_DB_MAX_PAGES']=str(pages)
             if replay is not None:
@@ -204,7 +220,14 @@ def run(args):
             def p95(phase):
                 values = sorted(phases[phase])
                 return round(values[math.ceil(.95*len(values))-1],3) if values else None
-            summary.append(dict(node=NAMES[n],ack_p95_ms=p95('egress_ack'),
+            usage={}
+            if memory is not None:
+                with (folder/'memory.csv').open() as fh:
+                    row,=csv.DictReader(fh)
+                usage={f'memory_{k}':int(v) for k,v in row.items()}
+                if not 0<=usage['memory_peak_bytes']<=memory or usage['memory_current_bytes']:
+                    raise AssertionError(f'invalid memory reservation totals at {n}: {usage}')
+            summary.append(dict(**usage,node=NAMES[n],ack_p95_ms=p95('egress_ack'),
                                 queue_select_p95_ms=p95('queue_select'),rx=sums[0],tx=sums[1],rx_bytes=sums[2],tx_bytes=sums[3],
                                 rx_KiB_s=round(sums[2]/elapsed/1024,2),tx_KiB_s=round(sums[3]/elapsed/1024,2),
                                 rejected=sums[4],cpu_s=round(cpus[n],2),rss_peak_MiB=round(peak[n][0]/1048576,2),
@@ -222,7 +245,7 @@ def run(args):
                                      seconds_since_start=round(observed[p],3)))
         (root/'result.json').write_text(json.dumps(dict(elapsed_s=round(elapsed,3),bundles=len(manifest),
             payload_bytes=args.bytes,session_bundles=args.session_bundles,scale=args.scale,horizon_hours=args.hours,outstanding=0,
-            db_max_pages=pages,replay_seconds=replay,tcpcl_only=tcpcl_only,
+            db_max_pages=pages,replay_seconds=replay,tcpcl_only=tcpcl_only,memory_bytes=memory,
             routing="redundant" if args.redundant else "coverage",nodes=summary,deliveries=manifest),indent=2))
         print(root/'result.json')
     finally:
@@ -242,6 +265,7 @@ if __name__=='__main__':
     parser.add_argument('--count',type=int,default=12)
     parser.add_argument('--bytes',type=int,default=8192)
     parser.add_argument('--session-bundles',type=int,choices=range(1,33),default=1,help='maximum transfers per TCPCL session')
+    parser.add_argument('--memory-bytes',type=int,help='shared transfer workspace bytes per node (minimum 65536)')
     parser.add_argument('--db-max-pages',type=int,help='SQLite main-image page ceiling per queue')
     parser.add_argument('--replay-seconds',type=int,help='retain released identities for at least this many wall seconds')
     parser.add_argument('--tcpcl-only',action='store_true',help='build workers with only TCPCL, excluding STCP and Pause')
@@ -249,6 +273,10 @@ if __name__=='__main__':
     parser.add_argument('--hours',type=int,default=30)
     parser.add_argument('--scale',type=int,default=1500)
     args=parser.parse_args()
+    try:
+        validate_memory(args.memory_bytes,args.bytes)
+    except ValueError as error:
+        parser.error(str(error))
     for limit in [args.db_max_pages,args.replay_seconds]:
         if limit is not None and not 1<=limit<=4294967295:
             parser.error('storage settings must be positive unsigned 32-bit values')

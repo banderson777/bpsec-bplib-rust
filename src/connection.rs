@@ -39,6 +39,20 @@ impl StcpConnection {
         self.transfer(|stream, max_len| read_stcp_frame(stream, max_len))
     }
 
+    /// Receive an STCP data frame with a permit that survives the read.
+    pub(crate) fn receive_reserved(&mut self) -> io::Result<(Vec<u8>, crate::memory::Lease)> {
+        self.transfer(|stream, limit| {
+            let mut frame = Vec::new();
+            let lease = crate::stcp::read_reserved(
+                stream,
+                limit,
+                &mut frame,
+                crate::memory::Budget::node()?,
+            )?;
+            Ok((frame, lease))
+        })
+    }
+
     /// Limit an incoming control frame before allocating its body.
     pub fn receive_bounded(&mut self, limit: usize) -> io::Result<Vec<u8>> {
         self.transfer(|stream, max_len| read_stcp_frame(stream, max_len.min(limit)))

@@ -78,3 +78,23 @@ BPNODE_STCP=0 BPNODE_PAUSE=0 bash examples/check_cfs_bpnode_legacy_source.sh "$L
 ```
 
 The build matrix inspects Cargo's compiler dependency file for STCP, TCPCL, TLS and Pause, then runs all eligible test targets for each selection. The native checks exercise the C shim and actual Linux cFE processes separately. See [the validation record](validation/2026-12-11-storage-cla.md).
+
+## Native BPNode transfer memory
+
+Set `RUST_BPNODE_MEMORY_BYTES` in the node's environment **before startup**. All native worker threads share one pool for the life of that loaded Rust node. Each process gets its own allowance. Omit the setting for unrestricted admission and no usage accounting. Use an integer byte count from 65,536 through the target platform's `usize::MAX`. Blank, zero, negative, overflowing and malformed values fail startup. Restart the process to change the setting.
+
+```sh
+export RUST_BPNODE_MEMORY_BYTES=393216
+```
+
+This example allows 384 KiB of charged transfer workspace. It bounds concurrent admissions. It does **not** cap process resident memory or preallocate 384 KiB. SQLite pages and WAL, thread stacks, allocator overhead, TLS and other library internals, small control structures, socket buffers and caller-owned data remain outside the pool. Size the host separately and measure RSS with the actual workload. Use an OS-level memory controller for hard process or container isolation, leaving headroom for recovery. The queue page limit and replay policy remain independent.
+
+### Sizing and pressure
+
+* A reservation charges four times the frame capacity as an allowance for the frame, encoding, forwarding and protection work. This is a conservative policy estimate, not an allocation trace. Flight input budgets the ADU plus 256 bytes. SQLite copies include the 16-byte host ID. TCPCL charges reassembly capacity before reading segment data, including geometric growth. Workers release reservations on completion, refusal teardown or error.
+* Frames over 4,096 bytes may consume at most the total minus `min(total / 8, 65536)` in aggregate with existing charges. Smaller requests can use the remainder for custody and other short messages. Eligibility depends on size, so small data can also consume the reserve. This does not guarantee a control slot.
+* TCPCL advertises at most `floor((total - reserve) / 4) - 16` wire bytes, subject to the existing configured MRU. At 384 KiB the budget allows 86,000 wire bytes per transfer. Allow space for simultaneous contacts, handoffs, batch selection and duplex replies. A budget that cannot accommodate even one existing queue entry can stall that queue. Raise the budget and restart before retrying. Reducing the limit never authorizes deletion of accepted custody.
+* Under temporary pressure workers decline more work instead of waiting while holding a database row or outstanding ACK. TCPCL sends [XFER_REFUSE reason 0x02](https://www.rfc-editor.org/rfc/rfc9174.html) and discards the failed session without a final ACK. STCP closes without an admission ACK. Durable records and staged handoffs remain available for retry. A full outbound batch can end early to service custody signals. Flight callers must retry a declined admission.
+* The scope is the native BPNode data path. Standalone codecs and caller-managed buffers do not implicitly acquire a node reservation. Custom TCPCL integrations can pass a shared `Budget` to `DuplexInbox::with_budget` and use the commit callback to keep the lease through processing. For returning APIs the caller takes responsibility for the returned bytes.
+
+Inspect `Budget::node()?.usage()` for current and peak charges in bytes and denied attempts. A denial can occur during scheduling, so it is not a lost bundle count. In the [twenty-node lab](../examples/constellation/README.md), set `--memory-bytes 393216` explicitly. See [the pressure tests and paired measurements](validation/2026-12-11-memory/README.md).
