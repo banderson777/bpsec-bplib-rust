@@ -20,12 +20,12 @@ def percentile(values, q=0.95):
     return round(sorted(values)[math.ceil(q * len(values)) - 1] / 1000, 3) if values else None
 
 
-def read_events(root):
+def read_events(root, lines=iter):
     """Index sender ACK spans and peer durable admission by directed link and digest."""
     tx, rx, phases = defaultdict(list), defaultdict(list), defaultdict(list)
     for node, name in names.items():
         with (root / name / "host.log").open() as stream:
-            for line in stream:
+            for line in lines(stream):
                 parts = line.split()
                 if len(parts) == 4 and parts[0] == "TCPCL_TIME":
                     phases[node, parts[1], parts[2]].append(int(parts[3]))
@@ -67,9 +67,9 @@ def summarize_source(root, node, spans, phases, rows):
                      selection_p95_ms=percentile(phase("queue_select"))))
 
 
-def profile(root, sources, windows, links):
+def profile(root, sources, windows, links, lines=iter):
     """Count transfers by start time. Clip ACK occupancy at contact closure."""
-    tx, rx, phases = read_events(root)
+    tx, rx, phases = read_events(root, lines)
     plan = defaultdict(list)
     for line in (root / "LUN1/routes").read_text().splitlines():
         if line.startswith("link "):

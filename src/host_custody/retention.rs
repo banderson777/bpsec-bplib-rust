@@ -49,15 +49,12 @@ impl StoragePolicy {
     /// period in one transaction. Keep recording dates even on a later rollback
     /// to indefinite retention. Only opted-in connections install the reaper.
     pub(super) fn install(self, db: &Connection) -> Result<()> {
-        let Some(seconds) = self.replay_seconds else {
-            return Ok(());
-        };
         let installed: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='replay_release')",
             [],
             |row|row.get(0),
         )?;
-        if !installed {
+        if !installed && self.replay_seconds.is_some() {
             let tx =
                 rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch("
@@ -84,6 +81,24 @@ impl StoragePolicy {
             ")?;
             tx.commit()?;
         }
+        if installed || self.replay_seconds.is_some() {
+            // Transit admission stores its only payload in report_handoff.
+            // Its inbox record starts released, so date_release (an UPDATE
+            // trigger) never fires. Mirror its classification even after a
+            // switch to indefinite retention. A connection-local trigger
+            // also covers existing queues without changing their schema.
+            db.execute_batch(
+                "CREATE TEMP TRIGGER date_transit_insert AFTER INSERT ON main.records
+                 WHEN NEW.frame IS NULL BEGIN
+                    INSERT INTO replay_release VALUES(NEW.id,unixepoch(),
+                        EXISTS(SELECT 1 FROM transit_sequence_assignments WHERE id=NEW.id)
+                        OR EXISTS(SELECT 1 FROM transit_custody_fingerprints WHERE id=NEW.id));
+                 END;",
+            )?;
+        }
+        let Some(seconds) = self.replay_seconds else {
+            return Ok(());
+        };
         // The admission and reclamation share a writer transaction. Never
         // reclaim a transit identity here: its outbox may still own custody.
         // Reclaim before allocating the new payload, even at the page ceiling.

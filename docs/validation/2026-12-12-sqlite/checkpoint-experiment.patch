@@ -1,0 +1,187 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -30 +30 @@
+-rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
++rusqlite = { version = "0.41", features = ["bundled", "fallible_uint", "hooks"] }
+--- a/src/host_custody.rs
++++ b/src/host_custody.rs
+@@ -80,0 +81,44 @@
++/// SQLite's automatic checkpoint can run on every commit when concurrent
++/// readers prevent a WAL restart. Space subsequent passive attempts by WAL
++/// progress, independently per connection. No mutex or timer enters the hook.
++#[derive(Default)]
++struct CheckpointGate {
++    last_attempt: Option<i32>,
++}
++
++impl CheckpointGate {
++    /// A lower frame count indicates a new WAL generation. A connection
++    /// that misses the reset can delay a retry by at most one more stride.
++    fn due(&mut self, pages: i32, threshold: i32) -> bool {
++        if pages < threshold {
++            self.last_attempt = None;
++            return false;
++        }
++        if self
++            .last_attempt
++            .is_some_and(|last| pages >= last && pages - last < 256)
++        {
++            return false;
++        }
++        self.last_attempt = Some(pages);
++        true
++    }
++
++    /// Replace the built-in auto-checkpoint with the same PASSIVE operation
++    /// plus a per-connection retry gate. The WAL commit is already durable
++    /// when this callback runs. Never report it as failed on a busy checkpoint.
++    fn install(db: &mut Connection, threshold: i32) -> rusqlite::Result<()> {
++        let mut gate = Self::default();
++        db.wal_hook(Some(move |wal: &mut rusqlite::hooks::Wal, pages| {
++            if gate.due(pages, threshold) {
++                if let Err(err) = wal.checkpoint() {
++                    if err.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
++                        eprintln!("BPNode passive WAL checkpoint: {err}");
++                    }
++                }
++            }
++            Ok(())
++        }))
++    }
++}
++
+@@ -89,0 +134,9 @@
++    /// Open a socket worker's queue with a second, later checkpoint threshold.
++    /// Maintenance connections attempt a checkpoint at 512 pages and can
++    /// copy the WAL back first. A busy contact still checkpoints independently
++    /// at 768 pages when maintenance is idle. FULL synchronization is unchanged.
++    /// Neither threshold caps the WAL when a reader pins an old snapshot.
++    pub fn open_contact(path: &Path) -> rusqlite::Result<Self> {
++        Self::open_queue(path, StoragePolicy::from_environment()?, 768)
++    }
++
+@@ -92 +145,7 @@
+-        let db = Connection::open(path)?;
++        Self::open_queue(path, policy, 512)
++    }
++
++    /// Install the hook before schema initialization so every writer uses
++    /// the same synchronization and bounded checkpoint-retry policy.
++    fn open_queue(path: &Path, policy: StoragePolicy, threshold: i32) -> rusqlite::Result<Self> {
++        let mut db = Connection::open(path)?;
+@@ -93,0 +153 @@
++        CheckpointGate::install(&mut db, threshold)?;
+@@ -1141,0 +1202,91 @@
++
++/// Both writer types retain FULL synchronization and replace SQLite's
++/// automatic callback with the progress-based checkpoint gate.
++#[test]
++fn contact_checkpoint_policy_is_local_and_fully_synchronous() {
++    let mut suffix = [0; 16];
++    openssl::rand::rand_bytes(&mut suffix).unwrap();
++    let path = std::env::temp_dir().join(format!(
++        "bp-checkpoint-{:032x}.db",
++        u128::from_be_bytes(suffix)
++    ));
++    {
++        let maintenance = Store::open(&path).unwrap();
++        let worker = Store::open_contact(&path).unwrap();
++        for store in [&maintenance, &worker] {
++            let pragma = |name| {
++                store
++                    .0
++                    .pragma_query_value(None, name, |r| r.get::<_, i32>(0))
++                    .unwrap()
++            };
++            assert_eq!(pragma("synchronous"), 2);
++            // SQLite exposes zero when a custom WAL callback is installed.
++            assert_eq!(pragma("wal_autocheckpoint"), 0);
++            let mode: String = store
++                .0
++                .pragma_query_value(None, "journal_mode", |r| r.get(0))
++                .unwrap();
++            assert_eq!(mode, "wal");
++        }
++    }
++    std::fs::remove_file(path).unwrap();
++}
++
++/// A pinned reader must not cause an automatic checkpoint on every write.
++/// New WAL generations and large writes must still trigger maintenance.
++#[test]
++fn checkpoints_follow_wal_progress_and_resets() {
++    for threshold in [512, 768] {
++        let mut gate = CheckpointGate::default();
++        assert!(!gate.due(threshold - 1, threshold));
++        assert!(gate.due(threshold, threshold));
++        for offset in 0..256 {
++            assert!(!gate.due(threshold + offset, threshold));
++        }
++        assert!(gate.due(threshold + 256, threshold));
++        assert!(gate.due(threshold + 15, threshold));
++        assert!(!gate.due(1, threshold));
++        assert!(gate.due(threshold + 15, threshold));
++    }
++}
++
++/// Keep an old read snapshot across a large WAL write. A passive attempt
++/// cannot wait on that reader. Once released, a later write checkpoints
++/// the backlog while both connections remain open and the bytes persist.
++#[test]
++fn passive_checkpoint_progress_after_pinned_reader() {
++    let mut suffix = [0; 16];
++    openssl::rand::rand_bytes(&mut suffix).unwrap();
++    let path =
++        std::env::temp_dir().join(format!("bp-reader-{:032x}.db", u128::from_be_bytes(suffix)));
++    {
++        let setup = Connection::open(&path).unwrap();
++        setup.pragma_update(None, "page_size", 4096).unwrap();
++        setup.execute_batch("VACUUM").unwrap();
++        drop(setup);
++        let input = Store::open(&path).unwrap();
++        let reader = Connection::open(&path).unwrap();
++        reader
++            .execute_batch("BEGIN; SELECT count(*) FROM records;")
++            .unwrap();
++        let progress = || {
++            input
++                .0
++                .wal_checkpoint_v2(Some("main"), rusqlite::wal::CheckpointMode::NOOP)
++                .unwrap()
++        };
++        let first = vec![1; 5 * 1024 * 1024];
++        let second = vec![2; 2 * 1024 * 1024];
++        input.accept(&first).unwrap();
++        let (log, copied) = progress();
++        assert!(log >= 1000 && copied < log);
++        reader.execute_batch("ROLLBACK").unwrap();
++        input.accept(&second).unwrap();
++        let (log, copied) = progress();
++        assert!(log > 0 && copied == log);
++        assert!(input.is_pending(&first).unwrap());
++        assert!(input.is_pending(&second).unwrap());
++    }
++    std::fs::remove_file(path).unwrap();
++}
+--- a/examples/cfs_bpnode_app.rs
++++ b/examples/cfs_bpnode_app.rs
+@@ -2214 +2214 @@
+-    let Ok(store) = Store::open(outbox) else {
++    let Ok(store) = Store::open_contact(outbox) else {
+@@ -2309 +2309 @@
+-                let Ok(q) = Store::open(outbox) else {
++                let Ok(q) = Store::open_contact(outbox) else {
+@@ -2315 +2315 @@
+-            let Ok(second) = Store::open(outbox) else {
++            let Ok(second) = Store::open_contact(outbox) else {
+@@ -3057 +3057 @@
+-        let store = match Store::open(std::path::Path::new(INBOX)) {
++        let store = match Store::open_contact(std::path::Path::new(INBOX)) {
+--- a/tests/host_custody.rs
++++ b/tests/host_custody.rs
+@@ -685 +685 @@
+-        let input = Store::open(&inbox).unwrap();
++        let input = Store::open_contact(&inbox).unwrap();
+@@ -710 +710 @@
+-        let output = Store::open(&outbox).unwrap();
++        let output = Store::open_contact(&outbox).unwrap();

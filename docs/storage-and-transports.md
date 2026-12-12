@@ -35,6 +35,8 @@ make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS="$CFE_FLAGS" \
 
 Each Make switch defaults to 1 and accepts only 0 or 1. The native build needs a transport. A TCPCL-only deployment needs TCPCL identities for configured workers. Without them the existing host profile selects STCP. A worker configured for a missing transport fails startup rather than silently changing the wire protocol. TLS is never substituted by STCP. The host framing uses an ID prefix and ACK1; it is not TCPCLv4.
 
+For resource profiles, sizing examples, and deployment checks, see the [BPNode user manual](user-manual.md).
+
 ## Queue limits
 
 Set variables **before starting the node**, consistently on every process that writes the same queue, including enqueue tools. Stop all writers before changing policy. Embedded applications can use `Store::open_with_policy` or `RelayStore::open_with_limit`. Omitted settings preserve the original behavior. Zero and invalid values are rejected.
@@ -132,3 +134,15 @@ With `RUST_BPNODE_TCPCL_SESSION_BUNDLES` above one, a graph sender can use subse
 A TCPCL custody offer waits for the SQLite writer for at most the smaller of 25 ms and one tenth of the configured session timeout. This busy timeout bounds lock acquisition only. Durable writes can take longer. On contention a first offer stays eligible. A later contention ends the batch and allows outstanding signals to be processed. After a successful commit the sender rechecks contact and route before starting transmission. If the route closed, the subject remains armed until retry or expiration. SQLite still uses WAL with FULL synchronization. The `arm` phase in `RUST_BPNODE_TCPCL_TRACE` includes setup, writer acquisition and durable commit.
 
 See the [source ACK and contact analysis](validation/2026-12-11-source-ack/README.md) for the tests and deployment tradeoffs.
+
+### Handoff batches and WAL checkpoint timing
+
+The native worker moves one row per pass by default. The optional Cargo feature `handoff-batching` groups queued rows to reduce the number of durable commits. The feature shortened the isolated queue test but increased end-to-end drain time in the measured 20-node trials. Benchmark the deployed storage and contact plan before enabling it. To build the native library with the default transports and batching, run `cargo build --locked --release --features handoff-batching --example cfs_bpnode_app`.
+
+With batching enabled the worker takes up to eight rows that are already waiting in the inbox. It does not wait to fill a batch. Additional rows must fit within the smaller of 64 KiB and a third of the transfer budget's data allowance, measured in wire bytes across the batch. A single larger frame keeps its usual eligibility. At a 384 KiB budget the scenario can copy three 8 KiB subjects together. The existing single-row APIs are still available.
+
+The worker ends the read snapshot before taking a writer. It preserves receipt times and commits the outbox before retiring exact matches from the inbox. A failed retirement can safely replay already copied rows. If the group cannot fit or a later identity conflicts, the valid head can still advance alone. A concurrent refresh survives retirement of an older signal.
+
+Native queues use SQLite's write-ahead log (WAL) with FULL synchronization and the bundled automatic checkpoint threshold of 1,000 pages. That is roughly 4 MiB of page data with 4 KiB pages. A large transaction or a reader holding an older snapshot can grow the WAL beyond this threshold. Two experimental policies that changed when writers checkpointed increased disk drain time in the 20-node workload. The application keeps the standard SQLite policy in both builds.
+
+See the [SQLite latency comparison](validation/2026-12-12-sqlite/README.md) for the test procedure, resource tradeoffs and delivery checks.

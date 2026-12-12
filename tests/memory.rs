@@ -427,3 +427,30 @@ fn crossed_tcpcl_offers_cannot_wait_for_each_others_memory() {
         }
     }
 }
+
+/// A staged prefix must not wait for another reservation while it owns a
+/// SQLite snapshot or the first lease. Release permits even on a short batch.
+#[test]
+fn handoff_batch_stops_at_available_workspace() {
+    use bpsec_bplib_rust::host_custody::Store;
+    if !isolated("handoff_batch_stops_at_available_workspace", "65536") {
+        return;
+    }
+    let pool = Budget::node().unwrap();
+    let input = Store::open(":memory:".as_ref()).unwrap();
+    let output = Store::open(":memory:".as_ref()).unwrap();
+    for n in 1..=4 {
+        let frame = [n; 1800];
+        input.accept(&frame).unwrap();
+        input.stage_transit_handoff(&frame).unwrap();
+    }
+    let held = pool.reserve(14000).unwrap();
+    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
+    assert_eq!(pool.usage().current, 56000);
+    drop(held);
+    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 2);
+    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
+    assert_eq!(pool.usage().waits, 0);
+    assert_eq!(pool.usage().current, 0);
+    assert_eq!(output.pending_sequences(0, 5).unwrap().len(), 4);
+}

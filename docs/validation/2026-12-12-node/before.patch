@@ -1,0 +1,82 @@
+--- a/src/host_custody.rs
++++ b/src/host_custody.rs
+@@ -231,7 +230,0 @@
+-        self.record_frame(frame, true)
+-    }
+-
+-    /// Bind the full frame digest even when only the handoff queue owns its
+-    /// payload. A metadata-only insertion is valid exclusively inside atomic
+-    /// transit admission, which must commit the handoff before acknowledging.
+-    fn record_frame(&self, frame: &[u8], keep_payload: bool) -> io::Result<()> {
+@@ -246 +239 @@
+-            .execute(params![key, &digest[..], keep_payload.then_some(frame)])
++            .execute(params![key, &digest[..], frame])
+@@ -906,3 +899,5 @@
+-            .prepare_cached("SELECT digest FROM transit_custody_fingerprints WHERE id=?")
+-            .map_err(io::Error::other)?
+-            .query_row([key], |row| row.get(0))
++            .query_row(
++                "SELECT digest FROM transit_custody_fingerprints WHERE id=?",
++                [key],
++                |row| row.get(0),
++            )
+@@ -914,13 +909,8 @@
+-            (_, fingerprint) => {
+-                // The release-date trigger classifies the identity on insert.
+-                // Install any new fingerprint first, in the same transaction.
+-                if let Some(fingerprint) = fingerprint {
+-                    tx.prepare_cached(
+-                        "INSERT INTO transit_custody_fingerprints(id,digest) VALUES (?,?)",
+-                    )
+-                    .map_err(io::Error::other)?
+-                    .execute(params![key, fingerprint.as_slice()])
+-                    .map_err(io::Error::other)?;
+-                }
+-                self.record_frame(frame, false)?;
+-            }
++            _ => self.accept(frame)?,
++        }
++        if let (None, Some(fingerprint)) = (stored, authenticated_fingerprint) {
++            tx.execute(
++                "INSERT INTO transit_custody_fingerprints(id,digest) VALUES (?,?)",
++                params![key, fingerprint.as_slice()],
++            )
++            .map_err(io::Error::other)?;
+@@ -932,6 +922,3 @@
+-            // This is the sole durable payload copy in the inbox. A failed
+-            // insert rolls back the digest, sequence, receipt and reply too.
+-            tx.prepare_cached("INSERT INTO report_handoff(frame) VALUES (?)")
+-                .map_err(io::Error::other)?
+-                .execute([frame])
+-                .map_err(io::Error::other)?;
++            tx.execute("INSERT INTO report_handoff(frame) VALUES (?)", [frame])
++                .map_err(io::Error::other)?;
++            self.release_local(frame)?;
+--- a/src/host_custody/retention.rs
++++ b/src/host_custody/retention.rs
+@@ -51,0 +52,3 @@
++        let Some(seconds) = self.replay_seconds else {
++            return Ok(());
++        };
+@@ -57 +60 @@
+-        if !installed && self.replay_seconds.is_some() {
++        if !installed {
+@@ -84,18 +86,0 @@
+-        if installed || self.replay_seconds.is_some() {
+-            // Transit admission stores its only payload in report_handoff.
+-            // Its inbox record starts released, so date_release (an UPDATE
+-            // trigger) never fires. Mirror its classification even after a
+-            // switch to indefinite retention. A connection-local trigger
+-            // also covers existing queues without changing their schema.
+-            db.execute_batch(
+-                "CREATE TEMP TRIGGER date_transit_insert AFTER INSERT ON main.records
+-                 WHEN NEW.frame IS NULL BEGIN
+-                    INSERT INTO replay_release VALUES(NEW.id,unixepoch(),
+-                        EXISTS(SELECT 1 FROM transit_sequence_assignments WHERE id=NEW.id)
+-                        OR EXISTS(SELECT 1 FROM transit_custody_fingerprints WHERE id=NEW.id));
+-                 END;",
+-            )?;
+-        }
+-        let Some(seconds) = self.replay_seconds else {
+-            return Ok(());
+-        };

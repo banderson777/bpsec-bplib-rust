@@ -2124,6 +2124,17 @@ fn wait_for_worker_cycle(stop: &mpsc::Receiver<()>, mut delay: Duration) -> bool
     }
 }
 
+/// Drain one handoff by default. A backlog can benefit from shared commits,
+/// but longer writer occupancy can compete with receiving time-limited traffic.
+/// Signal the senders only after a complete copy and retirement.
+fn flush_native_handoffs(input: &Store, output: &Store) -> std::io::Result<bool> {
+    if cfg!(feature = "handoff-batching") {
+        Ok(input.flush_ready_handoffs(output)? != 0)
+    } else {
+        input.try_flush_report_handoff(output)
+    }
+}
+
 /// Start one sender per provisioned contact plus the durable handoff worker.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartEgress() -> bool {
@@ -2269,7 +2280,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         );
                     }
                     if let Some(input) = &inbox {
-                        if input.try_flush_report_handoff(&output)? {
+                        if flush_native_handoffs(input, &output)? {
                             events::SEND.notify();
                             idle = Duration::ZERO;
                         }
@@ -3227,6 +3238,26 @@ fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize
 #[cfg(all(test, feature = "tcpcl"))]
 mod tests {
     use super::*;
+
+    /// Both builds deliver the same two items and report an empty pass once
+    /// drained. Only the opt-in worker is allowed to coalesce them.
+    #[test]
+    fn native_handoff_batching_follows_build_selection() {
+        let input = Store::open(":memory:".as_ref()).unwrap();
+        let output = Store::open(":memory:".as_ref()).unwrap();
+        let frames = [[1; 40], [2; 40]];
+        for frame in &frames {
+            input.accept(frame).unwrap();
+            input.stage_transit_handoff(frame).unwrap();
+        }
+        assert!(flush_native_handoffs(&input, &output).unwrap());
+        assert!(output.is_pending(&frames[0]).unwrap());
+        let batched = cfg!(feature = "handoff-batching");
+        assert_eq!(output.is_pending(&frames[1]).unwrap(), batched);
+        assert_eq!(flush_native_handoffs(&input, &output).unwrap(), !batched);
+        assert!(output.is_pending(&frames[1]).unwrap());
+        assert!(!flush_native_handoffs(&input, &output).unwrap());
+    }
 
     /// A cached empty poll must see later WAL commits. Backpressure, a busy
     /// publisher and an ingress restart must not drop or duplicate the ADU.

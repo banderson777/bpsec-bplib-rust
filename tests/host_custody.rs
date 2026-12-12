@@ -496,7 +496,7 @@ fn handoff_preserves_refreshed_signal_during_copy() {
             1
         );
         let copy = thread::spawn(move || {
-            input.flush_report_handoff(&output).unwrap();
+            assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
             (input, output)
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(4);
@@ -668,4 +668,129 @@ fn protected_wire_expiry_is_atomic_with_deletion_report() {
         .oldest_offered_match(peer, |_| true)
         .unwrap()
         .is_none());
+}
+
+/// Verify FIFO ordering, receipt baselines, bounded work and replay after
+/// the outbox commits but the inbox transaction fails during its second delete.
+#[test]
+fn handoff_batch_restarts_between_commits_without_duplicate_delivery() {
+    let mut suffix = [0; 16];
+    openssl::rand::rand_bytes(&mut suffix).unwrap();
+    let dir = std::env::temp_dir().join(format!("bp-batch-{:032x}", u128::from_be_bytes(suffix)));
+    fs::create_dir(&dir).unwrap();
+    let inbox = dir.join("in.db");
+    let outbox = dir.join("out.db");
+    let frames: Vec<_> = (1..=10).map(|n| [n; 256]).collect();
+    {
+        let input = Store::open(&inbox).unwrap();
+        let output = Store::open(&outbox).unwrap();
+        for frame in &frames {
+            input.accept(frame).unwrap();
+            input.stage_transit_handoff(frame).unwrap();
+        }
+        let sql = rusqlite::Connection::open(&inbox).unwrap();
+        sql.execute_batch(
+            "UPDATE receipt_times SET dtn_ms=42;
+            CREATE TRIGGER fail_retire BEFORE DELETE ON report_handoff
+            WHEN OLD.sequence=2 BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        )
+        .unwrap();
+        assert!(input.flush_ready_handoffs(&output).is_err());
+        let retained: i64 = sql
+            .query_row("SELECT count(*) FROM report_handoff", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(retained, 10);
+        assert_eq!(output.pending_sequences(0, 12).unwrap().len(), 8);
+        // The first copy was consumed before the inbox could retire it.
+        output.release_local(&frames[0]).unwrap();
+        sql.execute_batch("DROP TRIGGER fail_retire").unwrap();
+    }
+    {
+        let input = Store::open(&inbox).unwrap();
+        let output = Store::open(&outbox).unwrap();
+        assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 8);
+        assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 2);
+        assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 0);
+        assert!(!output.is_pending(&frames[0]).unwrap());
+        for frame in &frames[1..] {
+            assert_eq!(output.oldest().unwrap().unwrap(), *frame);
+            assert_eq!(output.receipt_time_ms(frame).unwrap(), Some(42));
+            output.release_local(frame).unwrap();
+        }
+        assert!(output.oldest().unwrap().is_none());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A later identity collision rolls back the group. Only the valid head can
+/// advance, leaving the conflicting row and everything behind it recoverable.
+#[test]
+fn handoff_conflict_never_discards_or_blocks_the_valid_head() {
+    let input = Store::open(":memory:".as_ref()).unwrap();
+    let output = Store::open(":memory:".as_ref()).unwrap();
+    let frames = [[1; 40], [2; 40], [3; 40]];
+    for frame in &frames {
+        input.accept(frame).unwrap();
+        input.stage_transit_handoff(frame).unwrap();
+    }
+    let mut different = frames[1];
+    different[24] ^= 1;
+    output.accept(&different).unwrap();
+    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
+    assert!(output.is_pending(&frames[0]).unwrap());
+    assert!(output.is_pending(&different).unwrap());
+    assert!(!output.is_pending(&frames[2]).unwrap());
+    assert_eq!(
+        input.flush_ready_handoffs(&output).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let recovered = Store::open(":memory:".as_ref()).unwrap();
+    assert_eq!(input.flush_ready_handoffs(&recovered).unwrap(), 2);
+    assert_eq!(recovered.oldest().unwrap().unwrap(), frames[1]);
+}
+
+/// A full outbox should make progress one row at a time if only the head
+/// fits. No partial multi-row write may leak from the failed transaction.
+#[test]
+fn handoff_batch_respects_destination_page_ceiling() {
+    use bpsec_bplib_rust::host_custody::StoragePolicy;
+    let mut suffix = [0; 16];
+    openssl::rand::rand_bytes(&mut suffix).unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "bp-limited-{:032x}.db",
+        u128::from_be_bytes(suffix)
+    ));
+    let input = Store::open(":memory:".as_ref()).unwrap();
+    let a = vec![1; 30000];
+    let b = vec![2; 30000];
+    for frame in [&a, &b] {
+        input.accept(frame).unwrap();
+        input.stage_transit_handoff(frame).unwrap();
+    }
+    // Fix the page size before schema creation so the capacity is portable.
+    let setup = rusqlite::Connection::open(&path).unwrap();
+    setup.pragma_update(None, "page_size", 4096).unwrap();
+    setup.execute_batch("VACUUM").unwrap();
+    drop(Store::open(&path).unwrap());
+    let pages: u32 = setup
+        .pragma_query_value(None, "page_count", |r| r.get(0))
+        .unwrap();
+    drop(setup);
+    {
+        let policy = StoragePolicy {
+            max_pages: (pages + 10).try_into().ok(),
+            replay_seconds: None,
+        };
+        let output = Store::open_with_policy(&path, policy).unwrap();
+        assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
+        assert!(output.is_pending(&a).unwrap());
+        assert!(!output.is_pending(&b).unwrap());
+        assert!(input.flush_ready_handoffs(&output).is_err());
+    }
+    let output = Store::open(&path).unwrap();
+    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
+    assert!(output.is_pending(&a).unwrap());
+    assert!(output.is_pending(&b).unwrap());
+    drop(output);
+    fs::remove_file(path).unwrap();
 }

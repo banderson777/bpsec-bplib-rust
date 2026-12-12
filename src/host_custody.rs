@@ -228,14 +228,22 @@ impl Store {
     /// Commit before acknowledging. A retained digest also recognizes a
     /// retransmission after the payload has been handed off and released.
     pub fn accept(&self, frame: &[u8]) -> io::Result<()> {
+        self.record_frame(frame, true)
+    }
+
+    /// Bind the full frame digest even when only the handoff queue owns its
+    /// payload. A metadata-only insertion is valid exclusively inside atomic
+    /// transit admission, which must commit the handoff before acknowledging.
+    fn record_frame(&self, frame: &[u8], keep_payload: bool) -> io::Result<()> {
         let key = id(frame)?;
         let digest = Sha256::digest(frame);
         let inserted = self
             .0
-            .execute(
+            .prepare_cached(
                 "INSERT INTO records(id,digest,frame) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
-                params![key, &digest[..], frame],
             )
+            .map_err(io::Error::other)?
+            .execute(params![key, &digest[..], keep_payload.then_some(frame)])
             .map_err(io::Error::other)?;
         if inserted == 0 {
             let stored: Vec<u8> = self
@@ -895,32 +903,38 @@ impl Store {
         let tx = &self.0;
         let already_admitted = self.receipt_time_ms(frame)?.is_some();
         let stored: Option<Vec<u8>> = tx
-            .query_row(
-                "SELECT digest FROM transit_custody_fingerprints WHERE id=?",
-                [key],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT digest FROM transit_custody_fingerprints WHERE id=?")
+            .map_err(io::Error::other)?
+            .query_row([key], |row| row.get(0))
             .optional()
             .map_err(io::Error::other)?;
         match (stored.as_deref(), authenticated_fingerprint) {
             (Some(digest), Some(fingerprint)) if digest == fingerprint => (),
             (Some(_), Some(_)) => return Err(invalid("conflicting authenticated custody retry")),
-            _ => self.accept(frame)?,
-        }
-        if let (None, Some(fingerprint)) = (stored, authenticated_fingerprint) {
-            tx.execute(
-                "INSERT INTO transit_custody_fingerprints(id,digest) VALUES (?,?)",
-                params![key, fingerprint.as_slice()],
-            )
-            .map_err(io::Error::other)?;
+            (_, fingerprint) => {
+                // The release-date trigger classifies the identity on insert.
+                // Install any new fingerprint first, in the same transaction.
+                if let Some(fingerprint) = fingerprint {
+                    tx.prepare_cached(
+                        "INSERT INTO transit_custody_fingerprints(id,digest) VALUES (?,?)",
+                    )
+                    .map_err(io::Error::other)?
+                    .execute(params![key, fingerprint.as_slice()])
+                    .map_err(io::Error::other)?;
+                }
+                self.record_frame(frame, false)?;
+            }
         }
         if let Some(reply) = reply {
             self.stage_custody_signal(reply, custody_id, now_ms, true)?;
         }
         if !already_admitted {
-            tx.execute("INSERT INTO report_handoff(frame) VALUES (?)", [frame])
+            // This is the sole durable payload copy in the inbox. A failed
+            // insert rolls back the digest, sequence, receipt and reply too.
+            tx.prepare_cached("INSERT INTO report_handoff(frame) VALUES (?)")
+                .map_err(io::Error::other)?
+                .execute([frame])
                 .map_err(io::Error::other)?;
-            self.release_local(frame)?;
         }
         if let Some(tx) = own {
             tx.commit().map_err(io::Error::other)?;
@@ -953,42 +967,111 @@ impl Store {
     /// Return true only after moving a staged item. The native owner uses
     /// this result to wake senders and keep draining without an idle timeout.
     pub fn try_flush_report_handoff(&self, output: &Store) -> io::Result<bool> {
-        let item: Option<(i64, QueuedFrame)> = self
-            .0
-            .prepare_cached("SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT 1")
-            .map_err(io::Error::other)?
-            .query_row([], |row| {
-                Ok((
-                    row.get(0)?,
-                    QueuedFrame::copy(row.get_ref(1)?.as_blob()?, false)?,
-                ))
-            })
-            .optional()
-            .map_err(io::Error::other)?;
-        if let Some((sequence, frame)) = item {
-            let transaction = output.0.unchecked_transaction().map_err(io::Error::other)?;
-            output.accept(&frame)?;
-            if let Some(received) = self.receipt_time_ms(&frame)? {
-                transaction
-                    .execute(
-                        "UPDATE receipt_times SET dtn_ms=MIN(dtn_ms, ?) WHERE id=?",
-                        params![received, id(&frame)?],
-                    )
-                    .map_err(io::Error::other)?;
-            }
-            transaction.commit().map_err(io::Error::other)?;
-            // A concurrent readmission may have refreshed this staged CCS.
-            // Only retire the exact version copied to the output store.
-            self.0
-                .execute(
-                    "DELETE FROM report_handoff WHERE sequence=? AND frame=?",
-                    params![sequence, frame.as_ref()],
+        self.flush_prefix(output, 1).map(|n| n != 0)
+    }
+
+    /// Move up to eight already staged subjects without waiting to fill a
+    /// batch. The native node has one handoff owner. Return the number copied
+    /// (a concurrently refreshed version can still be queued). Keep the
+    /// one-item API for consumers that schedule each handoff themselves.
+    pub fn flush_ready_handoffs(&self, output: &Store) -> io::Result<usize> {
+        self.flush_prefix(output, 8)
+    }
+
+    /// Snapshot a FIFO prefix before acquiring any writer. Extra copies share
+    /// at most a third of the data workspace, capped at 64 KiB per batch.
+    /// The first row may use its normal single-frame allowance. All copies
+    /// hold leases, and pressure after the first row ends collection immediately.
+    fn flush_prefix(&self, output: &Store, limit: usize) -> io::Result<usize> {
+        let mut batch = Vec::new();
+        {
+            let mut query = self
+                .0
+                .prepare_cached(
+                    "SELECT sequence, frame FROM report_handoff ORDER BY sequence LIMIT ?",
                 )
                 .map_err(io::Error::other)?;
-            return Ok(true);
+            let mut rows = query.query([limit]).map_err(io::Error::other)?;
+            let mut room =
+                (crate::memory::Budget::node()?.wire_limit(u32::MAX) as usize / 3).min(65536);
+            while let Some(row) = rows.next().map_err(io::Error::other)? {
+                let wire = row
+                    .get_ref(1)
+                    .map_err(io::Error::other)?
+                    .as_blob()
+                    .map_err(io::Error::other)?;
+                if !batch.is_empty() && wire.len() > room {
+                    break;
+                }
+                let frame = match QueuedFrame::copy(wire, false) {
+                    Ok(frame) => frame,
+                    Err(_) if !batch.is_empty() => break,
+                    Err(e) => return Err(io::Error::other(e)),
+                };
+                room = room.saturating_sub(frame.len());
+                batch.push(Handoff {
+                    sequence: row.get(0).map_err(io::Error::other)?,
+                    received: self.receipt_time_ms(&frame)?,
+                    frame,
+                });
+            }
         }
-        Ok(false)
+        if batch.is_empty() {
+            return Ok(0);
+        }
+        // A later conflicting identity or a full database must not prevent
+        // progress on a valid head. Roll back the group and try the head once.
+        if let Err(error) = output.accept_handoffs(&batch) {
+            let full = error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<rusqlite::Error>())
+                .is_some_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull));
+            if batch.len() == 1 || !(full || error.kind() == io::ErrorKind::InvalidData) {
+                return Err(error);
+            }
+            batch.truncate(1);
+            output.accept_handoffs(&batch)?;
+        }
+        // Commit the outbox before opening the inbox writer. An interruption
+        // here replays the same IDs. Delete only the exact version copied so
+        // readmission cannot lose a refreshed custody signal.
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        {
+            let mut retire = tx
+                .prepare_cached("DELETE FROM report_handoff WHERE sequence=? AND frame=?")
+                .map_err(io::Error::other)?;
+            for item in &batch {
+                retire
+                    .execute(params![item.sequence, item.frame.as_ref()])
+                    .map_err(io::Error::other)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)?;
+        Ok(batch.len())
     }
+
+    /// Commit all selected identities and their original receipt baselines
+    /// together. Never call into another database with this writer held.
+    fn accept_handoffs(&self, batch: &[Handoff]) -> io::Result<()> {
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        for item in batch {
+            self.accept(&item.frame)?;
+            if let Some(received) = item.received {
+                tx.prepare_cached("UPDATE receipt_times SET dtn_ms=MIN(dtn_ms, ?) WHERE id=?")
+                    .map_err(io::Error::other)?
+                    .execute(params![received, id(&item.frame)?])
+                    .map_err(io::Error::other)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+}
+
+/// One leased row and the metadata required for a restart-safe queue copy.
+struct Handoff {
+    sequence: i64,
+    received: Option<u64>,
+    frame: QueuedFrame,
 }
 
 #[cfg(feature = "stcp")]

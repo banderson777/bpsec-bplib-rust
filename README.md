@@ -1,5 +1,9 @@
 # BPSec and BPLib integration in Rust
 
+Use the [BPNode performance user manual](docs/user-manual.md) to size a node for available CPU, RAM and storage, then evaluate network settings separately.
+
+See the [test case register](TEST-CASES.md) for individual test descriptions, prerequisites, network conditions, outcomes and measured durations. The [latest 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) includes per-node CPU, workspace, storage, throughput and delivery evidence.
+
 ## Select convergence layers, Pause and storage limits
 
 The default build includes **STCP, TCPCLv4 and Pause**. Select exactly the capabilities you need with Cargo features. The compact profile controls optimization and stripping independently.
@@ -13,7 +17,7 @@ make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags
 
 **Build change:** `--no-default-features` alone now selects the core library with neither CLA. To repeat earlier Pause-free builds, add `--features stcp,tcpcl`. The host executables require STCP. For a default build, omit the feature flags entirely.
 
-Set `RUST_BPNODE_MEMORY_BYTES` to share a [transfer memory budget](docs/storage-and-transports.md#native-bpnode-transfer-memory) across native workers. It is optional and independent of process RSS. The [20-node comparison](docs/validation/2026-12-11-memory/README.md) covers loads through 4,096 bundles. [Memory-aware scheduling](docs/storage-and-transports.md#memory-aware-scheduling-and-backpressure) adjusts concurrent sends and wakes waiting workers as reservations are released. See the [backpressure replay and audit](docs/validation/2026-12-11-backpressure/README.md).
+Set `RUST_BPNODE_MEMORY_BYTES` to share a [transfer memory budget](docs/storage-and-transports.md#native-bpnode-transfer-memory) across native workers. It is optional and independent of process RSS. The [20-node comparison](docs/validation/2026-12-11-memory/README.md) covers loads through 4,096 bundles. [Memory-aware scheduling](docs/storage-and-transports.md#memory-aware-scheduling-and-backpressure) adjusts concurrent sends and wakes waiting workers as reservations are released. See the [backpressure replay and audit](docs/validation/2026-12-11-backpressure/README.md). See [handoff batches and WAL checkpoint timing](docs/storage-and-transports.md#handoff-batches-and-wal-checkpoint-timing) for database sizing and the [4,096-bundle SQLite measurements](docs/validation/2026-12-12-sqlite/README.md).
 
 Use `RUST_BPNODE_DB_MAX_PAGES` to cap each SQLite database, `RUST_BPNODE_REPLAY_SECONDS` to opt into delayed reclamation of released history, and `RUST_BPSEC_RELAY_MAX_RECORDS` to limit lab relay files. None is set by default. Read the [transport matrix, storage sizing and replay guarantees](docs/storage-and-transports.md) before setting a replay horizon. See also [Pause configuration](docs/pause-bundles.md#compile-time-selection) and the [earlier size and performance measurements](docs/validation/2026-12-11-efficiency/README.md).
 

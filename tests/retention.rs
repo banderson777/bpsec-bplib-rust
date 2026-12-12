@@ -232,3 +232,111 @@ fn reclaim_at_the_page_ceiling() {
         448
     );
 }
+
+/// A 256 KiB payload fits once in this 512 KiB queue. The transient second
+/// copy in records would overflow the page budget before the handoff commit.
+/// Reopen both stores to ensure the one remaining copy can still be forwarded.
+#[test]
+fn transit_uses_one_payload_at_the_page_ceiling() {
+    let dir = Dir::new();
+    let path = dir.0.join("in");
+    let input = Store::open_with_policy(&path, POLICY).unwrap();
+    let frame = vec![17; 256 * 1024];
+    let id = [17; 16];
+    input
+        .with_transit_sequence(&id, 9, |_, _| {
+            input.stage_transit_custody(&frame, None, &id, 0, None)
+        })
+        .unwrap();
+    let received = input.receipt_time_ms(&frame).unwrap().unwrap();
+    drop(input);
+    let input = Store::open_with_policy(&path, POLICY).unwrap();
+    assert!(input.oldest().unwrap().is_none());
+    let mut changed = frame.clone();
+    changed[16] ^= 1;
+    assert!(input
+        .stage_transit_custody(&changed, None, &id, 1, None)
+        .is_err());
+    input
+        .stage_transit_custody(&frame, None, &id, 2, None)
+        .unwrap();
+    let output = Store::open_with_policy(&dir.0.join("out"), POLICY).unwrap();
+    assert!(input.try_flush_report_handoff(&output).unwrap());
+    assert!(!input.try_flush_report_handoff(&output).unwrap());
+    assert_eq!(output.oldest().unwrap().unwrap(), frame);
+    assert_eq!(output.receipt_time_ms(&frame).unwrap(), Some(received));
+}
+
+/// Fail the subject insert after the upstream reply is staged. Neither a
+/// success signal nor a replay identity can survive a failed admission.
+#[test]
+fn failed_transit_handoff_rolls_back_all_admission_state() {
+    let dir = Dir::new();
+    let path = dir.0.join("in");
+    let input = Store::open_with_policy(&path, POLICY).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_subject BEFORE INSERT ON report_handoff
+         WHEN length(NEW.frame)>100 BEGIN SELECT RAISE(ABORT,'subject failed'); END;",
+    )
+    .unwrap();
+    let admit = || {
+        input.with_transit_sequence(&[7; 16], 17, |_, seq| {
+            assert_eq!(seq, 0);
+            input.stage_transit_custody(&[7; 256], Some(&[8; 40]), &[7; 16], 99, Some(&[42; 32]))
+        })
+    };
+    assert!(admit().unwrap_err().to_string().contains("subject failed"));
+    for table in [
+        "records",
+        "receipt_times",
+        "replay_release",
+        "report_handoff",
+        "transit_sequence_assignments",
+        "pending_acceptances",
+        "transit_custody_fingerprints",
+    ] {
+        let count: u32 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    db.execute_batch("DROP TRIGGER reject_subject").unwrap();
+    admit().unwrap();
+    let output = Store::open_with_policy(&dir.0.join("out"), POLICY).unwrap();
+    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 2);
+    assert_eq!(output.oldest().unwrap().unwrap(), [8; 40]);
+    output.release_local(&[8; 40]).unwrap();
+    assert_eq!(output.oldest().unwrap().unwrap(), [7; 256]);
+}
+
+/// Disabling cleanup on a migrated database must keep dating new receipts.
+/// A standalone authenticated admission without a BSN is also transit history.
+#[test]
+fn transit_date_survives_switch_to_indefinite_retention() {
+    let dir = Dir::new();
+    let path = dir.0.join("in");
+    drop(Store::open_with_policy(&path, POLICY).unwrap());
+    let input = Store::open_with_policy(&path, StoragePolicy::default()).unwrap();
+    input
+        .stage_transit_custody(&[7; 40], None, &[7; 16], 0, Some(&[2; 32]))
+        .unwrap();
+    drop(input);
+    let input = Store::open_with_policy(&path, POLICY).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let dated: i64 = db
+        .query_row(
+            "SELECT released FROM replay_release WHERE transit=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(dated > 0);
+    assert!(input
+        .stage_transit_custody(&[7; 40], None, &[7; 16], 1, Some(&[3; 32]))
+        .is_err());
+    let count: u32 = db
+        .query_row("SELECT count(*) FROM report_handoff", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}

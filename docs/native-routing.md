@@ -2,6 +2,8 @@
 
 A relay can serve MOC1 through MOC4 concurrently. It selects a TCPCL neighbor by the bundle's final IPN node and the current contact window. Each distinct neighbor owns a sender and redial timer. Destinations sharing one neighbor share that sender. The existing primary/alternate environment configuration remains available.
 
+See the [BPNode user manual](user-manual.md#network-tuning-for-operators) for session limits, timeout sizing and validation across contacts.
+
 ## Configure the relay
 
 Start with the [four-MOC example](../examples/four_moc.routes). The sample forwards final nodes 50–53 via neighbors 70–73. Set the paths and socket addresses for the mission. From a shell with the Rust repository as its working directory, set the following before starting native BPNode.

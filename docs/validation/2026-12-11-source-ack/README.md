@@ -78,7 +78,7 @@ bash "$report/replay.sh"                    # Full sequence
 bash "$report/replay.sh" final final-control # Corrected build only
 ```
 
-[Replay](replay.sh) uses the existing fixed-phase supervisor. It reconstructs the two intermediate builds in disposable copies with [batch.patch](batch.patch) and [scheduler.patch](scheduler.patch). Both deltas run backwards from the corrected tree. The measured Rust application and changed library sources were compared byte for byte after reconstruction and instrumentation. Run from this revision because later source edits can invalidate the patches.
+[Replay](replay.sh) uses the existing fixed-phase supervisor. It reconstructs the two intermediate builds in disposable copies with [batch.patch](batch.patch) and [scheduler.patch](scheduler.patch). Both deltas run backwards from the pinned corrected tree at `f813b43`. The measured Rust application and changed library sources were compared byte for byte after reconstruction and instrumentation. Run from this revision because later source edits can invalidate the patches.
 
 [Analysis](analyze.py) writes aggregate evidence to the printed scratch directory's audit folder. It returns a failure after recording any timed-out disk trial. The full replay therefore need not exit successfully to retain diagnostic data. A corrected build must finish, verify every expected byte and destination, show no rejected transfers, release all charged workspace and leave every retention count at zero after shutdown. Timeouts never qualify as passes.
 

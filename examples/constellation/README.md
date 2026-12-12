@@ -1,5 +1,9 @@
 # Twenty-node Rust BPNode constellation test
 
+Use the [BPNode user manual](../../docs/user-manual.md) to select resource limits and evaluate network changes independently.
+
+See the [4,096-bundle comparison](../../docs/validation/2026-12-12-node-load/README.md) and the [test case register](../../TEST-CASES.md) for the fixed-phase workload, per-node results and test environment.
+
 Run from the Rust repository on Linux with Cargo, Python 3 and the project's normal build dependencies. Each invocation needs a new output directory.
 
 ```sh
@@ -32,3 +36,5 @@ See the [event-driven scheduling comparison](../../docs/validation/2026-12-11-wo
 See the [memory-aware scheduling comparison](../../docs/validation/2026-12-11-backpressure/README.md) for three matched 128 KiB pressure trials per build, the 384 KiB load sweep, and per-node memory, custody and timing results.
 
 For the follow-up, use the [source ACK and contact comparison](../../docs/validation/2026-12-11-source-ack/README.md). It includes the alternating build order, exact release phase, disk and memory-backed controls, per-window data and an independent audit of 40 SQLite databases. Its 600-second fixture lifetime is confined to the disposable hosts. The regular scenario keeps its original lifetime.
+
+The [SQLite latency comparison](../../docs/validation/2026-12-12-sqlite/README.md) measures WAL write, checkpoint and writer acquisition time in disposable hosts. It includes a reverse-order tmpfs control and independent checks of all 40 databases per trial.

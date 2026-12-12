@@ -12,6 +12,8 @@ native-node = ["dep:libc"]
 stcp = ["native-node"]
 tcpcl = ["native-node", "dep:x509-parser", "dep:socket2"]
 pause = []
+# Group ready inbox rows in the native worker only after deployment testing.
+handoff-batching = []
 
 [[example]]
 name = "cfs_stcp_smoke"

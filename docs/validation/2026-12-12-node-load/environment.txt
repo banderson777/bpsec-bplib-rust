@@ -1,0 +1,28 @@
+Linux 6.18.58.1-microsoft-standard-WSL2 x86_64 GNU/Linux
+PRETTY_NAME="Ubuntu 22.04.5 LTS"
+Architecture:                            x86_64
+CPU(s):                                  12
+Model name:                              12th Gen Intel(R) Core(TM) i5-1235U
+Socket(s):                               1
+Hypervisor vendor:                       Microsoft
+Virtualization type:                     full
+MemTotal:        3842840 kB
+SwapTotal:       1048576 kB
+max 100000
+max
+Filesystem     Type   1K-blocks     Used Available Use% Mounted on
+/dev/sdd       ext4  1055762868 50478448 951580948   6% /
+none           tmpfs    1921420        0   1921420   0% /dev/shm
+rustc 1.98.0 (88d9e12ae 2026-08-18)
+binary: rustc
+commit-hash: 88d9e12ae178fab0fb5cc050a94da85685d449ea
+commit-date: 2026-08-18
+host: x86_64-unknown-linux-gnu
+release: 1.98.0
+LLVM version: 22.1.8
+cargo 1.98.0 (797e8a9bc 2026-08-05)
+Python 3.10.12
+Verifier SQLite 3.37.2
+OpenSSL 3.0.2 15 Mar 2022 (Library: OpenSSL 3.0.2 15 Mar 2022)
+cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+103abfbab75f5acb7272a98e1c5f7650104307b0066ec98c3a78790d6111d968  Cargo.lock

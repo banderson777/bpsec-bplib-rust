@@ -32,7 +32,7 @@ for label in after before fixed final; do
     if [[ $label == before ]]; then
         git archive a89d78d32171c4cda01d964339aa3a0d8dcde6ba | tar -x -C "$d/$label"
     else
-        cp -r Cargo.toml Cargo.lock src examples tests "$d/$label/"
+        git archive f813b43cab19c50d55a88ed8747e3af0a4b49101 | tar -x -C "$d/$label"
         if [[ $label == after || $label == fixed ]]; then
             patch -d "$d/$label" -p1 --batch -F0 < "$report/batch.patch"
         fi
