@@ -1,0 +1,31 @@
+Linux 7.0.0-1020-azure x86_64 GNU/Linux
+PRETTY_NAME="Ubuntu 24.04.5 LTS"
+Architecture:                            x86_64
+CPU(s):                                  4
+Model name:                              AMD EPYC 9V74 80-Core Processor
+Socket(s):                               1
+Hypervisor vendor:                       Microsoft
+Virtualization type:                     full
+MemTotal:       16367500 kB
+SwapTotal:       3145724 kB
+Filesystem     Type  1K-blocks     Used Available Use% Mounted on
+/dev/root      ext4  151263856 62752288  88495184  42% /
+tmpfs          tmpfs   8183748       84   8183664   1% /dev/shm
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+Python 3.12.3
+Verifier SQLite 3.45.1
+OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)
+cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+103abfbab75f5acb7272a98e1c5f7650104307b0066ec98c3a78790d6111d968  Cargo.lock
+baseline=30d2de1001f73e6049d78aca64f575a98fdf145e
+candidate=6203bf923a935a7f657d478171c5765290ecef95
+runner_image=20261129.29.1
+online_cpus=4
+trial_fs=ext4 available_KiB=88483872

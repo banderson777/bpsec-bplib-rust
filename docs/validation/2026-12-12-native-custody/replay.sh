@@ -21,6 +21,7 @@ audit() {
     python3 docs/validation/2026-12-12-sqlite/analyze.py "$d" "$d/audit" "${labels[@]}"
     python3 "$wall/analyze.py" "$d"
     python3 docs/validation/2026-12-12-native-custody/costs.py "$d"
+    python3 docs/validation/2026-12-12-native-custody/verify.py "$d/audit"
 }
 if $audit_only; then
     for trial in "${labels[@]}"; do test -s "$d/$trial/result.json"; done

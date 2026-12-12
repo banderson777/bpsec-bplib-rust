@@ -4,6 +4,8 @@ Use the [BPNode performance user manual](docs/user-manual.md) to size a node for
 
 See the [test case register](TEST-CASES.md) for individual test descriptions, prerequisites, network conditions, outcomes and measured durations. The [alternating disk trials and Wallops trace](docs/validation/2026-12-12-wallops/README.md) investigate the [original 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) with per-node CPU, workspace, storage, throughput and delivery evidence.
 
+The [native Linux custody comparison](docs/validation/2026-12-12-native-custody/README.md) covers prepared SQLite statements, atomic release of a range of accepted offers, per-worker WAL measurements and the public Ubuntu replay workflow.
+
 ## Select convergence layers, Pause and storage limits
 
 The default build includes **STCP, TCPCLv4 and Pause**. Select exactly the capabilities you need with Cargo features. The compact profile controls optimization and stripping independently.

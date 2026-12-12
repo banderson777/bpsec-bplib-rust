@@ -4,6 +4,12 @@ Use this guide to size a native Rust BPNode and to decide when a network change 
 
 The [test case register](../TEST-CASES.md) lists the checks to repeat when changing a profile. In the [4,096-bundle comparison](validation/2026-12-12-node-load/README.md), the single-copy build used 8.5% less aggregate CPU on disk but took four more Wallops passes. The [alternating disk trials](validation/2026-12-12-wallops/README.md) show how to distinguish a missed pass from a persistent change in processing cost. Include contact utilization and the final custody inventory in a deployment decision.
 
+## Diagnose custody write latency
+
+The store caches offer and release statements on each SQLite connection. A matched range of accepted offers still in one TCPCL session shares a durable transaction. Single offers remain individually durable before send. A TCPCL ACK alone cannot release custody. No database migration, policy change or new tuning flag is required.
+
+Use the [native Ubuntu comparison](validation/2026-12-12-native-custody/README.md) to separate writer contention from durable commit latency. Compare the operation totals and commit counts in the worker costs table against the transfer and session counts. A longer session can still receive a separate custody signal per bundle. If WAL commits dominate, test the deployment volume under concurrent durable writes and inspect checkpoint tails. Preserve FULL synchronization. If acknowledgement latency dominates, inspect the receiving node and contact schedule separately before changing routing or retry settings.
+
 ## Choose a node profile
 
 The out-of-the-box build keeps both transports, Pause capability, one handoff per worker pass, SQLite WAL with FULL synchronization, and a 1 ms worker pacing floor. New transit custody admissions keep one durable inbox payload in the forwarding queue and a replay digest in the inbox record. This saves local writes without changing wire bytes or custody policy. See the [node benchmark](validation/2026-12-12-node/README.md).

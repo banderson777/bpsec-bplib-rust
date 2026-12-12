@@ -1,0 +1,5 @@
+run,first,last,acked,duration_ms,ack_ms,outside_ack_ms,ack_per_start_ms,outside_per_start_ms,arm_ms,first_start_median_ms
+before_4096_1,1,5,1024,4550.0,1494.642,3055.358,,,1093.632,5.455
+after_4096_1,1,5,1024,4550.0,879.96,3670.04,,,822.986,2.808
+after_4096_2,1,4,1024,3650.0,1630.938,2019.062,,,460.914,2.488
+before_4096_2,1,5,1024,4550.0,2169.524,2380.476,,,1238.702,3.415
