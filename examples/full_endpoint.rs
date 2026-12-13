@@ -1,3 +1,6 @@
+#[cfg(feature = "pq")]
+#[path = "support/pq.rs"]
+mod pq;
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
     combined,
@@ -14,12 +17,38 @@ use std::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     let count: usize = args[3].parse()?;
-    let key: [u8; 32] = fs::read("video.key")?.try_into().unwrap();
-    let bib = fs::read("../../integrity.key")?;
+    let use_pq = std::env::var_os("BPNODE_DEMO_PQ").is_some();
+    if use_pq && !cfg!(feature = "pq") {
+        return Err("build with --features pq".into());
+    }
+    let mut key = [0u8; 32];
+    let mut bib = Vec::new();
+    if !use_pq {
+        key = fs::read("video.key")?
+            .try_into()
+            .map_err(|_| "invalid key")?;
+        bib = fs::read("../../integrity.key")?;
+    }
+    #[cfg(feature = "pq")]
+    let session: [u8; 16] = if use_pq {
+        fs::read("session")?
+            .try_into()
+            .map_err(|_| "invalid session")?
+    } else {
+        [0; 16]
+    };
     let db = Store::open(Path::new("store.db"))?;
     let timeout = Duration::from_secs(10);
     let sec = Ipn(10, 0);
     if args[1] == "source" {
+        #[cfg(feature = "pq")]
+        let saved = if use_pq && Path::new("pq.source").try_exists()? {
+            let bytes = fs::read("pq.source")?;
+            pq::check_source(&session, &bytes)?;
+            Some(bytes)
+        } else {
+            None
+        };
         let peer = args[2].parse()?;
         thread::spawn(move || {
             let out = Store::open(Path::new("store.db")).unwrap();
@@ -38,12 +67,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while !Path::new("input/release").exists() {
             thread::sleep(Duration::from_millis(5));
         }
+        #[cfg(feature = "pq")]
+        if use_pq {
+            let state = if let Some(bytes) = saved {
+                bytes
+            } else {
+                let (packet, keys) = pq::create(&session)?;
+                let created =
+                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64 - 946684800000;
+                let state = [packet, keys, created.to_be_bytes().to_vec()].concat();
+                publish(".", "pq.source", &state)?;
+                state
+            };
+            if state.len() != pq::SIZE + 104 || state[8..24] != session {
+                return Err("wrong source state".into());
+            }
+            let (packet, tail) = state.split_at(pq::SIZE);
+            let (keys, timestamp) = tail.split_at(96);
+            key.copy_from_slice(&keys[..32]);
+            bib = keys[32..].to_vec();
+            let control = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: sec,
+                creation_time_ms: u64::from_be_bytes(timestamp.try_into()?),
+                sequence: u64::MAX,
+                lifetime_ms: 3600000,
+                payload: packet,
+            };
+            let mut frame = session[..8].to_vec();
+            frame.extend(u64::MAX.to_be_bytes());
+            frame.extend(control.encode_with_block_crcs());
+            db.accept(&frame)?;
+        }
         for i in 0..count {
             let path = format!("input/{i:08}.adu");
             while !Path::new(&path).exists() {
                 thread::sleep(Duration::from_millis(5));
             }
             let data = fs::read(path)?;
+            #[cfg(feature = "pq")]
+            if use_pq && data.get(4..20) != Some(&session[..]) {
+                return Err("wrong input session".into());
+            }
             let bundle = Bundle {
                 source: Ipn(10, 1),
                 destination: Ipn(50, 1),
@@ -69,13 +135,70 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     fs::create_dir_all("receipts")?;
+    #[cfg(feature = "pq")]
+    if use_pq && Path::new("pq.package").try_exists()? {
+        let keys = pq::open(&session, &fs::read("pq.package")?)?;
+        key.copy_from_slice(&keys[..32]);
+        bib = keys[32..].to_vec();
+    }
     let listener = TcpListener::bind(&args[2])?;
     fs::write("ready", [])?;
     for stream in listener.incoming() {
         let mut link = StcpConnection::new(stream?, MAX_FRAME, timeout)?;
-        let frame = link.receive()?;
-        let plain = combined::open(&frame[16..], &bib, &key, sec)?;
+        let frame = match link.receive() {
+            Ok(frame) => frame,
+            Err(_) if use_pq => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if frame.len() < 16 {
+            continue;
+        }
+        #[cfg(feature = "pq")]
+        if use_pq {
+            if frame[..8] != session[..8] {
+                continue;
+            }
+            if frame[8..16] == u64::MAX.to_be_bytes() {
+                let Ok(b) = Bundle::decode(&frame[16..]) else {
+                    continue;
+                };
+                if b.source != Ipn(10, 1) || b.destination != Ipn(50, 1) || b.sequence != u64::MAX {
+                    continue;
+                }
+                let Ok(keys) = pq::open(&session, b.payload) else {
+                    continue;
+                };
+                if Path::new("pq.package").try_exists()? && fs::read("pq.package")? != b.payload {
+                    continue;
+                }
+                db.accept(&frame)?;
+                publish(".", "pq.package", b.payload)?;
+                key.copy_from_slice(&keys[..32]);
+                bib = keys[32..].to_vec();
+                eprintln!("BPK1 installed ML-KEM-768 ML-DSA-65");
+                if let Err(e) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
+                    eprintln!("Package ACK lost: {e}");
+                }
+                continue;
+            }
+            if bib.is_empty() {
+                continue;
+            }
+        }
+        let plain = match combined::open(&frame[16..], &bib, &key, sec) {
+            Ok(data) => data,
+            Err(_) if use_pq => continue,
+            Err(e) => return Err(e.into()),
+        };
         let bundle = Bundle::decode(&plain)?;
+        #[cfg(feature = "pq")]
+        if use_pq
+            && (bundle.payload.get(4..20) != Some(&session[..])
+                || bundle.source != Ipn(10, 1)
+                || bundle.destination != Ipn(50, 1))
+        {
+            continue;
+        }
         let i = bundle.sequence as usize;
         assert!(
             i < count
@@ -125,7 +248,18 @@ fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         assert_eq!(fs::read(&path)?, bytes);
     } else {
         let tmp = Path::new(dir).join("partial");
-        fs::write(&tmp, bytes)?;
+        if name == "pq.source" {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut secret = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            secret.write_all(bytes)?;
+        } else {
+            fs::write(&tmp, bytes)?;
+        }
         fs::File::open(&tmp)?.sync_all()?;
         fs::rename(tmp, path)?;
     }

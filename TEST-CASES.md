@@ -549,3 +549,27 @@ python3 -B docs/validation/2026-12-12-native-custody/test_analysis.py -v
 | test_same_build | Repeat a single binary digest in both arms. Reject the comparison. |
 | test_missing_cost | Remove successful operations from one cost group. Reject the disagreement with the independent span count. |
 | test_interrupted_trace | Insert a SQLite timing line mid-record. Recover the exact worker counters and elapsed time. |
+
+## BPK1 package and endpoint qualification
+
+Build the test peer with
+`cargo build --locked --release --features pq --example verify_package`.
+The integration runner drives it once as sender and once as receiver
+against the C peer. Use disposable credentials only. The probe writes
+a digest of the derived keys to stderr for comparison. It is excluded
+from ordinary builds without the pq feature.
+
+The [qualification matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
+covers live delivery, a ten-second outage, a truncated first package,
+staged trust changes, data arriving without saved key state and eight
+invalid endpoint starts per implementation. It includes the probe commands
+and the distinction between package interoperation and same-stack transfers.
+
+For the Rust regression subset, run from this checkout with the confined
+binaries staged as described in the guide.
+
+```sh
+cargo check --locked --example full_endpoint
+cargo test --release --locked --features pq --test connection --test host_custody
+python3 examples/check_endpoint_ack.py "$RUST_BIN" --confined --port 30951
+```

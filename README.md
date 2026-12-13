@@ -874,3 +874,29 @@ Set `RUST_BPNODE_TCPCL_IN_PEER_EID` when upstream and downstream TCPCL peers adv
 The native Rust BPNode accepts the mission Contact Setup, Start, Stop, and Teardown commands for provisioned outbound contact IDs. The legacy configuration provisions IDs 0 and 1. Operator commands gate outbound scheduling together with the Contacts table and time windows. Stop and teardown affect subsequent sends. An in-flight transfer can finish using its existing deadline. These commands do not reconfigure socket addresses or the inbound listener.
 
 The mission Channel/Contact Status housekeeping request reports lifecycle state for provisioned outbound contacts that fit in the mission packet, using the C state values. It reports the active route table destinations as exact IPN service-1 patterns, including any allocator number. Unconfigured destination slots and channel statistics are zero-filled in this profile. The reported lifecycle state is independent of table and schedule eligibility.
+
+## Experimental signed transfer keys
+
+Build the endpoint using
+`cargo build --release --locked --features pq --example full_endpoint`.
+The STCP custody relay needs no PQ feature. The ordinary pre-shared key profile remains the default.
+Set `BPNODE_DEMO_PQ=1` for BPK1. Unset the variable to disable it.
+Even a value of `0` selects the experimental profile. Use OpenSSL 3.5
+with ML-KEM-768 and ML-DSA-65 available.
+
+Use a fresh private working directory per endpoint and transfer. Provision
+the same random 16-byte binary `session` on both ends. Give the source
+`sign.pem` and the recipient's `kem.pub`. Give the sink `kem.pem` and the
+sender's `sign.pub`. Authenticate the public keys out of band. The source
+sends one signed package before encrypted data. Relays need no private keys.
+
+Preserve `pq.source` as a secret. It contains the traffic keys as well as
+the package. The sink saves `pq.package` and revalidates it on restart.
+Both endpoints check the saved signature, session and current key identities
+before reuse. If a check fails, restore the original trusted inputs or start
+a fresh transfer in new directories. Protect local state against modification.
+The signature covers the transmitted header and ciphertext only.
+
+See the [five-node qualification guide](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
+for the wire format, cross-language probes, fault injection and timing results.
+This is a lab profile with manually provisioned trust anchors.
