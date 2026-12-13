@@ -718,6 +718,9 @@ static FORWARDED: AtomicU32 = AtomicU32::new(0);
 /// shutdown, signal every worker before joining any in-flight contact.
 #[derive(Default)]
 struct Workers {
+    /// Prevent a busy passive peer from extending shutdown with new admissions.
+    #[cfg(feature = "tcpcl")]
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
     threads: Vec<(Sender<()>, JoinHandle<()>)>,
     #[cfg(unix)]
     listener_shutdown: Option<std::os::unix::net::UnixStream>,
@@ -741,6 +744,8 @@ impl Workers {
 
 impl Drop for Workers {
     fn drop(&mut self) {
+        #[cfg(feature = "tcpcl")]
+        self.stopping.store(true, Ordering::Release);
         for (stop, _) in &self.threads {
             let _ = stop.send(());
         }
@@ -1167,6 +1172,51 @@ fn tcpcl_session_bundles() -> std::io::Result<usize> {
             "TCPCL session bundle count must be 1 through 32",
         )),
     }
+}
+
+/// One immutable snapshot per accepted connection. The count is a soft
+/// boundary because duplex replies can finish additional inbound transfers.
+#[cfg(feature = "tcpcl")]
+#[derive(Debug, Clone, Copy)]
+struct PassiveContact<'a> {
+    count: usize,
+    lifetime: Duration,
+    exchange: Duration,
+    stopping: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+/// Passive contacts may have a different lifetime and burst from active sends.
+/// Preserve the historical shared limits unless the operator explicitly opts in.
+#[cfg(feature = "tcpcl")]
+fn ingress_limits() -> std::io::Result<PassiveContact<'static>> {
+    passive_limits(
+        tcpcl_session_bundles()?,
+        tcpcl_timeout()?,
+        configured_node("RUST_BPNODE_TCPCL_INGRESS_BUNDLES")?,
+        configured_node("RUST_BPNODE_TCPCL_INGRESS_TIMEOUT_MS")?,
+    )
+}
+
+/// Keep a hard lifetime even on a busy link. Only a completed admission can
+/// refresh the shorter exchange deadline, never partial bytes or keepalives.
+#[cfg(feature = "tcpcl")]
+fn passive_limits(
+    default_count: usize,
+    timeout: Duration,
+    count: Option<u64>,
+    ms: Option<u64>,
+) -> std::io::Result<PassiveContact<'static>> {
+    let count = count.unwrap_or(default_count as u64);
+    let ms = ms.unwrap_or(timeout.as_millis() as u64);
+    if !(1..=4096).contains(&count) || !(1..=u64::from(u32::MAX)).contains(&ms) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(PassiveContact {
+        count: count as usize,
+        lifetime: Duration::from_millis(ms),
+        exchange: timeout,
+        stopping: None,
+    })
 }
 
 /// Measure completed and failed TCPCL operations on a monotonic clock when enabled.
@@ -2558,8 +2608,15 @@ fn receive_tcpcl(
     expected_peer: &str,
     key: Option<&[u8; 32]>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
+    stopping: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::io::Result<usize> {
-    receive_tcpcl_with_limit(
+    let limits = PassiveContact {
+        stopping,
+        ..ingress_limits()?
+    };
+    let mut accepted = 0usize;
+    let started = Instant::now();
+    let result = receive_tcpcl_with_limit(
         store,
         socket,
         local_node,
@@ -2567,9 +2624,33 @@ fn receive_tcpcl(
         key,
         archive,
         Budget::node()?.wire_limit(RustBpNode_TcpclBundleLimit()),
-        tcpcl_session_bundles()?,
-        record_ingress,
-    )
+        limits,
+        |size, ok| {
+            accepted += usize::from(ok);
+            record_ingress(size, ok);
+        },
+    );
+    if std::env::var_os("RUST_BPNODE_TCPCL_TRACE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let reason = match &result {
+            Ok(_) => "burst",
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                "deadline"
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => "eof",
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => "interrupted",
+            Err(_) => "error",
+        };
+        eprintln!(
+            "TCPCL_INGRESS {reason} {accepted} {}",
+            started.elapsed().as_micros()
+        );
+    }
+    result
 }
 
 /// Admit successive transfers with one negotiated MRU snapshot and a single session deadline.
@@ -2582,16 +2663,27 @@ fn receive_tcpcl_with_limit(
     key: Option<&[u8; 32]>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
     limit: u32,
-    max_transfers: usize,
+    limits: PassiveContact<'_>,
     mut observe_admission: impl FnMut(usize, bool),
 ) -> std::io::Result<usize> {
     use bpsec_bplib_rust::tcpcl::{DuplexInbox, SessionInit};
     use std::io;
 
-    let timeout = tcpcl_timeout()?;
-    // One deadline bounds negotiation and the whole contact, even if the peer stays idle.
+    let PassiveContact {
+        count: max_transfers,
+        lifetime: contact,
+        exchange: timeout,
+        stopping,
+    } = limits;
+    let stopping = || stopping.is_some_and(|flag| flag.load(Ordering::Acquire));
+    let exchange_end = Mutex::new(Instant::now() + timeout);
     socket.set_nodelay(true)?;
-    let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
+    let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, contact)?;
+    let socket = if contact > timeout {
+        socket.with_exchange_deadline(&exchange_end)
+    } else {
+        socket
+    };
     let local = SessionInit {
         keepalive_seconds: 0,
         segment_mru: u64::from(limit.min(65536)),
@@ -2663,6 +2755,15 @@ fn receive_tcpcl_with_limit(
         };
         observe_admission(wire.len(), result.is_ok());
         result?;
+        if contact > timeout && !stopping() {
+            let mut end = exchange_end
+                .lock()
+                .map_err(|_| io::Error::other("exchange clock poisoned"))?;
+            let now = Instant::now();
+            if now < *end {
+                *end = now + timeout;
+            }
+        }
         if let Some(reply) = duplex_reply {
             replies.borrow_mut().push_back(reply);
         }
@@ -2678,6 +2779,11 @@ fn receive_tcpcl_with_limit(
         if let Some(reply) = reply {
             id += 1;
             duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
+        } else if stopping() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "ingress stopping",
+            ));
         } else if received.get() >= max_transfers {
             return Ok(bytes.get());
         } else {
@@ -3004,7 +3110,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         return false;
     }
     #[cfg(feature = "tcpcl")]
-    if tcpcl_tls_context().is_err() {
+    if tcpcl_tls_context().is_err() || ingress_limits().is_err() {
         return false;
     }
     if tcpcl_session_bundles().is_err()
@@ -3096,6 +3202,8 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         let listener = listener.clone();
         #[cfg(feature = "tcpcl")]
         let archive = archive.clone();
+        #[cfg(feature = "tcpcl")]
+        let stopping = workers.stopping.clone();
         let tcpcl = tcpcl.clone();
         if workers
             .start(format!("bpnode-ingress-{index}"), move |stop| {
@@ -3114,6 +3222,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
                                 remote,
                                 key.as_ref(),
                                 archive.as_ref().as_ref(),
+                                Some(&stopping),
                             )
                             .map(|_| ()),
                             #[cfg(feature = "stcp")]
@@ -3507,7 +3616,16 @@ mod tests {
                 let inbox = Store::open(Path::new(":memory:")).unwrap();
                 let (socket, _) = listener.accept().unwrap();
                 assert_eq!(
-                    receive_tcpcl(&inbox, socket, "ipn:50.0", "ipn:10.0", Some(&key), None).is_ok(),
+                    receive_tcpcl(
+                        &inbox,
+                        socket,
+                        "ipn:50.0",
+                        "ipn:10.0",
+                        Some(&key),
+                        None,
+                        None
+                    )
+                    .is_ok(),
                     accepted
                 );
                 assert_eq!(inbox.oldest().unwrap().is_some(), accepted);
@@ -3785,6 +3903,99 @@ mod tests {
         assert_eq!(RustBpNode_Correlation(false, 5000, 2000, 2000, 1, 0), 0);
     }
 
+    /// Check inheritance, both independent overrides and rejection of out-of-range settings.
+    #[test]
+    fn passive_limits_inherit_and_validate_independently() {
+        let second = Duration::from_secs(1);
+        let limits = passive_limits(8, second, None, None).unwrap();
+        assert_eq!(
+            (limits.count, limits.exchange, limits.lifetime),
+            (8, second, second)
+        );
+        let limits = passive_limits(8, second, Some(4096), Some(u32::MAX.into())).unwrap();
+        assert_eq!(limits.count, 4096);
+        assert_eq!(limits.lifetime.as_millis(), u128::from(u32::MAX));
+        assert_eq!(limits.exchange, second);
+        for bad in [0, 4097, u64::MAX] {
+            assert!(passive_limits(8, second, Some(bad), None).is_err());
+        }
+        for bad in [0, u64::from(u32::MAX) + 1] {
+            assert!(passive_limits(8, second, None, Some(bad)).is_err());
+        }
+    }
+
+    /// Two segmented transfers span the original exchange budget. A completed
+    /// first admission buys the second its own budget. Shutdown then prevents
+    /// waiting for another bundle even though the peer keeps its socket open.
+    #[test]
+    fn passive_contact_renews_after_commit_and_stops_between_transfers() {
+        use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = thread::spawn(move || {
+            let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let limits = PassiveContact {
+                stopping: Some(&stop),
+                ..passive_limits(1, Duration::from_millis(1000), Some(256), Some(5000)).unwrap()
+            };
+            let mut commits = 0;
+            let result = receive_tcpcl_with_limit(
+                &inbox,
+                socket,
+                "ipn:43.0",
+                "ipn:42.0",
+                None,
+                None,
+                4096,
+                limits,
+                |_, accepted| {
+                    assert!(accepted);
+                    commits += 1;
+                    if commits == 2 {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+            );
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+            assert_eq!(commits, 2);
+            assert_eq!(inbox.pending_sequences(0, 3).unwrap().len(), 2);
+        });
+        let mut peer = TcpStream::connect(address).unwrap();
+        peer.set_nodelay(true).unwrap();
+        let mut stream =
+            bpsec_bplib_rust::connection::DeadlineStream::new(&mut peer, Duration::from_secs(5))
+                .unwrap();
+        let remote = handshake(
+            &mut stream,
+            true,
+            &SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 64,
+                transfer_mru: 4096,
+                node_id: "ipn:42.0".into(),
+            },
+        )
+        .unwrap();
+        for sequence in 1..=2 {
+            thread::sleep(Duration::from_millis(600));
+            let wire = Bundle {
+                destination: Ipn(43, 1),
+                source: Ipn(42, 1),
+                report_to: Ipn(0, 0),
+                creation_time_ms: dtn_now_ms().unwrap(),
+                sequence,
+                lifetime_ms: 60000,
+                payload: b"contact",
+            }
+            .encode_with_crc32c();
+            send_bundle(&mut stream, &remote, sequence, 16, &wire).unwrap();
+        }
+        receiver.join().unwrap();
+    }
+
     /// A partially received contact header must release the sole ingress worker
     /// even while the peer continues to make progress between socket reads.
     #[test]
@@ -3805,7 +4016,8 @@ mod tests {
                 thread::sleep(Duration::from_millis(450));
             }
         });
-        let error = receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None).unwrap_err();
+        let error =
+            receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None, None).unwrap_err();
         assert!(matches!(
             error.kind(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
@@ -4620,7 +4832,10 @@ mod tests {
                 None,
                 None,
                 4096,
-                3,
+                PassiveContact {
+                    count: 3,
+                    ..ingress_limits().unwrap()
+                },
                 |_, ok| decisions.push(ok)
             )
             .is_err());
@@ -4843,10 +5058,12 @@ mod tests {
         let receiver = thread::spawn(move || {
             let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
             let (socket, _) = listener.accept().unwrap();
-            assert!(receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None).is_err());
+            assert!(
+                receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None, None).is_err()
+            );
             assert!(inbox.oldest().unwrap().is_none());
             let (socket, _) = listener.accept().unwrap();
-            receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None).unwrap();
+            receive_tcpcl(&inbox, socket, "ipn:43.0", "ipn:42.0", None, None, None).unwrap();
             assert_eq!(&inbox.oldest().unwrap().unwrap()[16..], expected);
         });
         assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).is_err());
@@ -4894,7 +5111,7 @@ mod tests {
                     None,
                     None,
                     limit,
-                    1,
+                    ingress_limits().unwrap(),
                     |bytes, admitted| observation = Some((bytes, admitted)),
                 );
                 assert_eq!(result.is_ok(), accepted);
@@ -4971,7 +5188,7 @@ mod tests {
                     Some(&key),
                     None,
                     RustBpNode_TcpclBundleLimit(),
-                    1,
+                    ingress_limits().unwrap(),
                     |bytes, admitted| {
                         observation = Some((bytes, admitted));
                         account_ingress(bytes, admitted, &ingress, &rejected, &received);
@@ -5487,6 +5704,7 @@ mod tests {
                 "ipn:10.0",
                 Some(&[42; 32]),
                 Some(&archive),
+                None,
             )
             .unwrap();
             assert!(inbox.oldest().unwrap().is_none());

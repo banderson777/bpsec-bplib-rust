@@ -1,0 +1,267 @@
+[
+  {
+    "case": "before",
+    "files": 128,
+    "upstream_encoding": "legacy",
+    "ingress_target": 32,
+    "ingress_limit_ms": 5000,
+    "active_ingress_contacts": [],
+    "c3_max_accept_to_signal_s": 30.9096,
+    "c3_waits_over_25s": {
+      "22": 30.4632,
+      "23": 30.4572,
+      "58": 30.5006,
+      "59": 30.9096
+    },
+    "c3_data_replies_after_eof": 4,
+    "c5_eof_transfer_sequence": 125,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 1,
+    "repeat_offer_gaps_us": [
+      30008516
+    ],
+    "dropped_signals": 0
+  },
+  {
+    "case": "shared",
+    "files": 128,
+    "upstream_encoding": "legacy",
+    "ingress_target": 32,
+    "ingress_limit_ms": 5000,
+    "active_ingress_contacts": [
+      {
+        "reason": "deadline",
+        "accepted": 19,
+        "elapsed_us": 5010388
+      },
+      {
+        "reason": "burst",
+        "accepted": 43,
+        "elapsed_us": 3510129
+      },
+      {
+        "reason": "burst",
+        "accepted": 32,
+        "elapsed_us": 2706454
+      },
+      {
+        "reason": "deadline",
+        "accepted": 28,
+        "elapsed_us": 5023730
+      },
+      {
+        "reason": "deadline",
+        "accepted": 6,
+        "elapsed_us": 5003676
+      },
+      {
+        "reason": "deadline",
+        "accepted": 1,
+        "elapsed_us": 5161496
+      }
+    ],
+    "c3_max_accept_to_signal_s": 31.114,
+    "c3_waits_over_25s": {
+      "19": 30.5195,
+      "20": 30.5103,
+      "21": 30.5111,
+      "22": 30.5111,
+      "23": 30.5109,
+      "67": 30.5167,
+      "68": 31.114
+    },
+    "c3_data_replies_after_eof": 7,
+    "c5_eof_transfer_sequence": 121,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 1,
+    "repeat_offer_gaps_us": [
+      30007036
+    ],
+    "dropped_signals": 0
+  },
+  {
+    "case": "count-only",
+    "files": 128,
+    "upstream_encoding": "legacy",
+    "ingress_target": 256,
+    "ingress_limit_ms": 5000,
+    "active_ingress_contacts": [
+      {
+        "reason": "deadline",
+        "accepted": 6,
+        "elapsed_us": 5002375
+      },
+      {
+        "reason": "deadline",
+        "accepted": 73,
+        "elapsed_us": 5029240
+      },
+      {
+        "reason": "deadline",
+        "accepted": 47,
+        "elapsed_us": 5024240
+      },
+      {
+        "reason": "deadline",
+        "accepted": 1,
+        "elapsed_us": 5226502
+      },
+      {
+        "reason": "deadline",
+        "accepted": 2,
+        "elapsed_us": 5233914
+      }
+    ],
+    "c3_max_accept_to_signal_s": 30.9201,
+    "c3_waits_over_25s": {
+      "6": 30.5078,
+      "80": 30.5186,
+      "86": 30.9201
+    },
+    "c3_data_replies_after_eof": 3,
+    "c5_eof_transfer_sequence": 125,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 1,
+    "repeat_offer_gaps_us": [
+      30002133
+    ],
+    "dropped_signals": 0
+  },
+  {
+    "case": "lifetime-only",
+    "files": 128,
+    "upstream_encoding": "legacy",
+    "ingress_target": 32,
+    "ingress_limit_ms": 30000,
+    "active_ingress_contacts": [
+      {
+        "reason": "burst",
+        "accepted": 32,
+        "elapsed_us": 5145559
+      },
+      {
+        "reason": "burst",
+        "accepted": 32,
+        "elapsed_us": 2744508
+      },
+      {
+        "reason": "burst",
+        "accepted": 48,
+        "elapsed_us": 3542652
+      },
+      {
+        "reason": "deadline",
+        "accepted": 16,
+        "elapsed_us": 7278573
+      },
+      {
+        "reason": "deadline",
+        "accepted": 1,
+        "elapsed_us": 7530201
+      }
+    ],
+    "c3_max_accept_to_signal_s": 30.4985,
+    "c3_waits_over_25s": {
+      "64": 30.4985
+    },
+    "c3_data_replies_after_eof": 1,
+    "c5_eof_transfer_sequence": 127,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 1,
+    "repeat_offer_gaps_us": [
+      30008537
+    ],
+    "dropped_signals": 0
+  },
+  {
+    "case": "extended",
+    "files": 128,
+    "upstream_encoding": "legacy",
+    "ingress_target": 256,
+    "ingress_limit_ms": 30000,
+    "active_ingress_contacts": [
+      {
+        "reason": "deadline",
+        "accepted": 129,
+        "elapsed_us": 19411856
+      }
+    ],
+    "c3_max_accept_to_signal_s": 0.9786,
+    "c3_waits_over_25s": {},
+    "c3_data_replies_after_eof": 0,
+    "c5_eof_transfer_sequence": 128,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 0,
+    "repeat_offer_gaps_us": [],
+    "dropped_signals": 0
+  },
+  {
+    "case": "legacy",
+    "files": 128,
+    "upstream_encoding": "legacy",
+    "ingress_target": 256,
+    "ingress_limit_ms": 30000,
+    "active_ingress_contacts": [
+      {
+        "reason": "deadline",
+        "accepted": 129,
+        "elapsed_us": 18502002
+      }
+    ],
+    "c3_max_accept_to_signal_s": 0.772,
+    "c3_waits_over_25s": {},
+    "c3_data_replies_after_eof": 0,
+    "c5_eof_transfer_sequence": 128,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 0,
+    "repeat_offer_gaps_us": [],
+    "dropped_signals": 0
+  },
+  {
+    "case": "ccsds",
+    "files": 128,
+    "upstream_encoding": "ccsds",
+    "ingress_target": 256,
+    "ingress_limit_ms": 30000,
+    "active_ingress_contacts": [
+      {
+        "reason": "deadline",
+        "accepted": 129,
+        "elapsed_us": 17831402
+      }
+    ],
+    "c3_max_accept_to_signal_s": 1.1668,
+    "c3_waits_over_25s": {},
+    "c3_data_replies_after_eof": 0,
+    "c5_eof_transfer_sequence": 128,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 0,
+    "repeat_offer_gaps_us": [],
+    "dropped_signals": 0
+  },
+  {
+    "case": "loss",
+    "files": 4,
+    "upstream_encoding": "ccsds",
+    "ingress_target": 256,
+    "ingress_limit_ms": 30000,
+    "active_ingress_contacts": [
+      {
+        "reason": "deadline",
+        "accepted": 5,
+        "elapsed_us": 9861308
+      }
+    ],
+    "c3_max_accept_to_signal_s": 0.2042,
+    "c3_waits_over_25s": {},
+    "c3_data_replies_after_eof": 0,
+    "c5_eof_transfer_sequence": 4,
+    "c5_data_signals_queued_after_eof": 0,
+    "failed_ccs_waits": 1,
+    "repeat_offer_gaps_us": [
+      31003945,
+      31008232
+    ],
+    "dropped_signals": 1
+  }
+]

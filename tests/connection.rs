@@ -81,3 +81,32 @@ fn socket_io_budget_does_not_reset_after_progress() {
         .unwrap();
     assert_eq!(byte, [b'B']);
 }
+
+/// A completed exchange may advance the inner deadline, but even queued data
+/// cannot be read once the immutable outer deadline has elapsed.
+#[test]
+fn exchange_deadline_cannot_extend_contact_lifetime() {
+    use bpsec_bplib_rust::connection::DeadlineStream;
+    use std::{sync::Mutex, time::Instant};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.write_all(b"AB").unwrap();
+    let end = Mutex::new(Instant::now());
+    let mut contact = DeadlineStream::new(&mut stream, Duration::from_millis(200))
+        .unwrap()
+        .with_exchange_deadline(&end);
+    let mut byte = [0];
+    assert_eq!(
+        contact.read(&mut byte).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    *end.lock().unwrap() = Instant::now() + Duration::from_secs(5);
+    contact.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [b'A']);
+    std::thread::sleep(Duration::from_millis(220));
+    assert_eq!(
+        contact.read(&mut byte).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+}

@@ -31,7 +31,8 @@ def rows(database, sql):
         return db.execute(sql).fetchall()
 
 
-def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='legacy'):
+def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='legacy',
+               ingress_bundles=None, ingress_timeout_ms=None):
     """Build and launch one keyless native cFS custodian for adjacent C peers."""
     from test_hdtn_custody import stop_station
     (rust / 'cf').mkdir(parents=True)
@@ -51,6 +52,10 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
                RUST_BPNODE_CUSTODY_RETRY_MS=str(retry_ms),
                RUST_BPNODE_TCPCL_TIMEOUT_MS='5000', CFE_RAM_MOUNT='/ram4')
     env['RUST_BPNODE_TCPCL_SESSION_BUNDLES'] = str(session_bundles)
+    if ingress_bundles is not None:
+        env['RUST_BPNODE_TCPCL_INGRESS_BUNDLES'] = str(ingress_bundles)
+    if ingress_timeout_ms is not None:
+        env['RUST_BPNODE_TCPCL_INGRESS_TIMEOUT_MS'] = str(ingress_timeout_ms)
     if trace:
         env['RUST_BPNODE_TCPCL_TRACE'] = '1'
     corelog = stack.enter_context((rust / 'core.log').open('wb'))

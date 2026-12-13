@@ -1,5 +1,7 @@
 # C and Rust interoperability on 12 December 2026
 
+See the [follow-up contact trace and operating settings](contact.md) for the cause of the 30-second stalls and the combined-profile comparison.
+
 **Historical baseline before the custody fixes.** Read the [rerun](recovery.md) for current results and deployment guidance. The original measurements below remain unchanged.
 
 **Partial interoperability.** Every completed source workload in the relay comparison produced the expected bytes. A successful file transfer did not always release custody. Do not qualify the mixed path from the destination files or TCPCL ACKs alone.

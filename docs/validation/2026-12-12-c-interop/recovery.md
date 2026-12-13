@@ -1,5 +1,7 @@
 # Mixed C and Rust custody recovery, 12 December 2026
 
+See the [follow-up contact trace and operating settings](contact.md) for the cause of the 30-second stalls and the combined-profile comparison.
+
 [Initial failures and test environment](README.md) · [Rerun measurements](recovery.csv) · [Timing evidence](recovery-traces.json) · [Independent database audit](audit_drain.py)
 
 ## What changed
@@ -45,7 +47,7 @@ In two additional loss pairs, a privately built copy of the worker suppresses on
 | CCSDS | 15 → 30,375 | 31.699 | 0 |
 
 * All 37 integration CTests passed. During implementation, four existing tests exposed the need to preserve empty stored maps and avoid constructing one map with opposite dispositions for the same sequence. The updated parser and sender now cover both cases.
-* 163 selected Rust tests passed. [Native clockless retry](../../../examples/cfs_bpnode_app.rs#L3980) exercises restart after forwarding, ciphertext conflict and transaction rollback, wrong upstream, remote and local expiration, repeated and decreasing age and single handoff. [SQLite migration](../../../tests/retention.rs#L119) covers an old digest with no age table, exact baseline establishment and cleanup. The separate SQLite upgrade harness recovered uncheckpointed databases from `6660fa6` and passed the current native TCPCL reader. The constellation process fixture is outside this five-node test.
+* 163 selected Rust tests passed. [Native clockless retry](../../../examples/cfs_bpnode_app.rs#L4192) exercises restart after forwarding, ciphertext conflict and transaction rollback, wrong upstream, remote and local expiration, repeated and decreasing age and single handoff. [SQLite migration](../../../tests/retention.rs#L119) covers an old digest with no age table, exact baseline establishment and cleanup. The separate SQLite upgrade harness recovered uncheckpointed databases from `6660fa6` and passed the current native TCPCL reader. The constellation process fixture is outside this five-node test.
 * Supplemental tests cover protected C and Rust sources, reverse CCS restoration, native transit replay, sink and relay restart, STCP, packed and explicit IPN, nonzero allocator routing, 28 combined security outcomes and 24 unknown-block observations. The separate lab applications are narrower than native BPNode. TCPCL socket probe results match [the baseline](cla.txt). Those adapter findings remain open.
 * Running two supplemental groups concurrently exposed two C5 reset-area shared-memory errors, C Software Bus pipe creation failures during video startup and one CCSDS all-C control startup, and a C restart fixture that missed its custody checkpoint. These were failed attempts. All five affected cases passed in separate serial reruns. The host had an 819,200-byte message queue limit per user. Contention is plausible, but the precise cause of each startup failure is unresolved. All performance pairs were run sequentially before these groups. For supplemental checks only, some launchers reused Cargo build artifacts to conserve disk space. Node state and test keys were fresh.
 

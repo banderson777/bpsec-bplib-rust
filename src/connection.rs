@@ -106,6 +106,7 @@ impl StcpConnection {
 pub struct DeadlineStream<'a> {
     stream: &'a mut TcpStream,
     deadline: Instant,
+    exchange_end: Option<&'a std::sync::Mutex<Instant>>,
 }
 
 impl<'a> DeadlineStream<'a> {
@@ -121,12 +122,31 @@ impl<'a> DeadlineStream<'a> {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "socket deadline overflow")
         })?;
-        Ok(Self { stream, deadline })
+        Ok(Self {
+            stream,
+            deadline,
+            exchange_end: None,
+        })
+    }
+
+    /// Optionally enforce a shorter exchange deadline inside the fixed contact
+    /// budget. A protocol handler can advance this after durable admission even
+    /// when TLS owns the stream. No lock is held during socket I/O.
+    pub fn with_exchange_deadline(mut self, end: &'a std::sync::Mutex<Instant>) -> Self {
+        self.exchange_end = Some(end);
+        self
     }
 
     /// Computes the remaining budget before issuing another socket operation.
     fn remaining(&self) -> io::Result<Duration> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let end = match self.exchange_end {
+            None => self.deadline,
+            Some(end) => self.deadline.min(
+                *end.lock()
+                    .map_err(|_| io::Error::other("exchange clock poisoned"))?,
+            ),
+        };
+        let remaining = end.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
