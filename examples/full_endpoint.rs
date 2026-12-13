@@ -50,16 +50,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         };
         let peer = args[2].parse()?;
-        thread::spawn(move || {
-            let out = Store::open(Path::new("store.db")).unwrap();
-            loop {
-                match out.forward_one(peer, timeout) {
-                    Ok(true) => continue,
-                    Ok(false) => thread::sleep(Duration::from_millis(100)),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        thread::sleep(Duration::from_secs(1));
-                    }
+        let out = db.plain_forwarder()?;
+        let forwarder = thread::spawn(move || loop {
+            match out.forward_plain_batch(peer, timeout) {
+                Ok(true) => continue,
+                Ok(false) => thread::park_timeout(Duration::from_millis(100)),
+                Err(e) => {
+                    eprintln!("{e}");
+                    thread::sleep(Duration::from_secs(1));
                 }
             }
         });
@@ -99,7 +97,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame.extend(u64::MAX.to_be_bytes());
             frame.extend(control.encode_with_block_crcs());
             db.accept(&frame)?;
+            forwarder.thread().unpark();
         }
+        let mut ready = Vec::with_capacity(16);
         for i in 0..count {
             let path = format!("input/{i:08}.adu");
             while !Path::new(&path).exists() {
@@ -128,7 +128,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &key,
                 sec,
             )?);
-            db.accept(&frame)?;
+            ready.push(frame);
+            // Never wait for a held segment with unsent input in memory.
+            if ready.len() == 16
+                || i + 1 == count
+                || !Path::new(&format!("input/{:08}.adu", i + 1)).try_exists()?
+            {
+                db.accept_batch(&ready)?;
+                ready.clear();
+                forwarder.thread().unpark();
+            }
         }
         loop {
             thread::park();

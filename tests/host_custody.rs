@@ -879,3 +879,84 @@ fn aggregate_custody_release_survives_abort_and_reopen() {
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn source_group_rolls_back_on_conflicting_identity() {
+    let queue = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let frames = vec![vec![1; 64], vec![2; 64]];
+    let mut bad = frames[0].clone();
+    bad[63] ^= 1;
+    queue.accept_batch(&[]).unwrap();
+    assert!(queue
+        .accept_batch(&[frames[0].clone(), frames[1].clone(), bad])
+        .is_err());
+    assert!(queue.oldest().unwrap().is_none());
+    queue.accept_batch(&frames).unwrap();
+    queue.accept_batch(&frames).unwrap();
+    assert_eq!(queue.pending_sequences(0, 32).unwrap().len(), 2);
+    assert_eq!(queue.oldest().unwrap().unwrap(), frames[0]);
+}
+
+#[cfg(feature = "stcp")]
+#[test]
+fn plain_group_retires_only_matching_prefix_and_resumes_in_order() {
+    let root = std::env::temp_dir().join(format!(
+        "plain-prefix-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("queue.db");
+    let frames: Vec<_> = (1..=20).map(|v| vec![v; 64]).collect();
+    let timeout = Duration::from_secs(5);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let ingress = Store::open(&path).unwrap();
+    let out = ingress.plain_forwarder().unwrap();
+    ingress.accept_batch(&frames).unwrap();
+    // The peer acknowledges two frames, then returns a stale ACK for the third.
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for i in 0..3 {
+                let mut link =
+                    StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+                assert_eq!(link.receive().unwrap(), frames[i]);
+                link.send(&[&b"ACK1"[..], &frames[i.min(1)][..16]].concat())
+                    .unwrap();
+            }
+        });
+        assert!(out.forward_plain_batch(peer, timeout).is_err());
+    });
+    drop(out);
+    drop(ingress);
+    let out = Store::open(&path).unwrap();
+    assert_eq!(out.oldest().unwrap().unwrap(), frames[2]);
+    assert_eq!(out.pending_sequences(0, 32).unwrap().len(), 18);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            // Lose the ACK for the third frame and require that same ID on retry.
+            let mut link =
+                StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+            assert_eq!(link.receive().unwrap(), frames[2]);
+            drop(link);
+            for frame in &frames[2..] {
+                let mut link =
+                    StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+                assert_eq!(&link.receive().unwrap(), frame);
+                link.send(&[&b"ACK1"[..], &frame[..16]].concat()).unwrap();
+            }
+        });
+        assert!(out.forward_plain_batch(peer, timeout).is_err());
+        assert!(out.forward_plain_batch(peer, timeout).unwrap());
+        assert_eq!(out.oldest().unwrap().unwrap(), frames[18]);
+        assert!(out.forward_plain_batch(peer, timeout).unwrap());
+        assert!(!out.forward_plain_batch(peer, timeout).unwrap());
+    });
+    out.accept_batch(&frames).unwrap();
+    assert!(out.oldest().unwrap().is_none());
+    drop(out);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -571,5 +571,41 @@ binaries staged as described in the guide.
 ```sh
 cargo check --locked --example full_endpoint
 cargo test --release --locked --features pq --test connection --test host_custody
-python3 examples/check_endpoint_ack.py "$RUST_BIN" --confined --port 30951
+python3 examples/check_endpoint_ack.py "$RUST_BIN/full_endpoint" --confined --port 30951
 ```
+
+## Plain STCP forwarding and restart safety
+
+The five-node profile uses the minimal STCP relay and the full endpoint.
+A source commits up to 16 already available frames together, flushing
+before it waits for missing input. The signed package commits separately.
+Source and minimal relay workers wake on admission and poll after 100 ms
+if idle, including for frames enqueued by another process. A failed
+forward still sleeps for one second. A new admission cannot interrupt
+that sleep. PAUSE scheduling continues to use its own per-peer controls.
+
+The two SQLite connections share a local writer lock for plain ingress
+and grouped release. Neither network I/O nor waiting for another frame
+holds the writer lock. Each relay still commits every incoming frame
+before its individual ACK. A worker sends in order, one frame per
+connection, checking each ACK before sending another. It retires up to
+16 confirmed IDs and digests in a FULL transaction when the queue empties,
+the group fills or a send fails. A crash can replay confirmed frames
+whose local release has yet to commit. Receivers retain their digests.
+The worker holds one outbound payload lease at a time.
+
+Run from the Rust checkout on the test VM.
+
+```sh
+cargo test --locked --release --no-default-features --features stcp --test host_custody --test connection
+cargo test --locked --release --features pq --test host_custody --test connection
+```
+
+- `source_group_rolls_back_on_conflicting_identity` inserts two rows and
+  a conflicting duplicate. It checks rollback, replay and FIFO order.
+- `plain_group_retires_only_matching_prefix_and_resumes_in_order` injects
+  a stale ACK after two successes, reopens the store and drops the next
+  ACK. It checks that retries start with the first unconfirmed frame, the
+  16-frame limit holds and replay does not recreate a released payload.
+- The [AlmaLinux report](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
+  records the five-node measurements and interrupted-contact procedure.

@@ -79,7 +79,11 @@ impl QueuedFrame {
 }
 
 /// A durable queue. Each writer must use the same mission policy.
-pub struct Store(Connection, StoragePolicy);
+pub struct Store(
+    Connection,
+    StoragePolicy,
+    std::sync::Arc<std::sync::Mutex<()>>,
+);
 
 impl Store {
     /// Open a queue under the process storage policy. Reject invalid limits.
@@ -150,7 +154,7 @@ impl Store {
             END;",
         )?;
         policy.install(&db)?;
-        Ok(Self(db, policy))
+        Ok(Self(db, policy, Default::default()))
     }
 
     /// Reserve the next durable BPNode startup counter. Older queues begin at one.
@@ -230,10 +234,48 @@ impl Store {
         )
     }
 
+    /// Open the egress connection before starting the ingress loop. Pair the
+    /// two local writers so SQLite busy backoff cannot stall a hot link.
+    /// SQLite still arbitrates other processes. Never lock across socket I/O.
+    #[cfg(feature = "stcp")]
+    pub fn plain_forwarder(&self) -> io::Result<Self> {
+        let file = self
+            .0
+            .path()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid("expected file-backed queue"))?;
+        let mut out = Self::open_with_policy(Path::new(file), self.1).map_err(io::Error::other)?;
+        out.2 = self.2.clone();
+        Ok(out)
+    }
+
     /// Commit before acknowledging. A retained digest also recognizes a
     /// retransmission after the payload has been handed off and released.
     pub fn accept(&self, frame: &[u8]) -> io::Result<()> {
+        let _writer = self.writer()?;
         self.record_frame(frame, true)
+    }
+
+    fn writer(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
+        self.2
+            .lock()
+            .map_err(|_| io::Error::other("writer poisoned"))
+    }
+
+    /// Commit a group of already prepared source frames in order. A conflict
+    /// rolls back the entire group. Do not wait for input inside a transaction.
+    pub fn accept_batch(&self, frames: &[Vec<u8>]) -> io::Result<()> {
+        match frames {
+            [] => return Ok(()),
+            [frame] => return self.accept(frame),
+            _ => {}
+        }
+        let _writer = self.writer()?;
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        for frame in frames {
+            self.record_frame(frame, true)?;
+        }
+        tx.commit().map_err(io::Error::other)
     }
 
     /// Bind the full frame digest even when only the handoff queue owns its
@@ -652,6 +694,56 @@ impl Store {
         Ok((sent, delay))
     }
 
+    fn exchange(peer: SocketAddr, timeout: Duration, frame: &[u8]) -> io::Result<StcpConnection> {
+        let key = id(frame)?;
+        let tcp = TcpStream::connect_timeout(&peer, timeout)?;
+        let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
+        link.send(frame)?;
+        let reply = link.receive_bounded(20)?;
+        if reply.strip_prefix(ACK) != Some(key) {
+            return Err(invalid("incorrect custody ACK"));
+        }
+        Ok(link)
+    }
+
+    /// Forward an ordered prefix on a plain single-peer link. Each frame
+    /// still requires its own matching durable ACK. Only local retirement
+    /// is grouped. No database transaction or payload lease spans two sends.
+    /// A crash before commit can replay the prefix under its original IDs.
+    pub fn forward_plain_batch(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
+        let mut accepted = Vec::with_capacity(16);
+        let mut after = 0;
+        let result = (|| -> io::Result<()> {
+            while accepted.len() < 16 {
+                let Some(seq) = self
+                    .pending_sequences(after, 1)
+                    .map_err(io::Error::other)?
+                    .first()
+                    .copied()
+                else {
+                    return Ok(());
+                };
+                after = seq;
+                let Some(frame) = self.reserved_send(Some(seq)).map_err(io::Error::other)? else {
+                    continue;
+                };
+                Self::exchange(peer, timeout, &frame)?;
+                accepted.push((
+                    frame[..ID_BYTES].try_into().unwrap(),
+                    Sha256::digest(&*frame).into(),
+                ));
+            }
+            Ok(())
+        })();
+        // Retire the confirmed prefix even on disconnect. The failed row
+        // and every subsequent row remain pending for the next contact.
+        if !accepted.is_empty() {
+            let _writer = self.writer()?;
+            self.release_custody_batch(&accepted)?;
+        }
+        result.map(|()| !accepted.is_empty())
+    }
+
     /// Share one durable ACK check across builds. The optional observer runs
     /// only after release, so a missing control message cannot undo custody.
     fn forward_after_ack(
@@ -664,13 +756,7 @@ impl Store {
             return Ok(None);
         };
         let key = id(&frame)?;
-        let tcp = TcpStream::connect_timeout(&peer, timeout)?;
-        let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
-        link.send(&frame)?;
-        let reply = link.receive_bounded(20)?;
-        if reply.strip_prefix(ACK) != Some(key) {
-            return Err(invalid("incorrect custody ACK"));
-        }
+        let mut link = Self::exchange(peer, timeout, &frame)?;
         self.0
             .execute(
                 "UPDATE records SET frame=NULL WHERE id=? AND frame=?",
