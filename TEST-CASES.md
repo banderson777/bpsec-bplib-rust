@@ -4,6 +4,8 @@ This is the test register for the Rust repository. The [load report](docs/valida
 
 The [C interoperability audit](docs/validation/2026-12-12-c-interop/README.md) adds mixed relay timings, custody failures, direct socket probes and expanded TCPCL vectors. The [custody rerun](docs/validation/2026-12-12-c-interop/recovery.md) adds native clockless replay, database upgrade, C decoder and sender regressions. The [contact trace](docs/validation/2026-12-12-c-interop/contact.md) adds eight mixed and all-C pairs with independent inbound limits, adverse closure and intentional signal loss. Times in the original case table predate the new vectors.
 
+The [December 14 regression supplement](docs/review-2026-12-14.md) covers late custody signals from static peers, invalid host frames, lost ACK replay, key-package rejection, exact EOF publication and recovery checks.
+
 ## Scope and acceptance
 
 The register covers test functions under `src/`, `tests/` and `examples/`, the Python geometry suite, the standalone integration launchers, the two admission benchmarks and the scenario and historical performance suites. A parameterized test has one entry for its function with variants described together. A helper, data fixture or subprocess invoked inside a case is part of its parent. C, cFE, BSL, HDTN and the web viewer have separate repositories. This document covers their interactions exercised by this Rust project, excluding their internal suites.

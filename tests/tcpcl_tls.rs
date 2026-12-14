@@ -15,6 +15,7 @@ use std::{
 /// Keep generated keys in a private disposable directory, including on failure.
 struct TestKeys(PathBuf);
 impl Drop for TestKeys {
+    /// Clean up ephemeral credentials and certificates when the test finishes.
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -33,6 +34,7 @@ fn openssl(dir: &Path, args: &[&str]) {
     );
 }
 
+/// Require mutual trust and an identity binding even when the peer requests a downgrade.
 #[test]
 fn mutual_tls_binds_node_id_and_rejects_downgrade_or_wrong_trust_anchor() {
     let temp = Command::new("mktemp").arg("-d").output().unwrap();

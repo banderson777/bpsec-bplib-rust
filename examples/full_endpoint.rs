@@ -1,3 +1,7 @@
+//! Single-writer STCP lab endpoint for a fixed transfer of 4 KiB segments
+//! and a final BPE1 record. Use private working directories, immutable input,
+//! fresh per-run keys and a trusted hop. ACK1 correlates IDs without a MAC.
+//! The supervisor terminates the source after all acknowledgments have drained.
 #[cfg(feature = "pq")]
 #[path = "support/pq.rs"]
 mod pq;
@@ -14,9 +18,38 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+/// Check the authenticated record layout before indexing or persisting it.
+/// This fixture uses one part per segment. Count includes the EOF record.
+fn valid_record(data: &[u8], index: usize, count: usize) -> bool {
+    if index >= count || count - 1 > u32::MAX as usize {
+        return false;
+    }
+    let last = (count - 1) as u32;
+    let (kind, parts, size) = if index + 1 == count {
+        (b"BPE1", 0u32, 0u32)
+    } else {
+        (b"BPD1", 1u32, 4096u32)
+    };
+    data.len() == 40 + size as usize
+        && data.starts_with(kind)
+        && data[20..24] == (index as u32).to_be_bytes()
+        && data[24..28] == 0u32.to_be_bytes()
+        && data[28..32] == parts.to_be_bytes()
+        && data[32..36] == last.to_be_bytes()
+        && data[36..40] == size.to_be_bytes()
+}
+
+/// Run a source or sink. Reject malformed transfers without acknowledging
+/// them. Local persistence failures must surface to the supervisor.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
+    if args.len() != 4 || !matches!(args[1].as_str(), "source" | "sink") {
+        return Err("usage: full_endpoint source|sink ADDRESS RECORD_COUNT".into());
+    }
     let count: usize = args[3].parse()?;
+    if count == 0 || count - 1 > u32::MAX as usize {
+        return Err("invalid record count including EOF".into());
+    }
     let use_pq = std::env::var_os("BPNODE_DEMO_PQ").is_some();
     if use_pq && !cfg!(feature = "pq") {
         return Err("build with --features pq".into());
@@ -106,6 +139,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 thread::sleep(Duration::from_millis(5));
             }
             let data = fs::read(path)?;
+            if !valid_record(&data, i, count) {
+                return Err("invalid input record".into());
+            }
             #[cfg(feature = "pq")]
             if use_pq && data.get(4..20) != Some(&session[..]) {
                 return Err("wrong input session".into());
@@ -153,11 +189,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(&args[2])?;
     fs::write("ready", [])?;
     for stream in listener.incoming() {
-        let mut link = StcpConnection::new(stream?, MAX_FRAME, timeout)?;
-        let frame = match link.receive() {
-            Ok(frame) => frame,
-            Err(_) if use_pq => continue,
-            Err(e) => return Err(e.into()),
+        let Ok(mut link) = StcpConnection::new(stream?, MAX_FRAME, timeout) else {
+            continue;
+        };
+        let Ok(frame) = link.receive() else {
+            continue;
         };
         if frame.len() < 16 {
             continue;
@@ -194,42 +230,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
         }
-        let plain = match combined::open(&frame[16..], &bib, &key, sec) {
-            Ok(data) => data,
-            Err(_) if use_pq => continue,
-            Err(e) => return Err(e.into()),
+        let Ok(plain) = combined::open(&frame[16..], &bib, &key, sec) else {
+            continue;
         };
-        let bundle = Bundle::decode(&plain)?;
-        #[cfg(feature = "pq")]
-        if use_pq
-            && (bundle.payload.get(4..20) != Some(&session[..])
-                || bundle.source != Ipn(10, 1)
-                || bundle.destination != Ipn(50, 1))
+        let Ok(bundle) = Bundle::decode(&plain) else {
+            continue;
+        };
+        let Ok(i) = usize::try_from(bundle.sequence) else {
+            continue;
+        };
+        let data = bundle.payload;
+        // The outer host ID is not covered by the bundle authentication.
+        // Bind it to the verified session and sequence before database admission.
+        if bundle.source != Ipn(10, 1)
+            || bundle.destination != Ipn(50, 1)
+            || !valid_record(data, i, count)
+            || frame[..8] != data[4..12]
+            || frame[8..16] != bundle.sequence.to_be_bytes()
         {
             continue;
         }
-        let i = bundle.sequence as usize;
-        assert!(
-            i < count
-                && frame[..8] == bundle.payload[4..12]
-                && frame[8..16] == bundle.sequence.to_be_bytes()
-        );
-        db.accept(&frame)?;
-        let data = bundle.payload;
+        #[cfg(feature = "pq")]
+        if use_pq && data[4..20] != session {
+            continue;
+        }
+        if let Err(e) = db.accept(&frame) {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                continue;
+            }
+            return Err(e.into());
+        }
         if i + 1 < count {
-            assert_eq!(&data[..4], b"BPD1");
-            assert_eq!(&data[20..24], &(i as u32).to_be_bytes());
-            assert_eq!(data.len(), 4136);
             publish("receipts", &format!("{i:06}-00000.adu"), data)?;
             publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
         } else {
-            assert_eq!(&data[..4], b"BPE1");
             for j in 0..i {
                 let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
-                assert_eq!(
-                    fs::read(format!("output/ground-{j:06}.ts"))?,
-                    &receipt[40..]
-                );
+                if !valid_record(&receipt, j, count)
+                    || receipt[4..20] != data[4..20]
+                    || fs::read(format!("output/ground-{j:06}.ts"))? != receipt[40..]
+                {
+                    return Err("receipt or published output mismatch".into());
+                }
             }
             publish("output", "complete", data)?;
         }
@@ -251,10 +293,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Publish only complete, synced files. The supervisor provides a private
+/// directory per node and a single writer. Identical replays preserve inodes.
 fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let path = Path::new(dir).join(name);
     if path.exists() {
-        assert_eq!(fs::read(&path)?, bytes);
+        if fs::read(&path)? != bytes {
+            return Err(std::io::Error::other("conflicting published file"));
+        }
     } else {
         let tmp = Path::new(dir).join("partial");
         if name == "pq.source" {

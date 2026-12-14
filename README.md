@@ -6,6 +6,8 @@ See the [test case register](TEST-CASES.md) for individual test descriptions, pr
 
 The [native Linux custody comparison](docs/validation/2026-12-12-native-custody/README.md) covers prepared SQLite statements, atomic release of a range of accepted offers, per-worker WAL measurements and the public Ubuntu replay workflow.
 
+The [December 14 code review and regression results](docs/review-2026-12-14.md) describe durable peer authorization, endpoint validation, test assumptions and outstanding qualification work.
+
 ## Select convergence layers, Pause and storage limits
 
 The default build includes **STCP, TCPCLv4 and Pause**. Select exactly the capabilities you need with Cargo features. The compact profile controls optimization and stripping independently.

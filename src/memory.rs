@@ -89,6 +89,7 @@ struct Pressure {
     outbound: bool,
 }
 impl std::fmt::Display for Pressure {
+    /// Format the budget for diagnostics without changing the accounting state.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("BPNode transfer memory exhausted")
     }
@@ -251,6 +252,7 @@ impl Lease {
 }
 
 impl Drop for Lease {
+    /// Return this reservation exactly once when its final owner leaves scope.
     fn drop(&mut self) {
         if let Some(pool) = &self.budget.0 {
             if self.charged == 0 {

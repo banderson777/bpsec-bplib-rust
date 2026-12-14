@@ -10,14 +10,18 @@ use openssl::{
 use std::{error::Error, ffi::c_void, fs, ptr};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+/// Wire length in bytes including the 88-byte header, ciphertext and signature.
 pub const SIZE: usize = 4485;
 const SIGNED: usize = 1176;
 const PREFIX: &[u8] = b"BPK1\x0a\x01\x32\x01";
 
 // openssl 0.10.82 does not yet wrap the EVP KEM operations.
 extern "C" {
+    /// Initialize encapsulation on a live recipient public-key context.
     fn EVP_PKEY_encapsulate_init(c: *mut c_void, p: *const c_void) -> i32;
+    /// Initialize decapsulation on a live recipient private-key context.
     fn EVP_PKEY_decapsulate_init(c: *mut c_void, p: *const c_void) -> i32;
+    /// Write ciphertext and secret into disjoint caller buffers with in/out lengths.
     fn EVP_PKEY_encapsulate(
         c: *mut c_void,
         ct: *mut u8,
@@ -25,6 +29,7 @@ extern "C" {
         s: *mut u8,
         m: *mut usize,
     ) -> i32;
+    /// Recover the shared secret from a verified fixed-size ciphertext.
     fn EVP_PKEY_decapsulate(
         c: *mut c_void,
         s: *mut u8,
@@ -34,10 +39,12 @@ extern "C" {
     ) -> i32;
 }
 
+/// Bind the session to both public keys in DER form and the fixed endpoint pair.
 fn header(session: &[u8; 16], sign: &[u8], kem: &[u8]) -> Vec<u8> {
     [PREFIX, session, &sha256(sign), &sha256(kem)].concat()
 }
 
+/// Derive separate 32-byte AES and 64-byte HMAC keys. The caller must supply at least SIGNED bytes.
 fn derive(secret: &[u8; 32], packet: &[u8]) -> Result<Vec<u8>> {
     let mut keys = vec![0; 96];
     let salt = sha256(&packet[..SIGNED]);
@@ -56,6 +63,7 @@ fn derive(secret: &[u8; 32], packet: &[u8]) -> Result<Vec<u8>> {
     Ok(keys)
 }
 
+/// Sign a fresh encapsulation using the provisioned source identity. Persist both outputs privately before use.
 pub fn create(session: &[u8; 16]) -> Result<(Vec<u8>, Vec<u8>)> {
     let sign = PKey::private_key_from_pem(&fs::read("sign.pem")?)?;
     let kem = PKey::public_key_from_pem(&fs::read("kem.pub")?)?;
@@ -96,6 +104,7 @@ pub fn create(session: &[u8; 16]) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((packet, keys))
 }
 
+/// Verify the exact transcript against the pinned source and current session before decapsulating.
 pub fn open(session: &[u8; 16], packet: &[u8]) -> Result<Vec<u8>> {
     let sign = PKey::public_key_from_pem(&fs::read("sign.pub")?)?;
     let kem = PKey::private_key_from_pem(&fs::read("kem.pem")?)?;
@@ -135,6 +144,8 @@ pub fn open(session: &[u8; 16], packet: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Recheck both pinned keys and the signed transcript before forwarding saved frames.
+/// The signature excludes the local key cache and timestamp. The caller must
+/// protect the complete state against substitution and disclosure at rest.
 pub fn check_source(session: &[u8; 16], state: &[u8]) -> Result<()> {
     let sign = PKey::private_key_from_pem(&fs::read("sign.pem")?)?;
     let kem = PKey::public_key_from_pem(&fs::read("kem.pub")?)?;

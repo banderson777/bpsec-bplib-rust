@@ -8,9 +8,13 @@ const CONTACT: [u8; 6] = *b"dtn!\x04\0";
 /// Limits and identity advertised during session initialization.
 #[derive(Debug, Eq, PartialEq)]
 pub struct SessionInit {
+    /// Advertised keepalive interval in seconds. Zero disables keepalives.
     pub keepalive_seconds: u16,
+    /// Maximum segment data length the advertising side can receive in bytes.
     pub segment_mru: u64,
+    /// Maximum complete transfer size the advertising side can receive in bytes.
     pub transfer_mru: u64,
+    /// Advertised node EID. Plaintext negotiation alone does not authenticate it.
     pub node_id: String,
 }
 
@@ -127,6 +131,7 @@ struct Extensions {
     length: Option<u64>,
 }
 
+/// Read exactly one length-bounded extension list. Interpret Transfer Length only on transfers.
 fn read_extensions(stream: &mut impl Read, transfer: bool) -> io::Result<Extensions> {
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
@@ -272,6 +277,7 @@ pub struct DuplexInbox {
 /// Keep queued transfers charged until ownership passes to the caller.
 struct Received(u64, Vec<u8>, Lease);
 impl Received {
+    /// Transfer ownership to the consumer and retire the duplex queue charge.
     fn into_parts(self) -> (u64, Vec<u8>) {
         let Self(id, bytes, _permit) = self;
         (id, bytes)

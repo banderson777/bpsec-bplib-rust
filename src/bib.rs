@@ -11,12 +11,16 @@ const HEADER_AFTER_AGE: &[u8] = &[0x85, 11, 3, 0, 0];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ShaVariant {
+    /// Full-length HMAC-SHA-256, variant identifier 5.
     Sha256 = 5,
+    /// Full-length HMAC-SHA-384, variant identifier 6.
     Sha384 = 6,
+    /// Full-length HMAC-SHA-512, variant identifier 7.
     Sha512 = 7,
 }
 
 impl ShaVariant {
+    /// Select the OpenSSL digest associated with this negotiated HMAC variant.
     fn digest(self) -> MessageDigest {
         match self {
             Self::Sha256 => MessageDigest::sha256(),

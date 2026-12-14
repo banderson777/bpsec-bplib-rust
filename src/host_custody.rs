@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::net::{SocketAddr, TcpStream};
 use std::{io, path::Path, time::Duration};
 
+/// Maximum host frame in bytes including the identifier and excluding transport framing.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 const ID_BYTES: usize = 16;
 /// Normal wait for writers outside time-sensitive contact admission.
@@ -15,10 +16,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(feature = "stcp")]
 const ACK: &[u8] = b"ACK1";
 
+/// Classify malformed frames separately from local database or transport failures.
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Borrow the producer ID only after bounding the complete frame and requiring a body.
 fn id(frame: &[u8]) -> io::Result<&[u8]> {
     if frame.len() <= ID_BYTES || frame.len() > MAX_FRAME {
         return Err(invalid(
@@ -44,11 +47,13 @@ pub struct QueuedFrame {
 }
 impl std::ops::Deref for QueuedFrame {
     type Target = [u8];
+    /// Borrow the queued bytes while their memory reservation remains live.
     fn deref(&self) -> &[u8] {
         &self.bytes
     }
 }
 impl AsRef<[u8]> for QueuedFrame {
+    /// Expose a read-only slice without copying or releasing the reservation.
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
@@ -256,6 +261,8 @@ impl Store {
         self.record_frame(frame, true)
     }
 
+    /// Serialize writes by this store and its paired forwarder. Drop the guard
+    /// before any blocking network operation. A poisoned guard fails closed.
     fn writer(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
         self.2
             .lock()
@@ -694,6 +701,9 @@ impl Store {
         Ok((sent, delay))
     }
 
+    /// Exchange a single host frame and check the entire ACK identifier.
+    /// This plaintext hop assumes a trusted peer. ID equality alone provides
+    /// no peer authentication. Return the open connection for optional control.
     fn exchange(peer: SocketAddr, timeout: Duration, frame: &[u8]) -> io::Result<StcpConnection> {
         let key = id(frame)?;
         let tcp = TcpStream::connect_timeout(&peer, timeout)?;

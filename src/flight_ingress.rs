@@ -39,6 +39,7 @@ mod tests {
     use super::*;
     use crate::bundle::Ipn;
 
+    /// Require a decodable queue entry and reject reuse of its ID for different content.
     #[test]
     fn queues_a_decodable_bundle_and_rejects_conflicting_replays() {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();

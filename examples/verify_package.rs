@@ -3,6 +3,8 @@
 mod pq;
 use std::io::{Read, Write};
 
+/// Exchange a single fixed-size packet on standard I/O and compare only the
+/// key digest on stderr. Run in an isolated directory with fresh lab keys.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session: [u8; 16] = std::fs::read("session")?
         .try_into()

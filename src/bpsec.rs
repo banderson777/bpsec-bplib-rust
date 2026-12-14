@@ -1097,6 +1097,7 @@ mod tests {
         assert!(prepare_plain_forwarding(&base, 40, 0, 123).is_err());
     }
 
+    /// Verify authentication fails independently for a key mismatch and ciphertext corruption.
     #[test]
     fn authentication_rejects_wrong_key_and_modified_ciphertext() {
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
@@ -1129,6 +1130,7 @@ mod tests {
 mod rfc9173_tests {
     use super::*;
 
+    /// Prevent a receiver from silently changing the selected CRC policy during decryption.
     #[test]
     fn ciphertext_crc_profiles_are_explicit_and_incompatible() {
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
@@ -1238,6 +1240,7 @@ mod forwarding_tests {
         }
     }
 
+    /// Check that hop-by-hop processing preserves authentic endpoint ciphertext.
     #[test]
     fn mutable_blocks_update_without_invalidating_bcb() {
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");

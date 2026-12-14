@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 const NODES: usize = 5;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Build a bounded loopback STCP socket pair for one hop of the benchmark.
 fn link(frame_size: usize) -> io::Result<(StcpConnection, StcpConnection)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let outgoing = TcpStream::connect(listener.local_addr()?)?;
@@ -20,6 +21,7 @@ fn link(frame_size: usize) -> io::Result<(StcpConnection, StcpConnection)> {
     ))
 }
 
+/// Write one CSV observation using microseconds from the shared monotonic start.
 fn event(start: Instant, id: u64, node: usize, phase: &str, bytes: usize) {
     println!(
         "{},{id},{node},{phase},{bytes}",
@@ -27,6 +29,7 @@ fn event(start: Instant, id: u64, node: usize, phase: &str, bytes: usize) {
     );
 }
 
+/// Run a four-hop chain with configurable frame count and size and optional tracing.
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let count: u64 = args.next().as_deref().unwrap_or("1000").parse()?;
@@ -103,6 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Check the sequence prefix before allowing a frame to advance to the next hop.
 fn check_id(frame: &[u8], expected: u64) -> io::Result<()> {
     if frame.get(..8) != Some(expected.to_be_bytes().as_slice()) {
         return Err(io::Error::new(

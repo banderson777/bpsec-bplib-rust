@@ -30,6 +30,7 @@ pub(super) struct Graph {
 }
 
 impl Graph {
+    /// Start an empty directed contact graph rooted at the local node number.
     pub fn new(root: u64) -> Self {
         Self {
             root,

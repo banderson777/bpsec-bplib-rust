@@ -213,6 +213,7 @@ impl Routes {
             .fold(0, |mask, id| mask | (1u32 << id))
     }
 
+    /// Choose a feasible authorized first hop using wire bytes, current time and expiry.
     pub fn graph_next(
         &self,
         dest: u64,
@@ -229,21 +230,26 @@ impl Routes {
                 (permitted.iter().any(|w| w.contact == id) && available(id)).then_some(id)
             })
     }
+    /// Allow forwarding only for explicitly transit-enabled final nodes.
     pub fn permits_transit(&self, d: u64) -> bool {
         self.destinations.get(&d).is_some_and(|r| r.transit)
     }
+    /// Report whether this snapshot permits any transit traffic.
     pub fn has_transit(&self) -> bool {
         self.destinations.values().any(|r| r.transit)
     }
+    /// Set one bit per validated contact. Parsing guarantees between one and 32 entries.
     pub fn mask(&self) -> u32 {
         u32::MAX >> (32 - self.contacts.len())
     }
 }
 
 static ACTIVE: RwLock<Option<Arc<Routes>>> = RwLock::new(None);
+/// Clone the immutable routing snapshot without holding a lock during dispatch.
 pub fn active() -> Option<Arc<Routes>> {
     ACTIVE.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
+/// Unpublish the current plan while existing readers finish with their own snapshot.
 pub fn clear() {
     *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
@@ -445,6 +451,7 @@ mod tests {
         assert!(Routes::parse(&rows.join("\n")).is_err());
     }
 
+    /// Ensure final destinations can share or select distinct next-hop contacts.
     #[test]
     fn maps_final_nodes_independently_of_next_hop() {
         let routes=Routes::parse("# two neighbors\nipn:70.0 [::1]:4000 transit 50,52\nipn:71.0 127.0.0.1:4100 send 51,53").unwrap();
@@ -455,6 +462,7 @@ mod tests {
         );
         assert!(!routes.permits_transit(51));
     }
+    /// Exercise adjacent contact windows and reject ambiguous simultaneous routes.
     #[test]
     fn timed_routes_have_exact_boundaries_and_reject_overlaps() {
         let a = "ipn:70.0 127.0.0.1:4000 transit 50";
@@ -490,6 +498,7 @@ mod tests {
             assert!(Routes::parse(&format!("{a} 5 15\n{extra}")).is_err());
         }
     }
+    /// Reject conflicting or malformed route definitions before activation.
     #[test]
     fn rejects_ambiguous_or_invalid_routes() {
         let row = "ipn:70.0 127.0.0.1:4000 transit 50";

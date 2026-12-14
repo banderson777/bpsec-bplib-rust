@@ -13,11 +13,15 @@ import time
 
 
 @contextmanager
-def endpoint(binary, directory, role, port):
+def endpoint(binary, directory, role, port, pq=False):
     """Run one endpoint and ensure it exits even when an assertion fails."""
+    env = os.environ.copy()
+    env.pop("BPNODE_DEMO_PQ", None)
+    if pq:
+        env["BPNODE_DEMO_PQ"] = "1"
     proc = subprocess.Popen(
         [binary, role, f"127.0.0.1:{port}", "2"], cwd=directory,
-        stderr=subprocess.PIPE, text=True,
+        stderr=subprocess.PIPE, text=True, env=env,
     )
     try:
         yield proc
@@ -78,6 +82,16 @@ def check(binary, root, port):
     address = ("127.0.0.1", port)
     with endpoint(binary, sink, "sink", port) as proc:
         wait_for(sink / "ready", proc)
+        # No malformed contact may kill the sink, be acknowledged or reserve
+        # an ID that prevents the authenticated transfer below from succeeding.
+        for candidate in (frame[:20], frame[:-1] + bytes([frame[-1] ^ 1]),
+                          bytes([frame[0] ^ 1]) + frame[1:]):
+            with socket.create_connection(address, timeout=5) as conn:
+                conn.sendall(struct.pack("!I", len(candidate)) + candidate)
+                assert conn.recv(1) == b""
+        with closing(sqlite3.connect((sink / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
+            assert db.execute("SELECT count(*) FROM records").fetchone() == (0,)
+        assert not list((sink / "output").iterdir())
         with socket.create_connection(address, timeout=5) as conn:
             conn.sendall(header + frame)
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -96,14 +110,68 @@ def check(binary, root, port):
         assert "Custody ACK lost for sequence 0" in proc.stderr.read()
 
 
+def check_completion(binary, root, port, pq):
+    """Deliver one segment plus EOF and require durable source drain on loopback.
+
+    Each role receives only its own private key and its peer's public key.
+    The optional PQ case requires an OpenSSL provider supporting both algorithms.
+    """
+    source, sink = (root / "runtime" / name for name in ("source", "sink"))
+    (source / "input").mkdir(parents=True)
+    (sink / "output").mkdir(parents=True)
+    session = os.urandom(16)
+    if pq:
+        for node in (source, sink):
+            (node / "session").write_bytes(session)
+        for owner, peer, algorithm, stem in (
+                (source, sink, "ML-DSA-65", "sign"), (sink, source, "ML-KEM-768", "kem")):
+            private = owner / (stem + ".pem")
+            subprocess.run(["openssl", "genpkey", "-algorithm", algorithm, "-out", private], check=True)
+            subprocess.run(["openssl", "pkey", "-in", private, "-pubout",
+                            "-out", peer / (stem + ".pub")], check=True)
+    else:
+        key = os.urandom(32)
+        (root / "integrity.key").write_bytes(os.urandom(64))
+        for node in (source, sink):
+            (node / "video.key").write_bytes(key)
+    payload = os.urandom(4096)
+    record = b"BPD1" + session + struct.pack("!5I", 0, 0, 1, 1, len(payload)) + payload
+    eof = b"BPE1" + session + struct.pack("!5I", 1, 0, 0, 1, 0)
+    (source / "input/00000000.adu").write_bytes(record)
+    (source / "input/00000001.adu").write_bytes(eof)
+    (source / "input/release").touch()
+    with endpoint(binary, sink, "sink", port, pq) as receiver:
+        wait_for(sink / "ready", receiver)
+        with endpoint(binary, source, "source", port, pq) as sender:
+            wait_for(source / "ready", sender)
+            wait_for(sink / "output/complete", receiver)
+            assert (sink / "output/complete").read_bytes() == eof
+            assert (sink / "output/ground-000000.ts").read_bytes() == payload
+            deadline = time.monotonic() + 5
+            with closing(sqlite3.connect((source / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
+                while db.execute("SELECT count(*), count(frame) FROM records").fetchone() != (2 + int(pq), 0):
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("source custody failed to drain")
+                    time.sleep(0.01)
+            if pq:
+                assert (source / "pq.source").stat().st_mode & 0o077 == 0
+                assert (source / "pq.source").read_bytes()[:4485] == (sink / "pq.package").read_bytes()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--port", type=int, default=30981)
     parser.add_argument("--confined", action="store_true")
+    parser.add_argument("--pq", action="store_true", help="also exercise BPK1 with an all-features binary")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
         if args.confined:
             subprocess.run(["chcon", "-t", "bpnode_lab_data_t", directory], check=True)
-        check(args.binary.resolve(), Path(directory), args.port)
-    print("PASS lost ACK, matching replay, one durable record and one publication")
+        root = Path(directory)
+        check(args.binary.resolve(), root, args.port)
+        check_completion(args.binary.resolve(), root / "completion", args.port + 2, False)
+        if args.pq:
+            check_completion(args.binary.resolve(), root / "bpk1", args.port + 3, True)
+        print("PASS byte-exact output, EOF and source drain", "including BPK1" if args.pq else "")
+    print("PASS invalid contacts rejected, lost ACK, matching replay, one durable record and one publication")

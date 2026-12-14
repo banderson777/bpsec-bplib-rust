@@ -1,5 +1,6 @@
 use bpsec_bplib_rust::custody::{decode_ccs, CustodySignal};
 
+/// Preserve sparse dispositions without allocating an entry for each missing number.
 #[test]
 fn decodes_accepted_and_refused_ranges_without_expanding_gaps() {
     let wire = [
@@ -27,6 +28,7 @@ fn decodes_accepted_and_refused_ranges_without_expanding_gaps() {
     }
 }
 
+/// Reject conflicting dispositions and arithmetic overflow at range boundaries.
 #[test]
 fn rejects_duplicate_dispositions_and_range_overflow() {
     assert!(decode_ccs(&[0x82, 13, 0xa2, 1, 0x83, 7, 10, 0x81, 1, 1]).is_err());
@@ -40,6 +42,7 @@ fn rejects_duplicate_dispositions_and_range_overflow() {
     );
 }
 
+/// Validate the administrative envelope before interpreting custody ranges.
 #[test]
 fn checks_the_administrative_flag_crc_and_endpoints_before_decoding() {
     use bpsec_bplib_rust::{bundle::Ipn, custody::decode_ccs_bundle};
@@ -70,6 +73,7 @@ fn checks_the_administrative_flag_crc_and_endpoints_before_decoding() {
     );
 }
 
+/// Check that inserting the custody sequence leaves the application data unchanged.
 #[test]
 fn custody_request_preserves_bundle_payload_and_encodes_contact_sequence() {
     use bpsec_bplib_rust::bundle::{Bundle, Ipn};
@@ -81,6 +85,7 @@ fn custody_request_preserves_bundle_payload_and_encodes_contact_sequence() {
     assert!(wire.windows(expected.len()).any(|part| part == expected));
 }
 
+/// Verify that a relay without endpoint keys can update hop metadata safely.
 #[test]
 fn keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication() {
     use bpsec_bplib_rust::{
@@ -113,6 +118,7 @@ fn keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication()
     assert!(replace_custody(&plain, next).is_err());
 }
 
+/// Check the upstream administrative address and checksum on an acceptance.
 #[test]
 fn encodes_a_crc_checked_acceptance_addressed_to_the_upstream_custodian() {
     use bpsec_bplib_rust::{

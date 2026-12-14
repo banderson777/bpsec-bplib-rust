@@ -105,6 +105,11 @@ required-features = ["stcp"]
 name = "lunar_node"
 required-features = ["stcp"]
 
+# The endpoint exchanges host frames over STCP even when PQ is disabled.
+[[example]]
+name = "full_endpoint"
+required-features = ["stcp"]
+
 [[example]]
 name = "verify_package"
 required-features = ["pq"]

@@ -80,6 +80,7 @@ pub fn write_stcp_frame(writer: &mut impl Write, bundle: &[u8], max_len: usize) 
 mod tests {
     use super::*;
 
+    /// Compare the serialized length prefix and payload with a known frame before decoding.
     #[test]
     fn matches_wire_format_and_round_trips() {
         let mut wire = Vec::new();
@@ -88,17 +89,20 @@ mod tests {
         assert_eq!(read_stcp_frame(&mut wire.as_slice(), 2).unwrap(), b"BP");
     }
 
+    /// Exercise progress across header and payload boundaries when the writer accepts short slices.
     #[test]
     fn handles_short_writes_across_frame_boundaries() {
         struct ShortWriter(Vec<u8>);
 
         impl Write for ShortWriter {
+            /// Capture just a prefix on each write so the encoder must resume correctly.
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
                 let written = bytes.len().min(3);
                 self.0.extend_from_slice(&bytes[..written]);
                 Ok(written)
             }
 
+            /// The in-memory fixture has no buffered output to flush.
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
@@ -109,6 +113,7 @@ mod tests {
         assert_eq!(writer.0, b"\0\0\0\x04BPv7");
     }
 
+    /// Ensure a failed read cannot expose stale partial data in a reused buffer.
     #[test]
     fn reuses_receive_capacity_and_clears_partial_frames() {
         let mut bundle = Vec::with_capacity(32);
@@ -124,6 +129,7 @@ mod tests {
         assert_eq!(bundle.capacity(), capacity);
     }
 
+    /// Require errors for invalid declared lengths and premature end of stream.
     #[test]
     fn rejects_oversize_empty_and_truncated_frames() {
         for wire in [b"\0\0\0\x03".as_slice(), b"\0\0\0\0".as_slice()] {

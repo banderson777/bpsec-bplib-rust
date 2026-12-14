@@ -72,6 +72,7 @@ fn pending_volume_validates_each_wire_image() {
     assert!(store.pending_wire_bytes().is_err());
 }
 
+/// Reopen the store and distinguish an exact retransmission from changed bytes.
 #[test]
 fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
     let temp = TestDirectory::new();
@@ -104,6 +105,7 @@ fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
     assert!(unprotect(&[5; 32], &record.wire).is_ok());
 }
 
+/// Require durable persistence before the relay can promise custody.
 #[test]
 fn storage_failure_does_not_return_a_custody_record() {
     let temp = TestDirectory::new();
@@ -120,6 +122,7 @@ fn storage_failure_does_not_return_a_custody_record() {
         .is_empty());
 }
 
+/// Check that a recovered acceptance suppresses duplicate upstream retries.
 #[test]
 fn acceptance_survives_restart_without_requeuing_upstream_retries() {
     use bpsec_bplib_rust::custody::CustodySignal;

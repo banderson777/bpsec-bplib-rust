@@ -337,6 +337,7 @@ enum Lifetime {
     MissingBaseline,
 }
 
+/// Expire only beyond the lifetime. Keep an unknown age baseline distinct from a current bundle.
 fn lifetime(
     store: &Store,
     frame: &[u8],
@@ -659,6 +660,7 @@ struct ContactWindow {
 impl ContactWindow {
     const UNRESTRICTED: Self = Self { start: 0, end: 0 };
 
+    /// Use a half-open DTN interval. Only the unrestricted sentinel permits an unknown clock.
     fn permits(self, now: Option<u64>) -> bool {
         (self.start == 0 && self.end == 0)
             || now.is_some_and(|time| self.start <= time && time < self.end)
@@ -699,6 +701,7 @@ pub extern "C" fn RustBpNode_DtnNow() -> u64 {
     dtn_now_ms().unwrap_or(0)
 }
 
+/// Apply the command mask first and then the legacy schedule for the two legacy contacts.
 fn contact_open(contact: u32) -> bool {
     if OPEN_CONTACTS.load(Ordering::Acquire) & contact == 0 {
         return false;
@@ -743,6 +746,7 @@ impl Workers {
 }
 
 impl Drop for Workers {
+    /// Wake every worker before joining so shutdown cannot wait for a full pacing interval.
     fn drop(&mut self) {
         #[cfg(feature = "tcpcl")]
         self.stopping.store(true, Ordering::Release);
@@ -901,6 +905,7 @@ fn configured_transit(wire: &[u8]) -> std::io::Result<Option<u64>> {
     Ok(allowed_transit(wire, relay_destinations()?))
 }
 
+/// Check route-table or legacy configuration before enabling transit handling.
 fn has_transit_routes() -> std::io::Result<bool> {
     if let Some(t) = native_routes::active() {
         return Ok(t.has_transit());
@@ -929,6 +934,7 @@ enum CustodyScope {
 
 #[cfg(feature = "tcpcl")]
 impl From<u64> for CustodyScope {
+    /// Restrict a legacy return path to its configured final destination.
     fn from(d: u64) -> Self {
         Self::Destination(d)
     }
@@ -1378,8 +1384,18 @@ impl CustodyOffer {
         let due = now
             .saturating_add(custody_retry_ms()?)
             .min(expiry.saturating_add(1));
-        let authorized_peer = native_routes::active().is_some().then_some(peer);
-        if !store.arm_transmission(frame, authorized_peer, now, due, writer_wait, protected)? {
+        // A static route authorizes a destination, not every queued bundle.
+        // Persist the same normalized administrative EID used by late CCS lookup
+        // before exposing bytes. A crash between commit and send leaves a retry.
+        let authorized_peer = format!("ipn:{}.0", tcpcl_admin_eid(peer)?.0);
+        if !store.arm_transmission(
+            frame,
+            Some(&authorized_peer),
+            now,
+            due,
+            writer_wait,
+            protected,
+        )? {
             return Err(io::Error::other("custody offer no longer eligible"));
         }
         Ok(Self {
@@ -1474,6 +1490,7 @@ impl DispatchClaim {
         })
     }
 
+    /// Claim the frame ID exclusively while this worker schedules or transmits it.
     fn take(frame: &[u8]) -> Option<Self> {
         let id = frame.get(..16)?.try_into().ok()?;
         // Never construct a losing guard. Its destructor would try to lock
@@ -1483,6 +1500,7 @@ impl DispatchClaim {
     }
 }
 impl Drop for DispatchClaim {
+    /// Release the in-flight ID on every exit, including contact failure.
     fn drop(&mut self) {
         CLAIMS
             .lock()
@@ -2007,7 +2025,9 @@ fn current_custody_signals(
     Ok(signals)
 }
 
-/// Apply accepted custody ranges to transit records on the primary route.
+/// Apply a late custody signal only to records offered to this peer. Static
+/// routes also require their configured destination. Old queues without an
+/// offer association remain retained until a retry records the peer or expiry.
 #[cfg(feature = "tcpcl")]
 fn apply_transit_ccs(
     store: &Store,
@@ -2038,9 +2058,11 @@ fn apply_transit_ccs(
         };
         let frame = match scope {
             CustodyScope::RecordedOffers => store.matching_subject(Some(&peer), matches),
-            CustodyScope::Destination(destination) => store.matching_subject(None, |frame| {
-                transit_destination(&frame[16..], Some(destination)).is_some() && matches(frame)
-            }),
+            CustodyScope::Destination(destination) => {
+                store.matching_subject(Some(&peer), |frame| {
+                    transit_destination(&frame[16..], Some(destination)).is_some() && matches(frame)
+                })
+            }
         }
         .map_err(io::Error::other)?;
         let Some((id, digest)) = frame else {
@@ -2339,6 +2361,7 @@ fn count_transfer(target: &Mutex<TransferTotals>, bytes: usize) {
     totals.count = totals.count.saturating_add(1);
 }
 
+/// Count only successful STCP forwarding. Empty polls are normal and errors remain visible.
 #[cfg(feature = "stcp")]
 fn note_forward(result: std::io::Result<bool>) {
     match result {
@@ -3608,9 +3631,11 @@ mod tests {
     /// publisher and an ingress restart must not drop or duplicate the ADU.
     #[test]
     fn delivery_reader_sees_concurrent_commits_and_retries_after_restart() {
+        /// Simulate a busy consumer that accepted no bytes.
         extern "C" fn retry(_: *const u8, _: usize) -> i32 {
             0
         }
+        /// Simulate a consumer that took the complete ADU.
         extern "C" fn accept(_: *const u8, len: usize) -> i32 {
             len as i32
         }
@@ -4057,6 +4082,7 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// Check parsing at the supported pacing limits and reject invalid configuration.
     #[test]
     fn worker_sleep_config_accepts_only_supported_milliseconds() {
         for (value, ms) in [
@@ -4072,6 +4098,7 @@ mod tests {
         }
     }
 
+    /// Require prompt worker termination even with the largest configured delay.
     #[test]
     fn worker_shutdown_interrupts_maximum_sleep() {
         let (stop, receiver) = mpsc::channel();
@@ -4095,6 +4122,7 @@ mod tests {
         worker.join().unwrap();
     }
 
+    /// Verify a continuously polling worker still observes shutdown.
     #[test]
     fn zero_worker_sleep_still_checks_for_shutdown() {
         let (stop, receiver) = mpsc::channel();
@@ -4103,6 +4131,7 @@ mod tests {
         assert!(!wait_for_worker_cycle(&receiver, Duration::ZERO));
     }
 
+    /// Check calendar-to-DTN clock conversion against known epoch offsets.
     #[test]
     fn correlates_valid_clocks_to_the_dtn_epoch() {
         assert_eq!(RustBpNode_Correlation(true, 5000, 2000, 2000, 1, 0), 3000);
@@ -4659,13 +4688,36 @@ mod tests {
         }
         {
             let outbox = Store::open(&root.join("out.db")).unwrap();
+            // A matching range from the configured static next hop cannot
+            // release a queued bundle before that peer was offered custody.
+            let acceptance = encode_acceptance(downstream, assigned, now, 3).unwrap();
+            let queued = outbox.oldest().unwrap().unwrap();
+            apply_transit_ccs(&outbox, &acceptance, local, downstream, 50, now).unwrap();
+            assert_eq!(outbox.oldest().unwrap().as_ref(), Some(&queued));
+            assert!(outbox
+                .arm_peer_offer(&queued, "ipn:51.0", now, now + 1)
+                .unwrap());
+            apply_transit_ccs(&outbox, &acceptance, local, downstream, 50, now).unwrap();
+            assert_eq!(outbox.oldest().unwrap().as_ref(), Some(&queued));
+            CustodyOffer::arm(
+                &outbox,
+                &queued,
+                &queued[16..],
+                assigned,
+                now + 2,
+                "ipn:0.50.0",
+                std::time::Duration::from_secs(1),
+                None,
+            )
+            .unwrap();
+            drop(outbox);
+            let outbox = Store::open(&root.join("out.db")).unwrap();
             let refusal = encode_refusal(downstream, assigned, now, 1).unwrap();
             apply_transit_ccs(&outbox, &refusal, local, downstream, 50, now).unwrap();
             assert!(outbox.oldest().unwrap().is_some());
             let wrong_peer = encode_acceptance(Ipn(51, 0), assigned, now, 2).unwrap();
             assert!(apply_transit_ccs(&outbox, &wrong_peer, local, downstream, 50, now).is_err());
             assert!(outbox.oldest().unwrap().is_some());
-            let acceptance = encode_acceptance(downstream, assigned, now, 3).unwrap();
             apply_transit_ccs(&outbox, &acceptance, local, downstream, 50, now).unwrap();
             apply_transit_ccs(&outbox, &acceptance, local, downstream, 50, now).unwrap();
             assert!(outbox.oldest().unwrap().is_none());
@@ -5366,6 +5418,7 @@ mod tests {
         receiver.join().unwrap();
     }
 
+    /// Prove ordinary TCPCL delivery retains the durable frame until the transfer ACK matches.
     #[test]
     fn tcpcl_releases_only_after_transfer_acknowledgment() {
         use bpsec_bplib_rust::tcpcl::{handshake, receive_bundle, SessionInit};
@@ -5417,6 +5470,7 @@ mod tests {
         peer.join().unwrap();
     }
 
+    /// Check successful durable ingress and rejection of malformed transfers on real sockets.
     #[test]
     fn tcpcl_receiver_commits_valid_bundles_and_rejects_invalid_wire() {
         use bpsec_bplib_rust::flight_ingress::admit;
@@ -5537,6 +5591,7 @@ mod tests {
         receiver.join().unwrap();
     }
 
+    /// Check required encryption and replay identity when a retry uses a different IV.
     #[test]
     fn tcpcl_receiver_requires_configured_bcb_and_deduplicates_fresh_ivs() {
         use bpsec_bplib_rust::flight_ingress::admit;
@@ -5623,6 +5678,7 @@ mod tests {
         receiver.join().unwrap();
     }
 
+    /// Distinguish the exact lifetime boundary from the first expired instant.
     #[test]
     fn expiry_releases_payload_after_the_lifetime_boundary() {
         use bpsec_bplib_rust::flight_ingress::admit;
@@ -6021,6 +6077,7 @@ mod tests {
         assert!(store.oldest().unwrap().is_none());
     }
 
+    /// Verify the authorized report and subject retirement commit as one durable change.
     #[test]
     fn expiry_atomically_replaces_an_authorized_subject_with_a_report() {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
@@ -6044,6 +6101,7 @@ mod tests {
         assert!(!report.payload.is_empty());
     }
 
+    /// Trace the generated expiration report over TCPCL into the receiving archive.
     #[test]
     fn expiration_report_reaches_archive_over_tcpcl() {
         use bpsec_bplib_rust::{flight_ingress::admit, report_archive::ReportArchive};
@@ -6111,6 +6169,7 @@ mod tests {
         std::fs::remove_dir(directory).unwrap();
     }
 
+    /// Include persisted queue time in a clockless bundle’s age across restart.
     #[test]
     fn persisted_residence_contributes_to_zero_timestamp_expiration() {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
@@ -6157,6 +6216,7 @@ mod tests {
         assert!(store.oldest().unwrap().is_none());
     }
 
+    /// Check reporter identity and a single handoff for an expired inbound subject.
     #[test]
     fn inbound_expiration_reports_as_the_receiving_node_and_hands_off_once() {
         let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
@@ -6187,6 +6247,7 @@ mod tests {
         assert!(output.oldest().unwrap().is_none());
     }
 
+    /// Demonstrate independent alternate-route progress during primary peer failure.
     #[test]
     fn alternate_peer_drains_its_destination_while_primary_is_down() {
         use bpsec_bplib_rust::{
@@ -6285,6 +6346,7 @@ mod tests {
             .is_none());
     }
 
+    /// Check both edges of a scheduled contact with an exclusive closing instant.
     #[test]
     fn scheduled_contacts_open_at_start_and_close_at_end() {
         let window = ContactWindow {
@@ -6299,6 +6361,7 @@ mod tests {
         assert!(ContactWindow::UNRESTRICTED.permits(None));
     }
 
+    /// Verify forwarding retains authenticated bytes and the residence-time baseline.
     #[test]
     fn transit_handoff_keeps_the_wire_and_original_receipt_time() {
         let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
@@ -6345,6 +6408,7 @@ mod tests {
         assert_eq!((counters.accepted, counters.rejected), (2, 0));
     }
 
+    /// Exercise command effects and verify reset restores the expected counters.
     #[test]
     fn commands_update_and_reset_state() {
         assert!(!RustBpNode_Dispatch(1));

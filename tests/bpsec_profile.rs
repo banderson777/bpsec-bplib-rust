@@ -1,5 +1,6 @@
 use bpsec_bplib_rust::bpsec::unprotect_rfc9173;
 
+/// Decode an external fixture to catch mistakes shared by the local encoder and decoder.
 #[test]
 fn decrypts_independently_encoded_crc_free_bcb_vector() {
     let key = std::array::from_fn(|index| index as u8);
@@ -8,6 +9,7 @@ fn decrypts_independently_encoded_crc_free_bcb_vector() {
     assert_eq!(unprotect_rfc9173(&key, encoded).unwrap(), *plain);
 }
 
+/// Exercise both creation-time and Bundle Age lifetime decisions.
 #[test]
 fn checks_lifetime_for_timestamped_and_age_based_bundles() {
     use bpsec_bplib_rust::{bpsec::prepare_forwarding, bundle::Bundle};

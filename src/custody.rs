@@ -6,8 +6,11 @@ use std::ops::RangeInclusive;
 /// Hop-local custody metadata carried by a legacy bundle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustodyTransfer {
+    /// Identifies the custody sequence at the offering custodian.
     pub sequence_id: u64,
+    /// Number within that sequence, matched against signal ranges.
     pub sequence_number: u64,
+    /// Administrative endpoint of the custodian requesting a disposition.
     pub admin: Ipn,
 }
 
@@ -307,6 +310,7 @@ pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
 mod tests {
     use super::*;
 
+    /// Recover elapsed age from the extension when a CCS has no wall-clock timestamp.
     #[test]
     fn reads_bundle_age_from_a_clockless_custody_signal() {
         let bundle = Bundle {

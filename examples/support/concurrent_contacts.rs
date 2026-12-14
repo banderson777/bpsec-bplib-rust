@@ -31,6 +31,7 @@ struct Relay {
     directory: PathBuf,
 }
 impl Drop for Relay {
+    /// Reap the test relay and expose routing diagnostics if a checkpoint panicked.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();

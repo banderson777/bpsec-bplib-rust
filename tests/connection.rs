@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+/// Check real socket exchange and teardown after a truncated frame.
 #[test]
 fn exchanges_wire_frames_and_closes_after_truncated_input() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -36,6 +37,7 @@ fn exchanges_wire_frames_and_closes_after_truncated_input() {
     assert_eq!(peer.read(&mut wire).unwrap(), 0);
 }
 
+/// Bound a peer that sends an incomplete frame and then stalls.
 #[test]
 fn stalled_partial_frame_times_out_and_closes() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -55,6 +57,7 @@ fn stalled_partial_frame_times_out_and_closes() {
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
+/// Verify partial progress cannot restart the overall I/O deadline.
 #[test]
 fn socket_io_budget_does_not_reset_after_progress() {
     use bpsec_bplib_rust::connection::DeadlineStream;

@@ -55,12 +55,19 @@ impl Ipn {
 /// Fields carried by the two-block interoperability profile.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Bundle<'a> {
+    /// Endpoint to which the payload is addressed.
     pub destination: Ipn,
+    /// Originating endpoint used with the creation timestamp to identify the bundle.
     pub source: Ipn,
+    /// Endpoint designated to receive requested status reports.
     pub report_to: Ipn,
+    /// Milliseconds since the DTN epoch. Zero denotes an unsynchronized clock.
     pub creation_time_ms: u64,
+    /// Disambiguates bundles from the same source with equal creation times.
     pub sequence: u64,
+    /// Maximum bundle age in milliseconds, independent of the local retry timer.
     pub lifetime_ms: u64,
+    /// Application bytes borrowed from the caller or the decoded wire buffer.
     pub payload: &'a [u8],
 }
 
