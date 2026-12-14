@@ -1,5 +1,17 @@
 # Rust BPNode and BPLib test cases
 
+## Extended HDTN regressions
+
+Run `cargo test --locked --test standards_profiles` to check the independent
+HDTN fixtures. The BIB case includes bad CRC, truncation, a changed payload
+and a block-number collision. The CCS case checks the null report-to,
+mutated encoding and incorrect peer identities. Both passed. Generate the
+fixtures with `demo/bsl_reference_peer.py` in the C integration checkout.
+The full live procedures, topology and limitations are in its
+`docs/hdtn-native.md`. The lab uses two independent builds of HDTN.
+The archived build supplies comparison cases. The patched build exchanges
+real custody signals with Rust on both sides of the relay in separate runs.
+
 See the [custody and security profile matrix](docs/standards-profiles.md) for strict defaults, legacy peer configuration, test vectors and verified results.
 
 This is the test register for the Rust repository. The [load report](docs/validation/2026-12-12-node-load/README.md) covers the original 4,096-bundle comparison. The [follow-up](#alternating-disk-comparison-and-trace-validation) adds directed timing and seven analysis cases. The [native Ubuntu comparison](docs/validation/2026-12-12-native-custody/README.md) measures the custody statements and checks the downloaded evidence. The [operator manual](docs/user-manual.md) explains deployment settings.

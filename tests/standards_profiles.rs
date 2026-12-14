@@ -98,3 +98,43 @@ fn independent_ccsds_collections() {
     }
     assert!(decode_ccs(&[0x82, 13, 0xa2, 1, 0x80, 1, 0x80]).is_err());
 }
+
+/// A valid HDTN BIB must retain block number 3 in the MAC input. Verify
+/// the hop CRC before consuming the extension and reject number collisions.
+#[test]
+fn hdtn_bib_after_previous_node_assignment() {
+    let key = std::array::from_fn(|i| (i + 64) as u8);
+    let profile = Profile::select(None, Some(&key)).unwrap();
+    let signed = vector("hdtn_bib");
+    assert_eq!(profile.accept(&signed).unwrap(), vector("plain"));
+    let hop = signed
+        .windows(4)
+        .position(|w| w == [0x86, 6, 2, 16])
+        .unwrap();
+    let bib = signed.windows(3).position(|w| w == [0x85, 11, 3]).unwrap();
+    for i in [bib + 2, hop + 2, hop + 10, hop + 14, signed.len() - 2] {
+        let mut bad = signed.clone();
+        bad[i] ^= 1;
+        assert!(profile.accept(&bad).is_err());
+    }
+    for n in 0..signed.len() {
+        assert!(profile.accept(&signed[..n]).is_err());
+    }
+}
+
+/// RFC 9171 dtn:none is valid in the administrative report-to position.
+/// It cannot substitute for the offer authority or local administrative EID.
+#[test]
+fn hdtn_null_report_to_preserves_ccs_authority() {
+    use bpsec_bplib_rust::custody::decode_ccs_bundle;
+    let mut wire = vector("hdtn_ccs");
+    let (peer, local) = (Ipn(30, 0), Ipn(20, 0));
+    let signals = decode_ccs_bundle(&wire, peer, local).unwrap();
+    assert_eq!(signals, decode_ccs(&vector("accept")).unwrap());
+    assert!(decode_ccs_bundle(&wire, local, peer).is_err());
+    assert!(decode_ccs_bundle(&wire, Ipn(30, 1), local).is_err());
+    assert!(Bundle::decode(&wire).is_err());
+    let pos = wire.windows(3).position(|w| w == [0x82, 1, 0]).unwrap();
+    wire[pos + 2] = 1;
+    assert!(decode_ccs_bundle(&wire, peer, local).is_err());
+}

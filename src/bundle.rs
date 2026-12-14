@@ -386,7 +386,16 @@ impl<'a> Bundle<'a> {
         }
         let destination = decode_ipn(&mut wire)?;
         let source = decode_ipn(&mut wire)?;
-        let report_to = decode_ipn(&mut wire)?;
+        // RFC 9171 §4.2.5.1.1. HDTN uses dtn:none for the administrative
+        // report-to field. Normalize only this field to the internal null
+        // sentinel. Preserve exact IPN checks on both participating peers
+        // and validate the primary CRC over the received representation.
+        let report_to = if admin && wire.starts_with(&[0x82, 1, 0]) {
+            wire = &wire[3..];
+            Ipn(0, 0)
+        } else {
+            decode_ipn(&mut wire)?
+        };
         expect(&mut wire, &[0x82])?;
         let creation_time_ms = decode_uint(&mut wire, 0)?;
         let sequence = decode_uint(&mut wire, 0)?;

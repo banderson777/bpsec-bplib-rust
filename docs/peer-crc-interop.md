@@ -4,6 +4,18 @@ The default Rust BCB now uses the same target encoding as the C BSL bridge. Seal
 
 On Ubuntu WSL2 the compiled Rust CLI and C BSL bridge opened each other's output for both BCB-only and combined BIB/BCB. A native Rust cFE source sent two protected ADUs through the C lab and the reconstructed segment matched byte for byte.
 
+## Extended HDTN qualification
+
+Use the sibling C integration checkout's `docs/hdtn-native.md` and
+`patches/hdtn-ccsds.patch`. The [standards matrix](standards-profiles.md)
+records HSEC1, HCT1 and HCT2. With the extension, Rust accepts HDTN
+BIB number 3 after checking Previous Node number 2. The signed header
+stays unchanged. Rust recognizes the exact dtn:none report-to encoding
+in administrative bundles, leaving the two IPN authority checks intact.
+These changes were necessary for HDTN to act as security source and as
+the downstream custodian on Rust's live TCPCL session. The transfer ACK
+and custody acceptance may arrive in either order.
+
 ## HDTN endpoint findings
 
 The six-case UDP regression ran against [NASA HDTN commit f92cec5](https://github.com/nasa/HDTN/tree/f92cec5cad507cb69a3a05188334ba29ffdbbf5e). It exercised node 40 as a security acceptor or transit station and node 10 as a security source. The bundle destination was `ipn:50.1`. The CCSDS BPv7 profile makes BPSec optional in §3.7. The findings below concern the RFC 9172 and 9173 services enabled for these tests. [CCSDS 734.20-O-1](https://ccsds.org/wp-content/uploads/gravity_forms/5-448e85c647331d9cbaf66c096458bdd5/2025/06/734x20o1.pdf)

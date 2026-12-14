@@ -21,8 +21,9 @@ plaintext HMAC. Strict mode rejects a request for both keys. Independent
 plaintext integrity plus confidentiality at the same source remains
 unsupported until an appropriate interoperable context is agreed and tested.
 Distinct IVs alone cannot qualify the historical construction. Separate
-security sources, arbitrary target sets, transparent forwarding of newly
-decrypted data, and native HDTN custody are outside this qualification.
+security sources and arbitrary target sets remain outside this qualification.
+The extended HDTN results below require a local patch. The archived NASA
+build remains a separate baseline with the original limitations.
 
 ## Requirements and evidence
 
@@ -39,6 +40,9 @@ requirement. Keep the evidence IDs stable in both copies of this matrix.
 | SEC1 | RFC 9171 §4.3.1, RFC 9172 §§3.6, 3.9, RFC 9173 §§3.7–3.8 · DTN.3.00090, .00180 | `integration/bplib_bsl_security.c` | `src/security_profile.rs`, `src/bib.rs` | PASS. Full-scope SHA-512 BIB, pinned security source, primary CRC, CRC-free target, exact independent bytes and rejection of absent, modified or different operations. |
 | SEC2 | RFC 9172 §3.9, RFC 9173 §§4.3.1, 4.7–4.8 · DTN.3.00080 | `integration/bplib_bsl_security.c` | `src/security_profile.rs`, `src/bpsec.rs` | PASS. AES-256-GCM, scope 7, 96-bit IV, 128-bit tag. Tested fixed decryptions and fresh encryptions with mutation and repeated-start checks. Sampling cannot prove global IV uniqueness. |
 | REC1 | 734.6 §§4.3.3–4.3.6, 4.3.9 · DTN.3.00020 | `bplib/bpa/ct/src/bplib_ct.c`, `demo/test_custody_edges.py` | `src/host_custody.rs`, `examples/cfs_bpnode_app.rs` | PASS. Durable acceptance before reply, duplicate replay after local release, failed admission, retry, recovery and zero held custody. TCPCL transfer ACK alone cannot release a held offer. |
+| HSEC1 | RFC 9171 §§4.2.5, 4.3, RFC 9172 §§3.6, 3.9, RFC 9173 §§3.8, 4.3, 4.8 · DTN.3.00080, .00090, .00180 | `demo/test_hdtn_profiles.py`, HDTN `receive.cpp`, `BpSecPolicyManager.cpp` | `src/bib.rs`, `tests/standards_profiles.rs`, `examples/lab_bpsec.rs` | Four role/service pairs with each peer. Exact source, hop-aware verification, missing or tampered service rejection, forwarded plaintext CRC-32C and fresh GCM IVs across restart. |
+| HCT1 | 734.6 §§3.3, 4.1–4.2 · DTN.6.08390, .08391, .08393, .08395, .08397, .08401, .08465, .26310 | `demo/test_hdtn_native.py`, HDTN `Bpv7CanonicalBlock.cpp`, `CcsCustody.cpp` | `src/bundle.rs`, `src/custody.rs`, `tests/standards_profiles.rs` | Preserve CTEB at passive transit, replace once on acceptance, use destination EID for stream zero, reject conflicting or malformed ranges. Test dtn:none report-to while checking exact IPN peers. |
+| HCT2 | 734.6 §§4.3.2–4.3.9, RFC 9171 §4.4.2, RFC 9174 §§5, 6.1 · DTN.3.00010, .00020 | HDTN `CcsCustody.cpp`, `demo/test_hdtn_native.py`, native C BPNode, `integration/bplib_tcp_cla.c`, `integration/tcp_cla_regression.c` | `examples/cfs_bpnode_app.rs`, `examples/check_five_node_source_restart.py` | Direct TCPCLv4, HDTN at node 3 with Rust upstream, downstream or neither. Verify bytes, EOF, no duplicate publication and database drain. Check peer termination and interrupted sends. Separate UDP controls cover age growth, rollback, refusal, restart, missed or invalid replies, selective release and expiry. |
 
 **Open DIG interpretation.** Extracted DTN.6.26310 lists start, length and
 identifier. The published book specifies identifier, first BSN and range.
@@ -152,7 +156,31 @@ body certification vectors. Review any changed oracle against the normative
 sections before replacing checked-in bytes. The cross-language test also
 checks regeneration, a missing operation, wrong service, and data tampering.
 
-## Results and limitations
+## Phases 4–6 verification with the extended HDTN build
+
+December 14, 2026, Ubuntu 26.04 WSL2 loopback. Working trees based on C
+integration `2eedb99`, BPLib `2ff9db7e`, BPNode `34cde81`, Rust `5c886fb`
+and HDTN `f92cec5`. The C repository supplies `patches/hdtn-ccsds.patch`
+and a rebuild procedure in `docs/hdtn-native.md`. The archived HDTN binary
+remains the control for the original limitations.
+
+* HSEC1 passed eight endpoint combinations, both directions with each
+  peer for standalone BIB and BCB. No same-source combined claim is made.
+* HCT1 and HCT2 passed with direct TCPCLv4 to both peers. Three five-node
+  routes each delivered one exact 1,024-byte file and EOF, one receipt,
+  one completion and zero outstanding custody. Replay metadata remains
+  until expiration. UDP fault injection is separate from the live routes.
+* The final C integration run passed 52/52 tests in 156.66 seconds,
+  including seven HDTN cases. Post-run SQLite integrity checks and
+  independent custody counts passed on all three native routes.
+* The extended HDTN Boost suite passed 28 cases and 9,468 assertions.
+  Rust release tests passed 195 cases excluding nested repetitions.
+  Four additional cases passed in their dedicated drivers, including
+  the archived HDTN comparison, two database recovery cases and the
+  20-node Rust scenario with 48/48 deliveries and zero outstanding custody.
+  These test counts do not establish compliance outside the profiles above.
+
+## Earlier phases 1–3 results with unmodified HDTN
 
 Local Ubuntu 26.04 WSL2 x86-64, kernel 6.18.58.1, Rust 1.100.1,
 Python 3.14.4 and OpenSSL 3.5.5. These are working-tree tests based on

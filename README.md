@@ -333,6 +333,9 @@ The default BCB API and its RFC 9173 aliases both emit and require a CRC-free
 encrypted payload. On opening a single BCB the endpoint returns a CRC-16 on
 the local plaintext. Old ciphertext carrying its own CRC is rejected. Drain
 such bundles with their original endpoint version before upgrading.
+For direct TCPCLv4 custody and strict BIB or BCB endpoints see the
+[extended HDTN qualification](docs/peer-crc-interop.md#extended-hdtn-qualification).
+
 See the [HDTN endpoint findings](docs/peer-crc-interop.md#hdtn-endpoint-findings) and [rationale for the two-BCB layout](docs/peer-crc-interop.md#why-rust-uses-two-confidentiality-blocks).
 
 `update_forwarding_blocks` removes Previous Node, advances Bundle Age by

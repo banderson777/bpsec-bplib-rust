@@ -192,7 +192,18 @@ pub(crate) fn verify_payload_bib_header(
     expect(&mut rest, header)?;
     let length = usize::try_from(decode_uint(&mut rest, 0x40)?)
         .map_err(|_| "BIB length exceeds platform limit")?;
-    let (mut asb, payload) = rest.split_at_checked(length).ok_or("truncated BIB")?;
+    let (mut asb, mut payload) = rest.split_at_checked(length).ok_or("truncated BIB")?;
+    // HDTN inserts Previous Node #2 before originating BIB #3. Validate
+    // the hop-local CRC and EID, then consume it for local data delivery.
+    // Keep #3 in the authenticated IPPT. Never renumber a security block.
+    if matches!(primary[3], 0 | 4) && payload.starts_with(&[0x86, 6]) {
+        if header != HEADER_AFTER_AGE
+            || crate::experimental_combined::take_previous_node(&mut payload)? != Some(2)
+            || !payload.starts_with(&[0x85, 1, 1, 0, 0])
+        {
+            return Err("invalid Previous Node or BIB payload layout");
+        }
+    }
     let count = crate::bpsec::asb_parameters(&mut asb, 1, 1, expected_source).map_err(|err| {
         if err == "unexpected security source" {
             "unexpected BIB security source"
