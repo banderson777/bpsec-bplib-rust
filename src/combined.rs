@@ -1,9 +1,9 @@
 //! A two-block IPN bundle protected by a full-scope BIB and two AES-GCM BCBs.
 //!
-//! This profile uses the separate-BCB construction in RFC 9172 §3.9. One
-//! BCB per target carries a distinct IV for each RFC 9173 AES-GCM invocation.
-//! The shared-target wording in §3.8 complicates interoperability with peers
-//! requiring both targets in one BCB. See `docs/peer-crc-interop.md`.
+//! Experimental compatibility only. Distinct IVs satisfy one constraint
+//! of RFC 9173 §4.8.1 but do not override RFC 9172 §3.9's final paragraph
+//! on originating both services at the same source. Use the strict profile
+//! API for new deployments. Forwarding opaque existing blocks is separate.
 
 use crate::{
     bib::{add_payload_bib_with_scope, split_primary, verify_payload_bib_header, IntegrityScope},

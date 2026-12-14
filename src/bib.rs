@@ -455,9 +455,10 @@ mod tests {
             verify_payload_bib_with_scope(&substituted, &key, subject.source, scope),
             Err("BIB payload authentication failed")
         );
-        let encrypted = crate::combined::seal(&plain, &key, &[3; 32], subject.source).unwrap();
+        let encrypted =
+            crate::experimental_combined::seal(&plain, &key, &[3; 32], subject.source).unwrap();
         assert_eq!(
-            crate::combined::open(&encrypted, &key, &[3; 32], subject.source).unwrap(),
+            crate::experimental_combined::open(&encrypted, &key, &[3; 32], subject.source).unwrap(),
             plain
         );
     }

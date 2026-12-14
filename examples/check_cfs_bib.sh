@@ -19,7 +19,7 @@ make -f examples/Makefile.cfs CFE_FLAGS="$flags" RUST_TARGET_DIR="$stage/target"
 encryption_env=()
 if [[ $# == 3 ]]; then
     (umask 077; head -c 32 /dev/urandom >"$stage/encryption.key")
-    encryption_env=(RUST_BPSEC_BCB_KEY_FILE="$stage/encryption.key")
+    encryption_env=(RUST_BPSEC_EXPERIMENTAL_COMBINED=1 RUST_BPSEC_BCB_KEY_FILE="$stage/encryption.key")
 fi
 
 pids=()

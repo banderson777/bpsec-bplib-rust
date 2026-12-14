@@ -68,11 +68,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rust-hdtn-custody-') as tmp, ExitStack() as stack:
         work = Path(tmp)
         lib = ctypes.CDLL(str(build / 'integration/libbplib_bsl_security.so'))
-        lib.BPLib_BSL_SecurityInitWithIntegrity.argtypes = [ctypes.c_void_p] * 2
+        lib.BPLib_BSL_SecurityInitExperimental.argtypes = [ctypes.c_void_p] * 2
         lib.BPLib_BSL_SecurityTransform.argtypes = [ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t,
                                                     ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
         aes, mac = os.urandom(32), os.urandom(64)
-        if lib.BPLib_BSL_SecurityInitWithIntegrity(aes, mac):
+        if lib.BPLib_BSL_SecurityInitExperimental(aes, mac):
             raise RuntimeError('BSL initialization failed')
         stack.callback(lib.BPLib_BSL_SecurityClose)
         (work / 'aes').write_bytes(aes)

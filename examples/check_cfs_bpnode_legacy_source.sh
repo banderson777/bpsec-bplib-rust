@@ -27,9 +27,9 @@ if [[ ${RUST_BPNODE_SMOKE_REJECTION:-0} == 1 ]]; then
     rejection_env=(RUST_BPNODE_SMOKE_REJECTION=1)
 fi
 (cd "$stage" && exec env "${rejection_env[@]}" RUST_BPNODE_LISTEN="127.0.0.1:$((base + 2))" \
-    RUST_BPNODE_TCPCL_LOCAL_EID=ipn:20.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:10.0 \
+    RUST_BPNODE_TCPCL_LOCAL_EID=ipn:50.0 RUST_BPNODE_TCPCL_PEER_EID=ipn:10.0 \
     RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE="$stage/legacy/node1/video.key" \
-    RUST_BPNODE_CCS_FORMAT=legacy RUST_BPNODE_SMOKE_LEGACY_SOURCE=1 timeout --kill-after=2s 14s ./core-cpu1 >core.log 2>&1) &
+    RUST_BPNODE_ACCEPT_LOCAL_CUSTODY=1 RUST_BPNODE_TRANSIT_DUPLEX_CCS=1 RUST_BPNODE_SMOKE_LEGACY_SOURCE=1 timeout --kill-after=2s 14s ./core-cpu1 >core.log 2>&1) &
 rust_pid=$!
 legacy_pid=
 cleanup() {
@@ -74,12 +74,12 @@ if (( ${#rejection_env[@]} )); then
     # Multiple refusals keep integer bundles/second observable over the startup interval.
     printf 'invalid bundle fixture' >"$stage/rejected.bundle"
     for ((attempt = 0; attempt < 8; attempt++)); do
-        if target/debug/examples/tcpcl_probe "127.0.0.1:$((base + 2))" ipn:20.0 \
+        if target/debug/examples/tcpcl_probe "127.0.0.1:$((base + 2))" ipn:50.0 \
             "$stage/rejected.bundle" >"$stage/rejection.log" 2>&1; then
             echo "Unexpected acknowledgment for the rejected fixture" >&2
             exit 1
         fi
-        grep -Fq 'TCPCLv4 established with ipn:20.0' "$stage/rejection.log"
+        grep -Fq 'TCPCLv4 established with ipn:50.0' "$stage/rejection.log"
     done
     wait_for_core_log 'TCPCL rejection telemetry passed' 80
     check_inbox 0
@@ -102,4 +102,19 @@ timeout --kill-after=2s 12s python3 "$legacy/demo/five_node.py" node \
 legacy_pid=$!
 wait_for_core_log 'Software Bus delivery smoke passed' 180
 check_inbox 1
+# The source must receive a CCS, not just a TCPCL transfer ACK.
+python3 - "$stage/legacy/node1/bplib-storage.db" <<'PYCODE'
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+with sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=ro", uri=True) as db:
+    for _ in range(100):
+        if db.execute("SELECT count(*) FROM bundle_data WHERE is_custodial=1").fetchone() == (0,):
+            break
+        time.sleep(0.05)
+    else:
+        raise SystemExit("C source retained custody after direct delivery")
+PYCODE
 echo "C BPNode protected the exact packet delivered to Rust cFS and the inbox retained its replay identity"

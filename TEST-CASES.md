@@ -1,5 +1,7 @@
 # Rust BPNode and BPLib test cases
 
+See the [custody and security profile matrix](docs/standards-profiles.md) for strict defaults, legacy peer configuration, test vectors and verified results.
+
 This is the test register for the Rust repository. The [load report](docs/validation/2026-12-12-node-load/README.md) covers the original 4,096-bundle comparison. The [follow-up](#alternating-disk-comparison-and-trace-validation) adds directed timing and seven analysis cases. The [native Ubuntu comparison](docs/validation/2026-12-12-native-custody/README.md) measures the custody statements and checks the downloaded evidence. The [operator manual](docs/user-manual.md) explains deployment settings.
 
 The [C interoperability audit](docs/validation/2026-12-12-c-interop/README.md) adds mixed relay timings, custody failures, direct socket probes and expanded TCPCL vectors. The [custody rerun](docs/validation/2026-12-12-c-interop/recovery.md) adds native clockless replay, database upgrade, C decoder and sender regressions. The [contact trace](docs/validation/2026-12-12-c-interop/contact.md) adds eight mixed and all-C pairs with independent inbound limits, adverse closure and intentional signal loss. Times in the original case table predate the new vectors.

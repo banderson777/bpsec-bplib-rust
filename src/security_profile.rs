@@ -1,0 +1,69 @@
+//! Strict endpoint selection for the two interoperable RFC 9173 services.
+//! The caller supplies trusted keys before reading the bundle. Wire metadata
+//! must never switch profile or authorize fallback after a failed operation.
+use crate::{bib, bpsec, bundle::Ipn};
+
+/// One payload security service for the ipn:10.0 laboratory security source.
+/// RFC 9172 §3.9 requires a suitable additional-result context for a single
+/// source to request independent plaintext integrity plus confidentiality.
+/// The default contexts provide no such result. Refuse that configuration.
+pub enum Profile<'a> {
+    /// RFC 9173 §3, scope 7 HMAC-SHA-512. Payload remains visible.
+    Integrity(&'a [u8; 64]),
+    /// RFC 9173 §4, scope 7 AES-256-GCM authenticated encryption.
+    Confidentiality(&'a [u8; 32]),
+}
+
+impl<'a> Profile<'a> {
+    /// Check an endpoint configuration without dropping either requested service.
+    pub fn select(
+        aes: Option<&'a [u8; 32]>,
+        mac: Option<&'a [u8; 64]>,
+    ) -> Result<Self, &'static str> {
+        match (aes, mac) {
+            (Some(key), None) => Ok(Self::Confidentiality(key)),
+            (None, Some(key)) => Ok(Self::Integrity(key)),
+            (None, None) => Err("missing endpoint security key"),
+            (Some(_), Some(_)) => Err("no combined plaintext integrity context configured"),
+        }
+    }
+
+    /// Protect a checksummed, nonfragmented laboratory data bundle.
+    pub fn protect(&self, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
+        match self {
+            Self::Integrity(key) => {
+                check_endpoints(plain)?;
+                bib::add_payload_bib_with_scope(plain, *key, Ipn(10, 0), bib::IntegrityScope::FULL)
+            }
+            Self::Confidentiality(key) => bpsec::protect(key, plain),
+        }
+    }
+
+    /// Return only authenticated local application data. Do not forward
+    /// a decrypted target without the CRC required by RFC 9173 §4.8.2.
+    pub fn accept(&self, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+        match self {
+            Self::Integrity(key) => {
+                let plain = bib::verify_payload_bib_with_scope(
+                    wire,
+                    *key,
+                    Ipn(10, 0),
+                    bib::IntegrityScope::FULL,
+                )?;
+                check_endpoints(&plain)?;
+                Ok(plain)
+            }
+            Self::Confidentiality(key) => bpsec::unprotect(key, wire),
+        }
+    }
+}
+
+/// Pin the same application endpoints as the C laboratory bridge.
+/// Security source and application source use distinct service numbers.
+fn check_endpoints(wire: &[u8]) -> Result<(), &'static str> {
+    let data = crate::bundle::Bundle::decode(wire)?;
+    if data.source != Ipn(10, 1) || data.destination != Ipn(50, 1) {
+        return Err("unexpected BIB application endpoints");
+    }
+    Ok(())
+}

@@ -31,7 +31,7 @@ def rows(database, sql):
         return db.execute(sql).fetchall()
 
 
-def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='legacy',
+def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='ccsds',
                ingress_bundles=None, ingress_timeout_ms=None, rolling_window=None, egress_timeout_ms=None):
     """Build and launch one keyless native cFS custodian for adjacent C peers."""
     from test_hdtn_custody import stop_station
@@ -51,6 +51,8 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
                RUST_BPNODE_CCS_FORMAT=ccs_format, RUST_BPNODE_TRANSIT_DUPLEX_CCS='1',
                RUST_BPNODE_CUSTODY_RETRY_MS=str(retry_ms),
                RUST_BPNODE_TCPCL_TIMEOUT_MS='5000', CFE_RAM_MOUNT='/ram4')
+    if ccs_format == 'legacy':
+        env['RUST_BPNODE_LEGACY_CCS_PEER'] = f'ipn:{upstream}.0'
     env['RUST_BPNODE_TCPCL_SESSION_BUNDLES'] = str(session_bundles)
     if rolling_window is not None:
         env['RUST_BPNODE_TCPCL_CUSTODY_WINDOW'] = str(rolling_window)
@@ -77,7 +79,7 @@ def run(integration, build, hdtn, work, port, session_bundles):
     sys.path.insert(0, str(integration / 'demo'))
     from check_hdtn_custody import audit_relay_drain
     from test_custody_edges import Lab
-    from test_hdtn_custody import bridge, configure_route, stop_station
+    from test_hdtn_custody import bridge, configure_route, stop_station, wait_station
 
     lab = Lab(work / 'lab', build, port, 150)
     rust = work / 'rust'
@@ -97,6 +99,7 @@ def run(integration, build, hdtn, work, port, session_bundles):
              '--contact-plan-file=plan.json'], cwd=station, env=dict(os.environ, HDTN_SOURCE_ROOT=str(hdtn)),
             stdout=log, stderr=log)
         stack.callback(stop_station, hdtn_process)
+        wait_station(hdtn_process, station / "hdtn.log")
         relay = start_rust(stack, build, rust, port + 24, port + 25, 30, 40, 50, session_bundles=session_bundles)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         stop = threading.Event()

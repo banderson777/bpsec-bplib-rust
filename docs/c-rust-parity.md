@@ -152,7 +152,8 @@ After the signal handoff, another valid upstream retry stages a fresh acceptance
 even inside the 60-second CCS lifetime. The durable replay identity prevents
 a second delivery. Pending signals for the same acceptance coalesce before
 handoff. CCSDS sequence collections are the native default. Use the legacy
-wire setting when sending CCS to a peer that requires the older C format.
+wire setting with an explicit peer EID only for older C contacts. See the
+[profile matrix](standards-profiles.md) for tested configurations.
 
 The opt-in native protected transit profile below implements custody rewriting and downstream retention. The local custody
 restart test uses the production stores and codec. C peer receipt of the CCS
@@ -183,7 +184,7 @@ Rust BPNode's separate outbound CCS return route is a different path.
 
 Native TCPCL egress retains a queued bundle with a locally assigned custody
 block after the transfer acknowledgment. On the same session, a current
-legacy CCS from the configured downstream administrative EID must accept
+CCS in the configured peer format from the downstream administrative EID must accept
 the matching custody sequence before egress releases the payload. Refusal,
 unrelated signals, and a lost reply leave it queued. Bundle lifetime
 expiration continues to retire pending payloads independently. This path

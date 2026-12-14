@@ -103,7 +103,9 @@ On a trusted duplex contact, configure the upstream administrative identity,
 enable protected transit custody and use `RUST_BPNODE_TRANSIT_DUPLEX_CCS=1`.
 The updated C decoder accepts the Rust default `RUST_BPNODE_CCS_FORMAT=ccsds`
 for the numeric streams it assigns. For older direct-triple peers select
-`legacy` on the Rust instance. This setting is instance-wide. Verify the C
+`legacy` and set `RUST_BPNODE_LEGACY_CCS_PEER=ipn:30.0` for that one
+peer. Other contacts stay strict. For current deployments see the
+[security and custody matrix](standards-profiles.md). Verify the C
 installation actually includes the rebuilt BPLib module before switching.
 
 Drain queues before upgrading where possible. The Rust SQLite upgrade adds

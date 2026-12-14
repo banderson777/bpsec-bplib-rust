@@ -83,6 +83,7 @@ def check_case(args, initialize_run, node_command, base, rust_sink, wrong_key):
             payload = (b"BPD1" + (runtime / "session").read_bytes()
                        + struct.pack(">IIIII", 0, 0, 1, 1, len(payload)) + payload)
             (runtime / "video.key").write_bytes(sink_enc)
+            env["BPNODE_DEMO_SECURITY_PROFILE"] = "experimental-combined"
             env["BPNODE_DEMO_BIB_KEY_FILE"] = str(root / "sink-int")
             (root / "enc").write_bytes(enc)
             (root / "int").write_bytes(integ)

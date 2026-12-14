@@ -2,8 +2,8 @@
 use bpsec_bplib_rust::{
     bpsec::custody_transfer,
     bundle::{Bundle, Ipn},
-    combined,
     custody::{confirms_acceptance, decode_ccs_bundle, encode_ccsds_signal},
+    experimental_combined,
     tcpcl::{handshake, receive_bundle, receive_bundle_with_commit, send_bundle, SessionInit},
 };
 use std::{
@@ -90,7 +90,7 @@ fn hdtn_through_native_custody() {
         let mut reverse = socket.try_clone().unwrap();
         // Send CCS on the same TCP connection before the original transfer ACK.
         receive_bundle_with_commit(&mut socket, &dest, 17_000, |wire| {
-            let plain = combined::open(wire, &mac, &aes, Ipn(10, 0)).unwrap();
+            let plain = experimental_combined::open(wire, &mac, &aes, Ipn(10, 0)).unwrap();
             let delivered = Bundle::decode(&plain).unwrap();
             assert_eq!(delivered.sequence, expected);
             assert_eq!(delivered.payload, [expected as u8; 240]);

@@ -168,7 +168,7 @@ fn receive_delivery(
                 let opened;
                 let mut age = None;
                 let wire = if let Some((integrity, encryption)) = keys {
-                    (opened, age) = bpsec_bplib_rust::combined::open_for_delivery(
+                    (opened, age) = bpsec_bplib_rust::experimental_combined::open_for_delivery(
                         wire,
                         integrity,
                         encryption,

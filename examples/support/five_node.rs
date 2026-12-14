@@ -3,9 +3,9 @@
 use bpsec_bplib_rust::{
     bpsec::{protect, unprotect},
     bundle::{Bundle, Ipn},
-    combined,
     connection::DeadlineStream,
     custody::decode_ccs_bundle,
+    experimental_combined,
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
 use std::{
@@ -28,6 +28,12 @@ pub fn send_run(
     let integrity = std::env::var_os("RUST_BPSEC_BIB_KEY_FILE")
         .map(super::bib_exchange::read_key::<64>)
         .transpose()?;
+    // Do not infer the experimental combined profile from a
+    // second key file. Both choices must agree before loading staged ADUs.
+    let experimental = std::env::var_os("RUST_BPSEC_EXPERIMENTAL_COMBINED");
+    if experimental.is_some() != integrity.is_some() || experimental.is_some_and(|v| v != "1") {
+        return Err("combined lab mode requires explicit opt-in and a BIB key".into());
+    }
     let mut entries = fs::read_dir(input)?.collect::<Result<Vec<_>, _>>()?;
     entries.retain(|entry| entry.path().extension().is_some_and(|ext| ext == "adu"));
     entries.sort_by_key(|entry| entry.file_name());
@@ -252,7 +258,7 @@ fn staged_bundle(
     match fs::read(path) {
         Ok(wire) => {
             let matches = if let Some(integrity) = integrity {
-                let plain = combined::open(&wire, integrity, key, Ipn(10, 0))?;
+                let plain = experimental_combined::open(&wire, integrity, key, Ipn(10, 0))?;
                 Bundle::decode(&plain)? == Bundle::decode(expected_plain)?
             } else {
                 unprotect(key, &wire)? == expected_plain
@@ -265,7 +271,7 @@ fn staged_bundle(
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let wire = if let Some(integrity) = integrity {
-                combined::seal(expected_plain, integrity, key, Ipn(10, 0))?
+                experimental_combined::seal(expected_plain, integrity, key, Ipn(10, 0))?
             } else {
                 protect(key, expected_plain)?
             };

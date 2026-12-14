@@ -1,0 +1,213 @@
+# Custody and endpoint security qualification
+
+## Scope and decision
+
+Tested on December 14, 2026. Apply the CCSDS experimental profiles first,
+then the referenced RFCs where the books leave the behavior unchanged.
+[CCSDS 734.20-O-1 §3.7](https://ccsds.org/wp-content/uploads/gravity_forms/5-448e85c647331d9cbaf66c096458bdd5/2025/06/734x20o1.pdf#page=24)
+makes BPSec optional. These endpoint tests require it. Custody uses
+[CCSDS 734.6-O-1 §§3–4](https://ccsds.org/publications/orangebooks/entry/4868/).
+The test profile covers nonfragmented IPN bundles with configured symmetric
+keys, a single payload target and a trusted custody contact. A source EID or
+CRC alone cannot authenticate a peer. Provision separate keys and authenticated
+channels before using this policy outside an isolated lab.
+
+[The final paragraph of RFC 9172 §3.9](https://www.rfc-editor.org/rfc/rfc9172.html#section-3.9)
+distinguishes encryption of a pre-existing BIB from a single source adding
+plaintext integrity and confidentiality to one target. The latter requires
+a context with additional integrity results. [RFC 9173 §4](https://www.rfc-editor.org/rfc/rfc9173.html#section-4)
+provides an authenticated encryption tag. It does not provide an independent
+plaintext HMAC. Strict mode rejects a request for both keys. Independent
+plaintext integrity plus confidentiality at the same source remains
+unsupported until an appropriate interoperable context is agreed and tested.
+Distinct IVs alone cannot qualify the historical construction. Separate
+security sources, arbitrary target sets, transparent forwarding of newly
+decrypted data, and native HDTN custody are outside this qualification.
+
+## Requirements and evidence
+
+Paths below are relative to the C integration or Rust repository as indicated.
+The DIG identifiers are from the Preliminary Release 3 index. They bound
+the evidence to the named service and test, without certifying the complete
+requirement. Keep the evidence IDs stable in both copies of this matrix.
+
+| ID | Standard and DIG | C implementation | Rust implementation | Verification and limits |
+|---|---|---|---|---|
+| CCS1 | 734.6 §§3.3.3, 4.2.1–4.2.4 · DTN.6.08390, .08393, .08395, .08465 | `bplib/ci/cbor/src/bplib_cbor_encode_types.c` and `bplib_cbor_decode_types.c` | `src/custody.rs` | PASS. Type-13 administrative record, disposition 1 or −1, definite collection around each triple, empty periodic collection, duplicate map keys and malformed tails. C storage_ccs_parse_regression and Rust independent_ccsds_collections. BPLib Test_BPLib_CBOR_DecodeCanonical_CCS also rejects an unconfigured legacy peer, wrong service and a wide record type whose low bits equal 13. |
+| CCS2 | 734.6 §§3.2, 3.3.1, 4.1, 4.2.4 · DTN.6.08391, .26310 | `bplib/bpa/ct/src/bplib_ct_ccs.c` and `bplib_ct.c` | `src/custody.rs`, `examples/cfs_bpnode_app.rs` | PASS within IPN profile. BSID zero selects the original destination EID, including service. C scoped_replies separates destinations on refusal and acceptance. Numeric C offers cannot be released by an EID. See DIG conflict below. |
+| CCS3 | 734.6 §3.3.2 · DTN.6.08397, .08401 | `bplib/ci/cbor/src/bplib_cbor_decode_types.c` | `src/custody.rs`, `tests/relay_store.rs` | PASS. Test compact lengths, positive odd runs, excluded gaps, conflicts, overflow, truncation and exact authority matching. C aggregates runs. Rust emits single-sequence replies and reads aggregate replies. |
+| SEC1 | RFC 9171 §4.3.1, RFC 9172 §§3.6, 3.9, RFC 9173 §§3.7–3.8 · DTN.3.00090, .00180 | `integration/bplib_bsl_security.c` | `src/security_profile.rs`, `src/bib.rs` | PASS. Full-scope SHA-512 BIB, pinned security source, primary CRC, CRC-free target, exact independent bytes and rejection of absent, modified or different operations. |
+| SEC2 | RFC 9172 §3.9, RFC 9173 §§4.3.1, 4.7–4.8 · DTN.3.00080 | `integration/bplib_bsl_security.c` | `src/security_profile.rs`, `src/bpsec.rs` | PASS. AES-256-GCM, scope 7, 96-bit IV, 128-bit tag. Tested fixed decryptions and fresh encryptions with mutation and repeated-start checks. Sampling cannot prove global IV uniqueness. |
+| REC1 | 734.6 §§4.3.3–4.3.6, 4.3.9 · DTN.3.00020 | `bplib/bpa/ct/src/bplib_ct.c`, `demo/test_custody_edges.py` | `src/host_custody.rs`, `examples/cfs_bpnode_app.rs` | PASS. Durable acceptance before reply, duplicate replay after local release, failed admission, retry, recovery and zero held custody. TCPCL transfer ACK alone cannot release a held offer. |
+
+**Open DIG interpretation.** Extracted DTN.6.26310 lists start, length and
+identifier. The published book specifies identifier, first BSN and range.
+DTN.6.08401 also needs confirmation against the PDF for gap order. This
+implementation follows the book's included, excluded, included order.
+Do not mark those DIG texts fully satisfied without reconciling the originals.
+The complete 964-row index remains in the C integration repository at
+`docs/dig-requirements-trace.csv`.
+
+## Wire and configuration guide
+
+Rebuild and install the bridge, BPLib and BPNode together, then rebuild Rust
+cFS modules. The C custody structures changed size. Drain existing traffic
+before changing a contact's format. Keep original databases backed up.
+No new wire negotiation or database migration is performed by these options.
+
+* For standard CCS leave both sides at defaults. C and Rust encode one
+  acceptance for stream 7, sequence 5 as `[13, {1: [[7, 5, [1]]]}]`.
+  The C parser flattens at most five sequences and limits range arrays to
+  eleven items and total span to `BPLIB_CT_MAX_CCS_SEQUENCE_SPAN`. Rust
+  bounds its lab frame to 17,000 bytes and compares compact intervals.
+  Zero BSID is legal in a CTEB. In the CCS the destination EID replaces
+  that zero. Omit the block source AEID there.
+* For the direct triple only, Rust node 40 uses
+  `RUST_BPNODE_CCS_FORMAT=legacy` and `RUST_BPNODE_LEGACY_CCS_PEER=ipn:30.0`.
+  Matching updated C node 30 uses `BPNODE_DEMO_LEGACY_CCS_PEER=40`.
+  All other peers stay strict. This option cannot represent zero BSID.
+  Remove both Rust variables and the C peer override together to revert.
+  Unknown formats, mixed layouts and ambiguous zero stream IDs fail closed.
+* To accept protected custody at a Rust destination enable
+  `RUST_BPNODE_ACCEPT_LOCAL_CUSTODY=1` and configure the authenticated
+  upstream identity, inbound key and a return route. Alternatively set
+  `RUST_BPNODE_TRANSIT_DUPLEX_CCS=1` to return acceptance on that session.
+  A lost duplex reply requires an upstream retry. The receiver can regenerate
+  the CCS after a durable commit. The legacy codec grants no delivery exception.
+* C five-node endpoints use `BPNODE_DEMO_SECURITY_PROFILE=bcb` by default
+  with the 32-byte `video.key`. Select `bib` and set `BPNODE_DEMO_BIB_KEY_FILE`
+  to a dedicated 64-byte binary file for visible authenticated data. Use
+  `BPLib_BSL_SecurityInitProfile(aes, mac, allocator, false)` with exactly
+  one non-null key. Old general-purpose initializers reject two keys.
+  The bridge is an endpoint. Restore a target CRC before forwarding if
+  protection is removed and the rules of RFC 9173 §§3.8.2 or 4.8.2 apply.
+* Rust `security_profile::Profile::select` takes exactly one trusted key.
+  The `lab_bpsec` CLI pairs `sign` with `verify` and `protect` with
+  `unprotect`. Both strict endpoints use source ipn:10.1, security source
+  ipn:10.0 and destination ipn:50.1. The native Rust BPNode protected
+  TCPCL delivery path uses BCB. The BIB endpoint test uses the library and
+  CLI. This does not qualify arbitrary native Rust BIB transit.
+* Historical combined fixtures explicitly select
+  `BPNODE_DEMO_SECURITY_PROFILE=experimental-combined` in C with both
+  keys, or the Rust `experimental_combined` module (formerly `combined`).
+  The Rust five-node and BIB-exchange source harnesses also require
+  `RUST_BPSEC_EXPERIMENTAL_COMBINED=1` when using the second key.
+  The dedicated combined sink, full_endpoint demo, lunar and BPK1 fixtures
+  and combined CLI commands are for compatibility tests. Never use them
+  as an automatic fallback from a failed strict operation.
+
+## Reproduce the qualification
+
+Use isolated loopback ports. Run the HDTN tests sequentially because the
+test station binds UDP 4556 and 4558. Set C, R, BUILD and HDTN_SOURCE_ROOT
+to absolute paths for the C checkout, Rust checkout, rebuilt five-node
+build and HDTN source. Use the integration virtual environment with cbor2
+and cryptography. Follow the C quickstart and HDTN build guide first.
+The test credentials are disposable. Keep local databases and run directories private.
+
+```bash
+set -eu
+cd "$C"
+source .venv/bin/activate
+python docs/check_documentation.py
+ctest --test-dir "$BUILD/integration" --no-tests=error -N | grep hdtn_native_six_block_custody
+ctest --test-dir "$BUILD/integration" --no-tests=error --output-on-failure --timeout 180
+umask 077
+evidence=$(mktemp -d)
+head -c 64 /dev/urandom > "$evidence/mac"
+BPNODE_DEMO_SECURITY_PROFILE=bib BPNODE_DEMO_BIB_KEY_FILE="$evidence/mac" \
+  python demo/test_five_node.py --build-dir "$BUILD" --run-dir "$evidence/bib" --bundles 8 --port-base 36380
+python demo/test_five_node.py --build-dir "$BUILD" --run-dir "$evidence/restart" \
+  --audit-ivs-across-node1-restart --port-base 36410
+cd "$R"
+cargo test --locked --release --all-features --all-targets --no-fail-fast
+cargo build --locked --example lab_bpsec
+python "$C/demo/bsl_reference_peer.py" > "$evidence/vectors"
+cmp "$evidence/vectors" tests/fixtures/ccsds-vectors.txt
+python examples/check_standard_profiles.py "$C" "$BUILD/integration/libbplib_bsl_security.so" target/debug/examples/lab_bpsec
+bash examples/check_sqlite_upgrade.sh
+core="$BUILD/install/cpu1/core-cpu1"
+flags="$BUILD/cfs/native/default/apps/bpnode/CMakeFiles/bpnode.dir/flags.make"
+bash examples/check_cfs_bib.sh "$core" "$flags"
+bash examples/check_cfs_bib.sh "$core" "$flags" combined
+bash examples/check_bpnode_relay.sh "$C" "$BUILD" 39830 "$core" "$flags" combined
+RUST_BPNODE_SMOKE_REJECTION=1 bash examples/check_cfs_bpnode_legacy_source.sh "$C" "$BUILD" 39420 "$flags"
+bash examples/check_cfs_bpnode_legacy_source.sh "$C" "$BUILD" 39420 \
+  "$BUILD/cfs/native/default/apps/bpnode/CMakeFiles/bpnode.dir/flags.make"
+for mode in ccsds legacy; do
+  python examples/compare_native_relay.py "$C" "$BUILD" --ccs-format "$mode" --security-profile bcb --segments 16 --port-base 38290
+  python examples/compare_native_relay.py "$C" "$BUILD" --ccs-format "$mode" --security-profile bcb --segments 16 --rust-first --port-base 38590
+done
+for cap in 1 8; do
+  python examples/check_five_node_source_restart.py "$C" "$BUILD" "$HDTN_SOURCE_ROOT" \
+    --session-bundles "$cap" --port-base "$((39530 + cap * 50))"
+done
+python examples/check_hdtn_custody.py "$C" "$BUILD" "$HDTN_SOURCE_ROOT"
+python examples/constellation/scenario.py "$evidence/network" --tcpcl-only --count 12 --bytes 8192 --session-bundles 4
+```
+
+The Python oracle uses independent CBOR construction, HMAC and AESGCM.
+These are derived known answers for the mission profile, not standards
+body certification vectors. Review any changed oracle against the normative
+sections before replacing checked-in bytes. The cross-language test also
+checks regeneration, a missing operation, wrong service, and data tampering.
+
+## Results and limitations
+
+Local Ubuntu 26.04 WSL2 x86-64, kernel 6.18.58.1, Rust 1.100.1,
+Python 3.14.4 and OpenSSL 3.5.5. These are working-tree tests based on
+integration f3d080f, BPLib 92274e8, BPNode d935f03 and Rust 22232a3.
+HDTN f92cec5 was unchanged. No cloud, FIPS or flight-hardware qualification.
+
+* C passed 47/47 CTests, 20/20 BPLib runners and the BPNode maintenance
+  runner. Four targeted ASan/UBSan checks passed for custody admission,
+  BSL boundaries and CCS parsing and transmission. A direct C source to
+  Rust cFS smoke delivered the Software Bus packet and checked zero C
+  custody. A separate rejection run left the Rust inbox empty.
+* Rust release all-features/all-targets passed 193 tests excluding nested
+  subprocess reruns. Four harness-only tests were skipped by Cargo and
+  exercised separately via the HDTN, old SQLite WAL and constellation
+  drivers. Minimal library, STCP-only and TCPCL-only compilation passed.
+  Documentation built with missing-doc and broken-link warnings denied.
+* Rust cFE BIB-only and experimental combined exchanges passed with the
+  expected wrong-key rejection and no unauthorized payload returned. The
+  Rust to C relay to Rust combined fixture also passed. These three cases
+  validate the explicitly selected profiles independently of the strict
+  endpoint vectors.
+* Eight transfers per service in each direction passed between C and Rust.
+  The BIB bytes matched exactly. All 16 observed GCM IVs were distinct.
+  The C BIB five-node case delivered eight segments plus EOF. The separate
+  C restart case observed 14 unique IVs across 14 encryptions, delivered
+  three segments and drained all custodians.
+* The five-node BCB comparison used C nodes 1–3 and 5. Node 4 alternated
+  between C and Rust. Every arm delivered 16 files (21,508 bytes) plus EOF
+  with zero held custody. Source window 32, feeder batch 8, Rust session
+  cap 8 and 30-second retry interval. Wall times include drain and polling.
+
+| Upstream format at Rust relay | Order | C control seconds | Rust relay seconds |
+|---|---|---:|---:|
+| CCSDS | C first | 1.140 | 5.784 |
+| CCSDS | Rust first | 1.256 | 5.669 |
+| Direct triple | C first | 1.295 | 33.486 |
+| Direct triple | Rust first | 1.243 | 5.774 |
+
+The slow run recorded a downstream CCS wait error and one offer repeated
+after 30.002 seconds. That downstream leg used CCSDS in both modes. The
+two repeats per setting do not establish causality or a throughput ranking.
+
+* The first C HDTN recovery run timed out before the UDP station returned
+  data. The station recorded zero received bundles. After gating on socket,
+  route and ingress readiness, two consecutive reruns and the complete
+  CTest run passed without retries added by the harness. The mixed C/Rust
+  source-restart tests at caps 1 and 8 each delivered one 1,024-byte file
+  plus EOF. All five custody counts reached zero. Both Rust stores had zero
+  frames, retries, protected copies, offers, handoffs and pending acceptances.
+  The separate HDTN/Rust driver delivered two payloads and passed its drain audit.
+  These HDTN cases use a custody adapter. The pinned endpoint matrix includes
+  expected failures. Neither constitutes native HDTN custody or endorsement
+  of the experimental combined security layout.
+* Twenty Rust processes using an accelerated 30-hour contact plan at 1,500×,
+  TCPCL only and a session cap of four delivered 48/48 payloads of 8,192 bytes
+  in 12.945 seconds with zero outstanding custody. All four MOCs participated.
+  Loopback validates protocol and persistence behavior. Physical link loss,
+  propagation delay and real-time orbital contacts were not reproduced.

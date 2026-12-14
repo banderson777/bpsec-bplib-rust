@@ -7,8 +7,8 @@
 mod pq;
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
-    combined,
     connection::StcpConnection,
+    experimental_combined,
     host_custody::{Store, MAX_FRAME},
 };
 use std::{
@@ -158,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut frame = data[4..12].to_vec();
             frame.extend_from_slice(&(i as u64).to_be_bytes());
-            frame.extend(combined::seal(
+            frame.extend(experimental_combined::seal(
                 &bundle.encode_with_primary_crc(),
                 &bib,
                 &key,
@@ -230,7 +230,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
         }
-        let Ok(plain) = combined::open(&frame[16..], &bib, &key, sec) else {
+        let Ok(plain) = experimental_combined::open(&frame[16..], &bib, &key, sec) else {
             continue;
         };
         let Ok(bundle) = Bundle::decode(&plain) else {

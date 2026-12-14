@@ -86,7 +86,11 @@ def trial(args, work, implementation, segments):
             env = {k: v for k, v in env.items() if not k.startswith('BPNODE_DEMO_')}
             env.update(BPNODE_DEMO_NODE=str(node), BPNODE_DEMO_PORT_BASE=str(args.port_base))
             if node in (1, 5):
-                env['BPNODE_DEMO_BIB_KEY_FILE'] = str(key)
+                env["BPNODE_DEMO_SECURITY_PROFILE"] = args.security_profile
+                if args.security_profile == "experimental-combined":
+                    env['BPNODE_DEMO_BIB_KEY_FILE'] = str(key)
+            if implementation == "rust" and node == 3 and args.ccs_format == 'legacy':
+                env['BPNODE_DEMO_LEGACY_CCS_PEER'] = '40'
             if node == 5 and args.drop_first_ccs:
                 env['BPNODE_DEMO_DROP_CCS'] = '1'
             if node == 1:
@@ -123,7 +127,7 @@ def trial(args, work, implementation, segments):
                     gate_to_publication_p95_seconds=(times[math.ceil(len(times)*.95)-1]
                                                      if len(times) == args.segments else None),
                     elapsed_seconds=elapsed, published=sorted(observed),
-                    relay=implementation, ccs_format=args.ccs_format if implementation == "rust" else None,
+                    relay=implementation, security_profile=args.security_profile, ccs_format=args.ccs_format if implementation == "rust" else None,
                     complete=(output/"complete").exists(),
                     observed_peak_custody=peak, last_custody=custody), indent=2) + '\n')
                 raise TimeoutError(f'{implementation}: {len(observed)} segments delivered; inspect {work}')
@@ -174,7 +178,7 @@ def trial(args, work, implementation, segments):
                     rolling_window=args.rolling_window if implementation == 'rust' else None,
                     egress_timeout_ms=(args.egress_timeout_ms or 120000) if implementation == 'rust' and args.rolling_window else None,
                     rust_session_bundles=args.session_bundles if implementation == 'rust' else None,
-                    ccs_format=args.ccs_format if implementation == "rust" else None,
+                    security_profile=args.security_profile, ccs_format=args.ccs_format if implementation == "rust" else None,
                     relay_cpu_seconds=(current_ticks-ticks)/os.sysconf('SC_CLK_TCK'),
                     relay_peak_rss_bytes=rss, trace_enabled=implementation == 'rust' and not args.no_trace,
                     custody_retry_ms=30000, delivered_bytes=sum(f.stat().st_size for f in segments.iterdir()), drain_seconds=elapsed,
@@ -200,8 +204,10 @@ def main():
     parser.add_argument('--timeout', type=int, default=300)
     parser.add_argument('--port-base', type=int, default=39390)
     parser.add_argument('--drop-first-ccs', action='store_true', help='suppress one outbound custody signal at the C sink in each arm')
-    parser.add_argument('--ccs-format', choices=('legacy', 'ccsds'), default='legacy',
-                        help='Rust upstream custody signal encoding. Use ccsds only as a diagnostic with C peers.')
+    parser.add_argument('--security-profile', choices=('bcb', 'experimental-combined'), default='bcb',
+                        help='use BCB for strict runs, explicitly opt in to replay the two-BCB benchmark')
+    parser.add_argument('--ccs-format', choices=('legacy', 'ccsds'), default='ccsds',
+                        help='Rust upstream custody signal encoding. Select legacy only to reproduce the historical C triple.')
     parser.add_argument('--no-trace', action='store_true', help='disable Rust-only per-transfer timing for matched comparisons')
     parser.add_argument('--rust-first', action='store_true', help='reverse the order for a repeat')
     parser.add_argument('--run-dir', type=Path)

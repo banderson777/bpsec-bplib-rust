@@ -1125,12 +1125,17 @@ fn tcpcl_tls_context() -> std::io::Result<Option<bpsec_bplib_rust::tcpcl_tls::Cr
     }
 }
 
-/// Select the published CCSDS collection by default. The legacy setting
-/// preserves the direct sequence layout of existing C BPNode contacts.
-fn legacy_ccs() -> std::io::Result<bool> {
-    match std::env::var("RUST_BPNODE_CCS_FORMAT").as_deref() {
-        Ok("ccsds") | Err(std::env::VarError::NotPresent) => Ok(false),
-        Ok("legacy") => Ok(true),
+/// Resolve one optional legacy peer. An absent setting means strict CCSDS
+/// for all contacts. The peer must be an exact IPN administrative endpoint.
+fn legacy_ccs() -> std::io::Result<Option<Ipn>> {
+    use std::env::{var, VarError::NotPresent};
+    match (
+        var("RUST_BPNODE_CCS_FORMAT"),
+        var("RUST_BPNODE_LEGACY_CCS_PEER"),
+    ) {
+        (Err(NotPresent), Err(NotPresent)) => Ok(None),
+        (Ok(mode), Err(NotPresent)) if mode == "ccsds" => Ok(None),
+        (Ok(mode), Ok(peer)) if mode == "legacy" => tcpcl_admin_eid(&peer).map(Some),
         _ => Err(std::io::ErrorKind::InvalidInput.into()),
     }
 }
@@ -1145,13 +1150,9 @@ fn custody_reply(
     sequence: u64,
     accepted: bool,
 ) -> std::io::Result<Vec<u8>> {
-    use bpsec_bplib_rust::custody::{encode_acceptance, encode_ccsds_signal, encode_refusal};
-    if legacy_ccs()? {
-        (if accepted {
-            encode_acceptance
-        } else {
-            encode_refusal
-        })(local, transfer, now, sequence)
+    use bpsec_bplib_rust::custody::{encode_ccsds_signal, encode_legacy_signal};
+    if legacy_ccs()? == Some(transfer.admin) {
+        encode_legacy_signal(local, transfer, now, sequence, accepted)
     } else {
         encode_ccsds_signal(local, transfer, destination, now, sequence, accepted)
     }
@@ -2008,9 +2009,15 @@ fn current_custody_signals(
     local: Ipn,
     now: u64,
 ) -> std::io::Result<Vec<bpsec_bplib_rust::custody::CustodySignal>> {
-    use bpsec_bplib_rust::custody::decode_ccs_bundle;
+    use bpsec_bplib_rust::custody::{decode_ccs_bundle_for, CcsFormat};
     use std::io;
-    let signals = decode_ccs_bundle(wire, downstream, local).map_err(io::Error::other)?;
+    let format = if legacy_ccs()? == Some(downstream) {
+        CcsFormat::Legacy
+    } else {
+        CcsFormat::Ccsds
+    };
+    let signals =
+        decode_ccs_bundle_for(wire, downstream, local, format).map_err(io::Error::other)?;
     let envelope = Bundle::decode_legacy_admin(wire).map_err(io::Error::other)?;
     let age = if envelope.creation_time_ms == 0 {
         bpsec_bplib_rust::custody::clockless_ccs_age(wire).map_err(io::Error::other)?
@@ -3090,7 +3097,7 @@ fn admit_tcpcl_wire(
             .1
     };
     let local_ct = std::env::var_os("RUST_BPNODE_ACCEPT_LOCAL_CUSTODY").is_some_and(|v| v == "1");
-    if custody.is_some() && (!local_ct || key.is_none()) && !legacy_ccs()? {
+    if custody.is_some() && (!local_ct || key.is_none()) {
         return Err(io::Error::other(
             "custodial delivery requires authorized local acceptance",
         ));
@@ -3136,14 +3143,15 @@ fn admit_tcpcl_wire(
             || transfer.admin.1 != 0
             || transfer.admin.0 == 0
             || expected_peer != format!("ipn:{}.0", transfer.admin.0)
-            || !return_route(transfer.admin.0, expected_peer)?
+            || (!transit_duplex_ccs() && !return_route(transfer.admin.0, expected_peer)?)
         {
             return Err(io::Error::other(
                 "custody endpoints do not match the local delivery and return route",
             ));
         }
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-        return stage_custody_reply(store, wire, Ipn(local, 0), transfer, now);
+        let reply = transit_duplex_ccs().then_some(duplex_reply);
+        return stage_custody_reply(store, wire, Ipn(local, 0), transfer, now, reply);
     }
     store_incoming_wire(store, wire)
 }
@@ -3273,7 +3281,10 @@ fn incoming_frame(wire: &[u8]) -> Vec<u8> {
     [digest[..16].as_ref(), wire].concat()
 }
 
-/// Stage a durable custody disposition for the validated upstream transfer.
+/// Stage a durable disposition or return an acceptance over the validated
+/// contact. For duplex delivery the sender retains its copy until it gets
+/// the CCS. A repeated offer after disconnect regenerates the acceptance
+/// without creating a second local queue entry (§4.3.6).
 #[cfg(feature = "tcpcl")]
 fn stage_custody_reply(
     store: &Store,
@@ -3281,6 +3292,7 @@ fn stage_custody_reply(
     local: Ipn,
     transfer: bpsec_bplib_rust::custody::CustodyTransfer,
     now: u64,
+    duplex_reply: Option<&mut Option<Vec<u8>>>,
 ) -> std::io::Result<()> {
     use sha2::{Digest, Sha256};
     use std::io;
@@ -3309,6 +3321,19 @@ fn stage_custody_reply(
     };
     let accepted = age <= bundle.lifetime_ms;
     let signal = custody_reply(local, transfer, bundle.destination, now, sequence, accepted)?;
+    if let Some(reply) = duplex_reply {
+        if !accepted {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expired custody offer",
+            ));
+        }
+        // Publish no success before the SQLite transaction commits. A
+        // failed admission closes this exchange without acknowledging it.
+        store.accept(&subject)?;
+        *reply = Some(signal);
+        return Ok(());
+    }
     let custody_id = identity[..16].try_into().expect("16-byte custody identity");
     store.stage_custody_disposition(
         &subject,
@@ -3500,7 +3525,7 @@ pub extern "C" fn RustBpNode_StopIngress() {
 fn decode_local_data(wire: &[u8]) -> std::io::Result<Bundle<'_>> {
     let (bundle, custody) = Bundle::decode_local_with_custody(wire)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    if custody.is_some() && !legacy_ccs()? {
+    if custody.is_some() {
         return Err(std::io::Error::other(
             "local delivery requires completed custody processing",
         ));
@@ -3739,13 +3764,35 @@ mod tests {
             payload: b"local custody",
         }
         .encode_with_crc32c();
+        // The duplex path must regenerate a lost CCS even after delivery
+        // without resurrecting the released application frame.
         {
-            let store = Store::open(&path).unwrap();
-            stage_custody_reply(&store, &wire, local, upstream, now).unwrap();
+            let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+            let mut reply = None;
+            stage_custody_reply(&store, &wire, local, upstream, now, Some(&mut reply)).unwrap();
+            let first = reply.take().unwrap();
+            assert!(decode_ccs_bundle(&first, local, upstream.admin).unwrap()[0].accepted);
+            store.release_local(&incoming_frame(&wire)).unwrap();
+            stage_custody_reply(&store, &wire, local, upstream, now + 1, Some(&mut reply)).unwrap();
+            assert!(reply.take().is_some() && store.oldest().unwrap().is_none());
+            assert!(stage_custody_reply(
+                &store,
+                &wire,
+                local,
+                upstream,
+                now + 180_001,
+                Some(&mut reply)
+            )
+            .is_err());
+            assert!(reply.is_none());
         }
         {
             let store = Store::open(&path).unwrap();
-            stage_custody_reply(&store, &wire, local, upstream, now).unwrap();
+            stage_custody_reply(&store, &wire, local, upstream, now, None).unwrap();
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            stage_custody_reply(&store, &wire, local, upstream, now, None).unwrap();
             assert_eq!(store.oldest().unwrap().unwrap(), incoming_frame(&wire));
             let outbox = Store::open(std::path::Path::new(":memory:")).unwrap();
             store.flush_report_handoff(&outbox).unwrap();
@@ -3763,7 +3810,7 @@ mod tests {
             // Even a retry one millisecond after the first signal was sent
             // must receive a fresh acceptance without re-delivery.
             let expiration = now + 1;
-            stage_custody_reply(&store, &wire, local, upstream, expiration).unwrap();
+            stage_custody_reply(&store, &wire, local, upstream, expiration, None).unwrap();
             store.flush_report_handoff(&outbox).unwrap();
             let retry = outbox.oldest().unwrap().unwrap();
             assert_ne!(retry, reply);
@@ -3773,7 +3820,7 @@ mod tests {
             );
             outbox.release_local(&retry).unwrap();
 
-            stage_custody_reply(&store, &wire, local, upstream, expiration + 1).unwrap();
+            stage_custody_reply(&store, &wire, local, upstream, expiration + 1, None).unwrap();
             store.flush_report_handoff(&outbox).unwrap();
             let refreshed = outbox.oldest().unwrap().unwrap();
             assert_ne!(&refreshed[..16], &reply[..16]);
@@ -3789,7 +3836,9 @@ mod tests {
             );
             assert!(store.oldest().unwrap().is_none());
             outbox.release_local(&refreshed).unwrap();
-            assert!(stage_custody_reply(&store, &wire, local, upstream, now + 180_001).is_err());
+            assert!(
+                stage_custody_reply(&store, &wire, local, upstream, now + 180_001, None).is_err()
+            );
             store.flush_report_handoff(&outbox).unwrap();
             assert!(outbox.oldest().unwrap().is_none());
         }
@@ -3943,7 +3992,7 @@ mod tests {
             u128::from_be_bytes(suffix)
         ));
         let outbox = Store::open(&path).unwrap();
-        stage_custody_reply(&inbox, &wire, local, transfer, now).unwrap();
+        stage_custody_reply(&inbox, &wire, local, transfer, now, None).unwrap();
         inbox.flush_report_handoff(&outbox).unwrap();
         let frame = outbox.oldest().unwrap().unwrap();
         assert!(uses_alternate(&frame, upstream.0));
@@ -4057,7 +4106,7 @@ mod tests {
 
         for now in [111, 112] {
             let inbox = Store::open(&path).unwrap();
-            let error = stage_custody_reply(&inbox, &wire, local, peer, now).unwrap_err();
+            let error = stage_custody_reply(&inbox, &wire, local, peer, now, None).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert!(inbox.oldest().unwrap().is_none());
             assert!(inbox

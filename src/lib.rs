@@ -3,15 +3,17 @@
 pub mod bib;
 pub mod bpsec;
 pub mod bundle;
-pub mod combined;
 pub mod connection;
 pub mod custody;
+#[path = "combined.rs"]
+pub mod experimental_combined;
 pub mod flight_ingress;
 pub mod host_custody;
 pub mod memory;
 pub mod relay_store;
 pub mod report_archive;
 mod report_body;
+pub mod security_profile;
 pub mod status;
 #[cfg(feature = "tcpcl")]
 pub mod tcpcl;

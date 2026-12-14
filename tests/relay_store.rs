@@ -209,7 +209,7 @@ fn expired_terminal_record_suppresses_interrupted_pending_cleanup() {
 /// verify that rewriting custody and age preserves end-to-end authentication.
 #[test]
 fn restores_combined_c_bundle_and_releases_matched_custody() {
-    use bpsec_bplib_rust::{bpsec, combined, custody::CustodySignal};
+    use bpsec_bplib_rust::{bpsec, custody::CustodySignal, experimental_combined};
     let root = TestDirectory::new();
     let path = root.0.join("queue");
     let wire = include_bytes!("fixtures/combined-c-bpnode-custody.cbor");
@@ -226,7 +226,8 @@ fn restores_combined_c_bundle_and_releases_matched_custody() {
     );
     let forwarded = bpsec::prepare_forwarding(&record.wire, 6, 1000).unwrap();
     let (plain, age) =
-        combined::open_for_delivery(&forwarded, &[5; 64], &[6; 32], Ipn(10, 0)).unwrap();
+        experimental_combined::open_for_delivery(&forwarded, &[5; 64], &[6; 32], Ipn(10, 0))
+            .unwrap();
     assert_eq!(age, Some(10));
     assert_eq!(
         Bundle::decode(&plain).unwrap().payload,
@@ -316,10 +317,9 @@ fn downstream_refusal_preserves_custody_across_restart() {
     // A single CCS can contain both dispositions, but overlapping claims
     // must not release a record that the same CCS also refuses.
     let contradictory = bpsec_bplib_rust::custody::decode_ccs(&[
-        0x82, 13, 0xa2, 1, 0x83, 0x18, 99, 4, 0x81, 1, 0x20, 0x83, 0x18, 99, 3, 0x81, 2,
-    ])
-    .unwrap();
-    assert!(!store.acknowledge(&record, &contradictory).unwrap());
+        0x82, 13, 0xa2, 1, 0x81, 0x83, 0x18, 99, 4, 0x81, 1, 0x20, 0x81, 0x83, 0x18, 99, 3, 0x81, 2,
+    ]);
+    assert_eq!(contradictory, Err("overlapping CCS sequence ranges"));
     drop(store);
 
     let reopened = RelayStore::open(&path).unwrap();

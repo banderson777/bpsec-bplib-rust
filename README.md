@@ -1,5 +1,7 @@
 # BPSec and BPLib integration in Rust
 
+See the [custody and security profile matrix](docs/standards-profiles.md) for strict defaults, legacy peer configuration, test vectors and verified results.
+
 Use the [BPNode performance user manual](docs/user-manual.md) to size a node for available CPU, RAM and storage, then evaluate network settings separately.
 
 See the [test case register](TEST-CASES.md) for individual test descriptions, prerequisites, network conditions, outcomes and measured durations. The [alternating disk trials and Wallops trace](docs/validation/2026-12-12-wallops/README.md) investigate the [original 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) with per-node CPU, workspace, storage, throughput and delivery evidence.
@@ -43,7 +45,7 @@ tested behaviors, deployment obligations and open requirements. See
 | Rolling session lifetime | `RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS` accepts 1 to 4294967295 ms with a window and defaults to 120000. The exchange timeout still bounds idle waits and the oldest pending response. |
 | Passive TCPCL overrides | `RUST_BPNODE_TCPCL_INGRESS_BUNDLES` selects a receive target from 1 through 4096. `RUST_BPNODE_TCPCL_INGRESS_TIMEOUT_MS` sets the absolute inbound lifetime from 1 through 4294967295 ms. Omitted settings inherit the corresponding session limits. A longer lifetime keeps the shorter progress timeout. See [C peer measurements and settings](docs/validation/2026-12-12-c-interop/contact.md). |
 | Authenticated TCPCL | Set `RUST_BPNODE_TCPCL_TLS_CA`, `RUST_BPNODE_TCPCL_TLS_CERT` and `RUST_BPNODE_TCPCL_TLS_KEY` to the PEM trust anchors, local certificate chain and corresponding private key. Both peers must offer TLS 1.3 and a valid certificate with the peer's IPN administrative ID in the BundleEID otherName (`1.3.6.1.5.5.7.8.11`, IA5String). Provision both peers with credentials. An incomplete configuration or missing TLS offer fails the protected contact. With all three variables unset, native TCPCL uses the existing plaintext lab profile. |
-| Custody wire format | `RUST_BPNODE_CCS_FORMAT=ccsds` is the default. Select `legacy` on a native instance that must send direct-sequence CCS records to an older C BPNode. This setting applies to the entire instance. In CCSDS mode, configure protected destination custody acceptance and its return route before sending custodial traffic there. |
+| Custody wire format | The default is `RUST_BPNODE_CCS_FORMAT=ccsds`. An older peer requires `legacy` together with `RUST_BPNODE_LEGACY_CCS_PEER=ipn:30.0` for node 30 only. Both formats require local acceptance and a valid return path before delivery. |
 | Application send indication | A sender subscribing to `RUST_BPNODE_SEND_IND_MID` (lab default `0x09F3`, overridable at build time) receives a telemetry packet after durable ADU acceptance. The request MID and CCSDS packet sequence count correlate the indication with the original request. The source IPN node/service and BP creation time/sequence identify the stored bundle. A refused ADU produces no success indication. See the [packet definition](examples/cfs_bpnode_indication.h). |
 | BIB algorithm policy | The Rust library's `add_payload_bib_with_policy` and `verify_payload_bib_with_policy` select HMAC-SHA-256, SHA-384 or SHA-512. The existing native lab policy pins SHA-512. Omitted RFC parameters are checked against the configured policy before delivery. |
 
@@ -222,9 +224,8 @@ receipt. Replay resends the original ciphertext. Newly encoded bundles use
 fresh IVs. The outbox retains files after TCPCL acknowledgements. Custody
 acceptance is persisted in the custody modes. Reclamation is opt-in.
 
-The Rust CCS decoder reads accepted and refused sequence ranges from legacy
-BPLib administrative payloads. It preserves compact ranges and bounds their
-span. The source verifies the signal’s enclosing bundle and matches accepted
+The Rust CCS decoder reads CCSDS sequence collections by default. It preserves
+compact ranges, rejects overlap and checks arithmetic before publishing a signal. The source verifies the signal’s enclosing bundle and matches accepted
 sequences to its persisted records in the isolated loopback lab.
 
 `decode_ccs_bundle` checks the administrative flag, block CRCs, and
@@ -660,8 +661,8 @@ installed. It checks unchanged transit through C BPNode and runs the C
 bridge and Rust verifier in both directions using disposable fixture keys.
 Each verifier must recover the original payload and reject an incorrect
 integrity or encryption key without producing output. The C bridge's
-combined policy is enabled with a separate integrity key. For a C BPNode
-deployment, set `BPNODE_DEMO_BIB_KEY_FILE` to a 64-byte binary key file
+experimental combined policy requires explicit selection. For a C BPNode
+lab deployment, set `BPNODE_DEMO_SECURITY_PROFILE=experimental-combined` and `BPNODE_DEMO_BIB_KEY_FILE` to a 64-byte binary key file
 and use the ordinary configured video encryption key.
 
 For a native Rust application sink, set `RUST_BPSEC_COMBINED_SINK_PORT`

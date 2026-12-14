@@ -796,9 +796,9 @@ fn parse(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
 /// Parse protected relay traffic, including the narrowly scoped combined C profile.
 fn parse_relay(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
     if let Ok((_, mut rest, _)) = crate::bib::split_primary(wire) {
-        crate::combined::take_previous_node(&mut rest)?;
+        crate::experimental_combined::take_previous_node(&mut rest)?;
         if rest.starts_with(&[0x85, 11]) {
-            let offset = crate::combined::relay_extension_offset(wire, Ipn(10, 0))?;
+            let offset = crate::experimental_combined::relay_extension_offset(wire, Ipn(10, 0))?;
             return parse_blocks(wire, false, Some(offset));
         }
     }
@@ -843,7 +843,7 @@ fn parse_blocks(
     let mut extensions = Vec::new();
     if let Some(offset) = combined_offset {
         let prefix = wire;
-        if crate::combined::take_previous_node(&mut wire)?.is_some() {
+        if crate::experimental_combined::take_previous_node(&mut wire)?.is_some() {
             extensions.push(&prefix[..prefix.len() - wire.len()]);
         }
         wire = &original[offset..];
