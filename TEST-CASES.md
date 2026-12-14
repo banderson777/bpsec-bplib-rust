@@ -58,7 +58,7 @@ For a single case, use the target and qualified name in the CSV. For example, `c
 
 ## Results by case
 
-The default release regression passed 182 cases with four delegated to external harnesses. The TCPCL-only handoff-batching selection passed 84 with two delegated. These totals overlap. The isolated inventory below includes 187 distinct Rust tests. Of these, 183 passed directly, three passed under their own supervisors and one needs HDTN. All three Python geometry tests passed.
+The default release regression passed 182 cases with four delegated to external harnesses. The TCPCL-only handoff-batching selection passed 84 with two delegated. These totals overlap. The isolated inventory below includes 187 distinct Rust tests. Of these, 183 passed directly, three passed under their own supervisors and the HDTN case passed in the [December 14 follow-up](docs/review-2026-12-14.md#live-hdtn-follow-up-december-14-2026). All three Python geometry tests passed.
 
 
 ### `examples/cfs_bpnode_app.rs`
@@ -325,7 +325,7 @@ The default release regression passed 182 cases with four delegated to external 
 
 | Test and source | Fixture | Stimulus and expected behavior | Result | Wall ms |
 |---|---|---|---|---:|
-| [`hdtn_through_native_custody`](tests/hdtn_native_custody.rs#L44) | Mixed | Offer two actual HDTN outputs upstream, refuse A twice, accept B during A's delay, then accept A before its transport ACK. Inspect the relay's durable drain. | Not run | — |
+| [`hdtn_through_native_custody`](tests/hdtn_native_custody.rs#L44) | Mixed | Offer two actual HDTN outputs upstream, refuse A twice, accept B during A's delay, then accept A before its transport ACK. Inspect the relay's durable drain. | Pass (live supervisor) | — |
 
 ### `tests/host_custody.rs`
 
@@ -483,8 +483,8 @@ These launches are part of the inventory. **Not run in this comparison** means t
 | [BIB](examples/check_cfs_bib.sh) | Native source and destination. Accepted and rejected keys under BIB or combined protection. Combined-reference mode checks each direction with the [independent peer](examples/combined_reference_peer.py). | Not run |
 | [STCP module](examples/check_cfs_stcp.sh) | cFE STCP sample and a separate peer, including the optional legacy peer. Require an exact exchange before stopping the core. Distinct from the BPNode Software Bus test. | Not run |
 | [Combined endpoint policy](examples/check_combined_delivery.py) | C and Rust sinks in both directions. Test valid keys, wrong integrity and encryption keys, explicit IPN and optional allocator mismatch. Only authorized output may appear. | Not run |
-| [HDTN custody](examples/check_hdtn_custody.py) | C BSL input to HDTN UDP on ports 4556/4558 and native keyless Rust relay over TCPCL. Refuse A twice, accept B and eventually A. Test the type-13 conflict separately. | No live HDTN binary found. [Historical result and adapter limitations](docs/c-rust-parity.md#reproduce-the-hdtn-custody-test). |
-| [Five-node source recovery](examples/check_five_node_source_restart.py) | Restart protected C source with retained work and use HDTN plus Rust BPNode. Check recovered delivery and custody in the mixed chain. | HDTN unavailable |
+| [HDTN custody](examples/check_hdtn_custody.py) | C BSL input to HDTN UDP on ports 4556/4558 and native keyless Rust relay over TCPCL. Refuse A twice, accept B and eventually A. Test the type-13 conflict separately. | Pass, both accepted and both queues drained. [Adapter limitations](docs/c-rust-parity.md#reproduce-the-hdtn-custody-test). |
+| [Five-node source recovery](examples/check_five_node_source_restart.py) | Restart protected C source with retained work and use HDTN plus Rust BPNode. Check recovered delivery and custody in the mixed chain. | Pass with session limits 1 and 8, exact delivery and zero outstanding custody. |
 | [Plain cFE](examples/check_plain_cfs.py) | Independent BPv7 encoder. Check Previous Node handling, age, hop count, CRC-free rewriting, expired and hop-exhausted rejection, allocator 7 in both forms, and allocator mismatch. | Not run |
 | [Plain mixed delivery](examples/check_plain_delivery.py) | Test CRC-free delivery across C and Rust native relays in either direction, explicit IPNs and destination allocator choices. Require correct application payload. | Not run |
 | [Unknown extensions](examples/check_unknown_extensions.py) | Native C and Rust peers, each with CRC types 0, 1, 2 crossed with block flags 0, 16, 4, 20. Compare retention, removal, deletion and application payload for all 12 combinations per peer. | Not run |

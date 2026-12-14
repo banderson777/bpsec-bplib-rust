@@ -75,6 +75,7 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
 def run(integration, build, hdtn, work, port, session_bundles):
     """Prove source restart, six-block relay admission and exactly-once publication."""
     sys.path.insert(0, str(integration / 'demo'))
+    from check_hdtn_custody import audit_relay_drain
     from test_custody_edges import Lab
     from test_hdtn_custody import bridge, configure_route, stop_station
 
@@ -186,7 +187,10 @@ def run(integration, build, hdtn, work, port, session_bundles):
                              rows(outbox, 'SELECT count(frame) FROM records')[0][0] for n in range(1, 6)]
             if any(final_custody):
                 raise AssertionError(f'custody reappeared after drain: {final_custody}')
-            evidence = dict(source_recovered_ids=sorted(ids), c3_held_at_rust_refusal=held_at_rust_refusal, source_feeder_gated=not lab.gate.exists(),
+            if lab.gate.exists():
+                raise AssertionError('source feeder reopened during recovery')
+            evidence = dict(rust_drain=audit_relay_drain(rust, len(identities)),
+                            source_recovered_ids=sorted(ids), c3_held_at_rust_refusal=held_at_rust_refusal, source_feeder_gated=not lab.gate.exists(),
                             rust_custody_identities=sorted(identities), extension_types=[6, 7, 11, 12, 12, 13],
                             final_custody=final_custody, delivered_bytes=len(segment), sha256=hashlib.sha256(segment).hexdigest())
             (work / 'result.json').write_text(json.dumps(evidence, indent=2) + '\n')
