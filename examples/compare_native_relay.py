@@ -79,7 +79,8 @@ def trial(args, work, implementation, segments):
                 relay = start_rust(stack, args.build, rust, args.port_base + 4, args.port_base + 5,
                                    30, 40, 50, retry_ms=30000, trace=not args.no_trace, session_bundles=args.session_bundles,
                                    ccs_format=args.ccs_format, ingress_bundles=args.ingress_bundles,
-                                   ingress_timeout_ms=args.ingress_timeout_ms)
+                                   ingress_timeout_ms=args.ingress_timeout_ms,
+                                   rolling_window=args.rolling_window, egress_timeout_ms=args.egress_timeout_ms)
                 continue
             cmd, env = node_command(runtime, node, args.port_base)
             env = {k: v for k, v in env.items() if not k.startswith('BPNODE_DEMO_')}
@@ -170,6 +171,8 @@ def trial(args, work, implementation, segments):
         return dict(relay=implementation, dropped_sink_signals=drops, segments=args.segments, custody_window=args.window, feeder_batch=args.batch,
                     ingress_bundles=(args.ingress_bundles or args.session_bundles) if implementation == 'rust' else None,
                     ingress_timeout_ms=(args.ingress_timeout_ms or 5000) if implementation == 'rust' else None,
+                    rolling_window=args.rolling_window if implementation == 'rust' else None,
+                    egress_timeout_ms=(args.egress_timeout_ms or 120000) if implementation == 'rust' and args.rolling_window else None,
                     rust_session_bundles=args.session_bundles if implementation == 'rust' else None,
                     ccs_format=args.ccs_format if implementation == "rust" else None,
                     relay_cpu_seconds=(current_ticks-ticks)/os.sysconf('SC_CLK_TCK'),
@@ -185,8 +188,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('integration', 'build'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--rolling-window', type=int, help='enable persistent Rust egress with 1 to 4096 unconfirmed offers')
+    parser.add_argument('--egress-timeout-ms', type=int, help='absolute rolling session lifetime (default 120000 ms)')
     parser.add_argument('--session-bundles', type=int, choices=range(1, 33), default=8,
-                        help='maximum custodial offers per Rust TCPCL session (1 for the control)')
+                        help='fixed offer cap without --rolling-window, also the default passive target')
     parser.add_argument('--ingress-bundles', type=int, help='Rust passive TCPCL burst, 1 to 4096')
     parser.add_argument('--ingress-timeout-ms', type=int, help='Rust absolute passive lifetime, keeping a 5000 ms exchange deadline')
     parser.add_argument('--segments', type=int, default=16)
@@ -201,7 +206,9 @@ def main():
     parser.add_argument('--rust-first', action='store_true', help='reverse the order for a repeat')
     parser.add_argument('--run-dir', type=Path)
     args = parser.parse_args()
-    if not ((args.ingress_bundles is None or 1 <= args.ingress_bundles <= 4096) and
+    if not ((args.rolling_window is None or 1 <= args.rolling_window <= 4096) and
+            (args.egress_timeout_ms is None or (args.rolling_window and 1 <= args.egress_timeout_ms <= 4294967295)) and
+            (args.ingress_bundles is None or 1 <= args.ingress_bundles <= 4096) and
             (args.ingress_timeout_ms is None or 1 <= args.ingress_timeout_ms <= 4294967295) and
             1 <= args.segments <= 100000 and 1 <= args.window and 1 <= args.batch and
             1024 <= args.port_base <= 65530 and args.timeout > 0):

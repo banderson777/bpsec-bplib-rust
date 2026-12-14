@@ -1,0 +1,32 @@
+[
+  {
+    "case": "rolling32",
+    "offers": 513,
+    "peak": 32,
+    "window": 32,
+    "sessions": 1,
+    "accepted": 513,
+    "transfer_acks": 513,
+    "window_full_s": 16.1391
+  },
+  {
+    "case": "legacyrolling",
+    "offers": 513,
+    "peak": 32,
+    "window": 32,
+    "sessions": 1,
+    "accepted": 513,
+    "transfer_acks": 513,
+    "window_full_s": 16.0146
+  },
+  {
+    "case": "rolling64",
+    "offers": 513,
+    "peak": 34,
+    "window": 64,
+    "sessions": 1,
+    "accepted": 513,
+    "transfer_acks": 513,
+    "window_full_s": 0.0
+  }
+]

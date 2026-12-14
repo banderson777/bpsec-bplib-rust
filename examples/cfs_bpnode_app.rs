@@ -1174,6 +1174,60 @@ fn tcpcl_session_bundles() -> std::io::Result<usize> {
     }
 }
 
+/// Bound active custody receipts independently of passive session limits.
+/// The worker owns a single socket and observes its generation's stop flag.
+#[cfg(feature = "tcpcl")]
+#[derive(Clone)]
+struct RollingWindow {
+    slots: usize,
+    lifetime: Duration,
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(feature = "tcpcl")]
+impl RollingWindow {
+    /// An absent window preserves fixed sessions. Reject a lifetime alone.
+    fn parse(
+        slots: Option<u64>,
+        ms: Option<u64>,
+        stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::io::Result<Option<Self>> {
+        match (slots, ms) {
+            (None, None) => Ok(None),
+            (Some(n @ 1..=4096), None | Some(1..=4_294_967_295)) => Ok(Some(Self {
+                slots: n as usize,
+                lifetime: Duration::from_millis(ms.unwrap_or(120000)),
+                stopping,
+            })),
+            _ => Err(std::io::ErrorKind::InvalidInput.into()),
+        }
+    }
+}
+
+/// Peek between queue scans without consuming a partial TCPCL header.
+/// DeadlineStream restores the exchange timeout before each actual read.
+#[cfg(feature = "tcpcl")]
+fn wait_duplex(socket: &std::net::TcpStream, remaining: Duration) -> std::io::Result<bool> {
+    use std::io::ErrorKind;
+    if remaining.is_zero() {
+        return Ok(false);
+    }
+    socket.set_read_timeout(Some(remaining.min(Duration::from_millis(25))))?;
+    match socket.peek(&mut [0u8]) {
+        Ok(0) => Err(ErrorKind::UnexpectedEof.into()),
+        Ok(_) => Ok(true),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// One immutable snapshot per accepted connection. The count is a soft
 /// boundary because duplex replies can finish additional inbound transfers.
 #[cfg(feature = "tcpcl")]
@@ -1263,6 +1317,7 @@ fn send_tcpcl_frame(
         None,
         PRIMARY_CONTACT,
         None,
+        None,
     )
 }
 
@@ -1270,6 +1325,10 @@ fn send_tcpcl_frame(
 /// stay in SQLite until the peer accepts custody or the bundle expires.
 #[cfg(feature = "tcpcl")]
 struct CustodyOffer {
+    // Later ACKs must never hide an earlier missing custody signal.
+    started: Instant,
+    // Drop route ownership with the live receipt in persistent mode.
+    claim: Option<DispatchClaim>,
     id: [u8; 16],
     digest: [u8; 32],
     transfer: bpsec_bplib_rust::custody::CustodyTransfer,
@@ -1325,6 +1384,8 @@ impl CustodyOffer {
         }
         Ok(Self {
             id: frame[..16].try_into().unwrap(),
+            started: Instant::now(),
+            claim: None,
             digest: Sha256::digest(frame).into(),
             transfer,
             destination: subject.destination,
@@ -1509,15 +1570,22 @@ fn send_connected_frame(
     report_node: Option<u64>,
     contact: u32,
     mut scheduled: Option<&mut std::collections::VecDeque<i64>>,
+    rolling: Option<&RollingWindow>,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{
         bpsec::custody_transfer,
         tcpcl::{DuplexInbox, SessionInit},
     };
     use std::io;
-    // Negotiation, offers, and the final custody wait share one I/O deadline.
+    // A fixed batch shares one deadline. Rolling sessions also enforce
+    // a renewable idle budget and an absolute contact lifetime.
     socket.set_nodelay(true)?;
-    let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, timeout)?;
+    let probe = rolling.map(|_| socket.try_clone()).transpose()?;
+    let lifetime = rolling.map_or(timeout, |w| w.lifetime);
+    let end = Instant::now() + lifetime;
+    let exchange = Mutex::new(Instant::now() + timeout);
+    let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, lifetime)?
+        .with_exchange_deadline(&exchange);
     let limit = Budget::node()?.wire_limit(RustBpNode_TcpclBundleLimit());
     let local = SessionInit {
         keepalive_seconds: 0,
@@ -1525,8 +1593,13 @@ fn send_connected_frame(
         transfer_mru: u64::from(limit),
         node_id: local_node.to_owned(),
     };
-    let (mut socket, peer) = trace_tcpcl("egress_negotiate", || {
-        bpsec_bplib_rust::tcpcl_tls::negotiate(socket, true, &local, tcpcl_tls_context()?.as_ref())
+    let (mut session, peer) = trace_tcpcl("egress_negotiate", || {
+        bpsec_bplib_rust::tcpcl_tls::negotiate_session(
+            socket,
+            true,
+            &local,
+            tcpcl_tls_context()?.as_ref(),
+        )
     })?;
     if peer.node_id != expected_peer {
         return Err(io::Error::new(
@@ -1540,9 +1613,15 @@ fn send_connected_frame(
             .get(16..)
             .ok_or(io::ErrorKind::InvalidData)?,
     )?;
-    // Only graph dispatch supplies pre-ranked IDs for source batching.
-    // Static and alternate routes retain their existing session policy.
-    let source_batch = if scheduled.is_some() && relay_node.is_none() && burst > 1 {
+    // Keep active sources on the original destination and service.
+    let alternate = if rolling.is_some() && native_routes::active().is_none() {
+        alternate_peer()?.map(|a| a.destination)
+    } else {
+        None
+    };
+    let source_batch = if relay_node.is_none()
+        && (rolling.is_some() || (scheduled.is_some() && burst > 1))
+    {
         tcpcl_admin_eid(local_node).ok().and_then(|local| {
             source_batch_destination(initial.as_ref().get(16..)?, local).map(|dest| (local, dest))
         })
@@ -1587,7 +1666,30 @@ fn send_connected_frame(
     let mut current: Option<bpsec_bplib_rust::host_custody::QueuedFrame> = None;
     let mut claims = Vec::new();
     let mut offered = Vec::<[u8; 16]>::new();
-    loop {
+    // The oldest live offer bounds every subsequent exchange, including
+    // traffic arriving over the reverse channel. Hold no lock during I/O.
+    let renew = |idle: Instant| -> io::Result<Instant> {
+        let deadline = outstanding
+            .borrow()
+            .iter()
+            .map(|o| o.started + timeout)
+            .min()
+            .unwrap_or(idle)
+            .min(end);
+        *exchange
+            .lock()
+            .map_err(|_| io::Error::other("exchange clock poisoned"))? = deadline;
+        Ok(deadline)
+    };
+    'send: loop {
+        if let Some(w) = rolling {
+            if w.stopping.load(Ordering::Acquire) || !contact_open(contact) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if Instant::now() >= renew(Instant::now() + timeout)? {
+                break;
+            }
+        }
         let frame = current
             .as_deref()
             .or_else(|| first.as_ref().map(AsRef::as_ref))
@@ -1637,7 +1739,7 @@ fn send_connected_frame(
             // default 10 s database busy timeout. End a busy batch promptly
             // and collect earlier signals without exposing an unarmed offer.
             let writer_wait = (timeout / 10).min(Duration::from_millis(25));
-            let offer = match trace_tcpcl("arm", || {
+            let mut offer = match trace_tcpcl("arm", || {
                 CustodyOffer::arm(
                     store,
                     frame,
@@ -1649,7 +1751,12 @@ fn send_connected_frame(
                     protected.as_deref().filter(|_| pin_wire),
                 )
             }) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock && !offered.is_empty() => break,
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        && !outstanding.borrow().is_empty() =>
+                {
+                    break
+                }
                 other => other?,
             };
             // A durable commit can straddle a contact boundary even if lock
@@ -1665,12 +1772,23 @@ fn send_connected_frame(
                     break;
                 }
             }
+            if rolling.is_some() {
+                offer.claim = claims.pop();
+            }
             offer.trace("offer");
             outstanding.borrow_mut().push(offer);
         }
         id += 1;
         trace_tcpcl("egress_ack", || {
-            duplex.send_with_commit(&mut socket, &local, &peer, id, 65536, wire, &mut commit)
+            duplex.send_with_commit(
+                &mut session.stream(),
+                &local,
+                &peer,
+                id,
+                65536,
+                wire,
+                &mut commit,
+            )
         })?;
         count_transfer(&EGRESS_TOTALS, wire.len());
         if custody.is_none() {
@@ -1689,7 +1807,9 @@ fn send_connected_frame(
                 }
             }
         }
-        offered.push(frame[..16].try_into().unwrap());
+        if rolling.is_none() {
+            offered.push(frame[..16].try_into().unwrap());
+        }
         // Only the durable subject and its compact offer metadata are needed
         // to match CCS now. Free both wire images and the sender slot before
         // waiting for a reply or selecting the next member of this batch.
@@ -1697,86 +1817,162 @@ fn send_connected_frame(
         drop(image);
         drop(first.take());
         drop(current.take());
+        // Release payload leases before waiting. Keep the connection open
+        // across empty queues, but only until the idle or absolute deadline.
+        let mut idle = Instant::now() + timeout;
         loop {
+            if let Some(w) = rolling {
+                if w.stopping.load(Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                if Instant::now() >= renew(idle)? {
+                    if outstanding.borrow().is_empty() && replies.borrow().is_empty() {
+                        break 'send;
+                    }
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+            }
             let reply = replies.borrow_mut().pop_front();
-            let Some(reply) = reply else { break };
-            id += 1;
-            duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
-        }
-        // Extend only the original transit lane or local graph destination.
-        // Each new subject goes through the entire route, security and durable
-        // offer path again. A TCPCL ACK alone cannot retire a custody subject.
-        if offered.len() < burst
-            && (transit.is_some() || source_batch.is_some())
-            && custody.is_some()
-            && !refused.get()
-            && contact_open(contact)
-        {
-            let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-            let plan = native_routes::active();
-            let next = if let Some(ids) = scheduled.as_deref_mut() {
-                // The graph dispatcher already ranked this contact's candidates.
-                // Re-read each still-pending row and check route/window again in the send loop.
-                let mut next = None;
-                while let Some(id) = ids.pop_front() {
-                    // A stale row can be skipped, but pressure ends this burst.
-                    // Do not retry every remaining ID against a saturated pool.
-                    let candidate = match store.reserved_send(Some(id)) {
-                        Ok(None) => continue,
-                        other => burst_candidate(other)?,
+            if let Some(reply) = reply {
+                id += 1;
+                duplex.send_with_commit(
+                    &mut session.stream(),
+                    &local,
+                    &peer,
+                    id,
+                    4096,
+                    &reply,
+                    &mut commit,
+                )?;
+                continue;
+            }
+            if (transit.is_none() && source_batch.is_none())
+                || custody.is_none()
+                || refused.get()
+                || !contact_open(contact)
+            {
+                break 'send;
+            }
+            let room = rolling.map_or_else(
+                || offered.len() < burst,
+                |w| outstanding.borrow().len() < w.slots,
+            );
+            if room {
+                let now =
+                    dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+                let plan = native_routes::active();
+                let compatible = |candidate: &[u8]| {
+                    let Some(wire) = candidate.get(16..) else {
+                        return false;
                     };
-                    if let Some(candidate) = candidate {
-                        let Some(wire) = candidate.get(16..) else {
-                            continue;
+                    match source_batch {
+                        Some((local, dest)) => source_batch_destination(wire, local) == Some(dest),
+                        None => {
+                            transit_destination(wire, relay_node).is_some()
+                                && custody_transfer(wire).is_ok_and(|ct| ct.is_some())
+                        }
+                    }
+                };
+                // Use pre-ranked IDs first. Further rolling offers must still
+                // route to this peer. Yield to other lanes on the same worker.
+                let next = if let Some(ids) = scheduled
+                    .as_deref_mut()
+                    .filter(|ids| rolling.is_none() || !ids.is_empty())
+                {
+                    let mut next = None;
+                    while let Some(seq) = ids.pop_front() {
+                        let candidate = match store.reserved_send(Some(seq)) {
+                            Ok(None) => continue,
+                            other => burst_candidate(other)?,
                         };
-                        let compatible = match source_batch {
-                            Some((local, dest)) => {
-                                source_batch_destination(wire, local) == Some(dest)
-                            }
-                            None => {
-                                transit_destination(wire, relay_node).is_some()
-                                    && custody_transfer(wire).is_ok_and(|ct| ct.is_some())
-                            }
-                        };
-                        if compatible {
+                        let Some(candidate) = candidate else { break };
+                        if rolling.is_some() || compatible(&candidate) {
                             next = Some(candidate);
                             break;
                         }
-                    } else {
-                        break;
+                    }
+                    next
+                } else {
+                    burst_candidate(store.reserved_eligible(now, |candidate| {
+                        if offered.iter().any(|id| candidate.starts_with(id))
+                            || outstanding
+                                .borrow()
+                                .iter()
+                                .any(|o| candidate.starts_with(&o.id))
+                            || (rolling.is_none() && !compatible(candidate))
+                        {
+                            return false;
+                        }
+                        if let Some(t) = &plan {
+                            !DispatchClaim::held(candidate)
+                                && planned_contact(t, store, candidate, now, key)
+                                    == Some(contact.trailing_zeros() as usize)
+                        } else {
+                            rolling.is_none()
+                                || alternate.is_some_and(|d| uses_alternate(candidate, d))
+                                    == (contact == ALTERNATE_CONTACT)
+                        }
+                    }))?
+                };
+                if let Some(next) = next {
+                    if rolling.is_some() && !compatible(&next) {
+                        break 'send;
+                    }
+                    if !discard_expired(store, &next, now, report_node, None)? {
+                        current = Some(next);
+                        continue 'send;
                     }
                 }
-                next
-            } else {
-                burst_candidate(store.reserved_eligible(now, |candidate| {
-                    plan.as_ref().is_none_or(|t| {
-                        !DispatchClaim::held(candidate)
-                            && planned_contact(t, store, candidate, now, key)
-                                == Some(contact.trailing_zeros() as usize)
-                    }) && !offered.iter().any(|id| candidate.starts_with(id))
-                        && transit_destination(&candidate[16..], relay_node).is_some()
-                        && custody_transfer(&candidate[16..]).is_ok_and(|ct| ct.is_some())
-                }))?
+            }
+            let Some(probe) = probe.as_ref() else {
+                break 'send;
             };
-            if let Some(next) = next {
-                if !discard_expired(store, &next, now, report_node, None)? {
-                    current = Some(next);
-                    continue;
+            // Poll both directions without holding a database transaction.
+            // The socket may be quiet while TLS still has an incoming signal.
+            let before = outstanding.borrow().len();
+            if !session.buffered() {
+                let phase = if room {
+                    "egress_idle"
+                } else {
+                    "egress_window_full"
+                };
+                let remaining = renew(idle)?.saturating_duration_since(Instant::now());
+                match trace_tcpcl(phase, || wait_duplex(probe, remaining)) {
+                    Ok(false) => continue,
+                    Err(e) if before == 0 && e.kind() == io::ErrorKind::UnexpectedEof => {
+                        break 'send
+                    }
+                    Err(e) => return Err(e),
+                    Ok(true) => {}
                 }
             }
+            trace_tcpcl("egress_wait_ccs", || {
+                duplex.receive_with_commit(&mut session.stream(), &local, &mut commit)
+            })?;
+            if outstanding.borrow().len() < before {
+                idle = Instant::now() + timeout;
+            }
         }
-        break;
     }
+    // Finish the already offered prefix on route changes or writer pressure.
     loop {
         let reply = replies.borrow_mut().pop_front();
         if let Some(reply) = reply {
             id += 1;
-            duplex.send_with_commit(&mut socket, &local, &peer, id, 4096, &reply, &mut commit)?;
+            duplex.send_with_commit(
+                &mut session.stream(),
+                &local,
+                &peer,
+                id,
+                4096,
+                &reply,
+                &mut commit,
+            )?;
         } else if outstanding.borrow().is_empty() {
             break;
         } else {
             trace_tcpcl("egress_wait_ccs", || {
-                duplex.receive_with_commit(&mut socket, &local, &mut commit)
+                duplex.receive_with_commit(&mut session.stream(), &local, &mut commit)
             })?;
         }
     }
@@ -2030,6 +2226,7 @@ fn forward_tcpcl_route(
     redial: &mut ContactRedial,
     burst: usize,
     scheduled: Option<&mut std::collections::VecDeque<i64>>,
+    rolling: Option<&RollingWindow>,
 ) -> std::io::Result<bool> {
     let Some(owned) = frame else { return Ok(false) };
     let frame = owned.as_ref();
@@ -2057,6 +2254,7 @@ fn forward_tcpcl_route(
         report_node,
         contact,
         scheduled,
+        rolling,
     )?;
     Ok(true)
 }
@@ -2287,6 +2485,22 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         return false;
     }
     let mut workers = Workers::default();
+    #[cfg(feature = "tcpcl")]
+    let rolling = {
+        let (Ok(slots), Ok(ms)) = (
+            configured_node("RUST_BPNODE_TCPCL_CUSTODY_WINDOW"),
+            configured_node("RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS"),
+        ) else {
+            return false;
+        };
+        let Ok(policy) = RollingWindow::parse(slots, ms, workers.stopping.clone()) else {
+            return false;
+        };
+        if policy.is_some() && tcpcl.is_none() {
+            return false;
+        }
+        policy
+    };
     let outbox = std::path::Path::new("rust-bpnode.db");
     let Ok(store) = Store::open(outbox) else {
         return false;
@@ -2406,7 +2620,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                 });
             }
             let local = local.clone();
-
+            let rolling = rolling.clone();
             if workers
                 .start(format!("bpnode-egress-{contact}"), move |stop| {
                     let mut redial = ContactRedial {
@@ -2463,6 +2677,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 &mut redial,
                                 batch,
                                 graph_mode.then_some(&mut scheduled),
+                                rolling.as_ref(),
                             )
                         });
                         let retry = result.as_ref().err().is_some_and(retry_queue_pressure);
@@ -4600,6 +4815,8 @@ mod tests {
             store.accept(f).unwrap();
             assert!(store.arm_peer_offer(f, "ipn:41.0", 10, 20).unwrap());
             subjects.push(CustodyOffer {
+                started: Instant::now(),
+                claim: None,
                 id: f[..16].try_into().unwrap(),
                 digest: Sha256::digest(f).into(),
                 destination: Ipn(if f[0] == 4 { 51 } else { 50 }, 1),
@@ -4628,6 +4845,172 @@ mod tests {
                 subjects.iter().any(|s| s.id[0] == f[0] && s.accepted),
                 !retained
             );
+        }
+    }
+
+    /// Validate both configuration boundaries and the fixed-mode default.
+    #[test]
+    fn rolling_window_bounds() {
+        let parse = |n, ms| RollingWindow::parse(n, ms, Default::default());
+        assert!(parse(None, None).unwrap().is_none());
+        assert_eq!(
+            parse(Some(1), None).unwrap().unwrap().lifetime,
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            parse(Some(4096), Some(u32::MAX as u64))
+                .unwrap()
+                .unwrap()
+                .slots,
+            4096
+        );
+        for (slots, ms) in [
+            (None, Some(1)),
+            (Some(0), None),
+            (Some(4097), None),
+            (Some(1), Some(0)),
+            (Some(2), Some(1 + u32::MAX as u64)),
+        ] {
+            assert!(parse(slots, ms).is_err());
+        }
+    }
+
+    /// Hold the first acceptance while returning later ones. An unrelated
+    /// signal must not free a slot. Disconnect, refusal and stop must never
+    /// release an unconfirmed subject or arm a subject not yet transmitted.
+    #[test]
+    fn rolling_refills_only_confirmed_slots_and_survives_loss() {
+        use bpsec_bplib_rust::{
+            custody::{encode_acceptance, encode_refusal, CustodyTransfer},
+            tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
+        };
+        use std::{
+            io::ErrorKind,
+            net::{TcpListener, TcpStream},
+            sync::{atomic::AtomicBool, Arc},
+        };
+        let now = dtn_now_ms().unwrap();
+        let transfer = |n| CustodyTransfer {
+            admin: Ipn(42, 0),
+            sequence_id: 17,
+            sequence_number: n,
+        };
+        for mode in ["complete", "lost", "refused", "stop", "deadline"] {
+            let store = Store::open(":memory:".as_ref()).unwrap();
+            let frames: Vec<_> = (0..4)
+                .map(|n| {
+                    let wire = Bundle {
+                        source: Ipn(42, 1),
+                        destination: Ipn(43, 1),
+                        report_to: Ipn(0, 0),
+                        creation_time_ms: now,
+                        sequence: n,
+                        lifetime_ms: 60_000,
+                        payload: b"persistent custody",
+                    }
+                    .encode_with_custody_crc32c(transfer(n));
+                    let frame = incoming_frame(&wire);
+                    store.accept(&frame).unwrap();
+                    frame
+                })
+                .collect();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stopping = Arc::new(AtomicBool::new(false));
+            let stop = stopping.clone();
+            let peer = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let probe = socket.try_clone().unwrap();
+                let mut stream = bpsec_bplib_rust::connection::DeadlineStream::new(
+                    &mut socket,
+                    Duration::from_secs(4),
+                )
+                .unwrap();
+                let local = SessionInit {
+                    keepalive_seconds: 0,
+                    segment_mru: 65536,
+                    transfer_mru: 65536,
+                    node_id: "ipn:43.0".into(),
+                };
+                let remote = handshake(&mut stream, false, &local).unwrap();
+                let check = |stream: &mut bpsec_bplib_rust::connection::DeadlineStream<'_>, n| {
+                    let (id, wire) = receive_bundle(stream, &local, 65536).unwrap();
+                    assert_eq!(id, n + 1);
+                    assert_eq!(
+                        bpsec_bplib_rust::bpsec::custody_transfer(&wire).unwrap(),
+                        Some(transfer(n))
+                    );
+                };
+                let signal =
+                    |stream: &mut bpsec_bplib_rust::connection::DeadlineStream<'_>, id, n| {
+                        let ccs = encode_acceptance(Ipn(43, 0), transfer(n), now, id).unwrap();
+                        send_bundle(stream, &remote, id, 4096, &ccs).unwrap();
+                    };
+                check(&mut stream, 0);
+                check(&mut stream, 1);
+                signal(&mut stream, 1, 99);
+                assert!(!wait_duplex(&probe, Duration::from_millis(25)).unwrap());
+                signal(&mut stream, 2, 1);
+                check(&mut stream, 2);
+                match mode {
+                    "complete" => {
+                        signal(&mut stream, 3, 2);
+                        check(&mut stream, 3);
+                        signal(&mut stream, 4, 3);
+                        signal(&mut stream, 5, 0);
+                    }
+                    "refused" => {
+                        let ccs = encode_refusal(Ipn(43, 0), transfer(2), now, 3).unwrap();
+                        send_bundle(&mut stream, &remote, 3, 4096, &ccs).unwrap();
+                        signal(&mut stream, 4, 0);
+                    }
+                    "stop" | "deadline" => {
+                        if mode == "stop" {
+                            stop.store(true, Ordering::Release);
+                        }
+                        probe
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        assert_eq!(probe.peek(&mut [0]).unwrap(), 0);
+                    }
+                    _ => {} // Disconnect with subjects 0 and 2 unconfirmed.
+                }
+            });
+            let life = if mode == "deadline" { 500 } else { 10_000 };
+            let policy = RollingWindow::parse(Some(2), Some(life), stopping).unwrap();
+            let result = send_connected_frame(
+                &store,
+                &frames[0],
+                TcpStream::connect(addr).unwrap(),
+                Duration::from_secs(3),
+                "ipn:42.0",
+                "ipn:43.0",
+                None,
+                1,
+                None,
+                PRIMARY_CONTACT,
+                None,
+                policy.as_ref(),
+            );
+            peer.join().unwrap();
+            match mode {
+                "complete" => result.unwrap(),
+                "stop" => assert_eq!(result.unwrap_err().kind(), ErrorKind::Interrupted),
+                "deadline" => assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut),
+                _ => assert!(result.is_err()),
+            }
+            for (n, frame) in frames.iter().enumerate() {
+                let released = mode == "complete" || n == 1 || (mode == "refused" && n == 0);
+                assert_eq!(store.is_pending(frame).unwrap(), !released, "{mode} {n}");
+                assert_eq!(
+                    store
+                        .oldest_eligible(now, |x| x == frame)
+                        .unwrap()
+                        .is_some(),
+                    mode != "complete" && n == 3,
+                    "{mode} {n}"
+                );
+            }
         }
     }
 
@@ -4752,6 +5135,7 @@ mod tests {
             None,
             PRIMARY_CONTACT,
             source.then_some(&mut ids),
+            None,
         )
         .is_err());
         peer.join().unwrap();
@@ -5326,6 +5710,7 @@ mod tests {
                 PRIMARY_CONTACT,
                 &mut ContactRedial::default(),
                 1,
+                None,
                 None
             )
             .unwrap());
@@ -5844,6 +6229,7 @@ mod tests {
             &mut ContactRedial::default(),
             1,
             None,
+            None,
         )
         .is_err());
 
@@ -5883,6 +6269,7 @@ mod tests {
             ALTERNATE_CONTACT,
             &mut ContactRedial::default(),
             1,
+            None,
             None,
         )
         .unwrap());

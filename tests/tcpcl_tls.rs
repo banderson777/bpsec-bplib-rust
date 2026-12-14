@@ -2,7 +2,7 @@
 //! Exercise RFC 9174 TLS with ephemeral certificates issued by the OpenSSL CLI.
 use bpsec_bplib_rust::{
     tcpcl::{receive_bundle, send_bundle, SessionInit},
-    tcpcl_tls::{credentials, negotiate},
+    tcpcl_tls::{credentials, negotiate, negotiate_session},
 };
 use std::{
     fs,
@@ -143,12 +143,25 @@ fn mutual_tls_binds_node_id_and_rejects_downgrade_or_wrong_trust_anchor() {
         std::thread::scope(|s| {
             let serving = s.spawn(move || -> std::io::Result<Vec<u8>> {
                 let local = session(advertised);
-                let (mut io, peer) = negotiate(b, false, &local, receiver)?;
+                let (mut io, peer) = negotiate_session(b, false, &local, receiver)?;
                 assert_eq!(peer.node_id, "ipn:10.0");
-                Ok(receive_bundle(&mut io, &local, 256)?.1)
+                if success {
+                    // One TLS write contains two keepalives. The second is already
+                    // decrypted even when the TCP socket has no further bytes.
+                    let mut first = [0];
+                    io.stream().read_exact(&mut first)?;
+                    assert_eq!(first, [4]);
+                    assert!(io.buffered());
+                }
+                Ok(receive_bundle(&mut io.stream(), &local, 256)?.1)
             });
-            let result = negotiate(a, true, &session("ipn:10.0"), sender)
-                .and_then(|(mut io, peer)| send_bundle(&mut io, &peer, 3, 3, b"secure transfer"));
+            let result =
+                negotiate(a, true, &session("ipn:10.0"), sender).and_then(|(mut io, peer)| {
+                    if success {
+                        io.write_all(&[4, 4])?;
+                    }
+                    send_bundle(&mut io, &peer, 3, 3, b"secure transfer")
+                });
             assert_eq!(result.is_ok(), success);
             let delivered = serving.join().unwrap();
             if success {

@@ -32,7 +32,7 @@ def rows(database, sql):
 
 
 def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='legacy',
-               ingress_bundles=None, ingress_timeout_ms=None):
+               ingress_bundles=None, ingress_timeout_ms=None, rolling_window=None, egress_timeout_ms=None):
     """Build and launch one keyless native cFS custodian for adjacent C peers."""
     from test_hdtn_custody import stop_station
     (rust / 'cf').mkdir(parents=True)
@@ -52,6 +52,10 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
                RUST_BPNODE_CUSTODY_RETRY_MS=str(retry_ms),
                RUST_BPNODE_TCPCL_TIMEOUT_MS='5000', CFE_RAM_MOUNT='/ram4')
     env['RUST_BPNODE_TCPCL_SESSION_BUNDLES'] = str(session_bundles)
+    if rolling_window is not None:
+        env['RUST_BPNODE_TCPCL_CUSTODY_WINDOW'] = str(rolling_window)
+    if egress_timeout_ms is not None:
+        env['RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS'] = str(egress_timeout_ms)
     if ingress_bundles is not None:
         env['RUST_BPNODE_TCPCL_INGRESS_BUNDLES'] = str(ingress_bundles)
     if ingress_timeout_ms is not None:
@@ -59,8 +63,11 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
     if trace:
         env['RUST_BPNODE_TCPCL_TRACE'] = '1'
     corelog = stack.enter_context((rust / 'core.log').open('wb'))
+    # Keep cFE console writes out of Rust's stderr trace. A console line
+    # inserted mid-record would corrupt timings and custody correlations.
+    console = stack.enter_context((rust / 'console.log').open('wb')) if trace else corelog
     relay = subprocess.Popen([build / 'install/cpu1/core-cpu1'], cwd=rust, env=env,
-                             stdout=corelog, stderr=corelog)
+                             stdout=console, stderr=corelog)
     stack.callback(stop_station, relay)
     return relay
 

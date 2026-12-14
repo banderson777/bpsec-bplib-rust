@@ -87,6 +87,7 @@ Network choices depend on the peer, delay and contact plan. Apply these separate
 
 | Opportunity | How to test it | Risk or stop condition |
 |---|---|---|
+| Reuse custody contacts | [Configure a rolling window](#persistent-duplex-custody) per sender. | Check that the peer can serve reverse signals throughout a long contact. |
 | Amortize session negotiation | `RUST_BPNODE_TCPCL_SESSION_BUNDLES` defaults to 1. Try 4 at compatible peers before increasing toward 32. | Some peers close after one transfer. Check custody response latency and fairness when many bundles share a contact. |
 | Keep an active C sender connected | Set `RUST_BPNODE_TCPCL_INGRESS_BUNDLES` (1–4096) and `RUST_BPNODE_TCPCL_INGRESS_TIMEOUT_MS` (1–4294967295). Each defaults to its corresponding session value. The [128-file run](validation/2026-12-12-c-interop/contact.md) used 256 and 30000 with 32 outbound offers and a 5000 ms ordinary timeout. | A completed admission can renew the shorter exchange deadline within the absolute lifetime. Partial input cannot. Include initial idle time in planning and reserve workers for other senders. Inspect `TCPCL_INGRESS` and custody counters before increasing limits. |
 | Slow or long-delay contacts | `RUST_BPNODE_TCPCL_TIMEOUT_MS` defaults to 1000. Both timeout and retry accept 1 to 4294967295 milliseconds. Budget for setup, serialization, propagation, peer durable admission and replies. | A short timeout creates reconnects. A long timeout holds resources during a failed exchange. Measure p95 and the slowest successful exchange. |
@@ -133,3 +134,48 @@ python3 examples/constellation/scenario.py "$run/coverage" \
 The [20-node supervisor](../examples/constellation/README.md) clears inherited node settings. It sets 5 ms pacing, a 3,000 ms timeout and a 5,000 ms retry interval. Use its CLI options for limits and session count. Inspect `result.json`, `samples.csv` and `memory.csv`. Keep the run directory private because it contains test keys.
 
 For a finite test with no planned expiry, stop injection and allow all planned contacts to drain. Require exact payloads at the intended destinations, no pending frames, retries, outstanding offers, staged handoffs or protected retry images in either database, and no active reservations. Retained digests are expected. If any check fails or latency, resource use or missed contacts increase beyond mission limits, restore the previous compatible settings and retest with the same traffic. Never delete custody records to make a test pass.
+
+## Persistent duplex custody
+
+Enable this on the sending Rust BPNode when the adjacent TCPCLv4 peer
+can process many transfers on the same socket and return custody signals
+on that connection. The native C sink in the [five-node comparison](validation/2026-12-12-c-interop/rolling.md)
+supports this mode. Start with these local test settings.
+
+```bash
+export RUST_BPNODE_TCPCL_CUSTODY_WINDOW=32
+export RUST_BPNODE_TCPCL_TIMEOUT_MS=5000
+export RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS=120000
+```
+
+* The window permits 1 to 4096 simultaneous custody offers per sender.
+  One is stop-and-wait on a reusable connection. The window overrides the
+  fixed outbound count for custody traffic. The source feeder window,
+  passive listener limits and durable custody retry remain independent.
+* Allow for round-trip time, storage, scheduling and signal aggregation.
+  The exchange timeout defaults to 1000 ms. Idle sessions wait up to
+  this timeout after a successful exchange. Later offers cannot renew
+  an older missing response. The hard lifetime defaults to 120000 ms
+  including negotiation. Both timers accept 1 through 4294967295 ms.
+  Configure the egress lifetime only with a window. Allow enough time
+  for the final offer. Invalid combinations fail egress startup.
+* A TCPCL transfer ACK leaves custody outstanding. Valid positive
+  responses retire matching durable subjects and free slots. Refusal
+  stops refill. Disconnect, shutdown or a lost response leaves unconfirmed
+  offers subject to durable retry and expiry. The worker services reverse
+  transfers during and between sends. It observes stop between exchanges
+  and during idle waits. A partial exchange remains timeout bounded.
+* SQLite holds the payloads. Size memory for compact receipt metadata
+  per worker in addition to the frame workspace. The window bounds
+  outstanding offers, not queued storage. Route eligibility, exact wire
+  size and contact availability are checked for each new offer. A different
+  destination sharing the same worker can end a session.
+* With `RUST_BPNODE_TCPCL_TRACE=1`, compare negotiated session counts,
+  repeated offers, elapsed time and memory. Rolling mode measures socket
+  waits in `egress_idle` when slots remain and `egress_window_full` when
+  full. The remaining `egress_wait_ccs` covers receive processing. Fixed
+  sessions can wait directly inside the receive operation.
+
+To restore fixed batches unset both `RUST_BPNODE_TCPCL_CUSTODY_WINDOW`
+and `RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS`, then restart the application.
+The fixed session count defaults to one.

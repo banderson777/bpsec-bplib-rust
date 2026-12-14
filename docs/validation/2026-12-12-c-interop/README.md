@@ -1,5 +1,7 @@
 # C and Rust interoperability on 12 December 2026
 
+See the [14 December persistent TCPCL follow-up](rolling.md) for the new C pins, rolling session settings and lost-signal recovery.
+
 See the [follow-up contact trace and operating settings](contact.md) for the cause of the 30-second stalls and the combined-profile comparison.
 
 **Historical baseline before the custody fixes.** Read the [rerun](recovery.md) for current results and deployment guidance. The original measurements below remain unchanged.
