@@ -10,7 +10,7 @@ checks. Run both before changing the forwarding or security policy.
 
 ## Mixed C and Rust EPP
 
-[Seven cases and reproduction instructions](docs/epp-interop.md) cover
+[Nine AlmaLinux cases and seven Ubuntu cases](docs/epp-interop.md) cover
 both endpoint directions, relay substitution, Software Bus delivery, C
 tag placements and lost custody responses. Run `examples/check_mixed_epp.py`
 with the matching C mission build. The ignored `mixed_file_node` case

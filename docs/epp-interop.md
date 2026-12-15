@@ -66,6 +66,84 @@ contact. The test constructs reciprocal ports from the C mission plan.
 An incoming primary can name the source administrative EID as Report-to.
 A zero creation time requires a decodable Bundle Age within the lifetime.
 
+## AlmaLinux 10.3 qualification, December 15, 2026
+
+All [nine mixed five-node cases](epp-alma10.csv) passed on one x86-64
+AlmaLinux VM with kernel FIPS mode enabled and SELinux enforcing. The
+driver used ordinary test processes on IPv4 loopback. This run did not
+verify a transition into the dedicated `bpnode_t` domain or establish
+FIPS certification. These are functional checks with no rate target.
+
+The build used [integration b6b6841](https://github.com/banderson777/bpsec-bplib-integration/commit/b6b6841a4616ff0717cd9f2bb906df3acb36a09b)
+with its recursive pins (BPNode fead9b5, BPLib 2ff9db7e, BSL 360b8ff and
+cFS 38dc973) and [Rust f2dee9b](https://github.com/banderson777/bpsec-bplib-rust/commit/f2dee9b6ac9ea66d7859db868f23130bf69d6241).
+The VM rebuilt BSL, the bridge and the native cFS mission from clean
+source archives using GCC 14.4.1, CMake 3.31.8, OpenSSL 3.5.10 and Rust
+1.100.1. The mission enabled EPP and LTP. The mixed cases selected direct
+EPI 4 with AES-256-GCM payload protection and a separate HMAC-SHA-512
+custody key for each hop.
+
+| Rust placement | Cases | Delivery and custody evidence |
+|---|---:|---|
+| Both endpoints | 1 | Three distinct 1,024-byte Software Bus bodies matched through three C relays. |
+| Last relay | 4 | Both C tag layouts passed with and without a missing custody signal. The C sink recovered all three files and EOF in each run. |
+| Source only | 2 | The C sink recovered the 64, 1,024 and 4,096-byte files and EOF with and without signal loss. |
+| Sink only | 2 | All four C records matched the input byte for byte in both tag layouts. |
+
+The endpoints and relay cases used native cFE throughout. Single Rust
+endpoints used the test-only file application described below. Each of
+the three fault runs logged exactly one dropped custody signal at node
+50. Each of the three appended-tag runs logged four appended tags. The
+two conditions overlap in one relay run. The source-loss case drops
+the final hop's response to a C relay.
+
+The driver required delivery and zero outstanding custody before shutdown.
+A separate read-only audit after shutdown ran SQLite `quick_check` on all
+55 stores (35 C stores and 20 Rust stores). It found no C custodial rows. Rust retained the expected
+receipt identities with no live frames, retries, pending acceptances,
+handoffs, protected copies or peer offers. The audit also checked the C
+signing and verification markers, fault counts, Software Bus completion
+and reconstructed files or records. The CSV includes no credentials,
+packet contents or private runtime paths.
+
+### Repeat the AlmaLinux checks
+
+Follow **Reproduce** below, including the seven original cases. In the
+Rust checkout run the two additional relay combinations serially. These
+separate the effects of the alternate tag layout and the dropped signal.
+
+```bash
+python3 examples/check_mixed_epp.py "$BPSEC_WORKSPACE" "$NATIVE" --case relay --append-tag
+python3 examples/check_mixed_epp.py "$BPSEC_WORKSPACE" "$NATIVE" --case relay --drop-ccs
+python3 examples/check_cfs_epp.py "$NATIVE/install/cpu1/core-cpu1" \
+  "$NATIVE/cfs/native/default/apps/bpnode/CMakeFiles/bpnode.dir/flags.make"
+cargo test --locked --no-default-features --features epp --lib --example cfs_bpnode_app
+```
+
+For the C suite configure the integration test targets explicitly.
+On AlmaLinux make the staged QCBOR library available under `lib64`
+throughout the build and tests.
+
+```bash
+cd "$BPSEC_WORKSPACE"
+export LD_LIBRARY_PATH="$PWD/BSL/testroot/usr/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cmake -S integration -B "$NATIVE/integration" \
+  -DBPNODE_ENABLE_EPP=ON -DBPNODE_ENABLE_LTP=ON \
+  -DBSL_BUILD="$PWD/BSL/build/default" -DCFS_BUILD="$NATIVE/cfs" \
+  -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build "$NATIVE/integration" -j4
+ctest --test-dir "$NATIVE/integration" --no-tests=error --output-on-failure --timeout 180
+```
+
+All 48 configured CTest cases passed, including the three Python custody
+security checks. The optional HDTN tests were outside this run. Rust
+passed 32 library and 16 example tests. Cargo marks `mixed_file_node`
+ignored for standalone execution. The mixed driver launched it directly.
+The independent three-core Rust Software Bus test delivered three messages
+and drained six stores. The builds emitted warnings for an unused BPLib
+parameter, a signedness comparison in a C regression and two deprecated
+Rust atomic calls. No source fixes were needed.
+
 ## Reproduce
 
 Use matching C integration, BPNode and Rust sources containing the mixed
@@ -97,7 +175,7 @@ and `--timeout` to extend the 70-second delivery and drain deadline.
 Use `--evidence /new/private/directory` only for local diagnostics.
 It preserves keys and plaintext alongside logs. Never publish this tree.
 
-## Test record, December 15, 2026
+## Ubuntu test record, December 15, 2026
 
 Ubuntu 26.04 on WSL2, local IPv4 loopback, no simulated light time,
 scheduled outage, competing workload or imposed rate limit. The fault
