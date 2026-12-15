@@ -33,9 +33,18 @@ impl LunarPair {
             .ok_or("lunar pair must be 1 through 4")
     }
 
+    /// Source and destination application EIDs for this mission pair.
+    /// Convergence layers use the same assignment as endpoint protection.
+    pub fn endpoints(self) -> (Ipn, Ipn) {
+        (
+            Ipn(9 + u64::from(self.0), 1),
+            Ipn(49 + u64::from(self.0), 1),
+        )
+    }
+
     /// Check both application services independently of the BCB security source.
     fn permits(self, source: Ipn, destination: Ipn) -> bool {
-        source == Ipn(9 + u64::from(self.0), 1) && destination == Ipn(49 + u64::from(self.0), 1)
+        (source, destination) == self.endpoints()
     }
 }
 const PARAMETERS: &[u8] = &[0x82, 2, 3, 0x82, 4, 7, 0x81, 0x81, 0x82, 1, 0x50];

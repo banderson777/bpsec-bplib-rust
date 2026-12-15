@@ -1,5 +1,13 @@
 # Rust BPNode and BPLib test cases
 
+## Protected direct EPP
+
+[Configuration, assumptions, per-test results and commands](docs/epp-custody.md)
+cover the three-process loss and restart test, authenticated custody
+signal matching, transactional admission failures and the native three-core
+Software Bus test. The packet shims and the real cFE run are separate
+checks. Run both before changing the forwarding or security policy.
+
 ## Optional EPP tests
 
 See [packet profiles and test instructions](docs/epp.md) for direct BP,

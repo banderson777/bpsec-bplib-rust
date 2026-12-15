@@ -72,8 +72,12 @@ channel also set `RUST_BPNODE_LTP_ENGINE_ID` for outgoing traffic,
 traffic as in [the LTP guide](ltp.md). LTP uses temporary sender ports.
 An EPP request with an absent feature fails startup.
 
-Use Rust packet workers only for static plaintext, noncustodial endpoints.
-Do not combine them with TCPCL security, routing tables or transit.
+For direct EPP, [protected custody and transit](epp-custody.md) are available
+through explicit Rust role, neighbor and key settings. The following
+restrictions apply to the original plaintext profile and LTP inside EPP.
+
+With no protected role, use static plaintext, noncustodial endpoints only.
+Do not combine that profile with TCPCL security, routing tables or transit.
 Drain the previous queue before switching. A successful direct write
 retires an ordinary Rust queue entry even if a later link failure loses
 the packet. LTP waits for a matching reception report. Existing custodial

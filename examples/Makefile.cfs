@@ -80,3 +80,9 @@ cfs_bpnode_route:
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) $(BPNODE_FLAGS) -c \
 		-o "$(RUST_TARGET_DIR)/rust_bp_route.o" examples/cfs_bpnode_route.c
 	cd "$(RUST_TARGET_DIR)" && "$(ELF2CFETBL)" rust_bp_route.o
+
+# Independent Software Bus producer/consumer used by check_cfs_epp.py.
+.PHONY: cfs_epp_bus_test
+cfs_epp_bus_test:
+	test -n "$(EPP_TEST_MODULE)"
+	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared -o "$(EPP_TEST_MODULE)" examples/epp_bus_test.c

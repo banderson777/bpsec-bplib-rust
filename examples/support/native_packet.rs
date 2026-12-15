@@ -12,7 +12,7 @@ use std::{io, net::SocketAddrV4};
 /// Direct EPP has a single bidirectional packet channel. Keep the socket
 /// alive until both worker owners stop. Reconfiguration requires a restart.
 #[cfg(feature = "epp")]
-fn channel() -> io::Result<Arc<epp::Channel>> {
+pub(super) fn channel() -> io::Result<Arc<epp::Channel>> {
     static OWNER: Mutex<Weak<epp::Channel>> = Mutex::new(Weak::new());
     let mut guard = OWNER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(link) = guard.upgrade() {

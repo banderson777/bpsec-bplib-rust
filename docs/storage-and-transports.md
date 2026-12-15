@@ -37,6 +37,10 @@ The independent `BPNODE_LTP` and `BPNODE_EPP` switches default to 0. STCP, TCPCL
 
 For resource profiles, sizing examples, and deployment checks, see the [BPNode user manual](user-manual.md).
 
+For [protected direct EPP](epp-custody.md), assign a role and configure
+the endpoint and per-hop keys. Size storage for pending source ciphertext,
+relay handoffs and duplicate history. Keep the databases across restarts.
+
 ## Queue limits
 
 Set variables **before starting the node**, consistently on every process that writes the same queue, including enqueue tools. Stop all writers before changing policy. Embedded applications can use `Store::open_with_policy` or `RelayStore::open_with_limit`. Omitted settings preserve the original behavior. Zero and invalid values are rejected.

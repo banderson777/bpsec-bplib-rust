@@ -278,20 +278,23 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
     } else {
         max_wire
     };
-    let accepted = flight_ingress::admit_bounded(
-        &store,
-        &Bundle {
-            destination: Ipn(dest, 1),
-            source: Ipn(source, 1),
-            report_to: Ipn(report_to, 0),
-            creation_time_ms,
-            sequence,
-            lifetime_ms,
-            payload: unsafe { std::slice::from_raw_parts(data, len) },
-        },
-        max_wire,
-    )
-    .is_ok();
+    let bundle = Bundle {
+        destination: Ipn(dest, 1),
+        source: Ipn(source, 1),
+        report_to: Ipn(report_to, 0),
+        creation_time_ms,
+        sequence,
+        lifetime_ms,
+        payload: unsafe { std::slice::from_raw_parts(data, len) },
+    };
+    let admit = || {
+        #[cfg(feature = "epp")]
+        if std::env::var_os("RUST_BPNODE_EPP_ROLE").is_some() {
+            return secure_epp::admit(&store, &bundle);
+        }
+        flight_ingress::admit_bounded(&store, &bundle, max_wire)
+    };
+    let accepted = admit().is_ok();
     if accepted {
         events::SEND.notify();
     }
@@ -877,7 +880,7 @@ fn transit_metadata(wire: &[u8]) -> Result<Bundle<'_>, &'static str> {
 }
 
 /// Match only the explicitly allowed transit destination.
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 fn transit_destination(wire: &[u8], configured: Option<u64>) -> Option<u64> {
     configured
         .filter(|node| transit_metadata(wire).is_ok_and(|bundle| bundle.destination.0 == *node))
@@ -940,13 +943,14 @@ fn return_route(node: u64, peer: &str) -> std::io::Result<bool> {
 }
 
 #[derive(Copy, Clone)]
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 enum CustodyScope {
     Destination(u64),
+    #[cfg(feature = "tcpcl")]
     RecordedOffers,
 }
 
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 impl From<u64> for CustodyScope {
     /// Restrict a legacy return path to its configured final destination.
     fn from(d: u64) -> Self {
@@ -990,7 +994,7 @@ fn peer_transit_destination(local: &str, peer: &str) -> std::io::Result<Option<u
 }
 
 /// Prepare a plain transit bundle once per send attempt, preserving the queued wire.
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 fn transit_wire(
     store: &Store,
     frame: &[u8],
@@ -1155,7 +1159,7 @@ fn legacy_ccs() -> std::io::Result<Option<Ipn>> {
 }
 
 /// Build a custody reply using the configured peer wire profile.
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 fn custody_reply(
     local: Ipn,
     transfer: bpsec_bplib_rust::custody::CustodyTransfer,
@@ -1561,7 +1565,7 @@ fn burst_candidate(
 /// Materialize the first BCB once. On retransmission recover its exact wire
 /// representation across restarts, authenticating it under the current policy.
 /// This never exports source key material to an intermediate relay.
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 fn protected_source_image(
     store: &Store,
     frame: &[u8],
@@ -2033,7 +2037,7 @@ fn send_connected_frame(
 }
 
 /// Validate the source, destination, and lifetime before acting on a custody signal.
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 fn current_custody_signals(
     wire: &[u8],
     downstream: Ipn,
@@ -2066,7 +2070,7 @@ fn current_custody_signals(
 /// Apply a late custody signal only to records offered to this peer. Static
 /// routes also require their configured destination. Old queues without an
 /// offer association remain retained until a retry records the peer or expiry.
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 fn apply_transit_ccs(
     store: &Store,
     wire: &[u8],
@@ -2095,6 +2099,7 @@ fn apply_transit_ccs(
             })
         };
         let frame = match scope {
+            #[cfg(feature = "tcpcl")]
             CustodyScope::RecordedOffers => store.matching_subject(Some(&peer), matches),
             CustodyScope::Destination(destination) => {
                 store.matching_subject(Some(&peer), |frame| {
@@ -2464,9 +2469,39 @@ fn flush_native_handoffs(input: &Store, output: &Store) -> std::io::Result<bool>
 #[path = "support/native_packet.rs"]
 mod native_packet;
 
+#[cfg(feature = "epp")]
+#[path = "support/secure_epp.rs"]
+mod secure_epp;
+
+/// Keep cFE route-table identities aligned with protected EPP before
+/// admitting or delivering a bundle. Other profiles keep their own checks.
+#[no_mangle]
+pub extern "C" fn RustBpNode_PacketRoute(local: u64, destination: u64) -> bool {
+    if std::env::var_os("RUST_BPNODE_EPP_ROLE").is_none() {
+        return true;
+    }
+    #[cfg(feature = "epp")]
+    {
+        secure_epp::route_matches(local, destination)
+    }
+    #[cfg(not(feature = "epp"))]
+    {
+        let _ = (local, destination);
+        false
+    }
+}
+
 /// EPP is always explicit. Missing features and unrecognized settings
 /// must not fall through to a plaintext TCP or unencapsulated LTP contact.
 fn packet_mode() -> Result<bool, ()> {
+    // A partial security configuration must not silently select a
+    // plaintext transport, even in a build with EPP compiled out.
+    if std::env::vars_os().any(|(k, _)| k.as_encoded_bytes().starts_with(b"RUST_BPNODE_EPP_")) {
+        #[cfg(not(feature = "epp"))]
+        return Err(());
+        #[cfg(feature = "epp")]
+        secure_epp::validate().map_err(|e| eprintln!("BPNode EPP: {e}"))?;
+    }
     match std::env::var("RUST_BPNODE_EPP") {
         Ok(v) if v == "1" && cfg!(feature = "epp") => Ok(true),
         Err(std::env::VarError::NotPresent) => Ok(false),
@@ -2704,6 +2739,15 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         let std::net::SocketAddr::V4(peer) = peer else {
             return false;
         };
+        #[cfg(feature = "epp")]
+        if epp && std::env::var_os("RUST_BPNODE_EPP_ROLE").is_some() {
+            if let Err(e) = secure_epp::sender(&mut workers, store, pacing) {
+                eprintln!("BPNode EPP egress: {e}");
+                return false;
+            }
+            *worker = Some(workers);
+            return true;
+        }
         if native_packet::sender(
             &mut workers,
             store,
@@ -3266,7 +3310,7 @@ fn transit_duplex_ccs() -> bool {
     std::env::var_os("RUST_BPNODE_TRANSIT_DUPLEX_CCS").is_some_and(|value| value == "1")
 }
 
-/// Assign stable downstream custody and stage both the upstream reply and forwarding.
+/// Preserve TCPCL admission limits while sharing the custody transaction with EPP.
 #[cfg(feature = "tcpcl")]
 fn stage_transit_custody(
     store: &Store,
@@ -3276,6 +3320,32 @@ fn stage_transit_custody(
     now: u64,
     duplex: bool,
     retry_key: Option<&[u8; 32]>,
+) -> std::io::Result<Option<Vec<u8>>> {
+    stage_bounded_transit(
+        store,
+        wire,
+        local,
+        upstream,
+        now,
+        duplex,
+        retry_key,
+        usize::MAX,
+    )
+}
+
+/// Assign stable downstream custody and check the forwarded image before
+/// committing a handoff. A packet-size failure rolls back the allocation
+/// and must never cause the receiver to return an upstream acceptance.
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
+fn stage_bounded_transit(
+    store: &Store,
+    wire: &[u8],
+    local: Ipn,
+    upstream: Ipn,
+    now: u64,
+    duplex: bool,
+    retry_key: Option<&[u8; 32]>,
+    max_wire: usize,
 ) -> std::io::Result<Option<Vec<u8>>> {
     use bpsec_bplib_rust::{
         bpsec::{custody_transfer, prepare_forwarding, replace_custody, validate_reception},
@@ -3335,8 +3405,13 @@ fn stage_transit_custody(
                 store.restore_transit_age(&mut frame)?;
             }
             let received = store.receipt_time_ms(&frame)?.unwrap_or(now);
-            prepare_forwarding(&frame[frame_id.len()..], now.saturating_sub(received), now)
-                .map_err(io::Error::other)?;
+            if prepare_forwarding(&frame[frame_id.len()..], now.saturating_sub(received), now)
+                .map_err(io::Error::other)?
+                .len()
+                > max_wire
+            {
+                return Err(io::Error::other("transit image exceeds contact limit"));
+            }
             let reply = custody_reply(
                 local,
                 transfer,
@@ -3385,7 +3460,7 @@ fn incoming_frame(wire: &[u8]) -> Vec<u8> {
 /// contact. For duplex delivery the sender retains its copy until it gets
 /// the CCS. A repeated offer after disconnect regenerates the acceptance
 /// without creating a second local queue entry (§4.3.6).
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "epp"))]
 fn stage_custody_reply(
     store: &Store,
     wire: &[u8],
@@ -3545,6 +3620,19 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         let std::net::SocketAddr::V4(local) = address else {
             return false;
         };
+        #[cfg(feature = "epp")]
+        if epp && std::env::var_os("RUST_BPNODE_EPP_ROLE").is_some() {
+            return match secure_epp::receiver(pacing) {
+                Ok(active) => {
+                    *worker = Some(active);
+                    true
+                }
+                Err(e) => {
+                    eprintln!("BPNode EPP ingress: {e}");
+                    false
+                }
+            };
+        }
         return match native_packet::receiver(local, ltp_peer, epp, pacing) {
             Ok(active) => {
                 *worker = Some(active);

@@ -1,0 +1,440 @@
+//! Exercise actual native entry points in separate processes so each node
+//! owns its environment, contact gates, UDP endpoints and SQLite files.
+use super::*;
+use std::{
+    fs,
+    net::UdpSocket,
+    path::PathBuf,
+    process::{Child, Command},
+};
+
+/// Publish exactly once. The marker survives the receiver restart.
+extern "C" fn publish(data: *const u8, n: usize) -> i32 {
+    // The delivery callback grants read access until this function returns.
+    let b = unsafe { std::slice::from_raw_parts(data, n) };
+    if b.is_empty() || b != payload(b[0]) || fs::write(format!("received-{}", b[0]), b).is_err() {
+        return -1;
+    }
+    if fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(format!("once-{}", b[0]))
+        .is_err()
+    {
+        let _ = fs::write("duplicate", []);
+        return -1;
+    }
+    n as i32
+}
+
+/// Vary the encoded header size and include a near-limit payload.
+fn payload(index: u8) -> Vec<u8> {
+    vec![
+        index;
+        match index {
+            1 => 29,
+            2 => 512,
+            _ => 16_500,
+        }
+    ]
+}
+
+/// A private test invocation hosts one node. Use the normal cFE admission
+/// API, including its durable sequence allocator and encrypted size check.
+fn node() {
+    let p = Plan::read().unwrap();
+    assert!(RustBpNode_PacketRoute(p.local.0, p.dest.0));
+    assert!(!RustBpNode_PacketRoute(999, p.dest.0));
+    if p.role != Role::Destination {
+        assert!(!RustBpNode_PacketRoute(p.local.0, 999));
+    }
+    assert!(RustBpNode_StartEgress());
+    assert!(RustBpNode_StartIngress());
+    if p.role == Role::Source && !Path::new("fed").exists() {
+        let send = |data: &[u8]| unsafe { RustBpNode_Admit(data.as_ptr(), data.len(), 10, 50) };
+        assert!(!send(&vec![1; MAX_BUNDLE]));
+        for i in 1..=3 {
+            assert!(send(&payload(i)))
+        }
+        fs::write("fed", []).unwrap();
+    }
+    let start = Instant::now();
+    while !Path::new("stop").exists() {
+        if p.role == Role::Destination {
+            assert!(RustBpNode_Deliver(50, publish) >= 0);
+        }
+        assert!(start.elapsed() < Duration::from_secs(45));
+        thread::sleep(Duration::from_millis(3));
+    }
+    RustBpNode_StopEgress();
+    RustBpNode_StopIngress();
+    let budget = Budget::node().unwrap().usage();
+    assert_eq!((budget.current, budget.outbound, budget.waiting), (0, 0, 0));
+}
+
+/// Return retained payloads, retry deadlines, peer grants, ciphertext
+/// and staged work. A missing database never counts as drained.
+fn state(path: &Path) -> Option<[i64; 5]> {
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    db.query_row(
+        "SELECT count(frame),(SELECT count(*) FROM custody_retry),
+        (SELECT count(*) FROM custody_offer_peers),(SELECT count(*) FROM custody_protected_wire),
+        (SELECT count(*) FROM report_handoff) FROM records",
+        [],
+        |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]),
+    )
+    .ok()
+}
+
+/// Kill any remaining test processes if an assertion or deadline fires.
+struct Nodes(Vec<(PathBuf, Child)>);
+impl Drop for Nodes {
+    /// Terminate only the children spawned by this test.
+    fn drop(&mut self) {
+        for (_, c) in &mut self.0 {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+impl Nodes {
+    /// Request the ordinary worker shutdown and bound the join.
+    fn stop(&mut self) {
+        for (dir, _) in &self.0 {
+            fs::write(dir.join("stop"), []).unwrap();
+        }
+        let start = Instant::now();
+        for (dir, c) in &mut self.0 {
+            loop {
+                if let Some(status) = c.try_wait().unwrap() {
+                    assert!(status.success());
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                thread::sleep(Duration::from_millis(10));
+            }
+            fs::remove_file(dir.join("stop")).unwrap();
+        }
+        self.0.clear();
+    }
+}
+
+/// Two packet shims observe both directions. Withhold all authentic
+/// acceptances until restart and inject altered signals instead. Confirm
+/// end-to-end confidentiality, exact retries, replay suppression and drain.
+#[test]
+fn protected_chain() {
+    if env::var_os("TEST_EPP_NODE").is_some() {
+        node();
+        return;
+    }
+    let root = env::temp_dir().join(format!(
+        "bp-epp-{}-{}",
+        std::process::id(),
+        dtn_now_ms().unwrap()
+    ));
+    fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let mut sockets: Vec<_> = (0..6)
+        .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let addr: Vec<_> = sockets.iter().map(|s| s.local_addr().unwrap()).collect();
+    let shims = sockets.split_off(4);
+    for sock in &shims {
+        sock.set_nonblocking(true).unwrap();
+    }
+    drop(sockets);
+    let roles = ["source", "relay", "destination"];
+    for role in roles {
+        fs::create_dir(root.join(role)).unwrap();
+    }
+    for (name, key) in [
+        ("payload", vec![17; 32]),
+        ("first", vec![21; 64]),
+        ("second", vec![22; 64]),
+    ] {
+        fs::write(root.join(name), key).unwrap();
+    }
+    let mut original = std::collections::BTreeMap::new();
+    let mut replayed = std::collections::BTreeSet::new();
+    let mut rejected = [0; 2];
+    for restart in [false, true] {
+        let mut nodes = Nodes(Vec::new());
+        for (i, role) in roles.into_iter().enumerate().rev() {
+            let mut cmd = Command::new(env::current_exe().unwrap());
+            let dir = root.join(role);
+            cmd.arg("--exact")
+                .arg("secure_epp::tests::protected_chain")
+                .arg("--nocapture")
+                .current_dir(&dir)
+                .env("TEST_EPP_NODE", "1")
+                .env("RUST_BPNODE_EPP", "1")
+                .env("RUST_BPNODE_EPP_ROLE", role)
+                .env("RUST_BPNODE_EPP_RELAY_NODE", "20")
+                .env("RUST_BPNODE_CUSTODY_RETRY_MS", "150")
+                .env("RUST_BPNODE_LISTEN", addr[[0, 2, 3][i]].to_string())
+                .env("RUST_BPNODE_PEER", addr[[4, 5, 5][i]].to_string());
+            if i != 1 {
+                cmd.env("RUST_BPNODE_EPP_BCB_KEY_FILE", root.join("payload"));
+            }
+            if i != 0 {
+                cmd.env(
+                    "RUST_BPNODE_EPP_UPSTREAM_BIB_KEY_FILE",
+                    root.join(if i == 1 { "first" } else { "second" }),
+                );
+            }
+            if i != 2 {
+                cmd.env(
+                    "RUST_BPNODE_EPP_DOWNSTREAM_BIB_KEY_FILE",
+                    root.join(if i == 1 { "second" } else { "first" }),
+                );
+            }
+            if i == 1 {
+                cmd.env("RUST_BPNODE_EPP_UPSTREAM_LISTEN", addr[1].to_string())
+                    .env("RUST_BPNODE_EPP_UPSTREAM_PEER", addr[4].to_string());
+            }
+            nodes.0.push((dir, cmd.spawn().unwrap()));
+        }
+        let start = Instant::now();
+        loop {
+            for (_, c) in &mut nodes.0 {
+                assert!(c.try_wait().unwrap().is_none(), "worker exited");
+            }
+            for (i, s) in shims.iter().enumerate() {
+                let mut buf = [0u8; MAX_BUNDLE + 9];
+                let (n, from) = match s.recv_from(&mut buf) {
+                    Ok(v) => v,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(e) => panic!("{e}"),
+                };
+                let data = &mut buf[..n];
+                let wire = bpsec_bplib_rust::epp::decapsulate(
+                    data,
+                    bpsec_bplib_rust::epp::Protocol::Bundle,
+                )
+                .unwrap()
+                .unwrap();
+                if from == addr[2 * i] {
+                    let ct = bpsec::custody_transfer(wire).unwrap().unwrap();
+                    assert_eq!(ct.admin, Ipn([10, 20][i], 0));
+                    let opened =
+                        bpsec::unprotect_for_pair_delivery(&[17; 32], wire, lunar_pair().unwrap())
+                            .unwrap();
+                    let b = decode_local_data(&opened).unwrap();
+                    assert_eq!(b.payload, payload(b.payload[0]));
+                    assert!(!wire
+                        .windows(b.payload.len())
+                        .any(|slice| slice == b.payload));
+                    let k = (i, b.sequence);
+                    if restart {
+                        assert_eq!(original.get(&k).unwrap(), data);
+                        replayed.insert(k);
+                    } else if let Some(prior) = original.insert(k, data.to_vec()) {
+                        assert_eq!(prior, data);
+                    }
+                    s.send_to(data, addr[2 * i + 1]).unwrap();
+                } else {
+                    assert_eq!(from, addr[2 * i + 1]);
+                    let mac = [if i == 0 { 21 } else { 22 }; 64];
+                    verify_payload_bib_with_scope(
+                        wire,
+                        &mac,
+                        Ipn([20, 50][i], 0),
+                        IntegrityScope::FULL,
+                    )
+                    .unwrap();
+                    if !restart {
+                        // Drop the real packet and corrupt its authenticated content.
+                        data[n - 2] ^= 1;
+                        rejected[i] += 1;
+                    }
+                    s.send_to(data, addr[2 * i]).unwrap();
+                }
+            }
+            if (1..=3).all(|i| root.join(format!("destination/once-{i}")).exists()) {
+                let pending = |role: &str| state(&root.join(role).join("rust-bpnode.db"));
+                if !restart
+                    && rejected.iter().all(|n| *n >= 4)
+                    && pending("source") == Some([3, 3, 3, 3, 0])
+                    && pending("relay") == Some([3, 3, 3, 0, 0])
+                {
+                    break;
+                }
+                if restart
+                    && replayed.len() == 6
+                    && roles.iter().all(|r| {
+                        pending(r) == Some([0; 5])
+                            && state(&root.join(r).join(INBOX)) == Some([0; 5])
+                    })
+                {
+                    break;
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(18),
+                "restart={restart} packets={} replays={} signals={rejected:?} root={root:?}",
+                original.len(),
+                replayed.len()
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        nodes.stop();
+        // Do not forward packets from the old socket generation after restart.
+        for s in &shims {
+            while s.recv_from(&mut [0; 1]).is_ok() {}
+        }
+    }
+    assert!(!root.join("destination/duplicate").exists());
+    for i in 1..=3 {
+        assert_eq!(
+            fs::read(root.join(format!("destination/received-{i}"))).unwrap(),
+            payload(i)
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Make a pending CRC-protected source frame with a known transfer number.
+fn subject() -> (Vec<u8>, CustodyTransfer) {
+    let transfer = CustodyTransfer {
+        admin: Ipn(10, 0),
+        sequence_id: 1,
+        sequence_number: 23,
+    };
+    let wire = Bundle {
+        source: Ipn(10, 1),
+        destination: Ipn(50, 1),
+        report_to: Ipn(0, 0),
+        creation_time_ms: 1000,
+        lifetime_ms: 300_000,
+        sequence: 23,
+        payload: b"authenticated sensor data",
+    }
+    .encode_with_custody_crc32c(transfer);
+    (incoming_frame(&wire), transfer)
+}
+
+/// Check direct operation without a relay. An unsigned or mismatched CCS
+/// cannot retire a retained item, even when its sequence number is valid.
+#[test]
+fn only_a_fresh_signed_acceptance_for_an_actual_offer_releases() {
+    let (frame, transfer) = subject();
+    let db = Store::open(Path::new(":memory:")).unwrap();
+    db.accept(&frame).unwrap();
+    let mac = [19; 64];
+    let local = Ipn(10, 0);
+    let peer = Ipn(50, 0);
+    let p = Plan {
+        role: Role::Source,
+        source: Ipn(10, 1),
+        dest: Ipn(50, 1),
+        local,
+        upstream: None,
+        downstream: Some(peer),
+    };
+    let issue = |from, ct, accepted| custody_reply(from, ct, p.dest, 1100, 7, accepted).unwrap();
+    let sign =
+        |wire: &[u8]| add_payload_bib_with_scope(wire, &mac, peer, IntegrityScope::FULL).unwrap();
+    let ok = issue(peer, transfer, true);
+    let signed = sign(&ok);
+    signal(&db, &p, &mac, &signed, 1200).unwrap();
+    assert!(db.is_pending(&frame).unwrap());
+    assert!(db.arm_peer_offer(&frame, "ipn:50.0", 1200, 2200).unwrap());
+    assert!(signal(&db, &p, &mac, &ok, 1201).is_err());
+    assert!(signal(&db, &p, &[7; 64], &signed, 1201).is_err());
+    assert!(signal(&db, &p, &mac, &signed, u64::MAX).is_err());
+    assert!(signal(
+        &db,
+        &p,
+        &mac,
+        &sign(&issue(Ipn(51, 0), transfer, true)),
+        1201
+    )
+    .is_err());
+    let weak = bpsec_bplib_rust::bib::add_payload_bib(&ok, &mac, peer).unwrap();
+    assert!(signal(&db, &p, &mac, &weak, 1201).is_err());
+    for other in [
+        issue(peer, transfer, false),
+        issue(
+            peer,
+            CustodyTransfer {
+                sequence_number: 24,
+                ..transfer
+            },
+            true,
+        ),
+    ] {
+        signal(&db, &p, &mac, &sign(&other), 1201).unwrap();
+        assert!(db.is_pending(&frame).unwrap());
+    }
+    signal(&db, &p, &mac, &signed, 1201).unwrap();
+    assert!(!db.is_pending(&frame).unwrap());
+    signal(&db, &p, &mac, &signed, 1201).unwrap();
+}
+
+/// Prove that an invalid payload tag or wrong predecessor never results
+/// in an acceptance. A failed relay-size check must leave no staged work
+/// and a subsequent valid offer must still be admissible.
+#[test]
+fn admission_failures_are_atomic() {
+    let (frame, ct) = subject();
+    let db = Store::open(Path::new(":memory:")).unwrap();
+    let key = [9; 32];
+    let wire = bpsec::protect(&key, &frame[16..]).unwrap();
+    let mut p = Plan {
+        role: Role::Destination,
+        source: Ipn(10, 1),
+        dest: Ipn(50, 1),
+        local: Ipn(50, 0),
+        upstream: Some(ct.admin),
+        downstream: None,
+    };
+    assert!(accept(&db, &p, Some(&key), &frame[16..], 1200).is_err());
+    assert!(accept(&db, &p, Some(&[5; 32]), &wire, 1200).is_err());
+    assert!(accept(&db, &p, Some(&key), &wire, 301001).is_err());
+    let mut bad = wire.clone();
+    let index = bad.len() - 2;
+    bad[index] ^= 1;
+    assert!(accept(&db, &p, Some(&key), &bad, 1200).is_err());
+    p.upstream = Some(Ipn(11, 0));
+    assert!(accept(&db, &p, Some(&key), &wire, 1200).is_err());
+    assert!(db.oldest().unwrap().is_none());
+    p.upstream = Some(ct.admin);
+    let ccs = accept(&db, &p, Some(&key), &wire, 1200).unwrap();
+    assert!(current_custody_signals(&ccs, p.local, ct.admin, 1201).is_ok());
+    let queued = db.oldest().unwrap().unwrap();
+    assert_eq!(
+        decode_local_data(&queued[16..]).unwrap().payload,
+        b"authenticated sensor data"
+    );
+    let relay = Store::open(Path::new(":memory:")).unwrap();
+    let output = Store::open(Path::new(":memory:")).unwrap();
+    assert!(stage_bounded_transit(
+        &relay,
+        &wire,
+        Ipn(20, 0),
+        ct.admin,
+        1200,
+        true,
+        None,
+        wire.len() - 1
+    )
+    .is_err());
+    assert!(!relay.try_flush_report_handoff(&output).unwrap());
+    assert!(stage_bounded_transit(
+        &relay,
+        &wire,
+        Ipn(20, 0),
+        ct.admin,
+        1201,
+        true,
+        None,
+        MAX_BUNDLE
+    )
+    .unwrap()
+    .is_some());
+    assert!(relay.try_flush_report_handoff(&output).unwrap());
+    assert!(output.oldest().unwrap().is_some());
+}
