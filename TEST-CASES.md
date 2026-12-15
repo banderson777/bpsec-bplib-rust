@@ -1,5 +1,22 @@
 # Rust BPNode and BPLib test cases
 
+## Optional LTP/UDP tests
+
+See [builds, lab assumptions and reproduction steps](docs/ltp.md). Run
+`cargo test --locked --no-default-features --features ltp --lib ltp::tests`
+on Linux. The four tests require no external peer.
+
+| Test | Expected result |
+| --- | --- |
+| `segment_vectors_and_bounds` | Exact SDNV bytes and boundary round trips. Reject malformed and mismatched reports. |
+| `retry_after_refusal_at_maximum_size` | Refuse the initial 17,000-byte block, then accept the retransmission. Reject larger blocks. |
+| `replay_keeps_serial_and_does_not_readmit` | Reuse the same report after a duplicate. A report ACK cancels the timer. Reject conflicting data. |
+| `link_report_cannot_release_a_custody_offer` | Reject oversize admission and preserve an existing durable custody obligation across transport selection. |
+
+The native cFS smoke cases check the Software Bus, scheduled contact opening,
+three ADUs, restart and empty queues with Rust loopback and a C transport peer.
+The feature script also checks compiler input files for LTP exclusion and inclusion.
+
 ## December 15 receiver and handover checks
 
 See the [standards matrix](docs/standards-profiles.md) for both BCB tag

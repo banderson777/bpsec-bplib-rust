@@ -36,13 +36,34 @@ echo 'CFE_APP, bp_smoke, RustBp_SmokeMain, BP_SMOKE, 60, 65536, 0x0, 0;' >> "$st
 address=$(python3 - <<'PYCODE'
 import socket
 
-with socket.socket() as sock:
+import os
+with socket.socket(type=socket.SOCK_DGRAM if os.getenv("BP_TEST_LTP") else socket.SOCK_STREAM) as sock:
     sock.bind(("127.0.0.1", 0))
     print("127.0.0.1:" + str(sock.getsockname()[1]))
 PYCODE
 )
-(cd "$stage" && env "${route_env[@]}" RUST_BPNODE_LISTEN="$address" RUST_BPNODE_PEER="$address" \
+# Only the first boot has an active contact. Optionally relay the encoded
+# bundles through the C LTP test peer before checking Software Bus delivery.
+link_env=()
+peer=$address
+if [[ ${BP_TEST_LTP:-} == 1 ]]; then
+    link_env=(RUST_BPNODE_LTP_ENGINE_ID=2097153 RUST_BPNODE_LTP_PEER_IP=127.0.0.1)
+    if [[ -n ${BP_TEST_LTP_RELAY:-} ]]; then
+        link_env+=(RUST_BPNODE_LTP_PEER_ID=2097154)
+        "$BP_TEST_LTP_RELAY" "${address##*:}" > "$stage/relay.log" &
+        relay_pid=$!
+        for _ in {1..100}; do
+            if grep -q '^port ' "$stage/relay.log"; then break; fi
+            sleep 0.02
+        done
+        peer=127.0.0.1:$(awk '/^port /{print $2}' "$stage/relay.log")
+    else
+        link_env+=(RUST_BPNODE_LTP_PEER_ID=2097153)
+    fi
+fi
+(cd "$stage" && env "${route_env[@]}" "${link_env[@]}" RUST_BPNODE_LISTEN="$address" RUST_BPNODE_PEER="$peer" \
     timeout --kill-after=2s 10s ./core-cpu1 >core.log 2>&1) || test "$?" = 124
+if [[ -n ${relay_pid:-} ]]; then wait "$relay_pid"; cat "$stage/relay.log"; fi
 grep -F 'RUST_BPNODE: command pipe ready' "$stage/core.log"
 grep -F 'RUST_BPNODE: Software Bus housekeeping smoke passed' "$stage/core.log"
 grep -F 'RUST_BPNODE: Software Bus delivery smoke passed' "$stage/core.log"

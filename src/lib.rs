@@ -9,6 +9,8 @@ pub mod custody;
 pub mod experimental_combined;
 pub mod flight_ingress;
 pub mod host_custody;
+#[cfg(feature = "ltp")]
+pub mod ltp;
 pub mod memory;
 pub mod relay_store;
 pub mod report_archive;

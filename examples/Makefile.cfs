@@ -27,7 +27,13 @@ BPNODE_FEATURES += --features tcpcl
 else ifneq ($(BPNODE_TCPCL),0)
 $(error BPNODE_TCPCL must be 0 or 1)
 endif
-ifeq ($(BPNODE_STCP)$(BPNODE_TCPCL),00)
+BPNODE_LTP ?= 0
+ifeq ($(BPNODE_LTP),1)
+BPNODE_FEATURES += --features ltp
+else ifneq ($(BPNODE_LTP),0)
+$(error BPNODE_LTP must be 0 or 1)
+endif
+ifeq ($(BPNODE_STCP)$(BPNODE_TCPCL)$(BPNODE_LTP),000)
 $(error Enable at least one convergence layer for a native application)
 endif
 ifeq ($(BPNODE_PROFILE),dev)

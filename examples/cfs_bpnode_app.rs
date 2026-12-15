@@ -265,7 +265,14 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
         Err(std::env::VarError::NotPresent) => 300_000,
         Err(_) => return false,
     };
-    let accepted = flight_ingress::admit(
+    let max_wire = usize::MAX;
+    #[cfg(feature = "ltp")]
+    let max_wire = if std::env::var_os("RUST_BPNODE_LTP_ENGINE_ID").is_some() {
+        bpsec_bplib_rust::ltp::MAX_BLOCK
+    } else {
+        max_wire
+    };
+    let accepted = flight_ingress::admit_bounded(
         &store,
         &Bundle {
             destination: Ipn(dest, 1),
@@ -276,6 +283,7 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
             lifetime_ms,
             payload: unsafe { std::slice::from_raw_parts(data, len) },
         },
+        max_wire,
     )
     .is_ok();
     if accepted {
@@ -2385,8 +2393,8 @@ fn count_transfer(target: &Mutex<TransferTotals>, bytes: usize) {
     totals.count = totals.count.saturating_add(1);
 }
 
-/// Count only successful STCP forwarding. Empty polls are normal and errors remain visible.
-#[cfg(feature = "stcp")]
+/// Count successful STCP or LTP forwarding. Empty polls are normal.
+#[cfg(any(feature = "stcp", feature = "ltp"))]
 fn note_forward(result: std::io::Result<bool>) {
     match result {
         Err(error) => eprintln!("Rust BPNode forward: {error}"),
@@ -2446,6 +2454,26 @@ fn flush_native_handoffs(input: &Store, output: &Store) -> std::io::Result<bool>
     }
 }
 
+#[cfg(feature = "ltp")]
+#[path = "support/native_ltp.rs"]
+mod native_ltp;
+
+/// Disallow a silent downgrade from TCPCL security or routing to plaintext UDP.
+fn ltp_allowed(tcpcl: bool) -> bool {
+    cfg!(feature = "ltp")
+        && !tcpcl
+        && !transit_custody_enabled()
+        && ![
+            "RUST_BPNODE_TCPCL_TLS_CA",
+            "RUST_BPNODE_TCPCL_TLS_CERT",
+            "RUST_BPNODE_TCPCL_TLS_KEY",
+            "RUST_BPNODE_REPORT_ARCHIVE_NODE",
+            "RUST_BPNODE_ROUTING_TABLE",
+        ]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some())
+}
+
 /// Start one sender per provisioned contact plus the durable handoff worker.
 #[no_mangle]
 pub extern "C" fn RustBpNode_StartEgress() -> bool {
@@ -2466,6 +2494,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     if RustBpNode_LoadRoutes() == 0 {
         return false;
     }
+    let Ok(ltp_engine) = configured_node("RUST_BPNODE_LTP_ENGINE_ID") else {
+        return false;
+    };
     let table = native_routes::active();
     let peer = if let Some(t) = &table {
         t.contacts[0].address
@@ -2475,14 +2506,24 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                 Ok(peer) => peer,
                 Err(_) => return false,
             },
-            Err(std::env::VarError::NotPresent) => return !transit_custody_enabled(),
+            Err(std::env::VarError::NotPresent) => {
+                return ltp_engine.is_none() && !transit_custody_enabled()
+            }
             Err(_) => return false,
         }
     };
     let Ok(tcpcl) = tcpcl_identities() else {
         return false;
     };
-    if !transport_compiled(tcpcl.is_some()) {
+    if ltp_engine.is_some() {
+        if !ltp_allowed(tcpcl.is_some())
+            || !peer.is_ipv4()
+            || peer.port() == 0
+            || peer.ip().is_unspecified()
+        {
+            return false;
+        }
+    } else if !transport_compiled(tcpcl.is_some()) {
         return false;
     }
     let Ok(alternate) = alternate_peer() else {
@@ -2637,6 +2678,17 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         return false;
     }
 
+    #[cfg(feature = "ltp")]
+    if let Some(engine) = ltp_engine {
+        let std::net::SocketAddr::V4(peer) = peer else {
+            return false;
+        };
+        if native_ltp::sender(&mut workers, store, peer, engine, report_node, pacing).is_err() {
+            return false;
+        }
+        *worker = Some(workers);
+        return true;
+    }
     #[cfg(feature = "tcpcl")]
     let alt_dest = alternate.as_ref().map(|route| route.destination);
     #[cfg(feature = "tcpcl")]
@@ -3290,7 +3342,7 @@ fn store_incoming_wire(store: &Store, wire: &[u8]) -> std::io::Result<()> {
 }
 
 /// Prefix the wire bytes with their stable local replay identity.
-#[cfg(feature = "tcpcl")]
+#[cfg(any(feature = "tcpcl", feature = "ltp"))]
 fn incoming_frame(wire: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
 
@@ -3403,6 +3455,14 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Some(pacing) = worker_sleep() else {
         return false;
     };
+    let Ok(ltp_peer) = configured_node("RUST_BPNODE_LTP_PEER_ID") else {
+        return false;
+    };
+    if ltp_peer.is_some() != std::env::var_os("RUST_BPNODE_LTP_PEER_IP").is_some()
+        || (ltp_peer.is_some() && std::env::var_os("RUST_BPNODE_LISTEN").is_none())
+    {
+        return false;
+    }
     let address = match std::env::var("RUST_BPNODE_LISTEN") {
         Ok(address) => address,
         Err(std::env::VarError::NotPresent) => return true,
@@ -3411,7 +3471,11 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(tcpcl) = inbound_identities() else {
         return false;
     };
-    if !transport_compiled(tcpcl.is_some()) {
+    if ltp_peer.is_some() {
+        if !ltp_allowed(tcpcl.is_some()) {
+            return false;
+        }
+    } else if !transport_compiled(tcpcl.is_some()) {
         return false;
     }
     let Ok(extra_peers) = additional_ingress_peers() else {
@@ -3440,96 +3504,119 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(address) = address.parse::<std::net::SocketAddr>() else {
         return false;
     };
-    let listener = match std::net::TcpListener::bind(address) {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("BPNode ingress bind {address}: {error}");
+    #[cfg(feature = "ltp")]
+    if let Some(engine) = ltp_peer {
+        let std::net::SocketAddr::V4(local) = address else {
             return false;
-        }
-    };
-    let count = match configured_node("RUST_BPNODE_INGRESS_WORKERS") {
-        Ok(None) => 4,
-        Ok(Some(n @ 1..=32)) => n,
-        _ => return false,
-    };
-    if listener.set_nonblocking(true).is_err() {
-        return false;
-    }
-    let listener = std::sync::Arc::new(listener);
-    #[cfg(unix)]
-    let Ok((writer, shutdown)) = std::os::unix::net::UnixStream::pair() else {
-        return false;
-    };
-    #[cfg(unix)]
-    let shutdown = std::sync::Arc::new(shutdown);
-    #[cfg(feature = "tcpcl")]
-    let archive = std::sync::Arc::new(archive);
-    let mut workers = Workers::default();
-    #[cfg(unix)]
-    {
-        workers.listener_shutdown = Some(writer);
-    }
-    for index in 0..count {
-        #[cfg(unix)]
-        let shutdown = shutdown.clone();
-        let store = match Store::open(std::path::Path::new(INBOX)) {
-            Ok(store) => store,
+        };
+        return match native_ltp::receiver(local, engine, pacing) {
+            Ok(active) => {
+                *worker = Some(active);
+                true
+            }
             Err(error) => {
-                eprintln!("BPNode ingress worker {index} inbox open: {error}");
+                eprintln!("BPNode LTP ingress: {error}");
+                false
+            }
+        };
+    }
+    #[cfg(not(any(feature = "tcpcl", feature = "stcp")))]
+    {
+        false
+    }
+    #[cfg(any(feature = "tcpcl", feature = "stcp"))]
+    {
+        let listener = match std::net::TcpListener::bind(address) {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("BPNode ingress bind {address}: {error}");
                 return false;
             }
         };
-        let listener = listener.clone();
-        #[cfg(feature = "tcpcl")]
-        let archive = archive.clone();
-        #[cfg(feature = "tcpcl")]
-        let stopping = workers.stopping.clone();
-        let tcpcl = tcpcl.clone();
-        if workers
-            .start(format!("bpnode-ingress-{index}"), move |stop| {
-                while wait_for_worker_cycle(&stop, pacing) {
-                    #[cfg(unix)]
-                    if !events::readable(&listener, &shutdown) {
-                        break;
-                    }
-                    if let Ok((socket, _)) = listener.accept() {
-                        let result: std::io::Result<()> = match &tcpcl {
-                            #[cfg(feature = "tcpcl")]
-                            Some((local, remote)) => receive_tcpcl(
-                                &store,
-                                socket,
-                                local,
-                                remote,
-                                key.as_ref(),
-                                archive.as_ref().as_ref(),
-                                Some(&stopping),
-                            )
-                            .map(|_| ()),
-                            #[cfg(feature = "stcp")]
-                            None => store.receive_observed(
-                                socket,
-                                Duration::from_secs(1),
-                                record_ingress,
-                            ),
-                            #[cfg(not(all(feature = "tcpcl", feature = "stcp")))]
-                            _ => unreachable!("validated compiled CLA at startup"),
-                        };
-                        if let Err(error) = result {
-                            eprintln!("Rust BPNode receive: {error}");
-                        }
-                    }
-                }
-            })
-            .is_err()
-        {
+        let count = match configured_node("RUST_BPNODE_INGRESS_WORKERS") {
+            Ok(None) => 4,
+            Ok(Some(n @ 1..=32)) => n,
+            _ => return false,
+        };
+        if listener.set_nonblocking(true).is_err() {
             return false;
         }
+        let listener = std::sync::Arc::new(listener);
+        #[cfg(unix)]
+        let Ok((writer, shutdown)) = std::os::unix::net::UnixStream::pair() else {
+            return false;
+        };
+        #[cfg(unix)]
+        let shutdown = std::sync::Arc::new(shutdown);
+        #[cfg(feature = "tcpcl")]
+        let archive = std::sync::Arc::new(archive);
+        let mut workers = Workers::default();
+        #[cfg(unix)]
+        {
+            workers.listener_shutdown = Some(writer);
+        }
+        for index in 0..count {
+            #[cfg(unix)]
+            let shutdown = shutdown.clone();
+            let store = match Store::open(std::path::Path::new(INBOX)) {
+                Ok(store) => store,
+                Err(error) => {
+                    eprintln!("BPNode ingress worker {index} inbox open: {error}");
+                    return false;
+                }
+            };
+            let listener = listener.clone();
+            #[cfg(feature = "tcpcl")]
+            let archive = archive.clone();
+            #[cfg(feature = "tcpcl")]
+            let stopping = workers.stopping.clone();
+            let tcpcl = tcpcl.clone();
+            if workers
+                .start(format!("bpnode-ingress-{index}"), move |stop| {
+                    while wait_for_worker_cycle(&stop, pacing) {
+                        #[cfg(unix)]
+                        if !events::readable(&listener, &shutdown) {
+                            break;
+                        }
+                        if let Ok((socket, _)) = listener.accept() {
+                            let result: std::io::Result<()> = match &tcpcl {
+                                #[cfg(feature = "tcpcl")]
+                                Some((local, remote)) => receive_tcpcl(
+                                    &store,
+                                    socket,
+                                    local,
+                                    remote,
+                                    key.as_ref(),
+                                    archive.as_ref().as_ref(),
+                                    Some(&stopping),
+                                )
+                                .map(|_| ()),
+                                #[cfg(feature = "stcp")]
+                                None => store.receive_observed(
+                                    socket,
+                                    Duration::from_secs(1),
+                                    record_ingress,
+                                ),
+                                #[cfg(not(all(feature = "tcpcl", feature = "stcp")))]
+                                _ => unreachable!("validated compiled CLA at startup"),
+                            };
+                            if let Err(error) = result {
+                                eprintln!("Rust BPNode receive: {error}");
+                            }
+                        }
+                    }
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+        *worker = Some(Ingress {
+            _workers: workers,
+            delivery: Default::default(),
+        });
+        true
     }
-    *worker = Some(Ingress {
-        _workers: workers,
-        delivery: Default::default(),
-    });
-    true
 }
 
 /// Join all receivers before the cFE module is unloaded.
@@ -6537,7 +6624,7 @@ mod constellation_host;
 
 /// Exercise real configuration parsing in an isolated process. An omitted
 /// transport must not fall back to a different peer protocol or create queues.
-#[cfg(all(test, not(all(feature = "tcpcl", feature = "stcp"))))]
+#[cfg(all(test, not(all(feature = "tcpcl", feature = "stcp", feature = "ltp"))))]
 #[test]
 fn missing_cla_rejects_both_workers() {
     if std::env::var_os("BPNODE_MISSING_CLA_CHILD").is_some() {
@@ -6554,10 +6641,24 @@ fn missing_cla_rejects_both_workers() {
         .env("BPNODE_MISSING_CLA_CHILD", "1")
         .env("RUST_BPNODE_LISTEN", "127.0.0.1:0")
         .env("RUST_BPNODE_PEER", "127.0.0.1:1");
+    // A complete, valid LTP configuration must not silently select the
+    // default transports when the build omitted LTP. Check the original
+    // missing TCPCL/STCP cases independently in their own subprocesses.
+    if !cfg!(feature = "ltp") {
+        cmd.env("RUST_BPNODE_LTP_ENGINE_ID", "2097153")
+            .env("RUST_BPNODE_LTP_PEER_ID", "2097154")
+            .env("RUST_BPNODE_LTP_PEER_IP", "127.0.0.1");
+        assert!(cmd.status().unwrap().success());
+        cmd.env_remove("RUST_BPNODE_LTP_ENGINE_ID")
+            .env_remove("RUST_BPNODE_LTP_PEER_ID")
+            .env_remove("RUST_BPNODE_LTP_PEER_IP");
+    }
     if !cfg!(feature = "tcpcl") {
         cmd.env("RUST_BPNODE_TCPCL_LOCAL_EID", "ipn:10.0")
             .env("RUST_BPNODE_TCPCL_PEER_EID", "ipn:20.0");
+        assert!(cmd.status().unwrap().success());
+    } else if !cfg!(feature = "stcp") {
+        assert!(cmd.status().unwrap().success());
     }
-    assert!(cmd.status().unwrap().success());
     std::fs::remove_dir(&dir).unwrap();
 }

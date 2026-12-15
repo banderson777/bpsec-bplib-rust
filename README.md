@@ -1,5 +1,8 @@
 # BPSec and BPLib integration in Rust
 
+The [optional LTP/UDP convergence layer](docs/ltp.md) is disabled by default.
+The guide covers the C and Rust builds, supported wire profile and live tests.
+
 See the [custody and security profile matrix](docs/standards-profiles.md) for strict defaults, legacy peer configuration, test vectors and verified results.
 
 Use the [BPNode performance user manual](docs/user-manual.md) to size a node for available CPU, RAM and storage, then evaluate network settings separately.
@@ -21,7 +24,7 @@ cargo build --locked --profile compact --no-default-features --features stcp,tcp
 make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags.make BPNODE_PROFILE=compact BPNODE_STCP=0 BPNODE_PAUSE=0
 ```
 
-**Build change:** `--no-default-features` alone now selects the core library with neither CLA. To repeat earlier Pause-free builds, add `--features stcp,tcpcl`. The host executables require STCP. For a default build, omit the feature flags entirely.
+**Build change:** `--no-default-features` alone now selects the core library without any CLA. To repeat earlier Pause-free builds, add `--features stcp,tcpcl`. The host executables require STCP. For a default build, omit the feature flags entirely.
 
 Set `RUST_BPNODE_MEMORY_BYTES` to share a [transfer memory budget](docs/storage-and-transports.md#native-bpnode-transfer-memory) across native workers. It is optional and independent of process RSS. The [20-node comparison](docs/validation/2026-12-11-memory/README.md) covers loads through 4,096 bundles. [Memory-aware scheduling](docs/storage-and-transports.md#memory-aware-scheduling-and-backpressure) adjusts concurrent sends and wakes waiting workers as reservations are released. See the [backpressure replay and audit](docs/validation/2026-12-11-backpressure/README.md). See [handoff batches and WAL checkpoint timing](docs/storage-and-transports.md#handoff-batches-and-wal-checkpoint-timing) for database sizing and the [4,096-bundle SQLite measurements](docs/validation/2026-12-12-sqlite/README.md).
 

@@ -94,7 +94,7 @@ pub(super) fn dispatch_delay(store: &Store, scanned_at: u64) -> Duration {
 
 /// Linux cFE: wait on the listening socket and an independent shutdown pipe.
 /// Several workers can observe one connection; accept remains nonblocking.
-#[cfg(unix)]
+#[cfg(all(unix, any(test, feature = "tcpcl", feature = "stcp")))]
 pub(super) fn readable(
     listener: &std::net::TcpListener,
     shutdown: &std::os::unix::net::UnixStream,

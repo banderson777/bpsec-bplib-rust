@@ -12,7 +12,9 @@ Use the [native Ubuntu comparison](validation/2026-12-12-native-custody/README.m
 
 ## Choose a node profile
 
-The out-of-the-box build keeps both transports, Pause capability, one handoff per worker pass, SQLite WAL with FULL synchronization, and a 1 ms worker pacing floor. New transit custody admissions keep one durable inbox payload in the forwarding queue and a replay digest in the inbox record. This saves local writes without changing wire bytes or custody policy. See the [node benchmark](validation/2026-12-12-node/README.md).
+See the [optional LTP/UDP guide](ltp.md) for payload limits, UDP ports and the short-link timing assumptions.
+
+The out-of-the-box build keeps STCP, TCPCLv4, Pause capability, one handoff per worker pass, SQLite WAL with FULL synchronization, and a 1 ms worker pacing floor. New transit custody admissions keep one durable inbox payload in the forwarding queue and a replay digest in the inbox record. This saves local writes without changing wire bytes or custody policy. See the [node benchmark](validation/2026-12-12-node/README.md).
 
 Apply the following **examples** to the environment of the individual process before startup. The page calculations assume 4 KiB SQLite pages. A node operating both queues needs room for two main images plus additional space. The workspace is shared by all transfer workers in that node. It excludes other process memory.
 

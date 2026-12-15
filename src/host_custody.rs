@@ -779,6 +779,53 @@ impl Store {
 }
 
 impl Store {
+    /// Check the wire profile and prior durable obligations before emitting
+    /// plaintext on an LTP contact, including after changing transports.
+    #[cfg(feature = "ltp")]
+    pub fn check_ltp_send(&self, frame: &[u8]) -> io::Result<()> {
+        let key = id(frame)?;
+        let (_, custody) = crate::bundle::Bundle::decode_local_with_custody(&frame[ID_BYTES..])
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let held: bool = self
+            .0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM custody_retry WHERE id=?1)
+              OR EXISTS(SELECT 1 FROM custody_offer_peers WHERE id=?1)
+              OR EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1)",
+                params![key],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        if held || custody.is_some() {
+            return Err(io::Error::other("LTP endpoint cannot assume BP custody"));
+        }
+        Ok(())
+    }
+
+    /// Retire an ordinary LTP send only if the exact frame still has no
+    /// custody obligations. Recheck atomically even when a previous TCPCL
+    /// deployment used this database. An LTP report cannot replace a CCS.
+    #[cfg(feature = "ltp")]
+    pub fn complete_ltp(&self, frame: &[u8]) -> io::Result<()> {
+        self.check_ltp_send(frame)?;
+        let changed = self
+            .0
+            .execute(
+                "UPDATE records SET frame=NULL WHERE id=?1 AND frame=?2
+             AND NOT EXISTS(SELECT 1 FROM custody_retry WHERE id=?1)
+             AND NOT EXISTS(SELECT 1 FROM custody_offer_peers WHERE id=?1)
+             AND NOT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1)",
+                params![id(frame)?, frame],
+            )
+            .map_err(io::Error::other)?;
+        if changed != 1 {
+            return Err(io::Error::other(
+                "LTP cannot retire custody or a stale frame",
+            ));
+        }
+        Ok(())
+    }
+
     /// Release a pending frame after local delivery, retaining its replay record.
     pub fn release_local(&self, frame: &[u8]) -> io::Result<()> {
         self.0
