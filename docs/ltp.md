@@ -1,5 +1,7 @@
 # Optional LTP convergence layer
 
+For one LTP segment per CCSDS packet, see [EPP configuration and tests](epp.md).
+
 The Linux C and Rust builds leave Licklider Transmission Protocol (LTP)
 out by default. Compiling it in adds a transport choice. Existing TCPCL,
 STCP and contact selections stay in effect until LTP is selected explicitly.
@@ -165,7 +167,7 @@ These cases measure functional behavior rather than link performance.
 | Native Rust via C echo peer | Three 1,165-byte BP blocks crossed both implementations. Software Bus delivery and restart checks passed with zero pending frames. |
 | Rust all-feature release | 200 tests passed, excluding nested replays. Four driver-only cases were excluded from this command. |
 
-The ten-build Rust feature matrix checks the compiler's source list
+The original ten-build Rust feature matrix (now [13 with EPP](epp.md)) checks the compiler's source list
 and runs all eligible targets. The first disk-backed run encountered
 TCPCL socket timeouts in the combined build. The same two TCPCL tests
 also failed in a build without LTP. Serializing the cases still missed

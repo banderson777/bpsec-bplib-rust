@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Check compiler inputs, not just symbols retained after linking. Test the original
-# transport/Pause combinations plus LTP alone and with all default features.
+# transport/Pause combinations plus LTP and EPP separately, together and with default features.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for mode in default stcp,tcpcl stcp stcp,pause tcpcl tcpcl,pause none pause ltp stcp,tcpcl,pause,ltp; do
+for mode in default stcp,tcpcl stcp stcp,pause tcpcl tcpcl,pause none pause ltp stcp,tcpcl,pause,ltp epp epp,ltp stcp,tcpcl,pause,ltp,epp; do
     echo "Testing features: $mode"
     flags=()
     selected=$mode
@@ -16,7 +16,7 @@ for mode in default stcp,tcpcl stcp stcp,pause tcpcl tcpcl,pause none pause ltp 
     cargo build --locked --lib --target-dir target "${flags[@]}"
     deps=target/debug/libbpsec_bplib_rust.d
     test -s "$deps"
-    for module in pause stcp tcpcl tcpcl_tls ltp; do
+    for module in pause stcp tcpcl tcpcl_tls ltp epp; do
         feature=${module%_tls}
         compiled=0
         expected=0

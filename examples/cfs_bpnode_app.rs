@@ -272,6 +272,12 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
     } else {
         max_wire
     };
+    #[cfg(feature = "epp")]
+    let max_wire = if std::env::var_os("RUST_BPNODE_EPP").is_some() {
+        bpsec_bplib_rust::epp::MAX_BUNDLE
+    } else {
+        max_wire
+    };
     let accepted = flight_ingress::admit_bounded(
         &store,
         &Bundle {
@@ -2393,8 +2399,8 @@ fn count_transfer(target: &Mutex<TransferTotals>, bytes: usize) {
     totals.count = totals.count.saturating_add(1);
 }
 
-/// Count successful STCP or LTP forwarding. Empty polls are normal.
-#[cfg(any(feature = "stcp", feature = "ltp"))]
+/// Count successful STCP, LTP or EPP forwarding. Empty polls are normal.
+#[cfg(any(feature = "stcp", feature = "ltp", feature = "epp"))]
 fn note_forward(result: std::io::Result<bool>) {
     match result {
         Err(error) => eprintln!("Rust BPNode forward: {error}"),
@@ -2454,13 +2460,23 @@ fn flush_native_handoffs(input: &Store, output: &Store) -> std::io::Result<bool>
     }
 }
 
-#[cfg(feature = "ltp")]
-#[path = "support/native_ltp.rs"]
-mod native_ltp;
+#[cfg(any(feature = "ltp", feature = "epp"))]
+#[path = "support/native_packet.rs"]
+mod native_packet;
+
+/// EPP is always explicit. Missing features and unrecognized settings
+/// must not fall through to a plaintext TCP or unencapsulated LTP contact.
+fn packet_mode() -> Result<bool, ()> {
+    match std::env::var("RUST_BPNODE_EPP") {
+        Ok(v) if v == "1" && cfg!(feature = "epp") => Ok(true),
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        _ => Err(()),
+    }
+}
 
 /// Disallow a silent downgrade from TCPCL security or routing to plaintext UDP.
-fn ltp_allowed(tcpcl: bool) -> bool {
-    cfg!(feature = "ltp")
+fn packet_allowed(tcpcl: bool, engine: Option<u64>) -> bool {
+    (engine.is_none() || cfg!(feature = "ltp"))
         && !tcpcl
         && !transit_custody_enabled()
         && ![
@@ -2494,6 +2510,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     if RustBpNode_LoadRoutes() == 0 {
         return false;
     }
+    let Ok(epp) = packet_mode() else {
+        return false;
+    };
     let Ok(ltp_engine) = configured_node("RUST_BPNODE_LTP_ENGINE_ID") else {
         return false;
     };
@@ -2507,7 +2526,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                 Err(_) => return false,
             },
             Err(std::env::VarError::NotPresent) => {
-                return ltp_engine.is_none() && !transit_custody_enabled()
+                return (!epp || std::env::var_os("RUST_BPNODE_LTP_PEER_ID").is_some())
+                    && ltp_engine.is_none()
+                    && !transit_custody_enabled()
             }
             Err(_) => return false,
         }
@@ -2515,8 +2536,8 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(tcpcl) = tcpcl_identities() else {
         return false;
     };
-    if ltp_engine.is_some() {
-        if !ltp_allowed(tcpcl.is_some())
+    if ltp_engine.is_some() || epp {
+        if !packet_allowed(tcpcl.is_some(), ltp_engine)
             || !peer.is_ipv4()
             || peer.port() == 0
             || peer.ip().is_unspecified()
@@ -2678,12 +2699,22 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         return false;
     }
 
-    #[cfg(feature = "ltp")]
-    if let Some(engine) = ltp_engine {
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    if ltp_engine.is_some() || epp {
         let std::net::SocketAddr::V4(peer) = peer else {
             return false;
         };
-        if native_ltp::sender(&mut workers, store, peer, engine, report_node, pacing).is_err() {
+        if native_packet::sender(
+            &mut workers,
+            store,
+            peer,
+            ltp_engine,
+            epp,
+            report_node,
+            pacing,
+        )
+        .is_err()
+        {
             return false;
         }
         *worker = Some(workers);
@@ -3342,7 +3373,7 @@ fn store_incoming_wire(store: &Store, wire: &[u8]) -> std::io::Result<()> {
 }
 
 /// Prefix the wire bytes with their stable local replay identity.
-#[cfg(any(feature = "tcpcl", feature = "ltp"))]
+#[cfg(any(feature = "tcpcl", feature = "ltp", feature = "epp"))]
 fn incoming_frame(wire: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
 
@@ -3455,11 +3486,16 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Some(pacing) = worker_sleep() else {
         return false;
     };
+    let Ok(epp) = packet_mode() else {
+        return false;
+    };
     let Ok(ltp_peer) = configured_node("RUST_BPNODE_LTP_PEER_ID") else {
         return false;
     };
     if ltp_peer.is_some() != std::env::var_os("RUST_BPNODE_LTP_PEER_IP").is_some()
-        || (ltp_peer.is_some() && std::env::var_os("RUST_BPNODE_LISTEN").is_none())
+        || ((ltp_peer.is_some()
+            || (epp && std::env::var_os("RUST_BPNODE_LTP_ENGINE_ID").is_none()))
+            && std::env::var_os("RUST_BPNODE_LISTEN").is_none())
     {
         return false;
     }
@@ -3471,8 +3507,8 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(tcpcl) = inbound_identities() else {
         return false;
     };
-    if ltp_peer.is_some() {
-        if !ltp_allowed(tcpcl.is_some()) {
+    if ltp_peer.is_some() || epp {
+        if !packet_allowed(tcpcl.is_some(), ltp_peer) {
             return false;
         }
     } else if !transport_compiled(tcpcl.is_some()) {
@@ -3504,18 +3540,18 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(address) = address.parse::<std::net::SocketAddr>() else {
         return false;
     };
-    #[cfg(feature = "ltp")]
-    if let Some(engine) = ltp_peer {
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    if ltp_peer.is_some() || epp {
         let std::net::SocketAddr::V4(local) = address else {
             return false;
         };
-        return match native_ltp::receiver(local, engine, pacing) {
+        return match native_packet::receiver(local, ltp_peer, epp, pacing) {
             Ok(active) => {
                 *worker = Some(active);
                 true
             }
             Err(error) => {
-                eprintln!("BPNode LTP ingress: {error}");
+                eprintln!("BPNode packet ingress: {error}");
                 false
             }
         };
@@ -6624,7 +6660,10 @@ mod constellation_host;
 
 /// Exercise real configuration parsing in an isolated process. An omitted
 /// transport must not fall back to a different peer protocol or create queues.
-#[cfg(all(test, not(all(feature = "tcpcl", feature = "stcp", feature = "ltp"))))]
+#[cfg(all(
+    test,
+    not(all(feature = "tcpcl", feature = "stcp", feature = "ltp", feature = "epp"))
+))]
 #[test]
 fn missing_cla_rejects_both_workers() {
     if std::env::var_os("BPNODE_MISSING_CLA_CHILD").is_some() {
@@ -6641,6 +6680,12 @@ fn missing_cla_rejects_both_workers() {
         .env("BPNODE_MISSING_CLA_CHILD", "1")
         .env("RUST_BPNODE_LISTEN", "127.0.0.1:0")
         .env("RUST_BPNODE_PEER", "127.0.0.1:1");
+    #[cfg(not(feature = "epp"))]
+    {
+        cmd.env("RUST_BPNODE_EPP", "1");
+        assert!(cmd.status().unwrap().success());
+        cmd.env_remove("RUST_BPNODE_EPP");
+    }
     // A complete, valid LTP configuration must not silently select the
     // default transports when the build omitted LTP. Check the original
     // missing TCPCL/STCP cases independently in their own subprocesses.

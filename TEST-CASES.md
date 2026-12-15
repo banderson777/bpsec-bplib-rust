@@ -1,5 +1,13 @@
 # Rust BPNode and BPLib test cases
 
+## Optional EPP tests
+
+See [packet profiles and test instructions](docs/epp.md) for direct BP,
+LTP over EPP, the native Rust/C echo, peer isolation and limits.
+The 13 feature selections include EPP alone, EPP with LTP, and all features.
+The [LunaNet v5 matrix](docs/lunanet-v5.md) separates host evidence from
+space-link and provider tests still needed.
+
 ## Optional LTP/UDP tests
 
 See [builds, lab assumptions and reproduction steps](docs/ltp.md). Run

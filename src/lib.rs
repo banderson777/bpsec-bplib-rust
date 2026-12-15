@@ -5,6 +5,8 @@ pub mod bpsec;
 pub mod bundle;
 pub mod connection;
 pub mod custody;
+#[cfg(feature = "epp")]
+pub mod epp;
 #[path = "combined.rs"]
 pub mod experimental_combined;
 pub mod flight_ingress;

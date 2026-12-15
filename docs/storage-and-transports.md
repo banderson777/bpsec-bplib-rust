@@ -6,7 +6,7 @@ These are separate choices: Cargo features determine what gets compiled. Storage
 
 | Target | Required transport |
 | --- | --- |
-| Native `cfs_bpnode_app` | Any of STCP, TCPCLv4 and [LTP/UDP](ltp.md) |
+| Native `cfs_bpnode_app` | Any of STCP, TCPCLv4, [LTP/UDP](ltp.md) and [EPP](epp.md) |
 | `custody_node`, `lunar_node`, STCP smoke/peer/chain and `cfs_stcp_app` | `stcp` |
 | Report collector, TCPCL probe, legacy source, expiration report and TCPCL relay examples | `tcpcl` |
 | Five-node live TCPCL relay and combined/plain TCPCL receivers in the STCP lab app | STCP and TCPCLv4 |
@@ -16,7 +16,7 @@ These are separate choices: Cargo features determine what gets compiled. Storage
 # STCP, TCPCLv4 and Pause (default)
 cargo build --locked --release --example cfs_bpnode_app
 # All supported CLAs without Pause
-cargo build --locked --profile compact --no-default-features --features stcp,tcpcl,ltp --example cfs_bpnode_app
+cargo build --locked --profile compact --no-default-features --features stcp,tcpcl,ltp,epp --example cfs_bpnode_app
 # TCPCLv4, including its TLS support, without STCP or Pause
 cargo build --locked --profile compact --no-default-features --features tcpcl --example cfs_bpnode_app
 # STCP with Pause, without TCPCL
@@ -25,7 +25,7 @@ cargo build --locked --profile compact --no-default-features --features stcp,pau
 cargo build --locked --profile compact --no-default-features --lib
 ```
 
-Select any combination of the three transport features, plus `pause` if desired. The internal `native-node` target marker is selected by any transport. Cargo features are additive: adding `--features tcpcl` alone does not remove STCP. In a dependent project use `default-features = false` and check the resolved feature graph. Use different target directories for variants to avoid accidentally deploying an old executable that Cargo skipped.
+Select any combination of the four transport features, plus `pause` if desired. The internal `native-node` target marker is selected by any transport. Cargo features are additive: adding `--features tcpcl` alone does not remove STCP. In a dependent project use `default-features = false` and check the resolved feature graph. Use different target directories for variants to avoid accidentally deploying an old executable that Cargo skipped.
 
 ```sh
 # Native TCPCL-only module; CFE_FLAGS names the generated BPNode flags.make.
@@ -33,7 +33,7 @@ make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS="$CFE_FLAGS" \
     BPNODE_PROFILE=compact BPNODE_STCP=0 BPNODE_TCPCL=1 BPNODE_PAUSE=0
 ```
 
-The LTP switch `BPNODE_LTP` defaults to 0. STCP, TCPCL and Pause switches default to 1. Each accepts only 0 or 1. Configure [LTP engine IDs](ltp.md) explicitly to use UDP. The native build needs a transport. A TCPCL-only deployment needs TCPCL identities for configured workers. Without TCPCL identities or explicit LTP settings the host profile selects STCP. A worker configured for a missing transport fails startup rather than silently changing the wire protocol. TLS is never substituted by STCP. The host framing uses an ID prefix and ACK1; it is not TCPCLv4.
+The independent `BPNODE_LTP` and `BPNODE_EPP` switches default to 0. STCP, TCPCL and Pause switches default to 1. Each accepts only 0 or 1. Set [LTP engine IDs](ltp.md) for LTP and `RUST_BPNODE_EPP=1` for [encapsulation](epp.md). The native build needs a transport. A TCPCL-only deployment needs TCPCL identities for configured workers. Without TCPCL identities, LTP or EPP settings the host profile selects STCP. A worker configured for a missing transport fails startup rather than silently changing the wire protocol. TLS is never substituted by STCP. The host framing uses an ID prefix and ACK1; it is not TCPCLv4.
 
 For resource profiles, sizing examples, and deployment checks, see the [BPNode user manual](user-manual.md).
 
@@ -79,7 +79,7 @@ BPNODE_TCPCL=0 BPNODE_PAUSE=0 bash examples/check_cfs_bpnode.sh "$CORE" "$CFE_FL
 BPNODE_STCP=0 BPNODE_PAUSE=0 bash examples/check_cfs_bpnode_legacy_source.sh "$LEGACY" "$NATIVE_BUILD" 45430 "$CFE_FLAGS"
 ```
 
-The build matrix inspects Cargo's compiler dependency file for STCP, TCPCL, TLS, LTP and Pause, then runs all eligible test targets for each selection. The native checks exercise the C shim and actual Linux cFE processes separately. See [the validation record](validation/2026-12-11-storage-cla.md).
+The build matrix inspects Cargo's compiler dependency file for STCP, TCPCL, TLS, LTP, EPP and Pause, then runs all eligible test targets for each selection. The native checks exercise the C shim and actual Linux cFE processes separately. See [the validation record](validation/2026-12-11-storage-cla.md).
 
 ## Native BPNode transfer memory
 

@@ -1,6 +1,7 @@
 # BPSec and BPLib integration in Rust
 
-The [optional LTP/UDP convergence layer](docs/ltp.md) is disabled by default.
+[EPP for BP or LTP](docs/epp.md) and [LTP/UDP](docs/ltp.md) are disabled by default.
+See [LunaNet v5 service coverage and remaining tests](docs/lunanet-v5.md).
 The guide covers the C and Rust builds, supported wire profile and live tests.
 
 See the [custody and security profile matrix](docs/standards-profiles.md) for strict defaults, legacy peer configuration, test vectors and verified results.

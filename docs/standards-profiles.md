@@ -1,8 +1,10 @@
-# Custody and endpoint security qualification
+# Custody, endpoint security and convergence layers
+
+Transport results from December 15 are scoped separately in the [EPP test record](epp.md) and [LunaNet assessment](lunanet-v5.md).
 
 ## Scope and decision
 
-Tested on December 14, 2026. Apply the CCSDS experimental profiles first,
+Custody and endpoint security were tested on December 14, 2026. Apply the CCSDS experimental profiles first,
 then the referenced RFCs where the books leave the behavior unchanged.
 [CCSDS 734.20-O-1 §3.7](https://ccsds.org/wp-content/uploads/gravity_forms/5-448e85c647331d9cbaf66c096458bdd5/2025/06/734x20o1.pdf#page=24)
 makes BPSec optional. These endpoint tests require it. Custody uses
@@ -34,6 +36,8 @@ requirement. Keep the evidence IDs stable in both copies of this matrix.
 
 | ID | Standard and DIG | C implementation | Rust implementation | Verification and limits |
 |---|---|---|---|---|
+| EPP1 | 133.1-B-3 and 734.20-O-1 B2.1.6 · DTN.5.00173, DTN.6.15271 | `integration/bplib_epp_cla.c`, `bpnode/fsw/src/bpnode_epp.c` | `src/epp.rs`, `examples/support/native_packet.rs` | Partial. [Packet tests](epp.md), C five-node custody drain and native Rust/C echo. One BP bundle per EPI 4 packet. Host channel only. No AOS/USLP validation. |
+| LTP1 | 734.1-B-1 B2 and RFC 5326 · DTN.5.00172, DTN.6.15161 | `integration/bplib_ltp_cla.c`, `bpnode/fsw/src/bpnode_ltp.c` | `src/ltp.rs`, `examples/support/native_packet.rs` | Partial. [LTP](ltp.md) test peer and five-node runs on UDP and EPI 1. One red segment per block. Segmentation, cancellation and disruption-aware timers remain open. |
 | CCS1 | 734.6 §§3.3.3, 4.2.1–4.2.4 · DTN.6.08390, .08393, .08395, .08465 | `bplib/ci/cbor/src/bplib_cbor_encode_types.c` and `bplib_cbor_decode_types.c` | `src/custody.rs` | PASS. Type-13 administrative record, disposition 1 or −1, definite collection around each triple, empty periodic collection, duplicate map keys and malformed tails. C storage_ccs_parse_regression and Rust independent_ccsds_collections. BPLib Test_BPLib_CBOR_DecodeCanonical_CCS also rejects an unconfigured legacy peer, wrong service and a wide record type whose low bits equal 13. |
 | CCS2 | 734.6 §§3.2, 3.3.1, 4.1, 4.2.4 · DTN.6.08391, .26310 | `bplib/bpa/ct/src/bplib_ct_ccs.c` and `bplib_ct.c` | `src/custody.rs`, `examples/cfs_bpnode_app.rs` | PASS within IPN profile. BSID zero selects the original destination EID, including service. C scoped_replies separates destinations on refusal and acceptance. Numeric C offers cannot be released by an EID. See DIG conflict below. |
 | CCS3 | 734.6 §3.3.2 · DTN.6.08397, .08401 | `bplib/ci/cbor/src/bplib_cbor_decode_types.c` | `src/custody.rs`, `tests/relay_store.rs` | PASS. Test compact lengths, positive odd runs, excluded gaps, conflicts, overflow, truncation and exact authority matching. C aggregates runs. Rust emits single-sequence replies and reads aggregate replies. |

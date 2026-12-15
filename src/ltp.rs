@@ -76,10 +76,57 @@ fn report_id(bytes: &[u8], engine: u64, session: u64, cp: u64, len: u64) -> Opti
     (f[2] != 0 && f == [engine, session, f[2], cp, len, 0, 1, 0, len]).then_some(f[2])
 }
 
+/// The link profile is fixed for the entire exchange. A raw response
+/// cannot acknowledge an encapsulated checkpoint or vice versa.
+#[derive(Clone, Copy)]
+enum Link {
+    Raw,
+    #[cfg(feature = "epp")]
+    Encapsulated,
+}
+impl Link {
+    /// Wrap one complete LTP segment, including control traffic (734.1-B-1 B2).
+    fn packet(self, data: Vec<u8>) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Raw => Ok(data),
+            #[cfg(feature = "epp")]
+            Self::Encapsulated => crate::epp::encapsulate(crate::epp::Protocol::Ltp, &data),
+        }
+    }
+    /// Ignore malformed, idle and wrong-service packets before parsing LTP.
+    fn segment(self, data: &[u8]) -> Option<&[u8]> {
+        match self {
+            Self::Raw => Some(data),
+            #[cfg(feature = "epp")]
+            Self::Encapsulated => crate::epp::decapsulate(data, crate::epp::Protocol::Ltp)
+                .ok()
+                .flatten(),
+        }
+    }
+}
+
 /// Send a single encoded BP bundle to a trusted peer. Retry the same checkpoint
 /// at most twice, with a fixed deadline per attempt. The UDP socket filters
 /// replies by peer address and port. An error leaves ownership with the caller.
 pub fn send(peer: SocketAddrV4, engine: u64, wire: &[u8], timeout: Duration) -> io::Result<()> {
+    send_via(Link::Raw, peer, engine, wire, timeout)
+}
+
+/// Send LTP over the CCSDS packet service simulator. All three segment
+/// types use EPI 1, with identical deadline and full-report requirements.
+#[cfg(feature = "epp")]
+pub fn send_epp(peer: SocketAddrV4, engine: u64, wire: &[u8], timeout: Duration) -> io::Result<()> {
+    send_via(Link::Encapsulated, peer, engine, wire, timeout)
+}
+
+/// Drive one stop-and-wait exchange on the selected lower layer.
+fn send_via(
+    link: Link,
+    peer: SocketAddrV4,
+    engine: u64,
+    wire: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
     if engine == 0
         || peer.port() == 0
         || peer.ip().is_unspecified()
@@ -96,6 +143,7 @@ pub fn send(peer: SocketAddrV4, engine: u64, wire: &[u8], timeout: Duration) -> 
     let len = wire.len() as u64;
     let mut packet = header(RED, &[engine, session, 1, 0, len, cp, 0]);
     packet.extend_from_slice(wire);
+    let packet = link.packet(packet)?;
     let mut reply = [0; HEADER + 1];
     for _ in 0..=RETRIES {
         socket.send(&packet)?;
@@ -107,8 +155,11 @@ pub fn send(peer: SocketAddrV4, engine: u64, wire: &[u8], timeout: Duration) -> 
             socket.set_read_timeout(Some(wait))?;
             match socket.recv(&mut reply) {
                 Ok(n) => {
-                    if let Some(serial) = report_id(&reply[..n], engine, session, cp, len) {
-                        socket.send(&header(ACK, &[engine, session, serial]))?;
+                    if let Some(serial) = link
+                        .segment(&reply[..n])
+                        .and_then(|s| report_id(s, engine, session, cp, len))
+                    {
+                        socket.send(&link.packet(header(ACK, &[engine, session, serial]))?)?;
                         return Ok(());
                     }
                 }
@@ -142,6 +193,7 @@ struct Receipt {
 /// An IPv4 induct for one source engine. Keep polling after the last bundle
 /// so the report ACK and any checkpoint retransmissions are serviced.
 pub struct Receiver {
+    link: Link,
     socket: UdpSocket,
     expected: (Ipv4Addr, u64),
     buffer: Vec<u8>,
@@ -157,11 +209,20 @@ impl Receiver {
         let socket = UdpSocket::bind(local)?;
         socket.set_nonblocking(true)?;
         Ok(Self {
+            link: Link::Raw,
             socket,
             expected: (peer, engine),
             buffer: vec![0; MAX_BLOCK + HEADER + 1],
             last: None,
         })
+    }
+
+    /// Bind a strict LTP-over-EPP channel, including report and ACK traffic.
+    #[cfg(feature = "epp")]
+    pub fn bind_epp(local: SocketAddrV4, peer: Ipv4Addr, engine: u64) -> io::Result<Self> {
+        let mut rx = Self::bind(local, peer, engine)?;
+        rx.link = Link::Encapsulated;
+        Ok(rx)
     }
 
     /// Return the bound address, including the port assigned by the kernel.
@@ -188,7 +249,9 @@ impl Receiver {
         if source.ip() != ip {
             return Ok(false);
         }
-        let packet = &self.buffer[..n];
+        let Some(packet) = self.link.segment(&self.buffer[..n]) else {
+            return Ok(false);
+        };
         if let Some(([id, session, serial], [])) = parse(packet, ACK) {
             if let Some(r) = &mut self.last {
                 if id == engine && (r.source, r.session, r.serial) == (source, session, serial) {
@@ -218,7 +281,10 @@ impl Receiver {
             }
         }
         let serial = random_id()?;
-        let report = header(REPORT, &[engine, session, serial, cp, len, 0, 1, 0, len]);
+        let report = self.link.packet(header(
+            REPORT,
+            &[engine, session, serial, cp, len, 0, 1, 0, len],
+        ))?;
         admit(wire)?;
         self.last = Some(Receipt {
             source,

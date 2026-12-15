@@ -780,8 +780,8 @@ impl Store {
 
 impl Store {
     /// Check the wire profile and prior durable obligations before emitting
-    /// plaintext on an LTP contact, including after changing transports.
-    #[cfg(feature = "ltp")]
+    /// plaintext on an LTP or EPP contact, including after changing transports.
+    #[cfg(any(feature = "ltp", feature = "epp"))]
     pub fn check_ltp_send(&self, frame: &[u8]) -> io::Result<()> {
         let key = id(frame)?;
         let (_, custody) = crate::bundle::Bundle::decode_local_with_custody(&frame[ID_BYTES..])
@@ -797,15 +797,15 @@ impl Store {
             )
             .map_err(io::Error::other)?;
         if held || custody.is_some() {
-            return Err(io::Error::other("LTP endpoint cannot assume BP custody"));
+            return Err(io::Error::other("packet endpoint cannot assume BP custody"));
         }
         Ok(())
     }
 
-    /// Retire an ordinary LTP send only if the exact frame still has no
+    /// Retire an ordinary LTP or EPP send only if the exact frame still has no
     /// custody obligations. Recheck atomically even when a previous TCPCL
     /// deployment used this database. An LTP report cannot replace a CCS.
-    #[cfg(feature = "ltp")]
+    #[cfg(any(feature = "ltp", feature = "epp"))]
     pub fn complete_ltp(&self, frame: &[u8]) -> io::Result<()> {
         self.check_ltp_send(frame)?;
         let changed = self
@@ -820,7 +820,7 @@ impl Store {
             .map_err(io::Error::other)?;
         if changed != 1 {
             return Err(io::Error::other(
-                "LTP cannot retire custody or a stale frame",
+                "a packet handoff cannot retire custody or a stale frame",
             ));
         }
         Ok(())

@@ -13,6 +13,8 @@ native-node = ["dep:libc"]
 stcp = ["native-node"]
 # Optional Linux BPNode and library LTP/UDP profile. Never enabled by default.
 ltp = ["native-node"]
+# Direct BP encapsulation. Combine with ltp for EPI 1 carriage.
+epp = ["native-node"]
 tcpcl = ["native-node", "dep:x509-parser", "dep:socket2"]
 pause = []
 # Group ready inbox rows in the native worker only after deployment testing.

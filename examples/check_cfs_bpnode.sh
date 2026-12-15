@@ -37,29 +37,39 @@ address=$(python3 - <<'PYCODE'
 import socket
 
 import os
-with socket.socket(type=socket.SOCK_DGRAM if os.getenv("BP_TEST_LTP") else socket.SOCK_STREAM) as sock:
+with socket.socket(type=socket.SOCK_DGRAM if os.getenv("BP_TEST_LTP") or os.getenv("BP_TEST_EPP") else socket.SOCK_STREAM) as sock:
     sock.bind(("127.0.0.1", 0))
     print("127.0.0.1:" + str(sock.getsockname()[1]))
 PYCODE
 )
-# Only the first boot has an active contact. Optionally relay the encoded
-# bundles through the C LTP test peer before checking Software Bus delivery.
+# A direct EPP channel binds both endpoints. LTP instead uses ephemeral
+# source ports and the configured engine IDs, including over EPP.
 link_env=()
 peer=$address
+relay=${BP_TEST_EPP_RELAY:-}
+if [[ ${BP_TEST_EPP:-} == 1 ]]; then
+    link_env+=(RUST_BPNODE_EPP=1)
+elif [[ -n $relay ]]; then
+    echo 'Set BP_TEST_EPP=1 for the EPP relay' >&2
+    exit 2
+fi
 if [[ ${BP_TEST_LTP:-} == 1 ]]; then
-    link_env=(RUST_BPNODE_LTP_ENGINE_ID=2097153 RUST_BPNODE_LTP_PEER_IP=127.0.0.1)
-    if [[ -n ${BP_TEST_LTP_RELAY:-} ]]; then
+    relay=${BP_TEST_LTP_RELAY:-}
+    link_env+=(RUST_BPNODE_LTP_ENGINE_ID=2097153 RUST_BPNODE_LTP_PEER_IP=127.0.0.1)
+    if [[ -n $relay ]]; then
         link_env+=(RUST_BPNODE_LTP_PEER_ID=2097154)
-        "$BP_TEST_LTP_RELAY" "${address##*:}" > "$stage/relay.log" &
-        relay_pid=$!
-        for _ in {1..100}; do
-            if grep -q '^port ' "$stage/relay.log"; then break; fi
-            sleep 0.02
-        done
-        peer=127.0.0.1:$(awk '/^port /{print $2}' "$stage/relay.log")
     else
         link_env+=(RUST_BPNODE_LTP_PEER_ID=2097153)
     fi
+fi
+if [[ -n $relay ]]; then
+    "$relay" "${address##*:}" > "$stage/relay.log" &
+    relay_pid=$!
+    for _ in {1..100}; do
+        if grep -q '^port ' "$stage/relay.log"; then break; fi
+        sleep 0.02
+    done
+    peer=127.0.0.1:$(awk '/^port /{print $2}' "$stage/relay.log")
 fi
 (cd "$stage" && env "${route_env[@]}" "${link_env[@]}" RUST_BPNODE_LISTEN="$address" RUST_BPNODE_PEER="$peer" \
     timeout --kill-after=2s 10s ./core-cpu1 >core.log 2>&1) || test "$?" = 124
