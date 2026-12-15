@@ -9,6 +9,28 @@ the wait limits and four-MOC handover, including a stalled peer.
 [20-node results](docs/validation/2026-12-15-nasa/result.json) include
 per-node data from the separate 48-bundle coverage run.
 
+## SQLite crash recovery on a warm build
+
+Run `bash examples/check_sqlite_upgrade.sh` from a checkout with history for
+`6660fa6`. The SQLite 3.46.0 writer exits with an uncheckpointed write-ahead
+log (WAL). The SQLite 3.54.1 reader checks that the single outbound offer
+is ineligible at 99 ms and eligible at 100 ms. On a separate copy, the
+TCPCL test checks the original bytes, retains custody on an unrelated
+signal and clears the offer only on a matching acceptance.
+
+In [the first hosted run](https://github.com/banderson777/bpsec-bplib-rust/actions/runs/49607139771),
+the live reader checked too early and the peer waited indefinitely for a
+connection. The test now waits for the persisted deadline and checks the
+frame before starting the peer. The clock wait and connection wait each
+have a four-second limit. No production retry or transport setting changed.
+
+December 15 local results on Ubuntu 26.04 under WSL — both recovery checks
+passed. For a separate timing check, launch the already-built writer in a
+fresh directory and immediately run the live reader there, without the
+logical reader or a rebuild between them. All 20 trials passed with reader
+launches 35–95 ms after the fixture timestamp. The all-feature release
+suite passed 199 tests with four opt-in cases excluded from that invocation.
+
 ## Extended HDTN regressions
 
 Run `cargo test --locked --test standards_profiles` to check the independent
@@ -117,7 +139,7 @@ The default release regression passed 182 cases with four delegated to external 
 | [`tcpcl_receiver_enforces_advertised_bundle_limit`](examples/cfs_bpnode_app.rs#L5077) | TCP | Send at the advertised maximum and then exceed it. Accept only the in-limit bundle and leave no durable oversized subject. | Pass | 222.057 |
 | [`tcpcl_receiver_requires_configured_bcb_and_deduplicates_fresh_ivs`](examples/cfs_bpnode_app.rs#L5157) | TCP | Require the configured BCB policy at admission and deduplicate a retry encrypted with a different IV. | Pass | 10.897 |
 | [`expiry_releases_payload_after_the_lifetime_boundary`](examples/cfs_bpnode_app.rs#L5243) | Store | Check the lifetime boundary and retire the expired subject while retaining its replay identity. | Pass | 2.836 |
-| [`old_wal_tcpcl`](examples/cfs_bpnode_app.rs#L5268) | TCP | Resume a real TCPCL custody transfer from a crash snapshot produced by the old writer. Only the matching CCS can retire its persisted offer. | Upgrade harness | — |
+| [`old_wal_tcpcl`](examples/cfs_bpnode_app.rs#L5786) | TCP | Resume a real TCPCL custody transfer from a crash snapshot produced by the old writer. Only the matching CCS can retire its persisted offer. | Upgrade harness | — |
 | [`cgr_uses_protected_boundary_for_selection_and_dispatch`](examples/cfs_bpnode_app.rs#L5350) | Plan | One missing byte of contact capacity must switch even the initial selection to another peer, before the transfer or custody offer starts. | Pass | 9.85 |
 | [`outage_expiry_keeps_up_with_repeated_arrivals`](examples/cfs_bpnode_app.rs#L5392) | Store | Multiple arrivals during a blackout must expire behind an older live prefix. Replay rows survive while outstanding retries and offers drain. | Pass | 8.645 |
 | [`graph_dispatch_waits_for_a_ready_open_first_hop`](examples/cfs_bpnode_app.rs#L5440) | Plan | A reverse link, an unconfigured neighbor and a future first hop cannot justify reading queued bodies. Opening a provisioned link resumes service even when an onward contact is still in the future. | Pass | 2.844 |

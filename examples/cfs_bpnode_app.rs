@@ -5795,16 +5795,42 @@ mod tests {
             .oldest_offered_match("ipn:70.0", |_| true)
             .unwrap()
             .unwrap();
+        // The snapshot contains one offer. A warm build can reach this point
+        // before the writer's retry deadline. Check eligibility before starting
+        // the scoped peer so a missing frame cannot strand it in accept().
+        let due = store
+            .next_retry_after(0)
+            .unwrap()
+            .expect("missing WAL retry");
+        wait_until_retry(due);
+        let recovered = store
+            .oldest_eligible(dtn_now_ms().unwrap(), |_| true)
+            .unwrap();
+        assert_eq!(recovered.as_ref(), Some(&expected));
+
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
         std::thread::scope(|scope| {
             let frame = &expected;
             let db = &file;
             scope.spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(4)))
-                    .unwrap();
+                // A failed dial must also let the scoped thread join on unwind.
+                let limit = Duration::from_secs(4);
+                let started = Instant::now();
+                let mut socket = loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(started.elapsed() < limit, "WAL peer received no connection");
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(e) => panic!("WAL peer accept failed: {e}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(limit)).unwrap();
+                socket.set_write_timeout(Some(limit)).unwrap();
                 let local = SessionInit {
                     node_id: "ipn:70.0".into(),
                     keepalive_seconds: 0,
@@ -5831,11 +5857,9 @@ mod tests {
                     }
                 }
             });
-            let now = dtn_now_ms().unwrap();
-            let frame = store.oldest_eligible(now, |_| true).unwrap();
             assert!(forward_tcpcl_route(
                 &store,
-                frame,
+                recovered,
                 addr,
                 "ipn:40.0",
                 "ipn:70.0",
