@@ -29,7 +29,9 @@ passed. For a separate timing check, launch the already-built writer in a
 fresh directory and immediately run the live reader there, without the
 logical reader or a rebuild between them. All 20 trials passed with reader
 launches 35–95 ms after the fixture timestamp. The all-feature release
-suite passed 199 tests with four opt-in cases excluded from that invocation.
+suite reported 199 passes (196 tests and three nested replays) and no
+failures. Four opt-in cases use separate drivers, as detailed in the
+[standards matrix](docs/standards-profiles.md).
 
 ## Extended HDTN regressions
 
