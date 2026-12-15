@@ -1,5 +1,14 @@
 # Rust BPNode and BPLib test cases
 
+## December 15 receiver and handover checks
+
+See the [standards matrix](docs/standards-profiles.md) for both BCB tag
+layouts, the fixed external vector, live C and HDTN tests, and the SQLite
+wait policy. Run `cargo test --locked --example cfs_bpnode_app` to exercise
+the wait limits and four-MOC handover, including a stalled peer.
+[20-node results](docs/validation/2026-12-15-nasa/result.json) include
+per-node data from the separate 48-bundle coverage run.
+
 ## Extended HDTN regressions
 
 Run `cargo test --locked --test standards_profiles` to check the independent

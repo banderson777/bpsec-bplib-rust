@@ -1575,6 +1575,15 @@ fn source_batch_destination(wire: &[u8], local: Ipn) -> Option<Ipn> {
     (bundle.source.0 == local.0 && transfer?.admin == local).then_some(bundle.destination)
 }
 
+/// Leave time for transport and never let one SQLite writer consume the
+/// contact. On a quiet session, parallel routes can briefly serialize their
+/// first offers. Once any reply is due, prioritize servicing that traffic.
+#[cfg(feature = "tcpcl")]
+fn offer_writer_wait(timeout: Duration, remaining: Duration, busy: bool) -> Duration {
+    let cap = Duration::from_millis(if busy { 25 } else { 250 });
+    (timeout / 10).min(remaining / 2).min(cap)
+}
+
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 #[cfg(feature = "tcpcl")]
 fn send_connected_frame(
@@ -1757,7 +1766,15 @@ fn send_connected_frame(
             // Source admission can otherwise hold this session behind the
             // default 10 s database busy timeout. End a busy batch promptly
             // and collect earlier signals without exposing an unarmed offer.
-            let writer_wait = (timeout / 10).min(Duration::from_millis(25));
+            let remaining = exchange
+                .lock()
+                .map_err(|_| io::Error::other("exchange clock poisoned"))?
+                .saturating_duration_since(Instant::now());
+            let writer_wait = offer_writer_wait(
+                timeout,
+                remaining,
+                !outstanding.borrow().is_empty() || !replies.borrow().is_empty(),
+            );
             let mut offer = match trace_tcpcl("arm", || {
                 CustodyOffer::arm(
                     store,
@@ -5333,6 +5350,18 @@ mod tests {
             assert!(inbox.oldest().unwrap().is_none());
             peer.join().unwrap();
         });
+    }
+
+    /// First offers can survive a short concurrent commit while outstanding
+    /// exchanges, short timeouts and expiring contacts keep their tighter bounds.
+    #[test]
+    fn sqlite_offer_wait_reserves_time_for_tcpcl() {
+        let ms = Duration::from_millis;
+        assert_eq!(offer_writer_wait(ms(30000), ms(1000), false), ms(250));
+        assert_eq!(offer_writer_wait(ms(30000), ms(1000), true), ms(25));
+        assert_eq!(offer_writer_wait(ms(100), ms(1000), false), ms(10));
+        assert_eq!(offer_writer_wait(ms(30000), ms(8), false), ms(4));
+        assert_eq!(offer_writer_wait(ms(30000), ms(0), true), ms(0));
     }
 
     /// Transport ACK, refusal, and unrelated acceptance leave custody with the sender.

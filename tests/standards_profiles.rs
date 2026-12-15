@@ -39,7 +39,12 @@ fn independent_rfc9173_scope_seven_vectors() {
     assert_eq!(bib.protect(&plain).unwrap(), signed);
     let combined =
         bpsec_bplib_rust::experimental_combined::seal(&plain, &mac, &aes, Ipn(10, 0)).unwrap();
-    for (profile, good, wrong) in [(&bib, &signed, &encrypted), (&bcb, &encrypted, &signed)] {
+    let appended = vector("bcb_appended");
+    for (profile, good, wrong) in [
+        (&bib, &signed, &encrypted),
+        (&bcb, &encrypted, &signed),
+        (&bcb, &appended, &signed),
+    ] {
         let opened = profile.accept(good).unwrap();
         assert_eq!(
             Bundle::decode(&opened).unwrap(),

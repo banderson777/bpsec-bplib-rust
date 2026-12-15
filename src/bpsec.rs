@@ -247,14 +247,14 @@ pub fn unprotect_for_pair(
     if layout.payload_crc != Crc::None {
         return Err("encrypted payload CRC does not match the selected profile");
     }
-    let (iv, asb) = decode_lab_asb(asb, layout.subject.source)?;
+    let (iv, ciphertext, tag) = decode_lab_asb(asb, layout.subject.source, layout.payload)?;
     let plaintext = decrypt_aead(
         Cipher::aes_256_gcm(),
         key,
         Some(iv),
         &aad(layout.primary, number),
-        layout.payload,
-        asb,
+        ciphertext,
+        tag,
     )
     .map_err(|_| "payload authentication failed")?;
     let mut out = start_bundle(&layout);
@@ -264,11 +264,27 @@ pub fn unprotect_for_pair(
 }
 
 /// Validates ASB syntax and the lab's single payload target without its key.
-fn decode_lab_asb(asb: &[u8], source: Ipn) -> Result<(&[u8], &[u8]), &'static str> {
+fn decode_lab_asb<'a>(
+    asb: &'a [u8],
+    source: Ipn,
+    payload: &'a [u8],
+) -> Result<(&'a [u8], &'a [u8], &'a [u8]), &'static str> {
     if !(10..=13).contains(&source.0) || source.1 != 1 {
         return Err("unexpected BCB security source");
     }
-    decode_bcb(asb, 1, Ipn(source.0, 0))
+    let (iv, results) = bcb_fields(asb, 1, Ipn(source.0, 0))?;
+    // RFC 9173 §§4.4, 4.8.2: exactly one empty result set selects a
+    // trailing 128-bit tag. Never try another layout after a GCM failure.
+    if results == [0x81, 0x80] {
+        let pos = payload
+            .len()
+            .checked_sub(16)
+            .ok_or("truncated appended GCM tag")?;
+        let (ciphertext, tag) = payload.split_at(pos);
+        Ok((iv, ciphertext, tag))
+    } else {
+        Ok((iv, payload, detached_tag(results)?))
+    }
 }
 
 /// Read the common single-target ASB fields (RFC 9172 §3.6). Reserved
@@ -307,11 +323,7 @@ pub(crate) fn security_result<'a>(data: &mut &'a [u8]) -> Result<&'a [u8], &'sta
 
 /// Decode the full-scope AES-256 policy in both BCB paths. RFC 9173 §4.3
 /// permits parameter reordering, 8–16 byte IVs and implicit AES/scope defaults.
-pub(crate) fn decode_bcb(
-    mut data: &[u8],
-    target: u8,
-    source: Ipn,
-) -> Result<(&[u8], &[u8]), &'static str> {
+fn bcb_fields(mut data: &[u8], target: u8, source: Ipn) -> Result<(&[u8], &[u8]), &'static str> {
     let count = asb_parameters(&mut data, target, 2, source)?;
     let (mut iv, mut variant, mut scope) = (None, None, None);
     for _ in 0..count {
@@ -329,11 +341,26 @@ pub(crate) fn decode_bcb(
     if variant.unwrap_or(3) != 3 || scope.unwrap_or(7) != 7 {
         return Err("BCB parameters do not match endpoint policy");
     }
+    Ok((iv, data))
+}
+
+/// Combined experimental blocks retain their original detached-tag profile.
+pub(crate) fn decode_bcb(
+    data: &[u8],
+    target: u8,
+    source: Ipn,
+) -> Result<(&[u8], &[u8]), &'static str> {
+    let (iv, results) = bcb_fields(data, target, source)?;
+    Ok((iv, detached_tag(results)?))
+}
+
+/// Check the single AES-GCM security result, including its full 128-bit width.
+fn detached_tag(mut data: &[u8]) -> Result<&[u8], &'static str> {
     let tag = security_result(&mut data)?;
     if tag.len() != 16 {
         return Err("invalid BCB tag length");
     }
-    Ok((iv, tag))
+    Ok(tag)
 }
 
 /// Checks a received protected custodial bundle before staging.
@@ -345,6 +372,7 @@ pub fn validate_reception(wire: &[u8]) -> Result<(), &'static str> {
         decode_lab_asb(
             layout.security.ok_or("missing BCB")?.1,
             layout.subject.source,
+            layout.payload,
         )?;
     }
     Ok(())
@@ -547,6 +575,7 @@ pub(crate) fn transit_age(wire: &[u8]) -> Result<Option<TransitAge>, &'static st
         decode_lab_asb(
             layout.security.ok_or("missing BCB")?.1,
             layout.subject.source,
+            layout.payload,
         )?;
     }
     for block in layout.extensions {
@@ -658,7 +687,7 @@ fn rewrite_forwarding_layout(
                     if let Some((_, asb)) = layout.security {
                         // This implementation can only prove safe removal for
                         // the supported payload-only ASB.
-                        decode_lab_asb(asb, layout.subject.source)?;
+                        decode_lab_asb(asb, layout.subject.source, layout.payload)?;
                     }
                     let start = block.as_ptr() as usize - wire.as_ptr() as usize;
                     out.extend(&wire[offset..start]);

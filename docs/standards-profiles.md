@@ -40,7 +40,7 @@ requirement. Keep the evidence IDs stable in both copies of this matrix.
 | SEC1 | RFC 9171 §4.3.1, RFC 9172 §§3.6, 3.9, RFC 9173 §§3.7–3.8 · DTN.3.00090, .00180 | `integration/bplib_bsl_security.c` | `src/security_profile.rs`, `src/bib.rs` | PASS. Full-scope SHA-512 BIB, pinned security source, primary CRC, CRC-free target, exact independent bytes and rejection of absent, modified or different operations. |
 | SEC2 | RFC 9172 §3.9, RFC 9173 §§4.3.1, 4.7–4.8 · DTN.3.00080 | `integration/bplib_bsl_security.c` | `src/security_profile.rs`, `src/bpsec.rs` | PASS. AES-256-GCM, scope 7, 96-bit IV, 128-bit tag. Tested fixed decryptions and fresh encryptions with mutation and repeated-start checks. Sampling cannot prove global IV uniqueness. |
 | REC1 | 734.6 §§4.3.3–4.3.6, 4.3.9 · DTN.3.00020 | `bplib/bpa/ct/src/bplib_ct.c`, `demo/test_custody_edges.py` | `src/host_custody.rs`, `examples/cfs_bpnode_app.rs` | PASS. Durable acceptance before reply, duplicate replay after local release, failed admission, retry, recovery and zero held custody. TCPCL transfer ACK alone cannot release a held offer. |
-| HSEC1 | RFC 9171 §§4.2.5, 4.3, RFC 9172 §§3.6, 3.9, RFC 9173 §§3.8, 4.3, 4.8 · DTN.3.00080, .00090, .00180 | `demo/test_hdtn_profiles.py`, HDTN `receive.cpp`, `BpSecPolicyManager.cpp` | `src/bib.rs`, `tests/standards_profiles.rs`, `examples/lab_bpsec.rs` | Four role/service pairs with each peer. Exact source, hop-aware verification, missing or tampered service rejection, forwarded plaintext CRC-32C and fresh GCM IVs across restart. |
+| HSEC1 | RFC 9171 §§4.2.5, 4.3, RFC 9172 §§3.6, 3.9, RFC 9173 §§3.8, 4.3, 4.4, 4.8 · DTN.3.00080, .00090, .00180 | `demo/test_hdtn_profiles.py`, `demo/test_security.py`, `integration/bplib_bsl_security.c`, HDTN `Bpv7BpSecExtensionBlocks.cpp`, `receive.cpp`, `BpSecPolicyManager.cpp` | `src/bib.rs`, `src/bpsec.rs`, `tests/standards_profiles.rs`, `examples/lab_bpsec.rs` | Both tag placements from C to all three receivers. Four role/service pairs with each peer. Exact source, hop-aware verification, missing or tampered service rejection, forwarded plaintext CRC-32C and fresh GCM IVs across restart. |
 | HCT1 | 734.6 §§3.3, 4.1–4.2 · DTN.6.08390, .08391, .08393, .08395, .08397, .08401, .08465, .26310 | `demo/test_hdtn_native.py`, HDTN `Bpv7CanonicalBlock.cpp`, `CcsCustody.cpp` | `src/bundle.rs`, `src/custody.rs`, `tests/standards_profiles.rs` | Preserve CTEB at passive transit, replace once on acceptance, use destination EID for stream zero, reject conflicting or malformed ranges. Test dtn:none report-to while checking exact IPN peers. |
 | HCT2 | 734.6 §§4.3.2–4.3.9, RFC 9171 §4.4.2, RFC 9174 §§5, 6.1 · DTN.3.00010, .00020 | HDTN `CcsCustody.cpp`, `demo/test_hdtn_native.py`, native C BPNode, `integration/bplib_tcp_cla.c`, `integration/tcp_cla_regression.c` | `examples/cfs_bpnode_app.rs`, `examples/check_five_node_source_restart.py` | Direct TCPCLv4, HDTN at node 3 with Rust upstream, downstream or neither. Verify bytes, EOF, no duplicate publication and database drain. Check peer termination and interrupted sends. Separate UDP controls cover age growth, rollback, refusal, restart, missed or invalid replies, selective release and expiry. |
 
@@ -155,6 +155,129 @@ These are derived known answers for the mission profile, not standards
 body certification vectors. Review any changed oracle against the normative
 sections before replacing checked-in bytes. The cross-language test also
 checks regeneration, a missing operation, wrong service, and data tampering.
+
+## December 15, 2026 · BSL and cFS integration candidate
+
+The BSL merge includes [NASA-AMMOS #391](https://github.com/NASA-AMMOS/BSL/pull/391)
+and [#393](https://github.com/NASA-AMMOS/BSL/pull/393). The cFS merge
+includes [NASA #1226](https://github.com/nasa/cFS/pull/1226). The local
+candidate uses BSL `360b8ff` and cFS `38dc973`. The original pinned cFE
+`724fc6a` and OSAL `4558fd3` remain in place.
+
+### HSEC1 · AES-GCM tag placement
+
+[RFC 9173 §§4.4 and 4.8](https://www.rfc-editor.org/rfc/rfc9173.html#section-4.4)
+allows the 16-byte tag in either the security result or the target.
+Leave `BPNODE_DEMO_APPEND_AUTHTAG` unset or set it to `0` for the default
+ASB result. Set it to `1` on a standalone C BCB source **before** launch
+to append the tag. The demo reads this option at security initialization.
+Other values and enabling it with an integrity key fail initialization.
+The C call `BPLib_BSL_ProtectBCB(append_tag, …)` selects placement for
+one protection operation. Rust and HDTN still originate detached tags.
+Use the default unless all receivers and relays support the other layout.
+
+The strict C, Rust and extended HDTN receivers authenticated both forms
+from the same C source. The independent Python test checked GCM using
+the actual received headers. An appended tag requires exactly one empty
+target result set encoded as `81 80` and at least 16 target bytes.
+A failed authentication never triggers a second interpretation.
+Changed, missing and short appended tags produced no plaintext. The
+initial Rust receiver required a detached result and the original HDTN
+decoder rejected the empty set even at a transit node. Rebuild both
+peers and reapply the **current** HDTN patch to clean archived sources.
+The C test driver sends the original frame unchanged to each peer.
+
+### HCT2 · Delivery and retention
+
+Six native routes each delivered a 1,024-byte segment and EOF exactly
+once. The C neighbors used standalone BIB in the baseline and appended
+BCB in the additional test. With Rust upstream or downstream, both BCB
+forms were tested. All 34 database checks passed with zero live custody.
+HDTN retained two replay identities per run. The archived control uses
+a separate adapter. The patch does not change NASA's archived binary.
+
+The separate C and Rust relay comparison covered CCSDS and legacy custody
+signaling with both relay orders. Each of the eight BCB runs delivered 16
+segments (21,508 bytes) and drained all five custodians. The source restart
+runs passed at TCPCL session caps of one and eight. The C restart check
+observed 13 unique IVs for 13 encryptions. Dedicated storage refusal,
+outage expiration and disconnect cases recovered without retained custody.
+The expired subject was intentionally withheld and its live controls arrived.
+
+### Rust regression results
+
+The four-MOC handover test twice reported SQLite contention followed by
+an early TCPCL close. A quiet session now allows up to 250 ms for a writer.
+Pending offers or replies retain the 25 ms cap. Both limits are bounded
+by one tenth of the configured timeout and half the remaining exchange.
+No custody timer changed. Three focused reruns, all eight feature builds
+and the release suite passed. Release results include 196 tests after
+excluding three nested replays. Four harness cases ran separately using
+the archived HDTN peer, old WALs and the 20-node scenario. All 48 payloads
+of 8,192 bytes arrived with zero outstanding custody.
+
+### Native regression and performance record
+
+Local Ubuntu 26.04 on WSL2 with OpenSSL 3.5.5, GCC 15, Rust 1.100.1,
+Python 3.14 and loopback transport. cFS updates the LC, MD and SBN
+dependencies and removes obsolete SBN links. BPLib and BPNode are
+unchanged. To reproduce from the C checkout, follow the extended HDTN
+runbook after building the native mission. Use the revised Rust checkout
+and the supplied HDTN patch together. In the Rust checkout use
+`bash examples/check_build_features.sh` in addition to the release suite.
+
+| Check | Result |
+|---|---|
+| BSL unit tests with memory checking | 16/16 |
+| BSL mock BPA using the merged policy parser | 129 tests and 63 subtests passed, including appended output |
+| C integration including archived controls and extended HDTN | 55/55 with 10 interoperability cases |
+| HDTN focused Boost suite | 28/28 cases, 9,468 assertions |
+| BPLib, BPNode maintenance and OSAL shared tasks | 20/20, 1/1 and 1/1 |
+| Sanitized bridge | Five C checks and 18 endpoint tests passed. Leak checking was enabled for standalone C and disabled for the Python host. |
+| Native BPNode startup | 100 five-process rounds, 500 ready nodes, 6,000 child registrations, 50 delayed publications |
+| C and Rust independent profiles | Eight exchanges per direction per service, 16 distinct observed GCM IVs |
+| C ten-node run | 960 segments per MOC, all four MOCs correct in both runs, no extra receipts, all ten stores empty of custody |
+
+The ten-node workload uses four C sources, eight segments per second per
+source for 120 seconds, a batch limit of eight and sizes from 4,096 down
+to one byte. Each run offered 2,588,384 application bytes. The native
+lunar mission uses the existing lab security policy. The separate strict
+five-node tests above isolate the tag setting.
+
+| Build stage | Received by cutoff | Final | Drain after cutoff | Delivery p95 |
+|---|---:|---:|---:|---:|
+| After dependency merges | 2,147 | 3,840 | 121.890 s | 103.896 s |
+| Rebuilt with updated bridge | 2,712 | 3,840 | 52.653 s | 49.069 s |
+
+Each audit matched 10,571 accepted custody IDs with durable releases
+across all hops, including EOF records. Concurrent host activity differed
+between runs. These timings demonstrate backlog and recovery. They cannot
+establish a speedup attributable to a code change.
+
+The optional BSL benchmark ran on CPU 0 with a Release build, Google
+Benchmark 1.9.1 and the upstream warmup and iteration settings. All 109
+measured rows ran. AES-256 encryption reported 1,454 ns CPU for 1 KiB
+and 380,451 ns for 1 MiB. The benchmark framework flagged a debug library
+and the host had other workloads. These are diagnostic measurements,
+unsuitable for sizing flight hardware.
+
+From the C root, after staging BSL dependencies and installing
+`libbenchmark-dev`, use a new output directory for each test.
+
+```bash
+set -eu
+work=$(mktemp -d "$HOME/bsl-refresh.XXXXXXXX")
+cmake -S BSL -B "$work/bench" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$PWD/BSL/testroot/usr" -DBUILD_BENCHMARK=ON \
+  -DBUILD_DOCS_API=OFF -DBUILD_DOCS_MAN=OFF -DBUILD_MOCK_BPA=OFF \
+  -DBUILD_UNITTEST=OFF -DBUILD_COVERAGE=OFF
+cmake --build "$work/bench" -j2
+ctest --test-dir "$work/bench" -V --no-tests=error
+python demo/test_child_startup.py --build-dir "$BUILD" --run-dir "$work/start" --rounds 100
+GIT_DIR=/dev/null python demo/five_node.py build --four-mocs --orbit-trace --build-dir "$work/lunar"
+python demo/test_lunar_load.py --build-dir "$work/lunar" --run-dir "$work/ten" \
+  --audit-releases --feed-batch 8 --seconds 120 --rate 8 --drain-seconds 480
+```
 
 ## Phases 4–6 verification with the extended HDTN build
 
