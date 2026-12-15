@@ -3657,6 +3657,14 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
                 return false;
             }
         };
+        // Port zero asks the kernel to allocate and retain an available
+        // port. Advertise only the actual bound address, never a probe.
+        if address.port() == 0 {
+            let Ok(bound) = listener.local_addr() else {
+                return false;
+            };
+            eprintln!("BPNode bound ingress {bound}");
+        }
         let count = match configured_node("RUST_BPNODE_INGRESS_WORKERS") {
             Ok(None) => 4,
             Ok(Some(n @ 1..=32)) => n,

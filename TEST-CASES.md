@@ -691,3 +691,15 @@ cargo test --locked --release --features pq --test host_custody --test connectio
   16-frame limit holds and replay does not recreate a released payload.
 - The [AlmaLinux report](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
   records the five-node measurements and interrupted-contact procedure.
+
+## Parallel TCPCL relay startup
+
+The slow-peer, four-MOC handover and orbiter-loss tests launch independent
+relays in parallel. Each child binds loopback port zero and reports its
+actual listening address before the parent starts its traffic. The socket
+stays bound throughout. Previously two probes could return the same port
+before either relay started. In GitHub run 49640353389 one bind failed and
+the other relay received the wrong test payload. Exercise this case with
+`cargo test --locked --no-default-features --features tcpcl,pause --example cfs_bpnode_app concurrent_contacts:: -- --test-threads=3`.
+Require all three cases to pass with the original deadlines, peer checks,
+payload comparisons and durable custody assertions.
