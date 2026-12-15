@@ -1,11 +1,12 @@
 # Protected custody over direct EPP
 
 This opt-in Rust BPNode profile carries one complete BPv7 bundle in
-each EPI 4 packet. It supports one lunar source, an optional trusted
-relay and its matching MOC. It uses the [existing EPP packet service](epp.md)
+each EPI 4 packet. It supports one lunar source and its matching MOC,
+with optional trusted transit. The [mixed C and Rust test guide](epp-interop.md)
+extends the three-node example to five nodes. It uses the [existing EPP packet service](epp.md)
 and the existing BPNode custody databases. Other profiles keep their
 previous defaults. Use TCPCL for dynamic routing. This profile does not
-yet support LTP inside EPP, mixed C/Rust protected custody, or AOS/USLP
+yet support protected LTP inside EPP or AOS/USLP
 frame handling. The underlying host channel is IPv4 UDP on an isolated
 network.
 
@@ -14,8 +15,10 @@ network.
 1. The source assigns a durable sequence number and adds a custody
    transfer block. Admission checks the final encrypted size against
    17,000 bytes. A relay route reserves 32 additional bytes for growth
-   in the replacement block. Application data must have a positive
-   lifetime and creation time, with no report-to endpoint.
+   in the replacement block. Local Rust sources require a positive
+   lifetime and creation time with no Report-to endpoint. Received data
+   may instead name the source administrative EID for reports. Creation
+   time zero requires a valid Bundle Age within the lifetime.
 2. The source applies an AES-256-GCM payload BCB with the configured
    lunar pair policy. Before transmitting, it commits the exact protected
    image, peer identity and retry deadline in one database transaction.
@@ -74,11 +77,16 @@ The key names below stand for paths to provisioned binary files.
 | `RUST_BPNODE_EPP_RELAY_NODE` | 20 | 20 | 20 |
 | `RUST_BPNODE_LISTEN` | 127.0.0.1:32001 | 127.0.0.1:32003 | 127.0.0.1:32004 |
 | `RUST_BPNODE_PEER` | 127.0.0.1:32002 | 127.0.0.1:32004 | 127.0.0.1:32003 |
+| `RUST_BPNODE_EPP_UPSTREAM_NODE` | — | optional, defaults to source | — |
 | `RUST_BPNODE_EPP_UPSTREAM_LISTEN` | — | 127.0.0.1:32002 | — |
 | `RUST_BPNODE_EPP_UPSTREAM_PEER` | — | 127.0.0.1:32001 | — |
 | `RUST_BPNODE_EPP_BCB_KEY_FILE` | payload | — | payload |
 | `RUST_BPNODE_EPP_UPSTREAM_BIB_KEY_FILE` | — | hop1 | hop2 |
 | `RUST_BPNODE_EPP_DOWNSTREAM_BIB_KEY_FILE` | hop1 | hop2 | — |
+
+An endpoint sets the relay ID to its adjacent custodian. The Rust
+relay uses its own ID and routes to the destination. If preceded by
+another relay, set its upstream node to that neighbor’s IPN node number.
 
 Use 32 random bytes for the shared endpoint BCB key and 64 random bytes
 per independent neighboring pair for each BIB key. No hexadecimal

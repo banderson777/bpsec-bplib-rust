@@ -391,6 +391,23 @@ fn admission_failures_are_atomic() {
         upstream: Some(ct.admin),
         downstream: None,
     };
+    // The C primary names the administrative EID of the data source.
+    // No other Report-to endpoint is allowed, even on authenticated input.
+    let mut metadata = bpsec::protected_custody_metadata(&wire).unwrap();
+    metadata.report_to = Ipn(10, 0);
+    assert!(p.check(&metadata).is_ok());
+    metadata.report_to = Ipn(11, 0);
+    assert!(p.check(&metadata).is_err());
+    metadata.report_to = Ipn(10, 0);
+    metadata.creation_time_ms = 0;
+    metadata.payload = b"clockless";
+    let clockless = metadata.encode_with_custody_crc32c(ct);
+    // A missing age must be rejected even with an authentic BCB.
+    let sealed = bpsec::protect(&key, &clockless).unwrap();
+    assert!(accept(&db, &p, Some(&key), &sealed, 1200).is_err());
+    p.role = Role::Source;
+    assert!(p.check(&metadata).is_err());
+    p.role = Role::Destination;
     assert!(accept(&db, &p, Some(&key), &frame[16..], 1200).is_err());
     assert!(accept(&db, &p, Some(&[5; 32]), &wire, 1200).is_err());
     assert!(accept(&db, &p, Some(&key), &wire, 301001).is_err());
@@ -437,4 +454,51 @@ fn admission_failures_are_atomic() {
     .is_some());
     assert!(relay.try_flush_report_handoff(&output).unwrap());
     assert!(output.oldest().unwrap().is_some());
+}
+
+/// A C lab ADU is a BPD1/BPE1 byte record, not a cFE Software Bus packet.
+/// Deliver the complete record to the harness without changing production
+/// Software Bus checks. A duplicate delivery is a test failure.
+extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
+    // The callback gets a validated, readable ADU for this call only.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    if bytes.len() < 40 || !matches!(&bytes[..4], b"BPD1" | b"BPE1") {
+        return -1;
+    }
+    let index = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    let path = format!("record-{index}.adu");
+    if Path::new(&path).exists() || fs::write(&path, bytes).is_err() {
+        let _ = fs::write("file-delivery-error", []);
+        return -1;
+    }
+    len as i32
+}
+
+/// Start a real Rust BPNode transport and queue pair with a file application
+/// in place of the cFE subscriber. The mixed driver verifies each input
+/// record independently and stops this process only after network drain.
+#[test]
+#[ignore = "run with examples/check_mixed_epp.py"]
+fn mixed_file_node() {
+    let p = Plan::read().unwrap();
+    assert!(RustBpNode_StartEgress() && RustBpNode_StartIngress());
+    if p.role == Role::Source {
+        for i in 0..4 {
+            let bytes = fs::read(format!("input/{i:08}.adu")).unwrap();
+            // The ADU remains alive throughout the synchronous admission call.
+            assert!(unsafe { RustBpNode_Admit(bytes.as_ptr(), bytes.len(), 10, 50) });
+        }
+    }
+    fs::write("endpoint-ready", []).unwrap();
+    let started = Instant::now();
+    while !Path::new("endpoint-stop").exists() {
+        assert!(started.elapsed() < Duration::from_secs(120));
+        if p.role == Role::Destination {
+            assert!(RustBpNode_Deliver(50, file_delivery) >= 0);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    RustBpNode_StopIngress();
+    RustBpNode_StopEgress();
+    assert!(!Path::new("file-delivery-error").exists());
 }

@@ -53,8 +53,9 @@ fn address(name: &str) -> io::Result<SocketAddrV4> {
 }
 
 impl Plan {
-    /// Bind IPN service 1 data to service 0 custody identities. The relay
-    /// ID must be identical in all three configurations.
+    /// Bind IPN service 1 data to service 0 custody identities. At each
+    /// endpoint the relay ID identifies the adjacent custodian. At a
+    /// relay it identifies this node, which forwards to the destination.
     fn read() -> io::Result<Self> {
         let (source, dest) = lunar_pair()?.endpoints();
         let origin = Ipn(source.0, 0);
@@ -63,18 +64,27 @@ impl Plan {
         if relay == Some(origin) || relay == Some(end) {
             return Err(invalid());
         }
+        // A relay may be preceded by another relay. Pin that immediate
+        // custodian separately from the end-to-end BCB source.
+        let previous = configured_node("RUST_BPNODE_EPP_UPSTREAM_NODE")?.map(|n| Ipn(n, 0));
+        if previous.is_some() && (previous == relay || previous == Some(end)) {
+            return Err(invalid());
+        }
         let (role, local, upstream, downstream) = match env::var("RUST_BPNODE_EPP_ROLE").as_deref()
         {
             Ok("source") => (Role::Source, origin, None, Some(relay.unwrap_or(end))),
             Ok("relay") => (
                 Role::Relay,
                 relay.ok_or_else(invalid)?,
-                Some(origin),
+                Some(previous.unwrap_or(origin)),
                 Some(end),
             ),
             Ok("destination") => (Role::Destination, end, Some(relay.unwrap_or(origin)), None),
             _ => return Err(invalid()),
         };
+        if previous.is_some() && role != Role::Relay {
+            return Err(invalid());
+        }
         Ok(Self {
             role,
             source,
@@ -85,14 +95,16 @@ impl Plan {
         })
     }
 
-    /// A channel may carry only the provisioned endpoint pair. Require a
-    /// nonzero clock because this profile does not negotiate Bundle Age.
+    /// Enforce the application pair even at a keyless relay. The C
+    /// source uses its administrative EID as Report-to and may supply
+    /// Bundle Age instead of wall time. Only incoming links accept this form.
     fn check(&self, b: &Bundle<'_>) -> io::Result<()> {
         if b.source != self.source
             || b.destination != self.dest
-            || b.creation_time_ms == 0
+            || (self.role == Role::Source && b.creation_time_ms == 0)
             || b.lifetime_ms == 0
-            || b.report_to != Ipn(0, 0)
+            || (b.report_to != Ipn(0, 0)
+                && !(self.role != Role::Source && b.report_to == Ipn(self.source.0, 0)))
         {
             return Err(invalid());
         }
@@ -310,7 +322,16 @@ fn accept(
     let transfer = bpsec::custody_transfer(wire)
         .map_err(io::Error::other)?
         .ok_or_else(invalid)?;
-    if transfer.admin != previous || now.saturating_sub(b.creation_time_ms) > b.lifetime_ms {
+    // Zero is not an epoch. A clockless offer must carry a usable
+    // Bundle Age. The shared transit transaction also charges residence.
+    let age = if b.creation_time_ms == 0 {
+        bpsec::bundle_age_ms(wire)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?
+    } else {
+        now.saturating_sub(b.creation_time_ms)
+    };
+    if transfer.admin != previous || age > b.lifetime_ms {
         return Err(invalid());
     }
     match (p.role, secret) {

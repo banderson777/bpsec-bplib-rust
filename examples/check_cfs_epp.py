@@ -44,16 +44,17 @@ def drained(path, expected):
             (SELECT count(*) FROM custody_retry),
             (SELECT count(*) FROM custody_offer_peers),
             (SELECT count(*) FROM custody_protected_wire),
-            (SELECT count(*) FROM report_handoff) FROM records""").fetchone()
-        return row == (expected, 0, 0, 0, 0, 0)
+            (SELECT count(*) FROM report_handoff),
+            (SELECT count(*) FROM pending_acceptances) FROM records""").fetchone()
+        return row == (expected, 0, 0, 0, 0, 0, 0)
     finally:
         db.close()
 
 
-def build(args, work, index):
+def build(args, work, index, relay_node=20):
     """Build one mission module with the correct route and Software Bus IDs."""
     role = ("source", "relay", "destination")[index]
-    node = (10, 20, 50)[index]
+    node = (10, relay_node, 50)[index]
     folder = work / role
     cf = folder / "cf"
     cf.mkdir(parents=True)

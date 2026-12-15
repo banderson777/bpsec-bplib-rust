@@ -8,6 +8,14 @@ signal matching, transactional admission failures and the native three-core
 Software Bus test. The packet shims and the real cFE run are separate
 checks. Run both before changing the forwarding or security policy.
 
+## Mixed C and Rust EPP
+
+[Seven cases and reproduction instructions](docs/epp-interop.md) cover
+both endpoint directions, relay substitution, Software Bus delivery, C
+tag placements and lost custody responses. Run `examples/check_mixed_epp.py`
+with the matching C mission build. The ignored `mixed_file_node` case
+is the file application launched by this supervisor.
+
 ## Optional EPP tests
 
 See [packet profiles and test instructions](docs/epp.md) for direct BP,
