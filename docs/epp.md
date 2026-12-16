@@ -75,8 +75,9 @@ traffic as in [the LTP guide](ltp.md). LTP uses temporary sender ports.
 An EPP request with an absent feature fails startup.
 
 For direct EPP, [protected custody and transit](epp-custody.md) are available
-through explicit Rust role, neighbor and key settings. The following
-restrictions apply to the original plaintext profile and LTP inside EPP.
+through explicit Rust role, neighbor and key settings. For EPI 1 use the
+[protected LTP role](ltp-custody.md). The following restrictions apply
+when neither role is configured.
 
 With no protected role, use static plaintext, noncustodial endpoints only.
 Do not combine that profile with TCPCL security, routing tables or transit.

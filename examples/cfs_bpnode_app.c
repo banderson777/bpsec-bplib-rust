@@ -764,10 +764,10 @@ void RustBpNode_AppMain(void)
     RustBpNode_SetContacts(EffectiveContacts(contacts, contactStates));
 #if !defined(RUST_BPNODE_DELIVERY_MID) || defined(RUST_BPNODE_ALT_ADU_MID)
     /* Even a source needs ingress to authenticate returning custody signals.
-     * This static EPP profile does not route a second application stream. */
-    if (getenv("RUST_BPNODE_EPP_ROLE") != NULL)
+     * This static packet profile does not route a second application stream. */
+    if (getenv("RUST_BPNODE_EPP_ROLE") != NULL || getenv("RUST_BPNODE_LTP_ROLE") != NULL)
     {
-        CFE_ES_WriteToSysLog("RUST_BPNODE: protected EPP needs duplex single-pair routing\n");
+        CFE_ES_WriteToSysLog("RUST_BPNODE: protected packet transport needs duplex single-pair routing\n");
         CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
         return;
     }

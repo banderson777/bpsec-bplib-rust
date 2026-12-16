@@ -12,7 +12,7 @@ Use the [native Ubuntu comparison](validation/2026-12-12-native-custody/README.m
 
 ## Choose a node profile
 
-See the [optional LTP/UDP guide](ltp.md) for payload limits, UDP ports and the short-link timing assumptions.
+See the [optional LTP/UDP guide](ltp.md) for payload limits, UDP ports and configurable light time. The [protected LTP runbook](ltp-custody.md) covers encrypted source data, relay custody and authenticated return signals.
 
 The out-of-the-box build keeps STCP, TCPCLv4, Pause capability, one handoff per worker pass, SQLite WAL with FULL synchronization, and a 1 ms worker pacing floor. New transit custody admissions keep one durable inbox payload in the forwarding queue and a replay digest in the inbox record. This saves local writes without changing wire bytes or custody policy. See the [node benchmark](validation/2026-12-12-node/README.md).
 

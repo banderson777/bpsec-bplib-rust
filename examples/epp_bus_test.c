@@ -77,7 +77,12 @@ static bool ExerciseBus(bool producer)
 /** Wait for cFE initialization. Report success only after all three messages. */
 void EppBusTest_Main(void)
 {
-    const char *role = getenv("RUST_BPNODE_EPP_ROLE");
+    /* Both protected packet profiles use the identical application fixture. */
+    const char *role = getenv("RUST_BPNODE_LTP_ROLE");
+    if (role == NULL)
+    {
+        role = getenv("RUST_BPNODE_EPP_ROLE");
+    }
     CFE_ES_WaitForStartupSync(5000);
     if (role != NULL && ExerciseBus(strcmp(role, "source") == 0))
     {

@@ -158,7 +158,7 @@ eight-file runs with one dropped BP custody signal passed for raw LTP
 and EPI 1. Native Rust cFE passed the C echo, Software Bus and restart
 checks in both modes with 256-byte segments and the 3,100 ms policy.
 Those Rust tests used loopback without artificial delay. The mixed delayed
-tests exercise the transport, not native Rust BP custody or BPSec over LTP.
+tests exercise the transport. See the separate [native protected custody tests](ltp-custody.md) for delayed Rust BPSec and CCS verification.
 A delayed raw LTP run also dropped one custody signal at node 2. To repeat,
 omit `BPNODE_DEMO_EPP` and add `--drop-ccs-node 2` with a fresh run
 directory. Five forward and four reverse checkpoints were observed. All

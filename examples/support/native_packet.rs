@@ -1,4 +1,6 @@
-//! Native LTP and direct EPP workers for static, non-custodial BP endpoints.
+//! Shared LTP and direct EPP links for static BP endpoints. The ordinary
+//! workers below handle non-custodial traffic. Protected roles reuse only
+//! the links and retain custody independently of transport completion.
 //! Use the existing local durable queues, delivery callback and contact gate.
 use super::*;
 #[cfg(feature = "epp")]
@@ -35,7 +37,7 @@ pub(super) fn channel() -> io::Result<Arc<epp::Channel>> {
 /// Load the primary packet contact once per worker. Invalid values fail
 /// startup rather than falling back to the one-second laboratory interval.
 #[cfg(feature = "ltp")]
-fn ltp_options() -> io::Result<ltp::Options> {
+pub(super) fn ltp_options() -> io::Result<ltp::Options> {
     let read = |name: &str, default: u32| -> io::Result<u32> {
         match std::env::var(format!("RUST_BPNODE_LTP_{name}")) {
             Ok(s) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => {
@@ -65,7 +67,7 @@ fn ltp_options() -> io::Result<ltp::Options> {
 
 /// Select one service at startup. A missing engine denotes direct BP.
 /// EPI 1 is only available when LTP and EPP are both compiled.
-enum Outbound {
+pub(super) enum Outbound {
     #[cfg(feature = "epp")]
     Direct(Arc<epp::Channel>),
     #[cfg(feature = "ltp")]
@@ -74,7 +76,7 @@ enum Outbound {
 
 impl Outbound {
     /// Keep the local channel handoff distinct from the LTP report exchange.
-    fn submit(
+    pub(super) fn submit(
         &self,
         wire: &[u8],
         _stop: &mpsc::Receiver<()>,
@@ -101,7 +103,7 @@ impl Outbound {
 }
 
 /// One receiver and reusable buffer per active packet contact.
-enum Inbound {
+pub(super) enum Inbound {
     #[cfg(feature = "epp")]
     Direct(Arc<epp::Channel>, Box<[u8; epp::MAX_BUNDLE + 9]>),
     #[cfg(feature = "ltp")]
@@ -110,7 +112,7 @@ enum Inbound {
 
 impl Inbound {
     /// Pass complete BP SDUs to the same durable admission path.
-    fn poll(&mut self, admit: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+    pub(super) fn poll(&mut self, admit: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<bool> {
         match self {
             #[cfg(feature = "epp")]
             Self::Direct(link, buf) => link.poll(buf, admit),

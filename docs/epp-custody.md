@@ -5,9 +5,8 @@ each EPI 4 packet. It supports one lunar source and its matching MOC,
 with optional trusted transit. The [mixed C and Rust test guide](epp-interop.md)
 extends the three-node example to five nodes. It uses the [existing EPP packet service](epp.md)
 and the existing BPNode custody databases. Other profiles keep their
-previous defaults. Use TCPCL for dynamic routing. This profile does not
-yet support protected LTP inside EPP or AOS/USLP
-frame handling. The underlying host channel is IPv4 UDP on an isolated
+previous defaults. Use TCPCL for dynamic routing. For EPI 1 use the separate
+[protected LTP role](ltp-custody.md). Neither role handles AOS/USLP frames. The underlying host channel is IPv4 UDP on an isolated
 network.
 
 ## What a custody acceptance means

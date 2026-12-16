@@ -48,6 +48,16 @@ The 13 feature selections include EPP alone, EPP with LTP, and all features.
 The [LunaNet v5 matrix](docs/lunanet-v5.md) separates host evidence from
 space-link and provider tests still needed.
 
+## Native protected LTP custody
+
+The [three-node runbook](docs/ltp-custody.md#reproduction-and-results)
+records the build, node settings, delay and MAC corruption, data loss,
+retention and drain checks for raw UDP and EPI 1. The direct EPI 4
+control and all four protected LTP runs passed on Ubuntu 26.04 WSL2.
+The all-feature release regression passed 217 tests with five separately
+driven cases ignored. The native example also passed with LTP alone,
+LTP plus EPP, EPP alone and STCP alone.
+
 ## Optional LTP/UDP tests
 
 See [builds, lab assumptions and reproduction steps](docs/ltp.md). Run

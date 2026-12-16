@@ -1,13 +1,21 @@
-//! Protected direct BP/EPP on a managed duplex contact (CCSDS 734.20-O-1
-//! B2.1.6). Data flows toward the MOC. A distinct BIB key on each hop
+//! Protected direct BP/EPP or segmented LTP (raw UDP or EPI 1) on a
+//! managed duplex contact. Data flows toward the MOC. A distinct BIB key on each hop
 //! authorizes the return CCS. A packet write never retires an offer.
 //! The keyless relay requires a trusted data link for upstream admission.
+use super::native_packet::{Inbound, Outbound};
 use super::*;
+#[cfg(feature = "epp")]
+use bpsec_bplib_rust::epp::Channel;
+#[cfg(not(feature = "ltp"))]
+use bpsec_bplib_rust::epp::MAX_BUNDLE;
+#[cfg(feature = "ltp")]
+use bpsec_bplib_rust::ltp;
+#[cfg(feature = "ltp")]
+use bpsec_bplib_rust::ltp::MAX_BLOCK as MAX_BUNDLE;
 use bpsec_bplib_rust::{
     bib::{add_payload_bib_with_scope, verify_payload_bib_with_scope, IntegrityScope},
     bpsec,
     custody::CustodyTransfer,
-    epp::{Channel, MAX_BUNDLE},
 };
 use std::{env, io, io::Read, net::SocketAddrV4, path::Path};
 
@@ -34,7 +42,7 @@ struct Plan {
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "incompatible protected EPP configuration or bundle",
+        "incompatible protected packet configuration or bundle",
     )
 }
 
@@ -52,6 +60,39 @@ fn address(name: &str) -> io::Result<SocketAddrV4> {
         .ok_or_else(invalid)
 }
 
+/// The role selects the security namespace. EPP=1 with an LTP role
+/// means encapsulated LTP (EPI 1), never direct BP (EPI 4).
+fn reliable() -> bool {
+    env::var_os("RUST_BPNODE_LTP_ROLE").is_some()
+}
+
+/// Look up only the active profile's keys and neighboring identities.
+fn setting(suffix: &str) -> String {
+    let prefix = if reliable() { "LTP" } else { "EPP" };
+    format!("RUST_BPNODE_{prefix}_{suffix}")
+}
+
+/// Resolve the local and remote LTP engines independently of the IPN EIDs.
+/// The relay's second induct filters the preceding engine and its source IP.
+#[cfg(feature = "ltp")]
+fn engines(relay: bool) -> io::Result<(u64, u64, Option<u64>)> {
+    let local = configured_node("RUST_BPNODE_LTP_ENGINE_ID")?.ok_or_else(invalid)?;
+    let remote = configured_node("RUST_BPNODE_LTP_PEER_ID")?.ok_or_else(invalid)?;
+    let previous = configured_node("RUST_BPNODE_LTP_UPSTREAM_PEER_ID")?;
+    let ip = env::var("RUST_BPNODE_LTP_PEER_IP")
+        .ok()
+        .and_then(|v| v.parse::<std::net::Ipv4Addr>().ok())
+        .ok_or_else(invalid)?;
+    if remote == local
+        || previous.is_some() != relay
+        || previous.is_some_and(|v| v == local || v == remote)
+        || ip != *address("RUST_BPNODE_PEER")?.ip()
+    {
+        return Err(invalid());
+    }
+    Ok((local, remote, previous))
+}
+
 impl Plan {
     /// Bind IPN service 1 data to service 0 custody identities. At each
     /// endpoint the relay ID identifies the adjacent custodian. At a
@@ -60,18 +101,17 @@ impl Plan {
         let (source, dest) = lunar_pair()?.endpoints();
         let origin = Ipn(source.0, 0);
         let end = Ipn(dest.0, 0);
-        let relay = configured_node("RUST_BPNODE_EPP_RELAY_NODE")?.map(|n| Ipn(n, 0));
+        let relay = configured_node(&setting("RELAY_NODE"))?.map(|n| Ipn(n, 0));
         if relay == Some(origin) || relay == Some(end) {
             return Err(invalid());
         }
         // A relay may be preceded by another relay. Pin that immediate
         // custodian separately from the end-to-end BCB source.
-        let previous = configured_node("RUST_BPNODE_EPP_UPSTREAM_NODE")?.map(|n| Ipn(n, 0));
+        let previous = configured_node(&setting("UPSTREAM_NODE"))?.map(|n| Ipn(n, 0));
         if previous.is_some() && (previous == relay || previous == Some(end)) {
             return Err(invalid());
         }
-        let (role, local, upstream, downstream) = match env::var("RUST_BPNODE_EPP_ROLE").as_deref()
-        {
+        let (role, local, upstream, downstream) = match env::var(&setting("ROLE")).as_deref() {
             Ok("source") => (Role::Source, origin, None, Some(relay.unwrap_or(end))),
             Ok("relay") => (
                 Role::Relay,
@@ -126,14 +166,25 @@ pub(super) fn validate() -> io::Result<()> {
     let p = Plan::read()?;
     let local = address("RUST_BPNODE_LISTEN")?;
     let peer = address("RUST_BPNODE_PEER")?;
-    if env::var("RUST_BPNODE_EPP").as_deref() != Ok("1")
-        || local == peer
+    if reliable() {
+        #[cfg(not(feature = "ltp"))]
+        return Err(invalid());
+        #[cfg(feature = "ltp")]
+        {
+            engines(p.role == Role::Relay)?;
+            native_packet::ltp_options()?;
+        }
+    } else if env::var("RUST_BPNODE_EPP").as_deref() != Ok("1")
+        || ["ENGINE_ID", "PEER_ID", "PEER_IP"]
+            .iter()
+            .any(|n| env::var_os(format!("RUST_BPNODE_LTP_{n}")).is_some())
+    {
+        return Err(invalid());
+    }
+    if local == peer
         || legacy_ccs()?.is_some()
         || expiration_report_node()?.is_some()
         || [
-            "LTP_ENGINE_ID",
-            "LTP_PEER_ID",
-            "LTP_PEER_IP",
             "ACCEPT_LOCAL_CUSTODY",
             "ACCEPT_TRANSIT_CUSTODY",
             "TRANSIT_DUPLEX_CCS",
@@ -156,13 +207,13 @@ pub(super) fn validate() -> io::Result<()> {
         ("UPSTREAM_BIB_KEY_FILE", p.upstream.is_some()),
         ("DOWNSTREAM_BIB_KEY_FILE", p.downstream.is_some()),
     ] {
-        if env::var_os(format!("RUST_BPNODE_EPP_{name}")).is_some() != needed {
+        if env::var_os(setting(name)).is_some() != needed {
             return Err(invalid());
         }
     }
     if p.role == Role::Relay {
-        let a = address("RUST_BPNODE_EPP_UPSTREAM_LISTEN")?;
-        let b = address("RUST_BPNODE_EPP_UPSTREAM_PEER")?;
+        let a = address(&setting("UPSTREAM_LISTEN"))?;
+        let b = address(&setting("UPSTREAM_PEER"))?;
         if a == b || [a, b].iter().any(|v| *v == local || *v == peer) {
             return Err(invalid());
         }
@@ -215,7 +266,7 @@ pub(super) fn admit(store: &Store, b: &Bundle<'_>) -> io::Result<()> {
 /// bytes with its own custody ID and applies BP forwarding updates once.
 fn offer(
     store: &Store,
-    link: &Channel,
+    mut transmit: impl FnMut(&[u8]) -> io::Result<()>,
     p: &Plan,
     secret: Option<&[u8; 32]>,
     now: u64,
@@ -271,24 +322,36 @@ fn offer(
     )? {
         return Ok(false);
     }
-    link.send(&image)?;
+    // A link report confirms only transport admission. Keep the frame,
+    // protected image and peer association until a verified CCS or expiry.
+    transmit(&image)?;
     count_transfer(&EGRESS_TOTALS, image.len());
     Ok(true)
 }
 
-/// Schedule independent data egress. Return signals are produced directly
-/// by the receiving worker after a durable commit, including duplicate offers.
+/// Schedule independent data egress. Return signals are produced
+/// after a durable commit, including for duplicate offers. An independent
+/// LTP worker handles retransmission of responses on delayed contacts.
 pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> io::Result<()> {
     let plan = Plan::read()?;
     if plan.role == Role::Destination {
         return Ok(());
     }
-    let link = native_packet::channel()?;
+    let link = data_link(&plan)?;
     let secret = (plan.role == Role::Source)
-        .then(|| key::<32>("RUST_BPNODE_EPP_BCB_KEY_FILE"))
+        .then(|| key::<32>(&setting("BCB_KEY_FILE")))
         .transpose()?;
     let retry = custody_retry_ms()?;
-    workers.start("bpnode-epp-offer".into(), move |stop| {
+    // Budget both the data and the independent signed CCS exchange on
+    // a delayed path. An explicit operator setting retains precedence.
+    #[cfg(feature = "ltp")]
+    let retry = match &link {
+        Outbound::Reliable(_, _, _, o) if env::var_os("RUST_BPNODE_CUSTODY_RETRY_MS").is_none() => {
+            retry.max(2 * u64::from(o.checkpoint_ms.max(o.report_ms)))
+        }
+        _ => retry,
+    };
+    workers.start("bpnode-packet-offer".into(), move |stop| {
         let mut seen = 0;
         let mut idle = Duration::ZERO;
         while events::SEND.wait(&stop, &mut seen, pacing, idle) {
@@ -296,7 +359,18 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                 idle = events::RESYNC;
                 continue;
             };
-            let result = offer(&store, &link, &plan, secret.as_ref(), now, retry);
+            let mut stopping = false;
+            let result = offer(
+                &store,
+                |bytes| link.submit(bytes, &stop, &mut stopping),
+                &plan,
+                secret.as_ref(),
+                now,
+                retry,
+            );
+            if stopping {
+                break;
+            }
             idle = if matches!(result, Ok(true)) {
                 Duration::ZERO
             } else {
@@ -362,65 +436,214 @@ fn signal(store: &Store, p: &Plan, mac: &[u8; 64], wire: &[u8], now: u64) -> io:
     Ok(())
 }
 
+/// Open a data outduct independent of the receiver for signed custody signals.
+fn data_link(_p: &Plan) -> io::Result<Outbound> {
+    #[cfg(feature = "ltp")]
+    if reliable() {
+        let (engine, _, _) = engines(_p.role == Role::Relay)?;
+        return Ok(Outbound::Reliable(
+            address("RUST_BPNODE_PEER")?,
+            engine,
+            env::var_os("RUST_BPNODE_EPP").is_some(),
+            native_packet::ltp_options()?,
+        ));
+    }
+    #[cfg(feature = "epp")]
+    {
+        Ok(Outbound::Direct(native_packet::channel()?))
+    }
+    #[cfg(not(feature = "epp"))]
+    {
+        Err(invalid())
+    }
+}
+
+/// Reassemble one configured neighbor's traffic on its designated listener.
+/// IP and engine filters are preliminary checks. BPSec authenticates the bundle.
+#[cfg(feature = "ltp")]
+fn induct(local: SocketAddrV4, peer: SocketAddrV4, remote: u64) -> io::Result<Inbound> {
+    let mut rx = if env::var_os("RUST_BPNODE_EPP").is_some() {
+        #[cfg(feature = "epp")]
+        {
+            ltp::Receiver::bind_epp(local, *peer.ip(), remote)?
+        }
+        #[cfg(not(feature = "epp"))]
+        {
+            return Err(invalid());
+        }
+    } else {
+        ltp::Receiver::bind(local, *peer.ip(), remote)?
+    };
+    rx.configure(native_packet::ltp_options()?)?;
+    Ok(Inbound::Reliable(rx))
+}
+
+/// Return signals originate a new LTP session using the downstream engine.
+fn signal_induct(_p: &Plan) -> io::Result<Inbound> {
+    #[cfg(feature = "ltp")]
+    if reliable() {
+        return induct(
+            address("RUST_BPNODE_LISTEN")?,
+            address("RUST_BPNODE_PEER")?,
+            engines(_p.role == Role::Relay)?.1,
+        );
+    }
+    #[cfg(feature = "epp")]
+    {
+        Ok(Inbound::Direct(
+            native_packet::channel()?,
+            Box::new([0; MAX_BUNDLE + 9]),
+        ))
+    }
+    #[cfg(not(feature = "epp"))]
+    {
+        Err(invalid())
+    }
+}
+
+/// A signed acceptance travels back on its own reliable session. Keep the
+/// inbound worker free to receive reports and releases in both directions.
+enum Replies {
+    #[cfg(feature = "epp")]
+    Direct(std::sync::Arc<Channel>),
+    #[cfg(feature = "ltp")]
+    Queue(mpsc::SyncSender<(Vec<u8>, bpsec_bplib_rust::memory::Lease)>),
+}
+impl Replies {
+    /// Never block the receiver on a slow return path. Saturation leaves the
+    /// sender's offer live. Its retry regenerates the CCS from durable state.
+    fn send(&self, wire: Vec<u8>) -> io::Result<()> {
+        match self {
+            #[cfg(feature = "epp")]
+            Self::Direct(link) => {
+                link.send(&wire)?;
+                count_transfer(&EGRESS_TOTALS, wire.len());
+                Ok(())
+            }
+            #[cfg(feature = "ltp")]
+            Self::Queue(queue) => {
+                let lease = Budget::node()?.reserve(wire.capacity())?;
+                queue
+                    .try_send((wire, lease))
+                    .map_err(|_| io::ErrorKind::WouldBlock.into())
+            }
+        }
+    }
+}
+
+/// A relay uses a separate upstream listener. A destination uses its primary
+/// listener. Only the upstream neighbor can receive these signed responses.
+fn data_induct(p: &Plan, _workers: &mut Workers) -> io::Result<(Inbound, Replies)> {
+    let relay = p.role == Role::Relay;
+    let (local, peer) = if relay {
+        (
+            address(&setting("UPSTREAM_LISTEN"))?,
+            address(&setting("UPSTREAM_PEER"))?,
+        )
+    } else {
+        (address("RUST_BPNODE_LISTEN")?, address("RUST_BPNODE_PEER")?)
+    };
+    #[cfg(feature = "ltp")]
+    if reliable() {
+        let (engine, remote, prev) = engines(relay)?;
+        let rx = induct(local, peer, prev.unwrap_or(remote))?;
+        let link = Outbound::Reliable(
+            peer,
+            engine,
+            env::var_os("RUST_BPNODE_EPP").is_some(),
+            native_packet::ltp_options()?,
+        );
+        let (tx, queue) = mpsc::sync_channel::<(Vec<u8>, bpsec_bplib_rust::memory::Lease)>(8);
+        _workers.start("bpnode-ltp-ccs".into(), move |stop| {
+            while matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                match queue.recv_timeout(Duration::from_millis(25)) {
+                    Ok((wire, _lease)) => {
+                        let mut stopping = false;
+                        match link.submit(&wire, &stop, &mut stopping) {
+                            Ok(()) => count_transfer(&EGRESS_TOTALS, wire.len()),
+                            Err(e) => eprintln!("LTP custody response transfer: {e}"),
+                        }
+                        if stopping {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })?;
+        return Ok((rx, Replies::Queue(tx)));
+    }
+    #[cfg(feature = "epp")]
+    {
+        let link = if relay {
+            std::sync::Arc::new(Channel::open(local, peer)?)
+        } else {
+            native_packet::channel()?
+        };
+        Ok((
+            Inbound::Direct(link.clone(), Box::new([0; MAX_BUNDLE + 9])),
+            Replies::Direct(link),
+        ))
+    }
+    #[cfg(not(feature = "epp"))]
+    {
+        Err(invalid())
+    }
+}
+
 /// Bind the primary link once. A relay has a second, independent upstream
 /// socket. Alternate polls so a stream of offers cannot starve releases.
 /// No queue lock or transaction spans a socket operation.
 pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     let p = Plan::read()?;
-    let primary = native_packet::channel()?;
-    let upstream = if p.role == Role::Relay {
-        Some(Channel::open(
-            address("RUST_BPNODE_EPP_UPSTREAM_LISTEN")?,
-            address("RUST_BPNODE_EPP_UPSTREAM_PEER")?,
-        )?)
-    } else {
-        None
-    };
     let up = p
         .upstream
-        .map(|_| key::<64>("RUST_BPNODE_EPP_UPSTREAM_BIB_KEY_FILE"))
+        .map(|_| key::<64>(&setting("UPSTREAM_BIB_KEY_FILE")))
         .transpose()?;
     let down = p
         .downstream
-        .map(|_| key::<64>("RUST_BPNODE_EPP_DOWNSTREAM_BIB_KEY_FILE"))
+        .map(|_| key::<64>(&setting("DOWNSTREAM_BIB_KEY_FILE")))
         .transpose()?;
     if up.is_some() && up == down {
         return Err(invalid());
     }
     let secret = (p.role == Role::Destination)
-        .then(|| key::<32>("RUST_BPNODE_EPP_BCB_KEY_FILE"))
+        .then(|| key::<32>(&setting("BCB_KEY_FILE")))
         .transpose()?;
     let inbox = Store::open(Path::new(INBOX)).map_err(io::Error::other)?;
     let output = Store::open(Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
     let mut workers = Workers::default();
-    workers.start("bpnode-epp-in".into(), move |stop| {
-        let mut buf = Box::new([0; MAX_BUNDLE + 9]);
+    let mut incoming = up
+        .map(|key| data_induct(&p, &mut workers).map(|(rx, tx)| (rx, tx, key)))
+        .transpose()?;
+    let mut returning = down
+        .map(|key| signal_induct(&p).map(|rx| (rx, key)))
+        .transpose()?;
+    workers.start("bpnode-packet-in".into(), move |stop| {
         while wait_for_worker_cycle(&stop, pacing.max(Duration::from_millis(1))) {
             let Some(now) = dtn_now_ms() else { continue };
-            if let Some(mac) = &down {
-                if let Err(e) = primary.poll(&mut buf, |wire| {
+            if let Some((primary, mac)) = &mut returning {
+                if let Err(e) = primary.poll(|wire| {
                     let _lease = Budget::node()?.reserve(3 * wire.len() + 512)?;
                     let result = signal(&output, &p, mac, wire, now);
                     record_ingress(wire.len(), result.is_ok());
                     result
                 }) {
-                    eprintln!("EPP custody response: {e}")
+                    eprintln!("packet custody response: {e}")
                 }
             }
-            if let Some(mac) = &up {
-                let channel = upstream.as_ref().unwrap_or(&primary);
-                if let Err(e) = channel.poll(&mut buf, |wire| {
+            if let Some((channel, tx, mac)) = &mut incoming {
+                if let Err(e) = channel.poll(|wire| {
                     let _lease = Budget::node()?.reserve(5 * wire.len() + 2048)?;
                     let result = accept(&inbox, &p, secret.as_ref(), wire, now);
                     record_ingress(wire.len(), result.is_ok());
                     let reply =
                         add_payload_bib_with_scope(&result?, mac, p.local, IntegrityScope::FULL)
                             .map_err(io::Error::other)?;
-                    channel.send(&reply)?;
-                    count_transfer(&EGRESS_TOTALS, reply.len());
-                    Ok(())
+                    tx.send(reply)
                 }) {
-                    eprintln!("EPP custody offer: {e}")
+                    eprintln!("packet custody offer: {e}")
                 }
             }
         }
@@ -431,6 +654,83 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     })
 }
 
-#[cfg(test)]
+/// Isolate process-wide mission settings. A misspelled key, mixed CLA
+/// profile or incomplete security policy must never downgrade to ordinary BP.
+#[cfg(all(test, feature = "ltp"))]
+#[test]
+fn protected_ltp_configuration() {
+    use std::process::Command;
+    if let Some(expected) = env::var_os("TEST_LTP_POLICY") {
+        assert_eq!(packet_mode().is_ok(), expected == "valid");
+        return;
+    }
+    let base = || {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "secure_epp::protected_ltp_configuration",
+            "--nocapture",
+        ]);
+        for (name, _) in env::vars_os() {
+            if name.to_string_lossy().starts_with("RUST_BPNODE_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .env("RUST_BPNODE_LISTEN", "127.0.0.1:43100")
+            .env("RUST_BPNODE_PEER", "127.0.0.1:43101")
+            .env("RUST_BPNODE_LTP_ENGINE_ID", "100")
+            .env("RUST_BPNODE_LTP_PEER_ID", "101")
+            .env("RUST_BPNODE_LTP_PEER_IP", "127.0.0.1")
+            .env("RUST_BPNODE_LTP_ROLE", "source")
+            .env("RUST_BPNODE_LTP_BCB_KEY_FILE", "payload")
+            .env("RUST_BPNODE_LTP_DOWNSTREAM_BIB_KEY_FILE", "hop1");
+        command
+    };
+    let check = |cmd: &mut Command, valid: bool| {
+        let out = cmd
+            .env("TEST_LTP_POLICY", if valid { "valid" } else { "invalid" })
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    check(&mut base(), true);
+    check(base().env("RUST_BPNODE_EPP", "1"), cfg!(feature = "epp"));
+
+    for (key, value) in [
+        ("LTP_PEER_ID", "100"),
+        ("LTP_PEER_IP", "127.0.0.2"),
+        ("LTP_ROLE", "relay"),
+        ("EPP_ROLE", "source"),
+        ("LTP_UPSTREAM_PEER_ID", "98"),
+        ("LTP_MISSPELLED_KEY_FILE", "key"),
+    ] {
+        let name = format!("RUST_BPNODE_{key}");
+        check(base().env(name, value), false);
+    }
+    check(base().env_remove("RUST_BPNODE_LTP_BCB_KEY_FILE"), false);
+    check(base().env_remove("RUST_BPNODE_LTP_ROLE"), false);
+}
+
+/// A blocked return link cannot stall the worker processing incoming CCS.
+#[cfg(all(test, feature = "ltp"))]
+#[test]
+fn saturated_reply_queue_returns_backpressure() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let replies = Replies::Queue(tx);
+    replies.send(vec![1]).unwrap();
+    assert_eq!(
+        replies.send(vec![2]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(rx.try_recv().unwrap().0, vec![1]);
+    replies.send(vec![3]).unwrap();
+}
+
+#[cfg(all(test, feature = "epp"))]
 #[path = "secure_epp_tests.rs"]
 mod tests;
