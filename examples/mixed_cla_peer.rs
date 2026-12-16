@@ -1,0 +1,204 @@
+//! Fixed-route Linux peer for the mixed 20-node CLA regression.
+use bpsec_bplib_rust::{
+    epp, ltp, read_stcp_frame,
+    security_profile::Profile,
+    tcpcl::{receive_bundle, send_bundle, SessionInit},
+    tcpcl_tls::{credentials, negotiate, Transport},
+    write_stcp_frame,
+};
+use std::{
+    env, fs, io,
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+const LIMIT: usize = 17_000;
+const WAIT: Duration = Duration::from_secs(30);
+
+/// One native adapter per side of a test process.
+enum Link {
+    Files,
+    Stcp(TcpStream),
+    Ion(TcpStream),
+    Tcp(Box<dyn Transport>, SessionInit),
+    Packet(epp::Channel),
+    Receiver(ltp::Receiver),
+    Sender(SocketAddrV4, u64, bool),
+}
+
+/// Signal that the inbound socket is bound before the supervisor starts the previous node.
+fn ready() {
+    println!("ready");
+}
+
+/// Use consecutive test IPN nodes 10 through 28, then the fixed lab receiver 50.
+fn open(mode: &str, node: u16, base: u16, active: bool) -> io::Result<Link> {
+    let next = if node == 28 { 50 } else { node + 1 };
+    let peer = if active { next } else { node - 1 };
+    let port = base + 2 * if active { next } else { node };
+    let addr = |p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p);
+    let link = match mode {
+        "file" => Link::Files,
+        "epp" => {
+            let (a, b) = if active {
+                (port - 1, port)
+            } else {
+                (port, port - 1)
+            };
+            Link::Packet(epp::Channel::open(addr(a), addr(b))?)
+        }
+        "ltp" | "ltpepp" if active => Link::Sender(addr(port), node.into(), mode == "ltpepp"),
+        "ltp" | "ltpepp" => {
+            let bind = if mode == "ltpepp" {
+                ltp::Receiver::bind_epp
+            } else {
+                ltp::Receiver::bind
+            };
+            Link::Receiver(bind(addr(port), Ipv4Addr::LOCALHOST, peer.into())?)
+        }
+        "stcp" | "v4" | "tls" => {
+            let stream = if active {
+                TcpStream::connect_timeout(&addr(port).into(), WAIT)?
+            } else {
+                let listener = TcpListener::bind(addr(port))?;
+                ready();
+                listener.accept()?.0
+            };
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.set_write_timeout(Some(WAIT))?;
+            stream.set_nodelay(true)?;
+            if mode == "stcp" {
+                return Ok(if !active && node == 17 {
+                    Link::Ion(stream)
+                } else {
+                    Link::Stcp(stream)
+                });
+            }
+            let tls = if mode == "tls" {
+                Some(credentials(
+                    Path::new("ca.pem"),
+                    Path::new("peer.pem"),
+                    Path::new("peer.key"),
+                )?)
+            } else {
+                None
+            };
+            let local = SessionInit {
+                node_id: format!("ipn:{node}.0"),
+                keepalive_seconds: 0,
+                segment_mru: 512,
+                transfer_mru: LIMIT as u64,
+            };
+            let (socket, remote) = negotiate(stream, active, &local, tls.as_ref())?;
+            if remote.node_id != format!("ipn:{}.0", if node == 50 { 28 } else { peer }) {
+                return Err(io::Error::other("unexpected TCPCL peer"));
+            }
+            return Ok(Link::Tcp(socket, if active { remote } else { local }));
+        }
+        _ => return Err(io::Error::other("invalid test link")),
+    };
+    if !active {
+        ready();
+    }
+    Ok(link)
+}
+
+impl Link {
+    /// Accept one complete serialized bundle, bounding datagram polling.
+    fn receive(&mut self, i: usize) -> io::Result<Vec<u8>> {
+        let end = Instant::now() + WAIT;
+        let mut wire = Vec::new();
+        let mut buffer = [0; epp::MAX_BUNDLE + 9];
+        while Instant::now() < end {
+            let admit = |data: &[u8]| {
+                wire.extend_from_slice(data);
+                Ok(())
+            };
+            let received = match self {
+                Self::Files => return fs::read(format!("input-{i}")),
+                Self::Ion(socket) => {
+                    let mut reader =
+                        bpsec_bplib_rust::connection::DeadlineStream::new(socket, WAIT)?;
+                    return bpsec_bplib_rust::read_ion_stcp_frame(&mut reader, LIMIT);
+                }
+                Self::Stcp(socket) => return read_stcp_frame(socket, LIMIT),
+                Self::Tcp(socket, local) => {
+                    return receive_bundle(socket, local, LIMIT).map(|(_, data)| data)
+                }
+                Self::Packet(channel) => channel.poll(&mut buffer, admit)?,
+                Self::Receiver(rx) => rx.poll(admit)?,
+                Self::Sender(..) => unreachable!(),
+            };
+            if received {
+                return Ok(wire);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
+    /// Wait for a complete LTP report or TCPCL transfer ACK where applicable.
+    fn send(&mut self, i: usize, wire: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Files => fs::write(format!("output-{i}"), wire),
+            Self::Stcp(socket) => write_stcp_frame(socket, wire, LIMIT),
+            Self::Tcp(socket, peer) => send_bundle(socket, peer, i as u64 + 1, 512, wire),
+            Self::Packet(channel) => channel.send(wire),
+            Self::Sender(peer, engine, wrapped) => {
+                let send = if *wrapped { ltp::send_epp } else { ltp::send };
+                send(*peer, *engine, wire, Duration::from_secs(1))
+            }
+            Self::Receiver(_) | Self::Ion(_) => unreachable!(),
+        }
+    }
+}
+
+/// Only the endpoint processes load a payload key. Relay bytes stay protected.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = env::args().collect();
+    let [_, id, input, output, base, count, service] = args.as_slice() else {
+        return Err("expected NODE IN OUT PORT_BASE COUNT SERVICE".into());
+    };
+    let node: u16 = id.parse()?;
+    let base: u16 = base.parse()?;
+    let count: usize = count.parse()?;
+    if !(10..=50).contains(&node)
+        || !(1024..=65000).contains(&base)
+        || !(1..=100).contains(&count)
+        || (node == 10) != (input == "file")
+        || (node == 50) != (output == "file")
+    {
+        return Err("invalid test configuration".into());
+    }
+    let key = if node == 10 || node == 50 {
+        fs::read("key")?
+    } else {
+        Vec::new()
+    };
+    let profile = match (service.as_str(), key.len()) {
+        ("bib", 64) => Some(Profile::Integrity(key.as_slice().try_into()?)),
+        ("bcb", 32) => Some(Profile::Confidentiality(key.as_slice().try_into()?)),
+        (_, 0) if node != 10 && node != 50 => None,
+        _ => return Err("invalid key or mode".into()),
+    };
+    let mut incoming = open(input, node, base, false)?;
+    let mut outgoing = open(output, node, base, true)?;
+    for i in 0..count {
+        let mut wire = incoming.receive(i)?;
+        if let Some(p) = &profile {
+            if node == 10 {
+                wire = p.protect(&wire)?;
+            }
+        }
+        fs::write(format!("wire-{i}"), &wire)?;
+        if let Some(p) = &profile {
+            if node == 50 {
+                wire = p.accept(&wire)?;
+            }
+        }
+        outgoing.send(i, &wire)?;
+    }
+    Ok(())
+}

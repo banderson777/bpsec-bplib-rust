@@ -10,6 +10,22 @@ pub fn read_stcp_frame(reader: &mut impl Read, max_len: usize) -> io::Result<Vec
     Ok(bundle)
 }
 
+/// Read one ION STCP bundle, ignoring up to 32 consecutive zero-length
+/// keepalives. Use a deadline-bound reader so probes cannot extend a contact.
+pub fn read_ion_stcp_frame(reader: &mut impl Read, max_len: usize) -> io::Result<Vec<u8>> {
+    for _ in 0..=32 {
+        let mut prefix = [0; 4];
+        reader.read_exact(&mut prefix)?;
+        if prefix != [0; 4] {
+            return read_stcp_frame(&mut prefix.as_slice().chain(reader), max_len);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "too many ION keepalives",
+    ))
+}
+
 /// Reads a frame into reusable storage. Clears the buffer on error.
 pub fn read_stcp_frame_into(
     reader: &mut impl Read,
@@ -148,4 +164,20 @@ mod tests {
         assert!(write_stcp_frame(&mut wire, b"BP", 1).is_err());
         assert!(wire.is_empty());
     }
+}
+
+/// Verify ION probe handling without changing the default frame contract.
+#[test]
+fn ion_stcp_keepalives_are_bounded_and_opt_in() {
+    let mut data = vec![0; 8];
+    write_stcp_frame(&mut data, b"abc", 3).unwrap();
+    assert!(read_stcp_frame(&mut data.as_slice(), 3).is_err());
+    assert_eq!(
+        read_ion_stcp_frame(&mut data.as_slice(), 3).unwrap(),
+        b"abc"
+    );
+    assert!(read_ion_stcp_frame(&mut data.as_slice(), 2).is_err());
+    assert!(read_ion_stcp_frame(&mut &data[..13], 3).is_err());
+    let err = read_ion_stcp_frame(&mut &[0u8; 132][..], 3).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }

@@ -1,5 +1,29 @@
 # Rust BPNode and BPLib test cases
 
+## Five supervised tests on AlmaLinux
+
+[December 15 results and reproduction commands](docs/validation/2026-12-15-alma-drivers/README.md)
+cover all five tests skipped by the all-feature Cargo run. The HDTN custody
+test, both SQLite upgrade tests, the 20-node Rust constellation and the
+mixed EPP file endpoint all passed under their own drivers. The report
+includes database drain checks and a 48-delivery manifest.
+
+## Mixed 20-node convergence-layer test
+
+Build `cargo build --locked --release --all-features --example mixed_cla_peer`
+and follow `docs/mixed20.md` in the matching bpsec-bplib-integration checkout.
+Its `demo/test_mixed_cla.py` starts the C and Rust peers alongside native ION
+and HDTN. The AlmaLinux run delivered 48/48 protected bundles across 19 links
+per bundle. Rust sends and accepts both BIB and BCB traffic. The two Rust TLS
+peers use fresh IPN-bound certificates. The packet links exercise direct EPP,
+LTP/UDP and LTP/EPP with C and Rust in both directions.
+
+Run `cargo test --locked --all-features --lib ion_stcp` for the ION keepalive
+regression. Only the ION-facing STCP receiver uses `read_ion_stcp_frame` with
+a `DeadlineStream`. It skips up to 32 consecutive keepalives. Standard readers
+still reject zero lengths. The 20-node test uses compiled fixed-route peers
+outside cFS and does not exercise custody or interrupted contacts.
+
 ## Protected direct EPP
 
 [Configuration, assumptions, per-test results and commands](docs/epp-custody.md)
@@ -73,6 +97,55 @@ launches 35–95 ms after the fixture timestamp. The all-feature release
 suite reported 199 passes (196 tests and three nested replays) and no
 failures. Four opt-in cases use separate drivers, as detailed in the
 [standards matrix](docs/standards-profiles.md).
+
+## JPL ION BPv7 interoperability
+
+The receiver fixes in `src/security_profile.rs`, `src/bib.rs` and
+`src/bpsec.rs` cover ION 4.2.1-a.2 native replies and ION forwarding
+of C BIBs. ION sets primary flags 64 and payload flags 1. Its captured
+replies use Previous Node 2, default quality of service 3 (type 193),
+Bundle Age 4 and security block 7. The authenticated input includes
+the received primary, actual payload flags and security block number.
+For forwarded C BIB 2 the two mutable blocks are Previous Node 3 and
+Bundle Age 4. They are validated separately from the authenticated
+payload. No key, algorithm, source or service fallback is allowed.
+
+Run `cargo test --locked --test standards_profiles`. The four ION tests
+in [standards_profiles.rs](tests/standards_profiles.rs) use native wire
+captures in `tests/fixtures/ion-*.cbor`. For these fixtures only, the
+payload and AES key are bytes 0 through 31 and the HMAC key is bytes 64
+through 127. They came from a separate loopback run with those public
+test values. Checks include wrong keys and services, altered ASB source,
+scope and block number, malformed or duplicate metadata, payload changes,
+truncation at every byte and trailing input. The previous hop may change.
+
+The direct `verify_payload_bib_with_scope` API and the CLI now use the
+same policy checks. The direct-call regression rejects an incorrect
+security source or an attempt to substitute payload-only scope.
+
+The [TCPCL receiver](examples/cfs_bpnode_app.rs) used to run the relay
+custody parser before decrypting the replicated ION payload. The endpoint
+now authenticates the BCB, extracts any hop-local custody request from
+the opened bundle and applies the separate local and peer authorization
+checks before admission. The keyless relay path is unchanged.
+
+Run `cargo test --locked --release --all-features --example cfs_bpnode_app tcpcl_ion_bcb_admission`.
+Two Rust peers replay the native ION BCB capture over TCPCLv4 on loopback.
+A wrong key and a damaged ciphertext both leave the inbox empty and
+withhold acknowledgment. The unchanged capture yields an acknowledgment
+and the exact payload in the receiver's SQLite inbox. This test exercises
+admission, independent of ION's own TCP convergence layer.
+
+On December 15, 2026 the live AlmaLinux 10.3 UDP matrix improved from
+57/69 to 69/69. Default debug and all-feature release builds agreed.
+ION rejected four corruptions, C rejected 24 and Rust rejected 24 per run.
+See `docs/ion-interop.md` and `demo/test_ion.py` in the C integration
+checkout for the exact routes and commands. The test runs native ION
+and HDTN with the C bridge and Rust `lab_bpsec` CLI. The TCPCL replay
+is separate from this matrix. The release suite with all features and
+targets reported 219 passes, no failures and five optional driver cases
+ignored. All eight standards-profile tests also passed without default
+features.
 
 ## Extended HDTN regressions
 

@@ -143,3 +143,136 @@ fn hdtn_null_report_to_preserves_ccs_authority() {
     wire[pos + 2] = 1;
     assert!(decode_ccs_bundle(&wire, peer, local).is_err());
 }
+
+// These captures come from ION 4.2.1-a.2, not the Rust encoder. The lab
+// AES key and payload are bytes 0..31, the HMAC key is bytes 64..127.
+const ION_BIB: &[u8] = include_bytes!("fixtures/ion-bib.cbor");
+const ION_BCB: &[u8] = include_bytes!("fixtures/ion-bcb.cbor");
+const RELAY_BIB: &[u8] = include_bytes!("fixtures/ion-relay-bib.cbor");
+
+/// Locate a complete header in one of the immutable external captures.
+fn offset(wire: &[u8], header: &[u8]) -> usize {
+    wire.windows(header.len())
+        .position(|w| w == header)
+        .unwrap()
+}
+
+/// Check the genuine native replies and the C signature after ION forwarding.
+/// No other security service, key, truncation or trailing input is valid.
+#[test]
+fn ion_native_and_transit_vectors() {
+    let aes = std::array::from_fn(|i| i as u8);
+    let mac = std::array::from_fn(|i| (i + 64) as u8);
+    let bib = Profile::Integrity(&mac);
+    let bcb = Profile::Confidentiality(&aes);
+    for (wire, profile, other, wrong) in [
+        (ION_BIB, &bib, &bcb, Profile::Integrity(&[9; 64])),
+        (RELAY_BIB, &bib, &bcb, Profile::Integrity(&[9; 64])),
+        (ION_BCB, &bcb, &bib, Profile::Confidentiality(&[9; 32])),
+    ] {
+        let opened = profile.accept(wire).unwrap();
+        let plain = Bundle::decode_legacy_lab(&opened).unwrap();
+        assert_eq!(plain.payload, aes);
+        assert_eq!((plain.source, plain.destination), (Ipn(10, 1), Ipn(50, 1)));
+        assert!(profile.accept(&opened).is_err());
+        assert!(other.accept(wire).is_err());
+        assert!(wrong.accept(wire).is_err());
+        for end in 0..wire.len() {
+            assert!(profile.accept(&wire[..end]).is_err());
+        }
+        let mut bad = wire.to_vec();
+        bad.push(0xff);
+        assert!(profile.accept(&bad).is_err());
+        let mut bad = wire.to_vec();
+        bad[wire.len() - 2] ^= 1;
+        assert!(profile.accept(&bad).is_err());
+    }
+}
+
+/// The authenticated block number is not necessarily 2. Renumbering,
+/// changing payload flags, weakening scope, or replacing the ASB source fails.
+#[test]
+fn ion_binds_headers_and_rejects_ambiguous_blocks() {
+    let aes = std::array::from_fn(|i| i as u8);
+    let mac = std::array::from_fn(|i| (i + 64) as u8);
+    for (wire, profile, kind, scope) in [
+        (ION_BIB, Profile::Integrity(&mac), 11, 3),
+        (ION_BCB, Profile::Confidentiality(&aes), 12, 4),
+    ] {
+        let previous = offset(wire, &[0x85, 6, 2, 16]);
+        let qos = offset(wire, &[0x85, 0x18, 193, 3]);
+        let age = offset(wire, &[0x85, 7, 4, 1]);
+        let security = offset(wire, &[0x85, kind, 7]);
+        let payload = offset(wire, &[0x85, 1, 1, 1, 0]);
+        // Previous Node and the ASB both contain ipn:10.0. Only the
+        // ASB security source is pinned to the configured verification key.
+        let source = security + offset(&wire[security..payload], &[0x82, 2, 0x82, 10, 0]);
+        let mut changed_source = wire.to_vec();
+        changed_source[source + 3] ^= 1;
+        assert!(matches!(
+            profile.accept(&changed_source),
+            Err("unexpected BIB security source" | "unexpected security source")
+        ));
+        let parameter = security + offset(&wire[security..payload], &[0x82, scope, 7]);
+        for i in [
+            4,
+            previous - 1,
+            previous + 3,
+            qos - 1,
+            qos + 3,
+            age + 2,
+            security + 2,
+            security + 3,
+            security + 8,
+            parameter + 2,
+            payload - 1,
+            payload + 3,
+            payload + 4,
+        ] {
+            let mut bad = wire.to_vec();
+            bad[i] ^= 1;
+            assert!(profile.accept(&bad).is_err(), "accepted edit at {i}");
+        }
+        // Collide with the age number or duplicate an entire operation.
+        let mut bad = wire.to_vec();
+        bad[security + 2] = 4;
+        assert!(profile.accept(&bad).is_err());
+        let mut bad = wire.to_vec();
+        bad.splice(security..security, wire[security..payload].iter().copied());
+        assert!(profile.accept(&bad).is_err());
+    }
+}
+
+/// Mutable hop data may change in transit but must still be well-formed.
+#[test]
+fn ion_relay_requires_valid_previous_node_and_age() {
+    let key = std::array::from_fn(|i| (i + 64) as u8);
+    let profile = Profile::Integrity(&key);
+    let hop = offset(RELAY_BIB, &[0x85, 6, 3, 16]);
+    let age = offset(RELAY_BIB, &[0x85, 7, 4, 1]);
+    let mut forwarded = RELAY_BIB.to_vec();
+    forwarded[age - 2] = 40;
+    forwarded[age + 6] = 12;
+    assert_eq!(profile.accept(&forwarded), profile.accept(RELAY_BIB));
+    for (index, value) in [(hop + 2, 2), (age - 1, 1), (age + 2, 3), (age + 6, 0xff)] {
+        let mut bad = forwarded.clone();
+        bad[index] = value;
+        assert!(profile.accept(&bad).is_err());
+    }
+    let mut duplicate = forwarded.clone();
+    duplicate.splice(age..age, forwarded[hop..age].iter().copied());
+    assert!(profile.accept(&duplicate).is_err());
+}
+
+/// Direct callers must get the same ION verification and source constraints
+/// as the strict command-line profile.
+#[test]
+fn ion_bib_library_policy() {
+    use bpsec_bplib_rust::bib::{verify_payload_bib_with_scope, IntegrityScope};
+    let key: [u8; 64] = std::array::from_fn(|i| (i + 64) as u8);
+    let verify = |source, scope| verify_payload_bib_with_scope(ION_BIB, &key, source, scope);
+    let plain = verify(Ipn(10, 0), IntegrityScope::FULL).unwrap();
+    assert_eq!(plain, Profile::Integrity(&key).accept(ION_BIB).unwrap());
+    assert!(verify(Ipn(11, 0), IntegrityScope::FULL).is_err());
+    assert!(verify(Ipn(10, 0), IntegrityScope::PAYLOAD_ONLY).is_err());
+}

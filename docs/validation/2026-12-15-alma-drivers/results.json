@@ -1,0 +1,152 @@
+{
+  "date": "2026-12-15",
+  "host": "AlmaLinux 10.3",
+  "rustc": "1.100.1",
+  "fips_enabled": 1,
+  "selinux": "Enforcing",
+  "domain": "unconfined_t",
+  "hdtn_through_native_custody": {
+    "delivered": 2,
+    "rust_drain": {
+      "inbox": {
+        "identities": 2,
+        "frames": 0,
+        "retries": 0,
+        "protected_copies": 0,
+        "offers": 0,
+        "handoffs": 0,
+        "pending_acceptances": 0
+      },
+      "outbox": {
+        "identities": 2,
+        "frames": 0,
+        "retries": 0,
+        "protected_copies": 0,
+        "offers": 0,
+        "handoffs": 0,
+        "pending_acceptances": 0
+      }
+    }
+  },
+  "sqlite": {
+    "writer_commit": "6660fa6ae274ddd0d39721c9a63a6214520962a7",
+    "log": [
+      "SQLite 3.46.0 write",
+      "SQLite 3.54.1 read",
+      "test existing_custody_database ... ok",
+      "test tests::old_wal_tcpcl ... ok"
+    ],
+    "post_run": [
+      {
+        "file": "live/out.db",
+        "integrity": "ok",
+        "identities": 2,
+        "frames": 0,
+        "retries": 0,
+        "offers": 0,
+        "handoffs": 0
+      },
+      {
+        "file": "queues/in.db",
+        "integrity": "ok",
+        "identities": 1,
+        "frames": 0,
+        "retries": 0,
+        "offers": 0,
+        "handoffs": 0
+      },
+      {
+        "file": "queues/out.db",
+        "integrity": "ok",
+        "identities": 3,
+        "frames": 0,
+        "retries": 0,
+        "offers": 0,
+        "handoffs": 0
+      }
+    ]
+  },
+  "constellation": {
+    "passed_workers": 20,
+    "verified_payloads": 48,
+    "result_sha256": "43634184bbf2c8fbd64b14aedadc8659e939a264ad14cfaff27b29e2ce61f948"
+  },
+  "mixed_epp": [
+    {
+      "role": "endpoints",
+      "append_tag": false,
+      "drop_ccs": false,
+      "mixed_file_node": false,
+      "result": "pass"
+    },
+    {
+      "role": "relay",
+      "append_tag": false,
+      "drop_ccs": false,
+      "mixed_file_node": false,
+      "result": "pass"
+    },
+    {
+      "role": "source",
+      "append_tag": false,
+      "drop_ccs": false,
+      "mixed_file_node": true,
+      "result": "pass"
+    },
+    {
+      "role": "sink",
+      "append_tag": false,
+      "drop_ccs": false,
+      "mixed_file_node": true,
+      "result": "pass"
+    },
+    {
+      "role": "sink",
+      "append_tag": true,
+      "drop_ccs": false,
+      "mixed_file_node": true,
+      "result": "pass"
+    },
+    {
+      "role": "relay",
+      "append_tag": true,
+      "drop_ccs": true,
+      "mixed_file_node": false,
+      "result": "pass"
+    },
+    {
+      "role": "source",
+      "append_tag": false,
+      "drop_ccs": true,
+      "mixed_file_node": true,
+      "result": "pass"
+    },
+    {
+      "role": "relay",
+      "append_tag": true,
+      "drop_ccs": false,
+      "mixed_file_node": false,
+      "result": "pass"
+    },
+    {
+      "role": "relay",
+      "append_tag": false,
+      "drop_ccs": true,
+      "mixed_file_node": false,
+      "result": "pass"
+    }
+  ],
+  "source_sha256": {
+    "Cargo.lock": "0c4d078bd994536625d766d50ac1cc2e23d7f0dca95ec6290184941b90cffbc8",
+    "Cargo.toml": "81b8837eb81af6a14812e07f457a818c7629bf3e701b326f82650a160c49370d",
+    "examples/check_hdtn_custody.py": "32a4372629862a69d48a9299231ea43ba7ad89628c259d8f5eb74797d0fef611",
+    "examples/check_sqlite_upgrade.sh": "80626455d63ca68d2c282d7a4d5d8b62b8fd9ebd981f5c56d1e2827c4c830da5",
+    "examples/check_mixed_epp.py": "4eee69bdfa33a141159f4e8c93738bd3b3e2aa240fbdb41723c37e92fc3e6660",
+    "examples/constellation/scenario.py": "f56cae1c3eeb0a0d6af63d30ffcf6934908fa07aa3d0a42bac338b5964d9ff05",
+    "examples/cfs_bpnode_app.rs": "c0b644afd05ce3fe784d9d3942120804d68918ae18faf0dbc119214caede43e8",
+    "tests/hdtn_native_custody.rs": "22d4205ecd2187dd33332e2873eb7d8fa14941200c6b348b5ef16ce9fb7e9daf",
+    "tests/sqlite_upgrade.rs": "6dc540bd561776f3ccb2c527f94e626ea672ceabe9b9fc6d3d54984f43f2fc19",
+    "examples/support/constellation_host.rs": "9a1e26d6e827e1f2a04f48fb37777cd5a5703e9bc5097fa8b8e49b4e579ae93b",
+    "examples/support/secure_epp_tests.rs": "9ff890b6661e81ac37e71b951937b2ccb00f3bdb1b43b408d563e520529f34d6"
+  }
+}

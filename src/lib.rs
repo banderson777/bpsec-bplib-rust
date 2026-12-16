@@ -25,7 +25,7 @@ pub mod tcpcl;
 #[cfg(feature = "stcp")]
 mod stcp;
 #[cfg(feature = "stcp")]
-pub use stcp::{read_stcp_frame, read_stcp_frame_into, write_stcp_frame};
+pub use stcp::{read_ion_stcp_frame, read_stcp_frame, read_stcp_frame_into, write_stcp_frame};
 
 /// Experimental congestion signaling, excluded from minimal builds.
 #[cfg(feature = "pause")]

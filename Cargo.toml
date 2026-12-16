@@ -117,3 +117,7 @@ required-features = ["stcp"]
 [[example]]
 name = "verify_package"
 required-features = ["pq"]
+
+[[example]]
+name = "mixed_cla_peer"
+required-features = ["stcp", "tcpcl", "ltp", "epp"]

@@ -32,7 +32,7 @@ impl<'a> Profile<'a> {
     pub fn protect(&self, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
         match self {
             Self::Integrity(key) => {
-                check_endpoints(plain)?;
+                check_endpoints(crate::bundle::Bundle::decode(plain)?)?;
                 bib::add_payload_bib_with_scope(plain, *key, Ipn(10, 0), bib::IntegrityScope::FULL)
             }
             Self::Confidentiality(key) => bpsec::protect(key, plain),
@@ -50,7 +50,8 @@ impl<'a> Profile<'a> {
                     Ipn(10, 0),
                     bib::IntegrityScope::FULL,
                 )?;
-                check_endpoints(&plain)?;
+                // Authenticated ION deliveries retain validated hop metadata.
+                check_endpoints(crate::bundle::Bundle::decode_legacy_lab(&plain)?)?;
                 Ok(plain)
             }
             Self::Confidentiality(key) => bpsec::unprotect(key, wire),
@@ -60,8 +61,7 @@ impl<'a> Profile<'a> {
 
 /// Pin the same application endpoints as the C laboratory bridge.
 /// Security source and application source use distinct service numbers.
-fn check_endpoints(wire: &[u8]) -> Result<(), &'static str> {
-    let data = crate::bundle::Bundle::decode(wire)?;
+fn check_endpoints(data: crate::bundle::Bundle<'_>) -> Result<(), &'static str> {
     if data.source != Ipn(10, 1) || data.destination != Ipn(50, 1) {
         return Err("unexpected BIB application endpoints");
     }

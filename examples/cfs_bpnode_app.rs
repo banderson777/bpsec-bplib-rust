@@ -3233,24 +3233,13 @@ fn admit_tcpcl_wire(
             return store_incoming_wire(store, wire);
         }
     }
-    let custody = if key.is_some() {
-        bpsec_bplib_rust::bpsec::custody_transfer(wire).map_err(io::Error::other)?
-    } else {
-        Bundle::decode_local_with_custody(wire)
-            .map_err(io::Error::other)?
-            .1
-    };
-    let local_ct = std::env::var_os("RUST_BPNODE_ACCEPT_LOCAL_CUSTODY").is_some_and(|v| v == "1");
-    if custody.is_some() && (!local_ct || key.is_none()) {
-        return Err(io::Error::other(
-            "custodial delivery requires authorized local acceptance",
-        ));
-    }
-    let custody = custody.filter(|_| key.is_some() && local_ct);
+    // The relay parser does not support ION's replicated payload. Use
+    // the endpoint decoder once, then authorize any custody request.
     let plaintext;
-    let wire = if let Some(key) = key {
-        let opened = bpsec_bplib_rust::bpsec::unprotect_for_pair_delivery(key, wire, lunar_pair()?)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let (wire, custody) = if let Some(key) = key {
+        let (opened, transfer) =
+            bpsec_bplib_rust::bpsec::open_delivery_with_custody(key, wire, lunar_pair()?)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         // The C lab source carries forwarding extensions. The local delivery
         // queue retains the verified application bundle without hop state.
         let bundle = Bundle::decode_legacy_lab(&opened)
@@ -3260,10 +3249,17 @@ fn admit_tcpcl_wire(
         } else {
             bundle.encode_with_crc32c()
         };
-        plaintext.as_slice()
+        (plaintext.as_slice(), transfer)
     } else {
-        wire
+        let (_, transfer) = Bundle::decode_local_with_custody(wire).map_err(io::Error::other)?;
+        (wire, transfer)
     };
+    let local_ct = std::env::var_os("RUST_BPNODE_ACCEPT_LOCAL_CUSTODY").is_some_and(|v| v == "1");
+    if custody.is_some() && (!local_ct || key.is_none()) {
+        return Err(io::Error::other(
+            "custodial delivery requires authorized local acceptance",
+        ));
+    }
     let bundle = decode_local_data(wire)?;
     if native_routes::active().is_some() && bundle.destination.0 != tcpcl_admin_eid(local_node)?.0 {
         return Err(io::Error::other(
@@ -5805,6 +5801,66 @@ mod tests {
         outbound.release_local(&invalid).unwrap();
         assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).unwrap());
         receiver.join().unwrap();
+    }
+
+    /// Replay ION's real BCB wire image through TCPCL admission and delivery.
+    /// A bad tag or wrong key must leave the inbox empty and withhold the ACK.
+    #[test]
+    fn tcpcl_ion_bcb_admission() {
+        use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+        use std::net::{TcpListener, TcpStream};
+
+        let wire = include_bytes!("../tests/fixtures/ion-bcb.cbor");
+        let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = thread::spawn(move || {
+            let inbox = Store::open(":memory:".as_ref()).unwrap();
+            for attempt in 0..3 {
+                let (socket, _) = listener.accept().unwrap();
+                let selected = if attempt == 0 { &[9; 32] } else { &key };
+                let result = receive_tcpcl(
+                    &inbox,
+                    socket,
+                    "ipn:50.0",
+                    "ipn:10.0",
+                    Some(selected),
+                    None,
+                    None,
+                );
+                if attempt < 2 {
+                    assert!(result.is_err());
+                    assert!(inbox.oldest().unwrap().is_none());
+                } else {
+                    result.unwrap();
+                    let frame = inbox.oldest().unwrap().unwrap();
+                    let plain = decode_local_data(&frame[16..]).unwrap();
+                    assert_eq!(plain.payload, key);
+                    assert_eq!((plain.source, plain.destination), (Ipn(10, 1), Ipn(50, 1)));
+                }
+            }
+        });
+        let local = SessionInit {
+            node_id: "ipn:10.0".into(),
+            keepalive_seconds: 0,
+            segment_mru: 65536,
+            transfer_mru: 65536,
+        };
+        let mut outcomes = Vec::new();
+        for attempt in 0..3 {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let peer = handshake(&mut socket, true, &local).unwrap();
+            let mut frame = wire.to_vec();
+            if attempt == 1 {
+                frame[wire.len() - 2] ^= 1;
+            }
+            outcomes.push(send_bundle(&mut socket, &peer, 1, 4096, &frame).is_ok());
+        }
+        receiver.join().unwrap();
+        assert_eq!(outcomes, [false, false, true]);
     }
 
     /// Exercise both sides of the native receive limit over TCPCL.

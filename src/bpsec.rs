@@ -60,6 +60,7 @@ struct Layout<'a> {
     extensions: Vec<&'a [u8]>,
     payload: &'a [u8],
     payload_crc: Crc,
+    payload_flags: u8,
     security: Option<(u64, &'a [u8])>,
     combined: bool,
     highest: u64,
@@ -92,7 +93,7 @@ pub fn protect_for_pair(
         Cipher::aes_256_gcm(),
         key,
         Some(&iv),
-        &aad(layout.primary, number),
+        &aad(layout.primary, number, layout.payload_flags),
         layout.payload,
         &mut tag,
     )
@@ -229,11 +230,23 @@ pub fn unprotect_for_pair_delivery(
     wire: &[u8],
     pair: LunarPair,
 ) -> Result<Vec<u8>, &'static str> {
+    open_delivery_with_custody(key, wire, pair).map(|(opened, _)| opened)
+}
+
+/// Authenticate the payload before inspecting hop-local custody metadata.
+/// The transfer is outside the payload BCB and still requires independent
+/// peer and local authorization. Never infer custody from a parse failure.
+pub fn open_delivery_with_custody(
+    key: &[u8; 32],
+    wire: &[u8],
+    pair: LunarPair,
+) -> Result<(Vec<u8>, Option<CustodyTransfer>), &'static str> {
     let mut opened = unprotect_for_pair(key, wire, pair)?;
-    if let Some((start, end, ..)) = parse(&opened)?.custody {
+    let custody = parse(&opened)?.custody;
+    if let Some((start, end, ..)) = custody {
         opened.drain(start..end);
     }
-    Ok(opened)
+    Ok((opened, custody.map(|(_, _, _, _, _, transfer)| transfer)))
 }
 
 /// Authenticates the restricted RFC 9173 wire profile and restores a local
@@ -248,7 +261,7 @@ pub fn unprotect_for_pair(
     wire: &[u8],
     pair: LunarPair,
 ) -> Result<Vec<u8>, &'static str> {
-    let layout = parse(wire)?;
+    let layout = parse_blocks(wire, Mode::OpenBcb, None)?;
     if !pair.permits(layout.subject.source, layout.destination) {
         return Err("bundle endpoints do not match the lab policy");
     }
@@ -261,7 +274,7 @@ pub fn unprotect_for_pair(
         Cipher::aes_256_gcm(),
         key,
         Some(iv),
-        &aad(layout.primary, number),
+        &aad(layout.primary, number, layout.payload_flags),
         ciphertext,
         tag,
     )
@@ -512,7 +525,7 @@ pub fn prepare_plain_forwarding(
     residence_ms: u64,
     now_dtn_ms: u64,
 ) -> Result<Vec<u8>, &'static str> {
-    let layout = parse_blocks(wire, true, None)?;
+    let layout = parse_blocks(wire, Mode::Plain, None)?;
     if layout.destination.0 != destination_node
         || destination_node == 0
         || layout.subject.source.0 == 0
@@ -638,7 +651,7 @@ impl TransitAge {
 
 /// Return the advertised age from a checked IPN data bundle.
 pub fn bundle_age_ms(wire: &[u8]) -> Result<Option<u64>, &'static str> {
-    let layout = parse_blocks(wire, true, None).or_else(|_| parse_relay(wire))?;
+    let layout = parse_blocks(wire, Mode::Plain, None).or_else(|_| parse_relay(wire))?;
     let mut age = None;
     for block in layout.extensions {
         let mut fields = &block[1..];
@@ -779,10 +792,10 @@ fn append_crc_block(out: &mut Vec<u8>, kind: u64, number: u64, flags: u64, crc: 
 }
 
 /// Builds scope-7 AAD from the primary block and the target and BCB headers.
-fn aad(primary: &[u8], number: u64) -> Vec<u8> {
+fn aad(primary: &[u8], number: u64, payload_flags: u8) -> Vec<u8> {
     let mut bytes = vec![7];
     bytes.extend(primary);
-    bytes.extend([1, 1, 0, 12]);
+    bytes.extend([1, 1, payload_flags, 12]);
     encode_uint(&mut bytes, 0, number);
     bytes.push(1);
     bytes
@@ -826,9 +839,79 @@ pub(crate) fn bytes<'a>(wire: &mut &'a [u8]) -> Result<&'a [u8], &'static str> {
     Ok(value)
 }
 
+/// Validate one CRC-free Previous Node, including the complete administrative EID.
+pub(crate) fn ion_previous(wire: &mut &[u8], number: u8) -> Result<(), &'static str> {
+    expect(wire, &[0x85, 6, number, 16, 0])?;
+    let mut data = bytes(wire)?;
+    let Ipn(node, service) = decode_ipn(&mut data)?;
+    if node == 0 || service != 0 || !data.is_empty() {
+        return Err("invalid ION Previous Node");
+    }
+    Ok(())
+}
+
+/// ION sends a single unsigned age in replicated block 4.
+pub(crate) fn ion_age(wire: &mut &[u8]) -> Result<(), &'static str> {
+    expect(wire, &[0x85, 7, 4, 1, 0])?;
+    let mut data = bytes(wire)?;
+    decode_uint(&mut data, 0)?;
+    if !data.is_empty() {
+        return Err("trailing ION Bundle Age data");
+    }
+    Ok(())
+}
+
+/// Limit the new layout to the three observed metadata blocks. Type 193
+/// carries ION's default quality of service. None of these grants authority.
+fn validate_ion_extensions(blocks: &[&[u8]]) -> Result<(), &'static str> {
+    let &[mut previous, service, mut age] = blocks else {
+        return Err("unexpected ION extension count");
+    };
+    ion_previous(&mut previous, 2)?;
+    ion_age(&mut age)?;
+    if !previous.is_empty()
+        || !age.is_empty()
+        || service != [0x85, 0x18, 193, 3, 1, 0, 0x45, 0x84, 0, 1, 0, 0]
+    {
+        return Err("unsupported ION extension layout");
+    }
+    Ok(())
+}
+
+/// Verify received headers before producing the local CRC-protected payload.
+/// Keep validated extensions and use the local payload flags, as for BCB.
+pub(crate) fn open_ion_bib(key: &[u8; 64], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let layout = parse_blocks(wire, Mode::IonBib, None)?;
+    if !LunarPair::DEFAULT.permits(layout.subject.source, layout.destination) {
+        return Err("unexpected BIB application endpoints");
+    }
+    let (number, asb) = layout.security.ok_or("missing BIB")?;
+    crate::bib::verify_ion(
+        key,
+        layout.primary,
+        number,
+        asb,
+        layout.payload,
+        layout.payload_flags,
+    )?;
+    let mut out = start_bundle(&layout);
+    append_payload(&mut out, layout.payload, Crc::X25);
+    Bundle::decode_legacy_lab(&out)?;
+    Ok(out)
+}
+
+/// The ION receive variants are unavailable to forwarding and outbound protection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Plain,
+    Protected,
+    OpenBcb,
+    IonBib,
+}
+
 /// Locates the primary block, payload, and optional BCB in the bounded lab profile.
 fn parse(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
-    parse_blocks(wire, false, None)
+    parse_blocks(wire, Mode::Protected, None)
 }
 
 /// Parse protected relay traffic, including the narrowly scoped combined C profile.
@@ -837,7 +920,7 @@ fn parse_relay(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
         crate::experimental_combined::take_previous_node(&mut rest)?;
         if rest.starts_with(&[0x85, 11]) {
             let offset = crate::experimental_combined::relay_extension_offset(wire, Ipn(10, 0))?;
-            return parse_blocks(wire, false, Some(offset));
+            return parse_blocks(wire, Mode::Protected, Some(offset));
         }
     }
     parse(wire)
@@ -846,9 +929,10 @@ fn parse_relay(wire: &[u8]) -> Result<Layout<'_>, &'static str> {
 /// Parse the lab block layout and allow CRC-free mutable extensions in plain mode.
 fn parse_blocks(
     mut wire: &[u8],
-    plain: bool,
+    mode: Mode,
     combined_offset: Option<usize>,
 ) -> Result<Layout<'_>, &'static str> {
+    let plain = mode == Mode::Plain;
     let original = wire;
     let length = wire.len();
     if length > LIMIT {
@@ -909,7 +993,35 @@ fn parse_blocks(
             return Err("security or custody block requires the protected profile");
         }
         match (array, kind, number, flags, crc) {
-            (0x85 | 0x86, 1, 1, 0, _) => {
+            (0x85 | 0x86, 1, 1, 0 | 1, _) => {
+                if flags == 1 || mode == Mode::IonBib {
+                    // Only accept replicated payloads in the observed ION endpoint
+                    // layout. Never widen custody, signing or forwarding parsers.
+                    if !matches!(mode, Mode::IonBib | Mode::OpenBcb)
+                        || primary_flags != REPORT_STATUS_TIME
+                        || flags != 1
+                        || crc != Crc::None
+                        || security.is_none()
+                        || custody.is_some()
+                    {
+                        return Err("unsupported ION payload layout");
+                    }
+                    validate_ion_extensions(&extensions)?;
+                    let bundle = Bundle {
+                        destination,
+                        source,
+                        report_to,
+                        creation_time_ms,
+                        sequence,
+                        lifetime_ms,
+                        payload: data,
+                    };
+                    let mut canonical = Vec::new();
+                    bundle.append_primary(&mut canonical, primary_crc, primary_flags);
+                    if primary != canonical {
+                        return Err("noncanonical ION primary");
+                    }
+                }
                 crc.check(block, &mut wire)?;
                 if wire != [0xff] {
                     return Err("payload must end the bundle");
@@ -923,13 +1035,19 @@ fn parse_blocks(
                     extensions,
                     payload: data,
                     payload_crc: crc,
+                    payload_flags: flags as u8,
                     security,
                     combined: combined_offset.is_some(),
                     highest,
                     custody,
                 });
             }
-            (0x85, 12, 2.., 1, Crc::None) if security.is_none() => security = Some((number, data)),
+            (0x85, 11, 2.., 0, Crc::None) if mode == Mode::IonBib && security.is_none() => {
+                security = Some((number, data))
+            }
+            (0x85, 12, 2.., 1, Crc::None) if mode != Mode::IonBib && security.is_none() => {
+                security = Some((number, data))
+            }
             (0x85, 2.., 2.., _, Crc::None) if plain => {
                 extensions.push(&block[..block.len() - wire.len()]);
             }
