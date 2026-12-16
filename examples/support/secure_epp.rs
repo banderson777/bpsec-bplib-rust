@@ -111,7 +111,7 @@ impl Plan {
         if previous.is_some() && (previous == relay || previous == Some(end)) {
             return Err(invalid());
         }
-        let (role, local, upstream, downstream) = match env::var(&setting("ROLE")).as_deref() {
+        let (role, local, upstream, downstream) = match env::var(setting("ROLE")).as_deref() {
             Ok("source") => (Role::Source, origin, None, Some(relay.unwrap_or(end))),
             Ok("relay") => (
                 Role::Relay,
