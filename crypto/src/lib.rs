@@ -74,7 +74,9 @@ pub struct KeyHandle {
     backend: Backend,
 }
 impl KeyHandle {
-    fn require(&self, usage: Usage) -> Result<()> {
+    /// Validate the configured role and current device authorization.
+    /// Every cryptographic operation repeats this check.
+    pub fn require(&self, usage: Usage) -> Result<()> {
         if self.usage != usage {
             return Err("wrong key usage");
         }

@@ -102,14 +102,22 @@ pub fn add_payload_bib_with_policy(
 /// decoder validates its type, number and flags before the result is used.
 fn split_target(blocks: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
     let mut rest = blocks;
-    while rest.starts_with(&[0x86, 7]) || rest.starts_with(&[0x85, 7]) {
+    if rest.starts_with(&[0x86, 7]) || rest.starts_with(&[0x85, 7]) {
         let start = rest;
         rest = &rest[2..];
-        decode_uint(&mut rest, 0)?;
+        if decode_uint(&mut rest, 0)? != 2 {
+            return Err("expected Bundle Age block number 2 before BIB 3");
+        }
         decode_uint(&mut rest, 0)?;
         let crc = Crc::decode(&mut rest, start[0] == 0x86)?;
         crate::bpsec::bytes(&mut rest)?;
         crc.check(start, &mut rest)?;
+    }
+    // scoped_input authenticates [type 1, number 1, flags 0]. The general
+    // administrative decoder also accepts other flags and extra blocks.
+    // Require the exact target here on both signing and verification.
+    if !matches!(rest, [0x85 | 0x86, 1, 1, 0, ..]) {
+        return Err("unsupported BIB target header");
     }
     Ok((&blocks[..blocks.len() - rest.len()], rest))
 }
@@ -525,6 +533,41 @@ mod tests {
             .unwrap(),
             plain
         );
+    }
+
+    #[test]
+    fn administrative_bib_rejects_unbound_target_flags_and_block_collisions() {
+        let source = Ipn(10, 0);
+        let key = bpsec_crypto::SoftwareCryptoProvider::full_scope_vector();
+        let bundle = Bundle {
+            source,
+            destination: Ipn(50, 0),
+            report_to: None,
+            creation_time_ms: 300,
+            sequence: 1,
+            lifetime_ms: 60_000,
+            payload: b"control",
+        };
+        let sign =
+            |wire: &[u8]| add_payload_bib_with_scope(wire, &key, source, IntegrityScope::FULL);
+        let verify =
+            |wire: &[u8]| verify_payload_bib_with_scope(wire, &key, source, IntegrityScope::FULL);
+        let plain = bundle.encode_admin();
+        let mut signed = sign(&plain).unwrap();
+        assert_eq!(verify(&signed).unwrap(), plain);
+        let offset = signed.len() - bundle.payload.len() - 7;
+        assert_eq!(&signed[offset..offset + 5], &[0x85, 1, 1, 0, 0]);
+        signed[offset + 3] = 4;
+        assert!(verify(&signed).is_err());
+        let (primary, payload, _) = split_signable_primary(&plain).unwrap();
+        let mut changed = primary.to_vec();
+        crate::bundle::append_payload(&mut changed, bundle.payload, 4, Crc::X25);
+        assert!(sign(&changed).is_err());
+        let mut age = [0x85, 7, 2, 0, 0, 0x41, 1];
+        let aged = [primary, &age, payload].concat();
+        assert_eq!(verify(&sign(&aged).unwrap()).unwrap(), aged);
+        age[2] = 3; // collides with the BIB
+        assert!(sign(&[primary, &age, payload].concat()).is_err());
     }
 
     /// Exercises every defined mask and rejects a primary change under full scope.

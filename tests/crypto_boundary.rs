@@ -171,3 +171,18 @@ fn device_does_not_fall_back_for_unsupported_hmac_variants() {
     }
     assert!(driver.0.lock().unwrap().calls.is_empty());
 }
+
+#[test]
+fn endpoint_selection_requires_an_authorized_handle_for_the_selected_role() {
+    use bpsec_bplib_rust::security_profile::Profile;
+    let driver = MockCryptoProvider::default();
+    let session = FlightCryptoProvider::new(driver.clone());
+    let bib = session.bind(1, Integrity).unwrap();
+    let bcb = session.bind(2, Confidentiality).unwrap();
+    assert!(Profile::select(Some(&bib), None).is_err());
+    assert!(Profile::select(None, Some(&bcb)).is_err());
+    driver.0.lock().unwrap().revoked = true;
+    assert!(Profile::select(None, Some(&bib)).is_err());
+    assert!(Profile::select(Some(&bcb), None).is_err());
+    assert!(driver.0.lock().unwrap().calls.is_empty());
+}

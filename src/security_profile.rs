@@ -21,8 +21,14 @@ impl<'a> Profile<'a> {
         mac: Option<&'a bpsec_crypto::KeyHandle>,
     ) -> Result<Self, &'static str> {
         match (aes, mac) {
-            (Some(key), None) => Ok(Self::Confidentiality(key)),
-            (None, Some(key)) => Ok(Self::Integrity(key)),
+            (Some(key), None) => {
+                key.require(bpsec_crypto::Usage::Confidentiality)?;
+                Ok(Self::Confidentiality(key))
+            }
+            (None, Some(key)) => {
+                key.require(bpsec_crypto::Usage::Integrity)?;
+                Ok(Self::Integrity(key))
+            }
             (None, None) => Err("missing endpoint security key"),
             (Some(_), Some(_)) => Err("no combined plaintext integrity context configured"),
         }
