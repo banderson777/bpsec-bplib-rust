@@ -228,6 +228,7 @@ fn receive_delivery(
 #[cfg(feature = "tcpcl")]
 fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
     use std::fs::{self, File, OpenOptions};
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     let parent = output
         .parent()
@@ -236,11 +237,11 @@ fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
     let mut nonce = [0u8; 16];
     bpsec_crypto::random(&mut nonce).map_err(io::Error::other)?;
     let stage = parent.join(format!(".plain-{:032x}.tmp", u128::from_be_bytes(nonce)));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&stage)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&stage)?;
     let result = (|| {
         file.write_all(payload)?;
         file.sync_all()?;
@@ -257,7 +258,7 @@ fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
             }
             Err(e) => return Err(e),
         }
-        File::open(parent)?.sync_all()
+        bpsec_bplib_rust::relay_store::sync_directory(parent)
     })();
     fs::remove_file(stage)?;
     result

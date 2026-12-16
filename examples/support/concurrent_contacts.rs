@@ -56,6 +56,7 @@ fn listener() -> TcpListener {
 /// Bound operations well below the relay's 30-second contact timeout so a
 /// serialized implementation cannot pass by silently expiring the stalled peer.
 fn bounded(stream: TcpStream) -> TcpStream {
+    stream.set_nonblocking(false).unwrap();
     stream.set_nodelay(true).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     stream.set_write_timeout(Some(WAIT)).unwrap();

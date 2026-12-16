@@ -142,3 +142,13 @@ Use a private, single-writer directory for each endpoint. The source cache `pq.s
 Endpoint profile selection checks the requested role and current authorization. Operations recheck authorization so revocation after selection still takes effect. Administrative BIB signing and verification require the payload header used in the integrity calculation and allow a single optional Bundle Age block numbered 2.
 
 Draft PRs targeting main run host validation, all-feature tests and Clippy, and the BPK1 endpoint exchange with interrupted-source recovery. Native cFE and five-node checks require the separate Linux integration checkout and run with `python3 examples/check_crypto.py --prepare-peer`.
+
+### Windows and native BPK1 validation
+
+On Windows x64, use the MSVC toolchain, a matching OpenSSL SDK for TCPCL, and `gzip` for report archival. Put the OpenSSL DLLs and `gzip.exe` on the process search path. Use a private output directory on a volume supporting hard links. The video receiver checks the volume and file ID when acknowledging a replay. A byte-identical copy is a different publication.
+
+Run `python examples/check_crypto.py --host-only` and `cargo test --locked --workspace --all-targets --features epp,ltp,handoff-batching`. The Windows BPSec software provider uses ring. The optional `pq` endpoint and native cFE runtime run on Linux. The Windows C ABI check uses the cFE application shim with simulated Executive Services.
+
+For C/Rust BPK1 interoperability, use the native checkout's `scripts/pqcheck.c` and `bpnode/fsw/src/bpnode_pq.c` linked against OpenSSL 3.5. Build the Rust peer with `cargo build --release --locked --features pq --example verify_package`. Run the native `scripts/check_pq_interop.py` with the C and Rust executable paths, in that order. Set `OPENSSL_MODULES` and `OPENSSL_CONF` for the test process and its children. Verify the module configuration with `openssl fipsinstall -verify` and check that only the base and FIPS providers are active, with `default_properties = fips=yes`.
+
+The December 16 run used a locally built OpenSSL 3.5.5 FIPS provider under WSL. Both peers derived matching traffic key digests and rejected 11 malformed inputs per direction. The BPK1 endpoint also passed interrupted-source recovery. This checks interoperability and does not establish FIPS certification.

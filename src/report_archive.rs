@@ -1,6 +1,7 @@
 //! Durable BPv7 administrative report collection for the IPN lab profile.
 
 use crate::bundle::{decode_uint, Bundle, Ipn};
+use crate::relay_store::sync_directory;
 #[cfg(feature = "tcpcl")]
 use crate::{
     connection::DeadlineStream,
@@ -42,7 +43,7 @@ fn create_archive_directory(directory: &Path) -> io::Result<()> {
             .parent()
             .ok_or_else(|| io::Error::other("missing filesystem root"))?;
     }
-    let mut builder = fs::DirBuilder::new();
+    let builder = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
     for path in missing.into_iter().rev() {
@@ -51,13 +52,13 @@ fn create_archive_directory(directory: &Path) -> io::Result<()> {
                 return Err(error);
             }
         }
-        File::open(path.parent().expect("missing directory has a parent"))?.sync_all()?;
+        sync_directory(path.parent().expect("missing directory has a parent"))?;
     }
     if !absolute.is_dir() {
         return Err(io::Error::other("archive path must be a directory"));
     }
     if let Some(parent) = absolute.canonicalize()?.parent() {
-        File::open(parent)?.sync_all()?;
+        sync_directory(parent)?;
     }
     Ok(())
 }
@@ -150,7 +151,7 @@ impl ReportArchive {
         let cleanup = fs::remove_file(&temporary);
         result?;
         cleanup?;
-        File::open(&self.directory)?.sync_all()?;
+        sync_directory(&self.directory)?;
         Ok(published)
     }
 }

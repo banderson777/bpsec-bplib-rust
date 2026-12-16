@@ -12,6 +12,7 @@ use bpsec_bplib_rust::{
 use bpsec_crypto::bpk1 as pq;
 use std::{
     fs,
+    io::Write,
     net::TcpListener,
     path::Path,
     thread,
@@ -340,8 +341,10 @@ fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         }
     } else {
         let tmp = Path::new(dir).join("partial");
-        fs::write(&tmp, bytes)?;
-        fs::File::open(&tmp)?.sync_all()?;
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
         bpsec_bplib_rust::relay_store::publish_new(&tmp, &path)?;
     }
     bpsec_bplib_rust::relay_store::sync_directory(Path::new(dir))

@@ -50,6 +50,7 @@ fn node() {
     }
     assert!(RustBpNode_StartEgress());
     assert!(RustBpNode_StartIngress());
+    fs::write("ready", []).unwrap();
     if p.role == Role::Source && !Path::new("fed").exists() {
         let send = |data: &[u8]| unsafe { RustBpNode_Admit(data.as_ptr(), data.len(), 10, 50) };
         assert!(!send(&vec![1; MAX_BUNDLE]));
@@ -116,6 +117,7 @@ impl Nodes {
                 thread::sleep(Duration::from_millis(10));
             }
             fs::remove_file(dir.join("stop")).unwrap();
+            fs::remove_file(dir.join("ready")).unwrap();
         }
         self.0.clear();
     }
@@ -202,6 +204,18 @@ fn protected_chain() {
             nodes.0.push((dir, cmd.spawn().unwrap()));
         }
         let start = Instant::now();
+        // Forward only after every UDP port is bound. Winsock reports an ICMP
+        // port-unreachable from early sends on the shim's next receive.
+        for (dir, child) in &mut nodes.0 {
+            while !dir.join("ready").exists() {
+                assert!(child.try_wait().unwrap().is_none(), "worker exited");
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{dir:?} not ready"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
         loop {
             for (_, c) in &mut nodes.0 {
                 assert!(c.try_wait().unwrap().is_none(), "worker exited");
@@ -290,7 +304,15 @@ fn protected_chain() {
         nodes.stop();
         // Do not forward packets from the old socket generation after restart.
         for s in &shims {
-            while s.recv_from(&mut [0; 1]).is_ok() {}
+            // A short receive buffer returns WSAEMSGSIZE instead of truncating.
+            let mut buf = [0; MAX_BUNDLE + 9];
+            loop {
+                match s.recv_from(&mut buf) {
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
         }
     }
     assert!(!root.join("destination/duplicate").exists());

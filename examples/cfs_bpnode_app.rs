@@ -3759,6 +3759,12 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
                             break;
                         }
                         if let Ok((socket, _)) = listener.accept() {
+                            // Winsock inherits nonblocking mode from the listener. Both
+                            // transports expect blocking I/O with per-contact deadlines.
+                            if let Err(error) = socket.set_nonblocking(false) {
+                                eprintln!("Rust BPNode configure ingress: {error}");
+                                continue;
+                            }
                             let result: std::io::Result<()> = match &tcpcl {
                                 #[cfg(feature = "tcpcl")]
                                 Some((local, remote)) => receive_tcpcl(
@@ -5361,6 +5367,9 @@ mod tests {
                         check(&mut stream, 3);
                         signal(&mut stream, 4, 3);
                         signal(&mut stream, 5, 0);
+                        // Finish this successful session with FIN. Dropping both
+                        // handles immediately can reset the connection on Windows.
+                        probe.shutdown(std::net::Shutdown::Write).unwrap();
                     }
                     "refused" => {
                         let ccs = encode_refusal(Ipn(43, 0), transfer(2), now, 3).unwrap();
@@ -5374,7 +5383,14 @@ mod tests {
                         probe
                             .set_read_timeout(Some(Duration::from_secs(2)))
                             .unwrap();
-                        assert_eq!(probe.peek(&mut [0]).unwrap(), 0);
+                        // Interrupted contacts can end with a reset on Winsock.
+                        // No further offer or timeout is acceptable.
+                        match probe.peek(&mut [0]) {
+                            Ok(0) => {}
+                            #[cfg(windows)]
+                            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+                            other => panic!("{mode}: expected contact close, got {other:?}"),
+                        }
                     }
                     _ => {} // Disconnect with subjects 0 and 2 unconfirmed.
                 }
@@ -6914,6 +6930,13 @@ fn missing_cla_rejects_both_workers() {
         .env("BPNODE_MISSING_CLA_CHILD", "1")
         .env("RUST_BPNODE_LISTEN", "127.0.0.1:0")
         .env("RUST_BPNODE_PEER", "127.0.0.1:1");
+    // Preserve DLL lookup for the Windows child without inheriting BPNode settings.
+    #[cfg(windows)]
+    for name in ["PATH", "SystemRoot"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     #[cfg(not(feature = "epp"))]
     {
         cmd.env("RUST_BPNODE_EPP", "1");
