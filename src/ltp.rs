@@ -1,0 +1,1069 @@
+//! Bounded all-red LTP over UDP or EPI 1. One BP block per session.
+//! Keep report admission independent of BP custody. This profile assumes
+//! a trusted managed channel and one configured engine per induct.
+
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
+    time::{Duration, Instant},
+};
+
+/// Match the native C mission limit, including all encoded BP headers.
+pub const MAX_BLOCK: usize = 17_000;
+const HEADER: usize = 96;
+const RED: u8 = 3;
+const REPORT: u8 = 8;
+const ACK: u8 = 9;
+const CLAIMS: usize = 136;
+const CONTROL: usize = HEADER + 6 * CLAIMS;
+const DATA: u8 = 0;
+const REPAIR: u8 = 1;
+const CS: u8 = 12;
+const CAS: u8 = 13;
+const CR: u8 = 14;
+const CAR: u8 = 15;
+
+/// Link-specific policy. Zero timer overrides mean twice the one-way light
+/// time plus the processing margin. All durations are in milliseconds.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Configured one-way propagation delay.
+    pub one_way_ms: u32,
+    /// Includes serialization, scheduling, processing and queue uncertainty.
+    pub margin_ms: u32,
+    /// Override for the data checkpoint timer.
+    pub checkpoint_ms: u32,
+    /// Override for the receiver's report timer.
+    pub report_ms: u32,
+    /// Additional timeouts per checkpoint and maximum repair cycles.
+    pub max_retries: u32,
+    /// Maximum data bytes before the LTP and optional EPP headers.
+    pub segment_bytes: usize,
+    /// Bound on concurrent incomplete blocks and cached receipts per induct.
+    pub sessions: usize,
+    /// Keep a live session across a temporary link closure.
+    pub suspend: bool,
+}
+impl Default for Options {
+    /// Conservative packet size and the historic local one-second interval.
+    fn default() -> Self {
+        Self {
+            one_way_ms: 0,
+            margin_ms: 1000,
+            checkpoint_ms: 0,
+            report_ms: 0,
+            max_retries: 2,
+            segment_bytes: 1024,
+            sessions: 2,
+            suspend: true,
+        }
+    }
+}
+
+impl Options {
+    /// Resolve the two timers independently and validate before opening a session.
+    pub fn resolve(mut self) -> io::Result<Self> {
+        let bad = || io::Error::from(io::ErrorKind::InvalidInput);
+        let auto = self
+            .one_way_ms
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(self.margin_ms))
+            .ok_or_else(bad)?;
+        if self.checkpoint_ms == 0 {
+            self.checkpoint_ms = auto;
+        }
+        if self.report_ms == 0 {
+            self.report_ms = auto;
+        }
+        if auto > 86_400_000
+            || !(1..=86_400_000).contains(&self.checkpoint_ms)
+            || !(1..=86_400_000).contains(&self.report_ms)
+            || !(64..=MAX_BLOCK).contains(&self.segment_bytes)
+            || !(1..=16).contains(&self.sessions)
+            || self.max_retries > 32
+        {
+            return Err(bad());
+        }
+        Ok(self)
+    }
+}
+
+/// A temporary gap is distinct from permanent shutdown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// Send data and advance deadlines.
+    Open,
+    /// Freeze timers if requested by the contact policy.
+    Paused,
+    /// Cancel the active link session and return ownership to the caller.
+    Stop,
+}
+
+/// Obtain a nonzero identifier without retaining a counter across restarts.
+fn random_id() -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    bpsec_crypto::random(&mut bytes).map_err(io::Error::other)?;
+    Ok((u64::from_ne_bytes(bytes) >> 1) + 1)
+}
+
+/// Encode SDNVs with the most significant group first, omitting leading zeros.
+fn header(kind: u8, fields: &[u64]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER);
+    out.push(kind);
+    for (index, &value) in fields.iter().enumerate() {
+        let groups = (63 - value.leading_zeros().min(63)) / 7;
+        for shift in (1..=groups).rev() {
+            out.push((value >> (shift * 7)) as u8 | 0x80);
+        }
+        out.push((value & 127) as u8);
+        if index == 1 {
+            out.push(0); // No header or trailer extensions.
+        }
+    }
+    out
+}
+
+/// Consume one canonical SDNV with checked arithmetic before narrowing.
+fn number(input: &mut &[u8]) -> Option<u64> {
+    if input.first() == Some(&0x80) {
+        return None;
+    }
+    let mut v = 0u64;
+    loop {
+        let (&b, tail) = input.split_first()?;
+        *input = tail;
+        v = v.checked_mul(128)? | u64::from(b & 127);
+        if b < 128 {
+            return Some(v);
+        }
+    }
+}
+
+/// Parse a known segment shape without allocating based on remote lengths.
+fn parse<const N: usize>(packet: &[u8], kind: u8) -> Option<([u64; N], &[u8])> {
+    let (&actual, mut input) = packet.split_first()?;
+    if actual != kind {
+        return None;
+    }
+    let mut fields = [0u64; N];
+    for (index, value) in fields.iter_mut().enumerate() {
+        *value = number(&mut input)?;
+        if index == 1 {
+            input = input.strip_prefix(&[0])?;
+        }
+    }
+    Some((fields, input))
+}
+
+/// Validate one complete positive claim. A wrong checkpoint, truncated range,
+/// unexpected extension or trailing bytes must never retire a queued frame.
+#[cfg(test)]
+fn report_id(bytes: &[u8], engine: u64, session: u64, cp: u64, len: u64) -> Option<u64> {
+    let (f, []) = parse::<9>(bytes, REPORT)? else {
+        return None;
+    };
+    (f[2] != 0 && f == [engine, session, f[2], cp, len, 0, 1, 0, len]).then_some(f[2])
+}
+
+/// The link profile is fixed for the entire exchange. A raw response
+/// cannot acknowledge an encapsulated checkpoint or vice versa.
+#[derive(Clone, Copy)]
+enum Link {
+    Raw,
+    #[cfg(feature = "epp")]
+    Encapsulated,
+}
+impl Link {
+    /// Wrap one complete LTP segment, including control traffic (734.1-B-1 B2).
+    fn packet(self, data: Vec<u8>) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Raw => Ok(data),
+            #[cfg(feature = "epp")]
+            Self::Encapsulated => crate::epp::encapsulate(crate::epp::Protocol::Ltp, &data),
+        }
+    }
+    /// Ignore malformed, idle and wrong-service packets before parsing LTP.
+    fn segment(self, data: &[u8]) -> Option<&[u8]> {
+        match self {
+            Self::Raw => Some(data),
+            #[cfg(feature = "epp")]
+            Self::Encapsulated => crate::epp::decapsulate(data, crate::epp::Protocol::Ltp)
+                .ok()
+                .flatten(),
+        }
+    }
+}
+
+/// Send a single encoded BP bundle to a trusted peer. Retry the same checkpoint
+/// at most twice, with a fixed deadline per attempt. The UDP socket filters
+/// replies by peer address and port. An error leaves ownership with the caller.
+pub fn send(peer: SocketAddrV4, engine: u64, wire: &[u8], timeout: Duration) -> io::Result<()> {
+    send_via(Link::Raw, peer, engine, wire, timeout)
+}
+
+/// Send LTP over the CCSDS packet service simulator. All three segment
+/// types use EPI 1, with identical deadline and full-report requirements.
+#[cfg(feature = "epp")]
+pub fn send_epp(peer: SocketAddrV4, engine: u64, wire: &[u8], timeout: Duration) -> io::Result<()> {
+    send_via(Link::Encapsulated, peer, engine, wire, timeout)
+}
+
+/// Preserve the single-datagram entry points for existing lab peers.
+fn send_via(
+    link: Link,
+    peer: SocketAddrV4,
+    engine: u64,
+    wire: &[u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    if !(Duration::from_millis(1)..=Duration::from_secs(60)).contains(&timeout) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let options = Options {
+        segment_bytes: MAX_BLOCK,
+        checkpoint_ms: timeout.as_millis() as u32,
+        ..Options::default()
+    };
+    exchange(
+        link,
+        peer,
+        engine,
+        wire,
+        options,
+        || Availability::Open,
+        false,
+    )
+}
+
+/// Parse a full-scope synchronous report into missing byte ranges. An
+/// out-of-bounds, overlapping or truncated claim cannot complete a send.
+/// The positive claims must cover the triggering checkpoint and EOB.
+fn missing(
+    packet: &[u8],
+    engine: u64,
+    session: u64,
+    checkpoint: u64,
+    size: usize,
+    cp: &std::ops::Range<usize>,
+) -> Option<(u64, Vec<std::ops::Range<usize>>)> {
+    let ([id, s, serial, c, upper, 0, count], mut tail) = parse::<7>(packet, REPORT)? else {
+        return None;
+    };
+    if (id, s, c, upper) != (engine, session, checkpoint, size as u64)
+        || serial == 0
+        || !(1..=CLAIMS as u64).contains(&count)
+    {
+        return None;
+    }
+    let mut gaps = Vec::new();
+    let mut lower = 0;
+    for _ in 0..count {
+        let start = number(&mut tail)?;
+        let length = number(&mut tail)?;
+        if start < lower || start >= upper || length == 0 || length > upper - start {
+            return None;
+        }
+        if start > lower {
+            let gap = lower as usize..start as usize;
+            if gap.start < cp.end && cp.start < gap.end {
+                return None;
+            }
+            gaps.push(gap);
+        }
+        lower = start + length;
+    }
+    (lower == upper && tail.is_empty()).then_some((serial, gaps))
+}
+
+/// Send a bounded red block with optional EPI 1 framing. The gate must
+/// return promptly. No application lock is needed while awaiting reports.
+pub fn transfer(
+    peer: SocketAddrV4,
+    engine: u64,
+    wire: &[u8],
+    epp: bool,
+    options: Options,
+    gate: impl FnMut() -> Availability,
+) -> io::Result<()> {
+    let link = if epp {
+        #[cfg(feature = "epp")]
+        {
+            Link::Encapsulated
+        }
+        #[cfg(not(feature = "epp"))]
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    } else {
+        Link::Raw
+    };
+    exchange(link, peer, engine, wire, options, gate, true)
+}
+
+/// Wait for an available contact, excluding only time spent in a known
+/// blackout. A stopped worker must never wait through a propagation timer.
+fn available(gate: &mut impl FnMut() -> Availability, suspend: bool) -> io::Result<Duration> {
+    let mut paused = None;
+    loop {
+        match gate() {
+            Availability::Open => {
+                return Ok(paused.map_or(Duration::ZERO, |i: Instant| i.elapsed()))
+            }
+            Availability::Paused if suspend => {
+                paused.get_or_insert_with(Instant::now);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => return Err(io::ErrorKind::Interrupted.into()),
+        }
+    }
+}
+
+/// After exhausting checkpoints, repeat the sender cancel until a
+/// matching acknowledgment, shutdown or the local retry bound.
+fn cancel_sender(
+    socket: &UdpSocket,
+    link: Link,
+    ids: [u64; 2],
+    reason: u64,
+    o: &Options,
+    gate: &mut impl FnMut() -> Availability,
+) -> io::Result<()> {
+    let packet = link.packet(header(CS, &[ids[0], ids[1], reason]))?;
+    let mut input = [0; HEADER + 1];
+    for _ in 0..=o.max_retries {
+        if gate() != Availability::Open {
+            return Ok(());
+        }
+        socket.send(&packet)?;
+        let deadline = Instant::now() + Duration::from_millis(o.checkpoint_ms.into());
+        loop {
+            if gate() != Availability::Open {
+                return Ok(());
+            }
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                break;
+            }
+            socket.set_read_timeout(Some(wait.min(Duration::from_millis(25))))?;
+            match socket.recv(&mut input) {
+                Ok(n) if n <= HEADER => {
+                    if link.segment(&input[..n]).and_then(|p| parse::<2>(p, CAS))
+                        == Some((ids, &[][..]))
+                    {
+                        return Ok(());
+                    }
+                }
+                Ok(_) => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Emit each gap once. On timeout, repeat only the most recent checkpoint.
+/// A secondary checkpoint references the report that caused the repair.
+fn exchange(
+    link: Link,
+    peer: SocketAddrV4,
+    engine: u64,
+    wire: &[u8],
+    options: Options,
+    mut gate: impl FnMut() -> Availability,
+    cancel: bool,
+) -> io::Result<()> {
+    let o = options.resolve()?;
+    if engine == 0
+        || peer.port() == 0
+        || peer.ip().is_unspecified()
+        || !(1..=MAX_BLOCK).contains(&wire.len())
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect(peer)?;
+    socket.set_write_timeout(Some(Duration::from_millis(25)))?;
+    let session = random_id()?;
+    let mut checkpoint = random_id()?;
+    let mut trigger = 0;
+    let mut ranges = Vec::from_iter(std::iter::once(0..wire.len()));
+    let mut reply = [0; CONTROL + 1];
+    let check = |gate: &mut _| {
+        available(gate, o.suspend).inspect_err(|_| {
+            if cancel {
+                if let Ok(packet) = link.packet(header(CS, &[engine, session, 0])) {
+                    let _ = socket.send(&packet);
+                }
+            }
+        })
+    };
+    'cycle: for _ in 0..=o.max_retries {
+        let mut cp = 0..0;
+        let mut packet = Vec::new();
+        for (i, gap) in ranges.iter().enumerate() {
+            for start in gap.clone().step_by(o.segment_bytes) {
+                let end = gap.end.min(start + o.segment_bytes);
+                let last = i + 1 == ranges.len() && end == gap.end;
+                let fields = [
+                    engine,
+                    session,
+                    1,
+                    start as u64,
+                    (end - start) as u64,
+                    checkpoint,
+                    trigger,
+                ];
+                let kind = if !last {
+                    DATA
+                } else if trigger == 0 {
+                    RED
+                } else {
+                    REPAIR
+                };
+                let mut data = header(kind, &fields[..if last { 7 } else { 5 }]);
+                data.extend_from_slice(&wire[start..end]);
+                packet = link.packet(data)?;
+                check(&mut gate)?;
+                socket.send(&packet)?;
+                cp = start..end;
+            }
+        }
+        for attempt in 0..=o.max_retries {
+            if attempt != 0 {
+                check(&mut gate)?;
+                socket.send(&packet)?;
+            }
+            let mut deadline = Instant::now() + Duration::from_millis(o.checkpoint_ms.into());
+            loop {
+                deadline += check(&mut gate)?;
+                let wait = deadline.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    break;
+                }
+                socket.set_read_timeout(Some(wait.min(Duration::from_millis(25))))?;
+                let n = match socket.recv(&mut reply) {
+                    Ok(n) if n <= CONTROL => n,
+                    Ok(_) => continue,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue
+                    }
+                    Err(e) => return Err(e),
+                };
+                let Some(raw) = link.segment(&reply[..n]) else {
+                    continue;
+                };
+                if let Some(([id, s], [_])) = parse::<2>(raw, CR) {
+                    if (id, s) == (engine, session) {
+                        socket.send(&link.packet(header(CAR, &[engine, session]))?)?;
+                        return Err(io::ErrorKind::ConnectionAborted.into());
+                    }
+                }
+                let Some((serial, gaps)) =
+                    missing(raw, engine, session, checkpoint, wire.len(), &cp)
+                else {
+                    continue;
+                };
+                if trigger == serial {
+                    continue;
+                }
+                socket.send(&link.packet(header(ACK, &[engine, session, serial]))?)?;
+                if gaps.is_empty() {
+                    return Ok(());
+                }
+                trigger = serial;
+                checkpoint += 1;
+                ranges = gaps;
+                continue 'cycle;
+            }
+        }
+        break;
+    }
+    if cancel {
+        let _ = cancel_sender(&socket, link, [engine, session], 2, &o, &mut gate);
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+/// Per-session reassembly and last synchronous reply. Storage depends only
+/// on configured session limits and the fixed BP block ceiling.
+struct Block {
+    source: SocketAddr,
+    session: u64,
+    bytes: Vec<u8>,
+    have: Vec<bool>,
+    count: usize,
+    high: usize,
+    size: usize,
+    admitted: bool,
+    touched: Instant,
+    reply: Option<Receipt>,
+}
+/// Snapshot of a report. Duplicate checkpoints elicit the same bytes.
+struct Receipt {
+    checkpoint: u64,
+    trigger: u64,
+    extent: std::ops::Range<usize>,
+    serial: u64,
+    packet: Vec<u8>,
+    sent: Instant,
+    remaining: u32,
+}
+
+impl Block {
+    /// Allocate a bounded slot only after validating the first data header.
+    fn new(source: SocketAddr, session: u64) -> Self {
+        Self {
+            source,
+            session,
+            bytes: vec![0; MAX_BLOCK],
+            have: vec![false; MAX_BLOCK],
+            count: 0,
+            high: 0,
+            size: 0,
+            admitted: false,
+            touched: Instant::now(),
+            reply: None,
+        }
+    }
+
+    /// Emit one claim per contiguous run in the full red scope. This
+    /// profile limits claims to fit a single report, including EPI 1.
+    fn claims(&self, engine: u64, checkpoint: u64, serial: u64) -> io::Result<Vec<u8>> {
+        let mut fields = vec![
+            engine,
+            self.session,
+            serial,
+            checkpoint,
+            self.size as u64,
+            0,
+            0,
+        ];
+        let mut i = 0;
+        while i < self.size {
+            if !self.have[i] {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.size && self.have[i] {
+                i += 1;
+            }
+            if fields[6] >= CLAIMS as u64 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            fields[6] += 1;
+            fields.extend_from_slice(&[start as u64, (i - start) as u64]);
+        }
+        Ok(header(REPORT, &fields))
+    }
+}
+
+/// An IPv4 induct for one authorized source engine, with bounded simultaneous
+/// sessions. Continue polling to service report acknowledgments and retries.
+pub struct Receiver {
+    link: Link,
+    socket: UdpSocket,
+    expected: (Ipv4Addr, u64),
+    buffer: Vec<u8>,
+    options: Options,
+    blocks: Vec<Block>,
+    paused: Option<Instant>,
+}
+
+impl Receiver {
+    /// Bind raw LTP. A zero port requests an ephemeral port for tests.
+    pub fn bind(local: SocketAddrV4, peer: Ipv4Addr, engine: u64) -> io::Result<Self> {
+        if engine == 0 || peer.is_unspecified() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let socket = UdpSocket::bind(local)?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            link: Link::Raw,
+            socket,
+            expected: (peer, engine),
+            buffer: vec![0; MAX_BLOCK + HEADER + 1],
+            options: Options::default().resolve()?,
+            blocks: Vec::new(),
+            paused: None,
+        })
+    }
+
+    /// Bind a strict EPI 1 channel including return traffic.
+    #[cfg(feature = "epp")]
+    pub fn bind_epp(local: SocketAddrV4, peer: Ipv4Addr, engine: u64) -> io::Result<Self> {
+        let mut rx = Self::bind(local, peer, engine)?;
+        rx.link = Link::Encapsulated;
+        Ok(rx)
+    }
+
+    /// Resolve the link policy before any block is received.
+    pub fn configure(&mut self, options: Options) -> io::Result<()> {
+        if !self.blocks.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.options = options.resolve()?;
+        Ok(())
+    }
+
+    /// Return the bound address, including the port assigned by the kernel.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.socket.local_addr()
+    }
+
+    /// Preserve the receiver's remaining report and idle time across
+    /// known outages. Unannounced loss continues to consume retry budgets.
+    pub fn set_available(&mut self, open: bool) {
+        if !open {
+            self.paused.get_or_insert_with(Instant::now);
+            return;
+        }
+        if let Some(since) = self.paused.take() {
+            if self.options.suspend {
+                let gap = since.elapsed();
+                for b in &mut self.blocks {
+                    b.touched += gap;
+                    if let Some(r) = &mut b.reply {
+                        r.sent += gap;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Service unacknowledged reports and reclaim abandoned partial sessions.
+    fn maintain(&mut self) -> io::Result<()> {
+        let o = self.options;
+        let ttl = Duration::from_millis(
+            u64::from(o.checkpoint_ms + o.report_ms) * u64::from(o.max_retries + 2),
+        );
+        let mut i = 0;
+        while i < self.blocks.len() {
+            let b = &mut self.blocks[i];
+            if !b.admitted && b.touched.elapsed() >= ttl {
+                let block = self.blocks.swap_remove(i);
+                let cancel = self
+                    .link
+                    .packet(header(CR, &[self.expected.1, block.session, 2]))?;
+                let _ = self.socket.send_to(&cancel, block.source);
+                continue;
+            }
+            if let Some(r) = &mut b.reply {
+                if r.remaining > 0 && r.sent.elapsed() >= Duration::from_millis(o.report_ms.into())
+                {
+                    r.remaining -= 1;
+                    r.sent = Instant::now();
+                    self.socket.send_to(&r.packet, b.source)?;
+                }
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// Consume one segment. Only a complete, locally admitted block earns
+    /// a full positive report. No admission callback runs on replay.
+    pub fn poll(&mut self, admit: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+        if self.paused.is_some() {
+            return Ok(false);
+        }
+        self.maintain()?;
+        let (n, source) = match self.socket.recv_from(&mut self.buffer) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            other => other?,
+        };
+        let (ip, engine) = self.expected;
+        if source.ip() != ip || n >= self.buffer.len() {
+            return Ok(false);
+        }
+        let Some(packet) = self.link.segment(&self.buffer[..n]) else {
+            return Ok(false);
+        };
+        let Some(&kind) = packet.first() else {
+            return Ok(false);
+        };
+        let Some(([id, session], tail)) = parse::<2>(packet, kind) else {
+            return Ok(false);
+        };
+        if id != engine || session == 0 {
+            return Ok(false);
+        }
+        let index = self.blocks.iter().position(|b| b.session == session);
+        if index.is_some_and(|i| self.blocks[i].source != source) {
+            return Ok(false);
+        }
+        if kind == CS && tail.len() == 1 {
+            if let Some(i) = index {
+                if !self.blocks[i].admitted {
+                    self.blocks.swap_remove(i);
+                } else if let Some(r) = &mut self.blocks[i].reply {
+                    r.remaining = 0;
+                }
+            }
+            self.socket
+                .send_to(&self.link.packet(header(CAS, &[engine, session]))?, source)?;
+            return Ok(false);
+        }
+        if let Some(([_, _, serial], [])) = parse::<3>(packet, ACK) {
+            if let Some(r) = index.and_then(|i| self.blocks[i].reply.as_mut()) {
+                if r.serial == serial {
+                    r.remaining = 0;
+                }
+            }
+            return Ok(false);
+        }
+        let (start, len, cp, trigger, bytes) = match kind {
+            DATA => {
+                let Some(([_, _, 1, start, len], bytes)) = parse::<5>(packet, DATA) else {
+                    return Ok(false);
+                };
+                (start, len, 0, 0, bytes)
+            }
+            RED | REPAIR => {
+                let Some(([_, _, 1, start, len, cp, t], bytes)) = parse::<7>(packet, kind) else {
+                    return Ok(false);
+                };
+                if cp == 0 || (kind == RED) != (t == 0) {
+                    return Ok(false);
+                }
+                (start, len, cp, t, bytes)
+            }
+            _ => return Ok(false),
+        };
+        if start >= MAX_BLOCK as u64
+            || len == 0
+            || len > MAX_BLOCK as u64 - start
+            || len != bytes.len() as u64
+        {
+            return Ok(false);
+        }
+        let extent = start as usize..(start + len) as usize;
+        let i = if let Some(i) = index {
+            i
+        } else {
+            if kind == REPAIR {
+                return Ok(false);
+            }
+            if self.blocks.len() >= self.options.sessions {
+                let Some((i, _)) = self
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.admitted)
+                    .min_by_key(|(_, b)| b.touched)
+                else {
+                    return Ok(false);
+                };
+                self.blocks.swap_remove(i);
+            }
+            self.blocks.push(Block::new(source, session));
+            self.blocks.len() - 1
+        };
+        let b = &mut self.blocks[i];
+        if (b.size != 0 && extent.end > b.size)
+            || (kind == RED && (extent.end < b.high || (b.size != 0 && extent.end != b.size)))
+        {
+            return Ok(false);
+        }
+        if let Some(r) = &b.reply {
+            if cp == r.checkpoint {
+                if r.extent == extent && r.trigger == trigger && &b.bytes[extent] == bytes {
+                    self.socket.send_to(&r.packet, source)?;
+                }
+                return Ok(false);
+            }
+        }
+        if b.admitted
+            || (kind == RED && b.reply.is_some())
+            || (kind == REPAIR && b.reply.as_ref().map(|r| r.serial) != Some(trigger))
+        {
+            return Ok(false);
+        }
+        if extent
+            .clone()
+            .zip(bytes)
+            .any(|(i, &v)| b.have[i] && b.bytes[i] != v)
+        {
+            return Ok(false);
+        }
+        for i in extent.clone() {
+            if !b.have[i] {
+                b.count += 1;
+                b.have[i] = true;
+            }
+        }
+        b.bytes[extent.clone()].copy_from_slice(bytes);
+        b.high = b.high.max(extent.end);
+        b.touched = Instant::now();
+        if kind == DATA {
+            return Ok(false);
+        }
+        if kind == RED {
+            b.size = extent.end;
+        }
+        let serial = random_id()?;
+        let packet = self.link.packet(b.claims(engine, cp, serial)?)?;
+        if b.count == b.size {
+            admit(&b.bytes[..b.size])?;
+            b.admitted = true;
+        }
+        let r = b.reply.insert(Receipt {
+            checkpoint: cp,
+            trigger,
+            extent,
+            serial,
+            packet,
+            sent: Instant::now(),
+            remaining: self.options.max_retries,
+        });
+        self.socket.send_to(&r.packet, source)?;
+        Ok(b.admitted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        bundle::{Bundle, Ipn},
+        flight_ingress,
+        host_custody::Store,
+    };
+    use std::thread;
+
+    /// Timer arithmetic, independent overrides and bounded resources must fail closed.
+    #[test]
+    fn lunar_timer_limits() {
+        let mut o = Options {
+            one_way_ms: 1300,
+            margin_ms: 500,
+            report_ms: 4000,
+            ..Default::default()
+        };
+        let policy = o.resolve().unwrap();
+        assert_eq!((policy.checkpoint_ms, policy.report_ms), (3100, 4000));
+        o.sessions = 17;
+        assert!(o.resolve().is_err());
+        o.sessions = 1;
+        o.segment_bytes = 63;
+        assert!(o.resolve().is_err());
+        o.segment_bytes = 64;
+        o.one_way_ms = u32::MAX;
+        assert!(o.resolve().is_err());
+    }
+
+    /// Claims for disjoint data may request repairs but cannot acknowledge
+    /// a missing checkpoint, overlap an earlier run or extend beyond EOB.
+    #[test]
+    fn report_gap_bounds() {
+        let packet = |fields: &[u64]| {
+            let mut v = vec![7, 8, 9, 10, 12, 0, 2];
+            v.extend_from_slice(fields);
+            header(REPORT, &v)
+        };
+        let decode = |fields: &[u64]| missing(&packet(fields), 7, 8, 10, 12, &(9..12));
+        assert_eq!(decode(&[1, 2, 6, 6]), Some((9, vec![0..1, 3..6])));
+        for invalid in [
+            &[0, 8, 7, 5][..],
+            &[0, 3, 11, 1],
+            &[0, 0, 3, 9],
+            &[0, 4, 6, 7],
+            &[0, 2, 6],
+            &[0, 3, 6, 6, 1],
+            &[0, 3, u64::MAX, 4],
+        ] {
+            assert_eq!(decode(invalid), None);
+        }
+    }
+
+    /// Pin partial sessions to the original UDP port. A conflicting duplicate
+    /// and a second session cannot displace the first at capacity one.
+    #[test]
+    fn overlap_bound_and_cancel() {
+        let bind = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let mut rx = Receiver::bind(bind, Ipv4Addr::LOCALHOST, 1).unwrap();
+        rx.configure(Options {
+            sessions: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let s = UdpSocket::bind(bind).unwrap();
+        s.connect(rx.local_addr().unwrap()).unwrap();
+        let mut arrivals = vec![];
+        let mut consume = |bytes: &[u8]| {
+            s.send(bytes).unwrap();
+            rx.poll(|data| {
+                arrivals.push(data.to_vec());
+                Ok(())
+            })
+            .unwrap()
+        };
+        assert!(!consume(&[0, 1, 2, 0, 1, 0, 2, 1, 2]));
+        assert!(!consume(&[0, 1, 2, 0, 1, 1, 2, 7, 9]));
+        assert!(!consume(&[3, 1, 3, 0, 1, 0, 1, 1, 0, 8]));
+        assert!(consume(&[3, 1, 2, 0, 1, 2, 1, 1, 0, 3]));
+        assert!(!consume(&[0, 1, 3, 0, 1, 0, 1, 4]));
+        assert!(!consume(&[12, 1, 3, 0, 0]));
+        assert!(consume(&[3, 1, 4, 0, 1, 0, 1, 1, 0, 8]));
+        assert_eq!(arrivals, [vec![1, 2, 3], vec![8]]);
+    }
+
+    /// A shutdown cue must interrupt a long sender wait, including a paused link.
+    #[test]
+    fn stopped_during_blackout() {
+        let start = Instant::now();
+        let mut calls = 0;
+        let result = transfer(
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40123),
+            1,
+            &[42],
+            false,
+            Options {
+                checkpoint_ms: 60000,
+                ..Default::default()
+            },
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Availability::Paused
+                } else {
+                    Availability::Stop
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Check byte order and canonical encoding at SDNV boundaries, including
+    /// the protocol maximum. Truncated and overflowing input must fail.
+    #[test]
+    fn segment_vectors_and_bounds() {
+        let prefix = header(RED, &[128, 2, 1, 0, 3, 4, 0]);
+        assert_eq!(prefix, [3, 129, 0, 2, 0, 1, 0, 3, 4, 0]);
+        for i in 0..prefix.len() {
+            assert!(parse::<7>(&prefix[..i], RED).is_none());
+        }
+        for n in [0, 1, 127, 128, 16383, 16384, u64::MAX] {
+            let v = header(ACK, &[1, n, 1]);
+            assert_eq!(parse(&v, ACK), Some(([1, n, 1], &[][..])));
+        }
+        assert!(parse::<1>(&[3, 128, 0], RED).is_none());
+        assert!(parse::<1>(&[3, 130, 255, 255, 255, 255, 255, 255, 255, 255, 127], RED).is_none());
+        assert!(parse::<3>(&[9, 1, 1, 1, 1], ACK).is_none());
+        let good = [8, 1, 2, 0, 7, 4, 3, 0, 1, 0, 3];
+        assert_eq!(report_id(&good, 1, 2, 4, 3), Some(7));
+        for i in 0..good.len() {
+            let mut bad = good;
+            bad[i] = if i == 4 { 0 } else { bad[i] ^ 1 };
+            assert_eq!(report_id(&bad, 1, 2, 4, 3), None);
+        }
+        assert_eq!(report_id(&[&good[..], &[0]].concat(), 1, 2, 4, 3), None);
+    }
+
+    /// Simulate an admission failure. Only the repeated checkpoint may be
+    /// acknowledged. An oversize block is rejected locally without a send.
+    #[test]
+    fn retry_after_refusal_at_maximum_size() {
+        let bind = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let mut rx = Receiver::bind(bind, Ipv4Addr::LOCALHOST, 128).unwrap();
+        let SocketAddr::V4(addr) = rx.local_addr().unwrap() else {
+            unreachable!()
+        };
+        assert!(send(addr, 128, &[1; MAX_BLOCK + 1], Duration::from_secs(1)).is_err());
+        let worker =
+            thread::spawn(move || send(addr, 128, &[42; MAX_BLOCK], Duration::from_millis(150)));
+        let mut attempts = 0;
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && !worker.is_finished() {
+            let _ = rx.poll(|wire| {
+                assert_eq!(wire, &[42; MAX_BLOCK]);
+                attempts += 1;
+                if attempts == 1 {
+                    Err(io::ErrorKind::WouldBlock.into())
+                } else {
+                    Ok(())
+                }
+            });
+            thread::sleep(Duration::from_millis(1));
+        }
+        worker.join().unwrap().unwrap();
+        assert_eq!(attempts, 2);
+    }
+
+    /// A repeated checkpoint elicits the same report once admitted. A report
+    /// ACK stops retransmission. Conflicting or wrong-engine input is ignored.
+    #[test]
+    fn replay_keeps_serial_and_does_not_readmit() {
+        let bind = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let mut rx = Receiver::bind(bind, Ipv4Addr::LOCALHOST, 1).unwrap();
+        let s = UdpSocket::bind(bind).unwrap();
+        s.connect(rx.local_addr().unwrap()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut packet = [3, 1, 2, 0, 1, 0, 1, 4, 0, 42];
+        s.send(&packet).unwrap();
+        assert!(rx
+            .poll(|wire| {
+                assert_eq!(wire, [42]);
+                Ok(())
+            })
+            .unwrap());
+        let mut first = [0; HEADER];
+        let n = s.recv(&mut first).unwrap();
+        s.send(&packet).unwrap();
+        assert!(!rx.poll(|_| panic!("duplicate admitted")).unwrap());
+        let mut second = [0; HEADER];
+        assert_eq!(s.recv(&mut second).unwrap(), n);
+        assert_eq!(first, second);
+        let serial = report_id(&first[..n], 1, 2, 4, 1).unwrap();
+        s.send(&header(ACK, &[1, 2, serial])).unwrap();
+        assert!(!rx.poll(|_| panic!("control admitted")).unwrap());
+        assert_eq!(rx.blocks[0].reply.as_ref().unwrap().remaining, 0);
+        for i in [9, 1] {
+            packet[i] ^= 1;
+            s.send(&packet).unwrap();
+            assert!(!rx.poll(|_| panic!("invalid admission")).unwrap());
+        }
+    }
+
+    /// A link report may clear only non-custodial rows. In particular,
+    /// switching a node from TCPCL must not leak or retire a retained offer.
+    #[test]
+    fn link_report_cannot_release_a_custody_offer() {
+        let store = Store::open(":memory:".as_ref()).unwrap();
+        let b = Bundle {
+            destination: Ipn(20, 1),
+            source: Ipn(10, 1),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: 10,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"abc",
+        };
+        assert!(flight_ingress::admit_bounded(&store, &b, 3).is_err());
+        assert!(store.oldest().unwrap().is_none());
+        flight_ingress::admit(&store, &b).unwrap();
+        let frame = store.oldest().unwrap().unwrap();
+        store.check_ltp_send(&frame).unwrap();
+        assert!(store.arm_peer_offer(&frame, "ipn:20.0", 10, 110).unwrap());
+        assert!(store.check_ltp_send(&frame).is_err());
+        assert!(store.complete_ltp(&frame).is_err());
+        assert!(store.is_pending(&frame).unwrap());
+    }
+}

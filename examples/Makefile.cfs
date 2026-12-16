@@ -27,7 +27,19 @@ BPNODE_FEATURES += --features tcpcl
 else ifneq ($(BPNODE_TCPCL),0)
 $(error BPNODE_TCPCL must be 0 or 1)
 endif
-ifeq ($(BPNODE_STCP)$(BPNODE_TCPCL),00)
+BPNODE_LTP ?= 0
+ifeq ($(BPNODE_LTP),1)
+BPNODE_FEATURES += --features ltp
+else ifneq ($(BPNODE_LTP),0)
+$(error BPNODE_LTP must be 0 or 1)
+endif
+BPNODE_EPP ?= 0
+ifeq ($(BPNODE_EPP),1)
+BPNODE_FEATURES += --features epp
+else ifneq ($(BPNODE_EPP),0)
+$(error BPNODE_EPP must be 0 or 1)
+endif
+ifeq ($(BPNODE_STCP)$(BPNODE_TCPCL)$(BPNODE_LTP)$(BPNODE_EPP),0000)
 $(error Enable at least one convergence layer for a native application)
 endif
 ifeq ($(BPNODE_PROFILE),dev)
@@ -71,3 +83,9 @@ cfs_bpnode_route:
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) $(BPNODE_FLAGS) -c \
 		-o "$(RUST_TARGET_DIR)/rust_bp_route.o" examples/cfs_bpnode_route.c
 	cd "$(RUST_TARGET_DIR)" && "$(ELF2CFETBL)" rust_bp_route.o
+
+# Independent Software Bus producer/consumer used by check_cfs_epp.py.
+.PHONY: cfs_epp_bus_test
+cfs_epp_bus_test:
+	test -n "$(EPP_TEST_MODULE)"
+	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared -o "$(EPP_TEST_MODULE)" examples/epp_bus_test.c

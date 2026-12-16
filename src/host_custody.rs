@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::net::{SocketAddr, TcpStream};
 use std::{io, path::Path, time::Duration};
 
+/// Maximum host frame in bytes including the identifier and excluding transport framing.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 const ID_BYTES: usize = 16;
 /// Normal wait for writers outside time-sensitive contact admission.
@@ -14,10 +15,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(feature = "stcp")]
 const ACK: &[u8] = b"ACK1";
 
+/// Classify malformed frames separately from local database or transport failures.
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Borrow the producer ID only after bounding the complete frame and requiring a body.
 fn id(frame: &[u8]) -> io::Result<&[u8]> {
     if frame.len() <= ID_BYTES || frame.len() > MAX_FRAME {
         return Err(invalid(
@@ -43,11 +46,13 @@ pub struct QueuedFrame {
 }
 impl std::ops::Deref for QueuedFrame {
     type Target = [u8];
+    /// Borrow the queued bytes while their memory reservation remains live.
     fn deref(&self) -> &[u8] {
         &self.bytes
     }
 }
 impl AsRef<[u8]> for QueuedFrame {
+    /// Expose a read-only slice without copying or releasing the reservation.
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
@@ -78,7 +83,11 @@ impl QueuedFrame {
 }
 
 /// A durable queue. Each writer must use the same mission policy.
-pub struct Store(Connection, StoragePolicy);
+pub struct Store(
+    Connection,
+    StoragePolicy,
+    std::sync::Arc<std::sync::Mutex<()>>,
+);
 
 impl Store {
     /// Open a queue under the process storage policy. Reject invalid limits.
@@ -149,7 +158,7 @@ impl Store {
             END;",
         )?;
         policy.install(&db)?;
-        Ok(Self(db, policy))
+        Ok(Self(db, policy, Default::default()))
     }
 
     /// Reserve the next durable BPNode startup counter. Older queues begin at one.
@@ -229,10 +238,50 @@ impl Store {
         )
     }
 
+    /// Open the egress connection before starting the ingress loop. Pair the
+    /// two local writers so SQLite busy backoff cannot stall a hot link.
+    /// SQLite still arbitrates other processes. Never lock across socket I/O.
+    #[cfg(feature = "stcp")]
+    pub fn plain_forwarder(&self) -> io::Result<Self> {
+        let file = self
+            .0
+            .path()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| invalid("expected file-backed queue"))?;
+        let mut out = Self::open_with_policy(Path::new(file), self.1).map_err(io::Error::other)?;
+        out.2 = self.2.clone();
+        Ok(out)
+    }
+
     /// Commit before acknowledging. A retained digest also recognizes a
     /// retransmission after the payload has been handed off and released.
     pub fn accept(&self, frame: &[u8]) -> io::Result<()> {
+        let _writer = self.writer()?;
         self.record_frame(frame, true)
+    }
+
+    /// Serialize writes by this store and its paired forwarder. Drop the guard
+    /// before any blocking network operation. A poisoned guard fails closed.
+    fn writer(&self) -> io::Result<std::sync::MutexGuard<'_, ()>> {
+        self.2
+            .lock()
+            .map_err(|_| io::Error::other("writer poisoned"))
+    }
+
+    /// Commit a group of already prepared source frames in order. A conflict
+    /// rolls back the entire group. Do not wait for input inside a transaction.
+    pub fn accept_batch(&self, frames: &[Vec<u8>]) -> io::Result<()> {
+        match frames {
+            [] => return Ok(()),
+            [frame] => return self.accept(frame),
+            _ => {}
+        }
+        let _writer = self.writer()?;
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        for frame in frames {
+            self.record_frame(frame, true)?;
+        }
+        tx.commit().map_err(io::Error::other)
     }
 
     /// Bind the full frame digest even when only the handoff queue owns its
@@ -651,6 +700,59 @@ impl Store {
         Ok((sent, delay))
     }
 
+    /// Exchange a single host frame and check the entire ACK identifier.
+    /// This plaintext hop assumes a trusted peer. ID equality alone provides
+    /// no peer authentication. Return the open connection for optional control.
+    fn exchange(peer: SocketAddr, timeout: Duration, frame: &[u8]) -> io::Result<StcpConnection> {
+        let key = id(frame)?;
+        let tcp = TcpStream::connect_timeout(&peer, timeout)?;
+        let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
+        link.send(frame)?;
+        let reply = link.receive_bounded(20)?;
+        if reply.strip_prefix(ACK) != Some(key) {
+            return Err(invalid("incorrect custody ACK"));
+        }
+        Ok(link)
+    }
+
+    /// Forward an ordered prefix on a plain single-peer link. Each frame
+    /// still requires its own matching durable ACK. Only local retirement
+    /// is grouped. No database transaction or payload lease spans two sends.
+    /// A crash before commit can replay the prefix under its original IDs.
+    pub fn forward_plain_batch(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
+        let mut accepted = Vec::with_capacity(16);
+        let mut after = 0;
+        let result = (|| -> io::Result<()> {
+            while accepted.len() < 16 {
+                let Some(seq) = self
+                    .pending_sequences(after, 1)
+                    .map_err(io::Error::other)?
+                    .first()
+                    .copied()
+                else {
+                    return Ok(());
+                };
+                after = seq;
+                let Some(frame) = self.reserved_send(Some(seq)).map_err(io::Error::other)? else {
+                    continue;
+                };
+                Self::exchange(peer, timeout, &frame)?;
+                accepted.push((
+                    frame[..ID_BYTES].try_into().unwrap(),
+                    bpsec_crypto::sha256(&frame),
+                ));
+            }
+            Ok(())
+        })();
+        // Retire the confirmed prefix even on disconnect. The failed row
+        // and every subsequent row remain pending for the next contact.
+        if !accepted.is_empty() {
+            let _writer = self.writer()?;
+            self.release_custody_batch(&accepted)?;
+        }
+        result.map(|()| !accepted.is_empty())
+    }
+
     /// Share one durable ACK check across builds. The optional observer runs
     /// only after release, so a missing control message cannot undo custody.
     fn forward_after_ack(
@@ -663,13 +765,7 @@ impl Store {
             return Ok(None);
         };
         let key = id(&frame)?;
-        let tcp = TcpStream::connect_timeout(&peer, timeout)?;
-        let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
-        link.send(&frame)?;
-        let reply = link.receive_bounded(20)?;
-        if reply.strip_prefix(ACK) != Some(key) {
-            return Err(invalid("incorrect custody ACK"));
-        }
+        let mut link = Self::exchange(peer, timeout, &frame)?;
         self.0
             .execute(
                 "UPDATE records SET frame=NULL WHERE id=? AND frame=?",
@@ -682,6 +778,53 @@ impl Store {
 }
 
 impl Store {
+    /// Check the wire profile and prior durable obligations before emitting
+    /// plaintext on an LTP or EPP contact, including after changing transports.
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    pub fn check_ltp_send(&self, frame: &[u8]) -> io::Result<()> {
+        let key = id(frame)?;
+        let (_, custody) = crate::bundle::Bundle::decode_local_with_custody(&frame[ID_BYTES..])
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let held: bool = self
+            .0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM custody_retry WHERE id=?1)
+              OR EXISTS(SELECT 1 FROM custody_offer_peers WHERE id=?1)
+              OR EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1)",
+                params![key],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        if held || custody.is_some() {
+            return Err(io::Error::other("packet endpoint cannot assume BP custody"));
+        }
+        Ok(())
+    }
+
+    /// Retire an ordinary LTP or EPP send only if the exact frame still has no
+    /// custody obligations. Recheck atomically even when a previous TCPCL
+    /// deployment used this database. An LTP report cannot replace a CCS.
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    pub fn complete_ltp(&self, frame: &[u8]) -> io::Result<()> {
+        self.check_ltp_send(frame)?;
+        let changed = self
+            .0
+            .execute(
+                "UPDATE records SET frame=NULL WHERE id=?1 AND frame=?2
+             AND NOT EXISTS(SELECT 1 FROM custody_retry WHERE id=?1)
+             AND NOT EXISTS(SELECT 1 FROM custody_offer_peers WHERE id=?1)
+             AND NOT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1)",
+                params![id(frame)?, frame],
+            )
+            .map_err(io::Error::other)?;
+        if changed != 1 {
+            return Err(io::Error::other(
+                "a packet handoff cannot retire custody or a stale frame",
+            ));
+        }
+        Ok(())
+    }
+
     /// Release a pending frame after local delivery, retaining its replay record.
     pub fn release_local(&self, frame: &[u8]) -> io::Result<()> {
         self.0
@@ -925,6 +1068,51 @@ impl Store {
         let Some(age) = crate::bpsec::transit_age(&frame[ID_BYTES..]).map_err(invalid)? else {
             return Ok(());
         };
+        let key = key.try_into().expect("frame ID");
+        self.restore_age(frame, key, age)?;
+        Ok(())
+    }
+
+    /// Admit one already authenticated, clockless local delivery. A C
+    /// custodian advances Bundle Age on retries. Bind the receipt to the
+    /// nonfragmented BP source and creation tuple, then compare the complete
+    /// opened image with only the age restored. A retry after application
+    /// consumption must regenerate a CCS without republishing the payload.
+    pub fn accept_aged_delivery(&self, wire: &[u8], now_ms: u64) -> io::Result<()> {
+        let age = crate::bpsec::delivery_age(wire).map_err(invalid)?;
+        let b = crate::bundle::Bundle::decode_legacy_lab(wire).map_err(invalid)?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"native-clockless-delivery-v1");
+        for n in [b.source.0, b.source.1, b.creation_time_ms, b.sequence] {
+            hasher.update(n.to_be_bytes());
+        }
+        let digest = hasher.finalize();
+        let key: [u8; ID_BYTES] = digest[..ID_BYTES].try_into().expect("frame ID");
+        let mut frame = [key.as_slice(), wire].concat();
+        let _writer = self.writer()?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        let original = self.restore_age(&mut frame, key, age)?;
+        // The peer's new age and the time since our first receipt overlap.
+        // Check each bound independently instead of counting residence twice.
+        let receipt = self.receipt_time_ms(&frame)?.unwrap_or(now_ms);
+        if original.saturating_add(now_ms.saturating_sub(receipt)) > b.lifetime_ms {
+            return Err(invalid("expired clockless custody replay"));
+        }
+        self.record_frame(&frame, true)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// Share the durable age ledger with transit. The surrounding admission
+    /// transaction rolls back an age advance on any digest or expiry failure.
+    fn restore_age(
+        &self,
+        frame: &mut Vec<u8>,
+        key: [u8; ID_BYTES],
+        age: crate::bpsec::TransitAge,
+    ) -> io::Result<u64> {
         let value = age.value.to_be_bytes();
         let original: [u8; 8] = self
             .0
@@ -941,7 +1129,7 @@ impl Store {
         if original != value {
             age.restore(frame, ID_BYTES, u64::from_be_bytes(original));
         }
-        Ok(())
+        Ok(u64::from_be_bytes(original))
     }
 
     /// Atomically accept transit custody, stage the upstream signal, and queue forwarding.

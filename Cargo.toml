@@ -5,12 +5,17 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
+pq = ["software", "bpsec-crypto/pq"]
 # Preserve existing builds. Minimal deployments omit experimental Pause v2.
 software = ["bpsec-crypto/software"]
 default = ["software", "pause", "stcp", "tcpcl"]
 # Only build the native transport app when a CLA brings in this target.
 native-node = ["dep:libc"]
 stcp = ["native-node"]
+# Optional Linux BPNode and library LTP/UDP profile. Never enabled by default.
+ltp = ["native-node"]
+# Direct BP encapsulation. Combine with ltp for EPI 1 carriage.
+epp = ["native-node"]
 tcpcl = ["native-node", "dep:x509-parser", "dep:openssl"]
 pause = []
 # Group ready inbox rows in the native worker only after deployment testing.
@@ -112,6 +117,7 @@ socket2 = "0.5.7"
 
 [workspace]
 members = ["crypto"]
+exclude = ["bpsec-kem"]
 
 [[example]]
 name = "lab_bpsec"
@@ -132,3 +138,15 @@ required-features = ["software"]
 [[test]]
 name = "report_auth"
 required-features = ["software"]
+
+[[example]]
+name = "verify_package"
+required-features = ["pq"]
+
+[[example]]
+name = "mixed_cla_peer"
+required-features = ["software", "stcp", "tcpcl", "ltp", "epp"]
+
+[[example]]
+name = "lunar_ltp_peer"
+required-features = ["ltp", "epp"]

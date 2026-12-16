@@ -28,6 +28,7 @@ extern void RustBpNode_SetSchedule(uint64 primary_start, uint64 primary_end,
 extern uint64 RustBpNode_DtnNow(void);
 #endif
 extern bool RustBpNode_StartEgress(void);
+extern bool RustBpNode_PacketRoute(uint64 local, uint64 destination);
 extern uint32 RustBpNode_AdvanceBootEra(void);
 extern void RustBpNode_StopEgress(void);
 extern uint32 RustBpNode_Forwarded(void);
@@ -121,7 +122,8 @@ static int32 PublishAdu(const uint8 *data, size_t length)
 #endif
 
 #if defined(RUST_BPNODE_ADU_MID) || defined(RUST_BPNODE_DELIVERY_MID)
-/** Reject unassigned local and destination IPN node numbers. */
+/** Reject unassigned IPN nodes and route updates that strand a protected
+ * packet endpoint after it has accepted custody for local delivery. */
 static int32 ValidateRoute(void *data)
 {
     const RustBpNode_Route_t *route = data;
@@ -131,7 +133,8 @@ static int32 ValidateRoute(void *data)
         return -1;
     }
 #endif
-    return route->LocalNode != 0 && route->DestinationNode != 0 ? CFE_SUCCESS : -1;
+    return route->LocalNode != 0 && route->DestinationNode != 0 &&
+           RustBpNode_PacketRoute(route->LocalNode, route->DestinationNode) ? CFE_SUCCESS : -1;
 }
 
 /** Load a mission table file when configured, otherwise use the build defaults. */
@@ -153,7 +156,13 @@ static CFE_Status_t ReadRoute(CFE_TBL_Handle_t table, RustBpNode_Route_t *route)
     if (status == CFE_SUCCESS || status == CFE_TBL_INFO_UPDATED)
     {
         *route = *(const RustBpNode_Route_t *)data;
-        return CFE_TBL_ReleaseAddress(table);
+        status = CFE_TBL_ReleaseAddress(table);
+        if (status == CFE_SUCCESS &&
+            !RustBpNode_PacketRoute(route->LocalNode, route->DestinationNode))
+        {
+            return -1;
+        }
+        return status;
     }
     return status;
 }
@@ -753,6 +762,16 @@ void RustBpNode_AppMain(void)
     }
 #endif
     RustBpNode_SetContacts(EffectiveContacts(contacts, contactStates));
+#if !defined(RUST_BPNODE_DELIVERY_MID) || defined(RUST_BPNODE_ALT_ADU_MID)
+    /* Even a source needs ingress to authenticate returning custody signals.
+     * This static packet profile does not route a second application stream. */
+    if (getenv("RUST_BPNODE_EPP_ROLE") != NULL || getenv("RUST_BPNODE_LTP_ROLE") != NULL)
+    {
+        CFE_ES_WriteToSysLog("RUST_BPNODE: protected packet transport needs duplex single-pair routing\n");
+        CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
+        return;
+    }
+#endif
     if (!RustBpNode_StartEgress())
     {
         CFE_ES_WriteToSysLog("RUST_BPNODE: egress initialization failed\n");

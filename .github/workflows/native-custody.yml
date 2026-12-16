@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -22,7 +22,7 @@ jobs:
       - name: Compare baseline and candidate in ABBA order
         run: bash docs/validation/2026-12-12-native-custody/replay.sh "$RUNNER_TEMP/custody"
       - name: Save sanitized audit tables only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: custody-audit
           retention-days: 7
@@ -30,3 +30,40 @@ jobs:
           path: |
             ${{ runner.temp }}/custody/audit/*.csv
             ${{ runner.temp }}/custody/environment.txt
+  regression:
+    if: github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    # The official Debian trixie Rust image includes OpenSSL 3.5 for BPK1.
+    # Keep it isolated from the native performance runner.
+    container: rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Record toolchain and prepare test drivers
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 libssl-dev openssl pkg-config
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          rustc -Vv
+          openssl version
+          pkg-config --atleast-version=3.5 openssl
+      - name: Test all release targets and documentation
+        run: |
+          cargo test --locked --release --all-features --all-targets --no-fail-fast
+          cargo test --locked --release --all-features --doc
+          RUSTDOCFLAGS="-D missing-docs -D rustdoc::broken_intra_doc_links" cargo doc --locked --release --all-features --no-deps --lib
+      - name: Check endpoint replay, BPK1 and orbital geometry
+        run: |
+          cargo build --locked --release --all-features --example full_endpoint --example verify_package
+          python3 examples/check_endpoint_ack.py target/release/examples/full_endpoint --pq
+          python3 examples/constellation/test_geometry.py
+      - name: Verify feature selection and recover old SQLite WALs
+        run: |
+          bash examples/check_build_features.sh
+          bash examples/check_sqlite_upgrade.sh

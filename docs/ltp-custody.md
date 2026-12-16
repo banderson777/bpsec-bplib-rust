@@ -1,0 +1,120 @@
+# Protected native Rust custody over LTP
+
+The optional native cFE BPNode profile sends a protected BPv7 bundle in
+one all-red LTP service 1 block. Each signed CCSDS Compressed Custody
+Signal (CCS) travels in a **separate reverse LTP session**. Choose raw
+UDP or EPP protocol ID 1 on the managed IPv4 network. Both switches
+default off. Ordinary LTP with no security role retains its original
+noncustodial behavior.
+
+## Delivery and trust boundaries
+
+* The [packet custody policy](epp-custody.md#what-a-custody-acceptance-means)
+  also applies here. The source commits a peer-bound offer, retry time and
+  exact AES-256-GCM protected image before transmitting. One complete
+  encoded block must fit 17,000 bytes, including security and custody
+  overhead. The source reserves 32 bytes for replacement at a relay.
+  LTP segmentation does not fragment BP bundles.
+* The relay checks endpoint and predecessor identities, structure and
+  forwarding eligibility, commits its handoff and forwards ciphertext.
+  Only the destination can verify and open the payload with the shared
+  endpoint key. The relay relies on a trusted inbound link. Engine IDs,
+  IP filters, LTP control packets and EPP headers provide no authentication.
+  Protect the managed network, key files and plaintext databases separately.
+* The receiving BPNode returns a full-scope HMAC-SHA-512 BIB on the CCS
+  after durable acceptance. Link reception reports and report acknowledgments
+  cannot release BP custody. The sender verifies the BIB, custodian, lifetime
+  and range against its outstanding offers. A valid matching acceptance
+  releases custody. Otherwise retention continues until acceptance or BP
+  expiry. Local delivery to the Software Bus is a separate step.
+* The receiver polls data and reverse CCS independently of the data sender.
+  A separate return worker sends one CCS at a time. Up to eight waiting
+  responses are charged to the node memory budget. When admission to this
+  queue fails the receive loop stays available and withholds successful link
+  completion. A renewed BP offer regenerates the response from durable state.
+  An in-progress LTP session, queued CCS and receipt cache are volatile.
+  Preserve the databases, WALs, identities, keys and route across restarts.
+  Drain before changing transport or credentials.
+
+## Three-node configuration
+
+Build with `make -f examples/Makefile.cfs cfs_bpnode_app` using the mission
+flags described in the [native example](epp-custody.md#deployment-example)
+and `BPNODE_LTP=1 BPNODE_EPP=0 BPNODE_STCP=0 BPNODE_TCPCL=0 BPNODE_PAUSE=0`.
+For encapsulated LTP build with `BPNODE_EPP=1` too and set
+`RUST_BPNODE_EPP=1` on every node. Omit that environment variable for raw UDP.
+Use the following settings for lunar pair 1. A dash means omit the variable.
+Use private absolute paths to binary keys in place of the three file names.
+
+| Environment variable | Source | Relay | Destination |
+| --- | --- | --- | --- |
+| `RUST_BPNODE_LUNAR_PAIR` | 1 | 1 | 1 |
+| `RUST_BPNODE_LTP_ROLE` | source | relay | destination |
+| `RUST_BPNODE_LTP_RELAY_NODE` | 20 | 20 | 20 |
+| `RUST_BPNODE_LISTEN` | 127.0.0.1:32001 | 127.0.0.1:32003 | 127.0.0.1:32004 |
+| `RUST_BPNODE_PEER` | 127.0.0.1:32002 | 127.0.0.1:32004 | 127.0.0.1:32003 |
+| `RUST_BPNODE_LTP_ENGINE_ID` | 100 | 101 | 102 |
+| `RUST_BPNODE_LTP_PEER_ID` | 101 | 102 | 101 |
+| `RUST_BPNODE_LTP_PEER_IP` | 127.0.0.1 | 127.0.0.1 | 127.0.0.1 |
+| `RUST_BPNODE_LTP_UPSTREAM_LISTEN` | — | 127.0.0.1:32002 | — |
+| `RUST_BPNODE_LTP_UPSTREAM_PEER` | — | 127.0.0.1:32001 | — |
+| `RUST_BPNODE_LTP_UPSTREAM_PEER_ID` | — | 100 | — |
+| `RUST_BPNODE_LTP_BCB_KEY_FILE` | payload | — | payload |
+| `RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE` | — | hop1 | hop2 |
+| `RUST_BPNODE_LTP_DOWNSTREAM_BIB_KEY_FILE` | hop1 | hop2 | — |
+
+Use 32 random bytes for `payload` and independent 64-byte random keys for
+`hop1` and `hop2`. Omit the relay ID for direct operation and point the
+endpoints at one another. `RUST_BPNODE_LTP_UPSTREAM_NODE` optionally selects
+the immediate preceding IPN custodian at a relay, defaulting to the source.
+Engine IDs are independent of IPN numbers. The upstream IP comes from
+the upstream peer address. Senders use ephemeral ports. Allow the return
+traffic for both LTP sessions. Configure both directions even at a source.
+Mixing direct EPP security settings with LTP roles, leaving orphaned keys,
+reusing neighboring engine IDs or omitting required keys fails startup.
+
+Use the [propagation and segment options](ltp-lunar.md) for the entire
+node. The relay shares one contact gate and timing policy across its two
+legs. Default BP retry is the greater of 1,000 ms and twice the longer
+resolved LTP checkpoint or report timer. `RUST_BPNODE_CUSTODY_RETRY_MS`
+overrides that value. Allow for serialization, queues, repairs and reverse
+traffic when selecting a mission value.
+
+## Reproduction and results
+
+Run in the Rust checkout with a compatible Linux cFE core and generated
+BPNode compiler flags from the [C mission build](ltp.md). Set `native`
+to the absolute build directory. Each command creates temporary directories,
+random keys and three independent cFE processes. Only the endpoint modules
+receive the AES key path. The simulator uses actual loopback datagrams.
+
+```sh
+core="$native/install/cpu1/core-cpu1"
+flags="$native/cfs/native/default/apps/bpnode/CMakeFiles/bpnode.dir/flags.make"
+for mode in udp epp; do
+  python3 examples/check_cfs_epp.py "$core" "$flags" --ltp "$mode"
+  python3 examples/check_cfs_epp.py "$core" "$flags" --ltp "$mode" --disrupt
+done
+python3 examples/check_cfs_epp.py "$core" "$flags"
+```
+
+Local Ubuntu 26.04 WSL2 validation used IPN nodes 10, 20 and 50 and
+three distinct 1,024-byte application patterns. The fault adapter checks
+the first hop for exposed runs of 64 pattern bytes. This is a fixture
+check with limited coverage.
+
+| Test | Observed result |
+| --- | --- |
+| Raw LTP and EPI 1, 256-byte segments | Both passed exact Software Bus delivery of all three messages with six databases drained. |
+| Each LTP mode with `--disrupt` | Both passed. The adapter delayed the first hop by 1,300 ms each way, discarded one nonfinal data segment, observed selective repair and changed the first HMAC byte of returning CCS bundles. Three source frames, retry entries, peer bindings and protected images remained after delivery and link acknowledgments. Restoring the return path let retries drain all six stores. |
+| Direct EPI 4 control | All three messages arrived and all six stores drained. |
+| Policy and queue checks | Invalid roles, engine/IP mismatches, missing or mixed keys and queue saturation exercised by the native Rust example tests. |
+
+The disrupted runs used 500 ms margin, one additional LTP retry and a
+14,000 ms BP retry at source and relay. The supervisor requires the expected
+receipt counts in source, relay and destination outbox/inbox pairs
+(3/0, 3/3 and 0/3) and zero frames, retries, offer peers, protected images,
+pending acceptances and handoffs in every store. This establishes a
+three-node Rust host result. See [the mixed C/Rust mission](ltp-interop.md)
+for additional LTP interoperability and endpoint restart tests. Independent
+contact gates and real AOS/USLP bearers still require verification.

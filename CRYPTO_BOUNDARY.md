@@ -38,14 +38,14 @@ The default `software` feature retains the host and cFE lab workflows. The [soft
 
 ```rust
 use bpsec_bplib_rust::{
-    bundle::Ipn, combined,
+    bundle::Ipn, experimental_combined,
     crypto::{SoftwareCryptoProvider as Software, Usage},
 };
 
 fn protect_for_lab(wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     let bib = Software::load("integrity.key", Usage::Integrity)?;
     let bcb = Software::load("video.key", Usage::Confidentiality)?;
-    combined::seal(wire, &bib, &bcb, Ipn(10, 0))
+    experimental_combined::seal(wire, &bib, &bcb, Ipn(10, 0))
 }
 ```
 
@@ -79,7 +79,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 - [Provider tests](crypto/tests/providers.rs) exercise key-file sizes, generated keys, authenticated data, token permissions, verify-only dispatch and tag framing.
 - [Boundary tests](tests/crypto_boundary.rs) use a test-only mock to check call order, role separation, revocation, malformed output, IV collisions, mixed sessions and failure before delivery. Compile-fail doctests cover raw keys, debug output and key export.
 - [Profile tests](tests/bpsec_profile.rs) include independent BCB and combined fixtures. The combined fixture uses the public relay vectors, the Python reference peer's wire logic, a small deterministic CBOR encoder and Node's AES-GCM implementation. It can be verified offline with Rust alone.
-- [Host task](examples/host_bib.rs) runs the same exchange function as the cFE shim. Build with `cargo build --example host_bib`. Set `RUST_BPSEC_BIB_KEY_FILE` on both sides and optionally `RUST_BPSEC_BCB_KEY_FILE` for combined mode. Run the destination with `RUST_BPSEC_BIB_ROLE=destination`. Give the source the printed loopback address in `RUST_BPSEC_BIB_PEER` and use role `source`. For rejection use a different integrity file and role `source-expect-rejection`.
+- [Host task](examples/host_bib.rs) runs the same exchange function as the cFE shim. Build with `cargo build --example host_bib`. Set `RUST_BPSEC_BIB_KEY_FILE` on both sides and add both `RUST_BPSEC_EXPERIMENTAL_COMBINED=1` and `RUST_BPSEC_BCB_KEY_FILE` for experimental combined mode. Run the destination with `RUST_BPSEC_BIB_ROLE=destination`. Give the source the printed loopback address in `RUST_BPSEC_BIB_PEER` and use role `source`. For rejection use a different integrity file and role `source-expect-rejection`.
 - On a configured cFS host, run the [native exchange harness](examples/check_cfs_bib.sh) and [five-node harness](examples/check_bpsec_five_node.sh). Before deployment repeat the device tests with the actual token or mission driver, including logout, key rotation, concurrent sends, restart and token removal.
 
 On Windows the [relay store](src/relay_store.rs) opens writable directory handles for metadata flushes and uses same-volume write-through moves without replacement to publish new files. It writes a separate accepted record before pending cleanup. Other targets retain hard-link publication. [Store tests](tests/relay_store.rs) check crash recovery and rejection of conflicting writes.
@@ -127,3 +127,13 @@ The integration uses the 63 commits from `59fcb0a` through `a71067d` (excluding 
 The WSL suite passed 210 default tests, 67 software-disabled tests and three documentation checks. Counts exclude nested subprocess reruns. Clippy, both host exchanges, native cFE and the independent combined peer passed. The five-node baseline matched the original bytes and the wrong-key run produced no output. The combined five-node source restart separately preserved the saved ciphertext and receipt hashes.
 
 Four default test entries require separate harnesses. The SQLite upgrade harness passed the two old-database checks, including live WAL recovery over TCPCL. The HDTN and constellation drivers were outside this run. Ten additional feature combinations passed `cargo check --locked --workspace --all-targets --no-default-features` with their respective feature lists. The merged tree was validated on Linux only.
+
+## Upstream integration through `0266d45`
+
+ION, EPP and LTP use the same opaque handles as the other transports. Secure EPP requires distinct integrity keys for its two roles. The combined BIB/BCB codec is exposed as `experimental_combined`. The host and cFE fixtures require explicit opt-in on both peers.
+
+The optional Linux `pq` lab profile requires OpenSSL 3.5. [BPK1](crypto/src/bpk1.rs) verifies pinned identities and session data and installs derived keys as software handles. The [KEM bindings](bpsec-kem/src/lib.rs) isolate the two unsafe EVP operations. The endpoint receives the public packet and handles. The interop probe compares digests of disposable session keys.
+
+Use a private, single-writer directory for each endpoint. The source cache `pq.source` contains plaintext key material and a timestamp outside the signed packet. Protect it against disclosure and substitution. A leftover `pq.source.partial` after an interrupted write prevents creation of a new cache until the operator checks the transfer state.
+
+Draft PRs targeting main run host validation, all-feature tests and the BPK1 endpoint exchange. Native cFE and five-node checks require the separate Linux integration checkout and run with `python3 examples/check_crypto.py --prepare-peer`.

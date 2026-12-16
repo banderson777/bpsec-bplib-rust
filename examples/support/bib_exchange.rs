@@ -3,8 +3,8 @@
 use bpsec_bplib_rust::{
     bib::{add_payload_bib_with_scope, verify_payload_bib_with_scope, IntegrityScope},
     bundle::{Bundle, Ipn},
-    combined,
     connection::StcpConnection,
+    experimental_combined,
 };
 use bpsec_crypto::{KeyHandle, SoftwareCryptoProvider, Usage};
 use std::{
@@ -25,6 +25,11 @@ pub fn run(role: &str) -> Result<(), Box<dyn std::error::Error>> {
     let encryption = std::env::var_os("RUST_BPSEC_BCB_KEY_FILE")
         .map(|path| SoftwareCryptoProvider::load(path, Usage::Confidentiality))
         .transpose()?;
+    // A second key must never silently change a strict integrity fixture.
+    let experimental = std::env::var_os("RUST_BPSEC_EXPERIMENTAL_COMBINED");
+    if experimental.is_some() != encryption.is_some() || experimental.is_some_and(|v| v != "1") {
+        return Err("combined lab mode requires explicit opt-in and a BCB key".into());
+    }
     match role {
         "source" => send(&key, encryption.as_ref(), false),
         "source-expect-rejection" => send(&key, encryption.as_ref(), true),
@@ -60,7 +65,7 @@ fn send(
     };
     let plain = bundle.encode_with_crc32c();
     let wire = if let Some(encryption) = encryption {
-        combined::seal(&plain, key, encryption, SOURCE)?
+        experimental_combined::seal(&plain, key, encryption, SOURCE)?
     } else {
         add_payload_bib_with_scope(&plain, key, SOURCE, IntegrityScope::FULL)?
     };
@@ -111,7 +116,7 @@ fn receive(
     let mut session = StcpConnection::new(socket, 1024, TIMEOUT)?;
     let wire = session.receive()?;
     let plain = if let Some(encryption) = encryption {
-        combined::open(&wire, key, encryption, SOURCE)?
+        experimental_combined::open(&wire, key, encryption, SOURCE)?
     } else {
         verify_payload_bib_with_scope(&wire, key, SOURCE, IntegrityScope::FULL)?
     };

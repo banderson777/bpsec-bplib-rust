@@ -1,10 +1,6 @@
 //! Apply the Rust lab BCB profile to one staged fixture.
 
-use bpsec_bplib_rust::{
-    bpsec::{protect, unprotect},
-    bundle::Ipn,
-    combined,
-};
+use bpsec_bplib_rust::{bundle::Ipn, experimental_combined, security_profile::Profile};
 use std::fs;
 
 /// Reads a lab key and bundle, then writes output only after successful processing.
@@ -22,9 +18,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             let wire = fs::read(input)?;
             let operation = if mode == "open-combined" {
-                combined::open
+                experimental_combined::open
             } else {
-                combined::seal
+                experimental_combined::seal
             };
             fs::write(
                 output,
@@ -34,14 +30,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let [mode, key_path, input, output] = args.as_slice() else {
-        return Err("usage: lab_bpsec protect|unprotect KEY INPUT OUTPUT | open-combined|seal-combined BCB_KEY BIB_KEY INPUT OUTPUT".into());
+        return Err("usage: lab_bpsec protect|unprotect|sign|verify KEY INPUT OUTPUT | open-combined|seal-combined BCB_KEY BIB_KEY INPUT OUTPUT".into());
     };
+    if mode == "sign" || mode == "verify" {
+        let key =
+            bpsec_crypto::SoftwareCryptoProvider::load(key_path, bpsec_crypto::Usage::Integrity)?;
+        let profile = Profile::select(None, Some(&key))?;
+        let wire = fs::read(input)?;
+        fs::write(
+            output,
+            if mode == "sign" {
+                profile.protect(&wire)?
+            } else {
+                profile.accept(&wire)?
+            },
+        )?;
+        return Ok(());
+    }
     let key =
         bpsec_crypto::SoftwareCryptoProvider::load(key_path, bpsec_crypto::Usage::Confidentiality)?;
     let data = fs::read(input)?;
+    let profile = Profile::select(Some(&key), None)?;
     let result = match mode.to_str() {
-        Some("protect") => protect(&key, &data)?,
-        Some("unprotect") => unprotect(&key, &data)?,
+        Some("protect") => profile.protect(&data)?,
+        Some("unprotect") => profile.accept(&data)?,
         _ => return Err("expected protect or unprotect".into()),
     };
     fs::write(output, result)?;

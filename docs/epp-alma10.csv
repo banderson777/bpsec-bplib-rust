@@ -1,0 +1,10 @@
+rust_role,path,appended_tag_markers,dropped_ccs,sqlite_quick_checks,pending_custody,result
+endpoints,Rust-C-C-C-Rust,0,0,7,0,PASS
+relay,C-C-C-Rust-C,0,0,6,0,PASS
+source,Rust-C-C-C-C,0,0,6,0,PASS
+sink,C-C-C-C-Rust,0,0,6,0,PASS
+sink,C-C-C-C-Rust,4,0,6,0,PASS
+relay,C-C-C-Rust-C,4,1,6,0,PASS
+source,Rust-C-C-C-C,0,1,6,0,PASS
+relay,C-C-C-Rust-C,4,0,6,0,PASS
+relay,C-C-C-Rust-C,0,1,6,0,PASS

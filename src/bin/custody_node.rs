@@ -16,9 +16,9 @@ use std::{
 #[cfg(not(feature = "pause"))]
 fn forward_plain(out: Store, peer: SocketAddr, timeout: Duration) {
     loop {
-        match out.forward_one(peer, timeout) {
+        match out.forward_plain_batch(peer, timeout) {
             Ok(true) => (),
-            Ok(false) => thread::sleep(Duration::from_millis(100)),
+            Ok(false) => thread::park_timeout(Duration::from_millis(100)),
             Err(err) => {
                 eprintln!("forward to {peer}: {err}");
                 thread::sleep(Duration::from_secs(1));
@@ -64,10 +64,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let store = Store::open(Path::new(db))?;
             let listener = TcpListener::bind(listen)?;
+            #[cfg(not(feature = "pause"))]
+            let mut forwarder = None;
             if let Some(peer) = addr {
+                #[cfg(feature = "pause")]
                 let out = Store::open(Path::new(db))?;
                 #[cfg(not(feature = "pause"))]
-                thread::spawn(move || forward_plain(out, peer, timeout));
+                let out = store.plain_forwarder()?;
+                #[cfg(not(feature = "pause"))]
+                {
+                    forwarder = Some(thread::spawn(move || forward_plain(out, peer, timeout)));
+                }
                 #[cfg(feature = "pause")]
                 {
                     use std::time::Instant;
@@ -118,7 +125,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 match stream {
                     Ok(stream) => {
                         #[cfg(not(feature = "pause"))]
-                        let result = store.receive_one(stream, timeout);
+                        let result = store.receive_observed(stream, timeout, |_, committed| {
+                            // Wake on commit even if sending the upstream ACK later fails.
+                            // The token survives a race with park_timeout. Only idle
+                            // polling consumes it, never the failed-contact backoff.
+                            if let (true, Some(worker)) = (committed, &forwarder) {
+                                worker.thread().unpark();
+                            }
+                        });
                         #[cfg(feature = "pause")]
                         let result = {
                             if window.elapsed() >= Duration::from_secs(1) {

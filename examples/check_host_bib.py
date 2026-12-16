@@ -75,6 +75,7 @@ def verify(executable, root):
     env[bib] = fixture("integrity", 64)
     for combined in (False, True):
         if combined:
+            env["RUST_BPSEC_EXPERIMENTAL_COMBINED"] = "1"
             env[bcb] = fixture("encryption", 32)
         exchange(executable, env, {})
         exchange(executable, env, {bib: fixture("wrong-mac", 64)}, "BIB payload authentication failed")

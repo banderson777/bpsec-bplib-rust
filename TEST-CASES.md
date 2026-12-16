@@ -1,8 +1,194 @@
 # Rust BPNode and BPLib test cases
 
+## Five supervised tests on AlmaLinux
+
+[December 15 results and reproduction commands](docs/validation/2026-12-15-alma-drivers/README.md)
+cover all five tests skipped by the all-feature Cargo run. The HDTN custody
+test, both SQLite upgrade tests, the 20-node Rust constellation and the
+mixed EPP file endpoint all passed under their own drivers. The report
+includes database drain checks and a 48-delivery manifest.
+
+## Mixed 20-node convergence-layer test
+
+Build `cargo build --locked --release --all-features --example mixed_cla_peer`
+and follow `docs/mixed20.md` in the matching bpsec-bplib-integration checkout.
+Its `demo/test_mixed_cla.py` starts the C and Rust peers alongside native ION
+and HDTN. The AlmaLinux run delivered 48/48 protected bundles across 19 links
+per bundle. Rust sends and accepts both BIB and BCB traffic. The two Rust TLS
+peers use fresh IPN-bound certificates. The packet links exercise direct EPP,
+LTP/UDP and LTP/EPP with C and Rust in both directions.
+
+Run `cargo test --locked --all-features --lib ion_stcp` for the ION keepalive
+regression. Only the ION-facing STCP receiver uses `read_ion_stcp_frame` with
+a `DeadlineStream`. It skips up to 32 consecutive keepalives. Standard readers
+still reject zero lengths. The 20-node test uses compiled fixed-route peers
+outside cFS and does not exercise custody or interrupted contacts.
+
+## Protected direct EPP
+
+[Configuration, assumptions, per-test results and commands](docs/epp-custody.md)
+cover the three-process loss and restart test, authenticated custody
+signal matching, transactional admission failures and the native three-core
+Software Bus test. The packet shims and the real cFE run are separate
+checks. Run both before changing the forwarding or security policy.
+
+## Mixed C and Rust EPP
+
+[Nine AlmaLinux cases and seven Ubuntu cases](docs/epp-interop.md) cover
+both endpoint directions, relay substitution, Software Bus delivery, C
+tag placements and lost custody responses. Run `examples/check_mixed_epp.py`
+with the matching C mission build. The ignored `mixed_file_node` case
+is the file application launched by this supervisor.
+
+## Optional EPP tests
+
+See [packet profiles and test instructions](docs/epp.md) for direct BP,
+LTP over EPP, the native Rust/C echo, peer isolation and limits.
+The 13 feature selections include EPP alone, EPP with LTP, and all features.
+The [LunaNet v5 matrix](docs/lunanet-v5.md) separates host evidence from
+space-link and provider tests still needed.
+
+## Native protected LTP custody
+
+The [three-node runbook](docs/ltp-custody.md#reproduction-and-results)
+records the build, node settings, delay and MAC corruption, data loss,
+retention and drain checks for raw UDP and EPI 1. The direct EPI 4
+control and all four protected LTP runs passed on Ubuntu 26.04 WSL2.
+The all-feature release regression passed 217 tests with five separately
+driven cases ignored. The native example also passed with LTP alone,
+LTP plus EPP, EPP alone and STCP alone.
+
+## Mixed protected LTP custody
+
+[Five-node build, matrix, acceptance criteria and results](docs/ltp-interop.md)
+cover both C/Rust directions, paired endpoints and Rust transit. The
+clockless delivery regression checks increasing Bundle Age across restart,
+age rollback, content conflicts, expiration and distinct sequence numbers.
+
+## Optional LTP/UDP tests
+
+See [builds, lab assumptions and reproduction steps](docs/ltp.md). Run
+`cargo test --locked --no-default-features --features ltp --lib ltp::tests`
+on Linux. Eight library tests require no external peer. The
+[28-case mixed matrix and native delayed custody replay](docs/ltp-lunar.md)
+use the matching C integration checkout.
+
+| Test | Expected result |
+| --- | --- |
+| `lunar_timer_limits` | Derive both intervals, honor an independent override and reject overflow, invalid segment sizes and unbounded slots. |
+| `report_gap_bounds` | Return exact gaps and reject overlapping, truncated, out-of-range or checkpoint-excluding claims. |
+| `overlap_bound_and_cancel` | At one session, reject conflicting bytes and competing incomplete admission. Release the slot after cancellation. |
+| `stopped_during_blackout` | Terminate promptly on a hard stop while suspended with a 60-second interval. |
+| `segment_vectors_and_bounds` | Exact SDNV bytes and boundary round trips. Reject malformed and mismatched reports. |
+| `retry_after_refusal_at_maximum_size` | Refuse the initial 17,000-byte block, then accept the retransmission. Reject larger blocks. |
+| `replay_keeps_serial_and_does_not_readmit` | Reuse the same report after a duplicate. A report ACK cancels the timer. Reject conflicting data. |
+| `link_report_cannot_release_a_custody_offer` | Reject oversize admission and preserve an existing durable custody obligation across transport selection. |
+
+The native cFS smoke cases check the Software Bus, scheduled contact opening,
+three ADUs, restart and empty queues with Rust loopback and a C transport peer.
+The feature script also checks compiler input files for LTP exclusion and inclusion.
+
+## December 15 receiver and handover checks
+
+See the [standards matrix](docs/standards-profiles.md) for both BCB tag
+layouts, the fixed external vector, live C and HDTN tests, and the SQLite
+wait policy. Run `cargo test --locked --example cfs_bpnode_app` to exercise
+the wait limits and four-MOC handover, including a stalled peer.
+[20-node results](docs/validation/2026-12-15-nasa/result.json) include
+per-node data from the separate 48-bundle coverage run.
+
+## SQLite crash recovery on a warm build
+
+Run `bash examples/check_sqlite_upgrade.sh` from a checkout with history for
+`6660fa6`. The SQLite 3.46.0 writer exits with an uncheckpointed write-ahead
+log (WAL). The SQLite 3.54.1 reader checks that the single outbound offer
+is ineligible at 99 ms and eligible at 100 ms. On a separate copy, the
+TCPCL test checks the original bytes, retains custody on an unrelated
+signal and clears the offer only on a matching acceptance.
+
+In [the first hosted run](https://github.com/banderson777/bpsec-bplib-rust/actions/runs/49607139771),
+the live reader checked too early and the peer waited indefinitely for a
+connection. The test now waits for the persisted deadline and checks the
+frame before starting the peer. The clock wait and connection wait each
+have a four-second limit. No production retry or transport setting changed.
+
+December 15 local results on Ubuntu 26.04 under WSL — both recovery checks
+passed. For a separate timing check, launch the already-built writer in a
+fresh directory and immediately run the live reader there, without the
+logical reader or a rebuild between them. All 20 trials passed with reader
+launches 35–95 ms after the fixture timestamp. The all-feature release
+suite reported 199 passes (196 tests and three nested replays) and no
+failures. Four opt-in cases use separate drivers, as detailed in the
+[standards matrix](docs/standards-profiles.md).
+
+## JPL ION BPv7 interoperability
+
+The receiver fixes in `src/security_profile.rs`, `src/bib.rs` and
+`src/bpsec.rs` cover ION 4.2.1-a.2 native replies and ION forwarding
+of C BIBs. ION sets primary flags 64 and payload flags 1. Its captured
+replies use Previous Node 2, default quality of service 3 (type 193),
+Bundle Age 4 and security block 7. The authenticated input includes
+the received primary, actual payload flags and security block number.
+For forwarded C BIB 2 the two mutable blocks are Previous Node 3 and
+Bundle Age 4. They are validated separately from the authenticated
+payload. No key, algorithm, source or service fallback is allowed.
+
+Run `cargo test --locked --test standards_profiles`. The four ION tests
+in [standards_profiles.rs](tests/standards_profiles.rs) use native wire
+captures in `tests/fixtures/ion-*.cbor`. For these fixtures only, the
+payload and AES key are bytes 0 through 31 and the HMAC key is bytes 64
+through 127. They came from a separate loopback run with those public
+test values. Checks include wrong keys and services, altered ASB source,
+scope and block number, malformed or duplicate metadata, payload changes,
+truncation at every byte and trailing input. The previous hop may change.
+
+The direct `verify_payload_bib_with_scope` API and the CLI now use the
+same policy checks. The direct-call regression rejects an incorrect
+security source or an attempt to substitute payload-only scope.
+
+The [TCPCL receiver](examples/cfs_bpnode_app.rs) used to run the relay
+custody parser before decrypting the replicated ION payload. The endpoint
+now authenticates the BCB, extracts any hop-local custody request from
+the opened bundle and applies the separate local and peer authorization
+checks before admission. The keyless relay path is unchanged.
+
+Run `cargo test --locked --release --all-features --example cfs_bpnode_app tcpcl_ion_bcb_admission`.
+Two Rust peers replay the native ION BCB capture over TCPCLv4 on loopback.
+A wrong key and a damaged ciphertext both leave the inbox empty and
+withhold acknowledgment. The unchanged capture yields an acknowledgment
+and the exact payload in the receiver's SQLite inbox. This test exercises
+admission, independent of ION's own TCP convergence layer.
+
+On December 15, 2026 the live AlmaLinux 10.3 UDP matrix improved from
+57/69 to 69/69. Default debug and all-feature release builds agreed.
+ION rejected four corruptions, C rejected 24 and Rust rejected 24 per run.
+See `docs/ion-interop.md` and `demo/test_ion.py` in the C integration
+checkout for the exact routes and commands. The test runs native ION
+and HDTN with the C bridge and Rust `lab_bpsec` CLI. The TCPCL replay
+is separate from this matrix. The release suite with all features and
+targets reported 219 passes, no failures and five optional driver cases
+ignored. All eight standards-profile tests also passed without default
+features.
+
+## Extended HDTN regressions
+
+Run `cargo test --locked --test standards_profiles` to check the independent
+HDTN fixtures. The BIB case includes bad CRC, truncation, a changed payload
+and a block-number collision. The CCS case checks the null report-to,
+mutated encoding and incorrect peer identities. Both passed. Generate the
+fixtures with `demo/bsl_reference_peer.py` in the C integration checkout.
+The full live procedures, topology and limitations are in its
+`docs/hdtn-native.md`. The lab uses two independent builds of HDTN.
+The archived build supplies comparison cases. The patched build exchanges
+real custody signals with Rust on both sides of the relay in separate runs.
+
+See the [custody and security profile matrix](docs/standards-profiles.md) for strict defaults, legacy peer configuration, test vectors and verified results.
+
 This is the test register for the Rust repository. The [load report](docs/validation/2026-12-12-node-load/README.md) covers the original 4,096-bundle comparison. The [follow-up](#alternating-disk-comparison-and-trace-validation) adds directed timing and seven analysis cases. The [native Ubuntu comparison](docs/validation/2026-12-12-native-custody/README.md) measures the custody statements and checks the downloaded evidence. The [operator manual](docs/user-manual.md) explains deployment settings.
 
 The [C interoperability audit](docs/validation/2026-12-12-c-interop/README.md) adds mixed relay timings, custody failures, direct socket probes and expanded TCPCL vectors. The [custody rerun](docs/validation/2026-12-12-c-interop/recovery.md) adds native clockless replay, database upgrade, C decoder and sender regressions. The [contact trace](docs/validation/2026-12-12-c-interop/contact.md) adds eight mixed and all-C pairs with independent inbound limits, adverse closure and intentional signal loss. Times in the original case table predate the new vectors.
+
+The [December 14 regression supplement](docs/review-2026-12-14.md) covers late custody signals from static peers, invalid host frames, lost ACK replay, key-package rejection, exact EOF publication and recovery checks.
 
 ## Scope and acceptance
 
@@ -56,7 +242,7 @@ For a single case, use the target and qualified name in the CSV. For example, `c
 
 ## Results by case
 
-The default release regression passed 182 cases with four delegated to external harnesses. The TCPCL-only handoff-batching selection passed 84 with two delegated. These totals overlap. The isolated inventory below includes 187 distinct Rust tests. Of these, 183 passed directly, three passed under their own supervisors and one needs HDTN. All three Python geometry tests passed.
+The default release regression passed 182 cases with four delegated to external harnesses. The TCPCL-only handoff-batching selection passed 84 with two delegated. These totals overlap. The isolated inventory below includes 187 distinct Rust tests. Of these, 183 passed directly, three passed under their own supervisors and the HDTN case passed in the [December 14 follow-up](docs/review-2026-12-14.md#live-hdtn-follow-up-december-14-2026). All three Python geometry tests passed.
 
 
 ### `examples/cfs_bpnode_app.rs`
@@ -92,7 +278,7 @@ The default release regression passed 182 cases with four delegated to external 
 | [`tcpcl_receiver_enforces_advertised_bundle_limit`](examples/cfs_bpnode_app.rs#L5077) | TCP | Send at the advertised maximum and then exceed it. Accept only the in-limit bundle and leave no durable oversized subject. | Pass | 222.057 |
 | [`tcpcl_receiver_requires_configured_bcb_and_deduplicates_fresh_ivs`](examples/cfs_bpnode_app.rs#L5157) | TCP | Require the configured BCB policy at admission and deduplicate a retry encrypted with a different IV. | Pass | 10.897 |
 | [`expiry_releases_payload_after_the_lifetime_boundary`](examples/cfs_bpnode_app.rs#L5243) | Store | Check the lifetime boundary and retire the expired subject while retaining its replay identity. | Pass | 2.836 |
-| [`old_wal_tcpcl`](examples/cfs_bpnode_app.rs#L5268) | TCP | Resume a real TCPCL custody transfer from a crash snapshot produced by the old writer. Only the matching CCS can retire its persisted offer. | Upgrade harness | — |
+| [`old_wal_tcpcl`](examples/cfs_bpnode_app.rs#L5786) | TCP | Resume a real TCPCL custody transfer from a crash snapshot produced by the old writer. Only the matching CCS can retire its persisted offer. | Upgrade harness | — |
 | [`cgr_uses_protected_boundary_for_selection_and_dispatch`](examples/cfs_bpnode_app.rs#L5350) | Plan | One missing byte of contact capacity must switch even the initial selection to another peer, before the transfer or custody offer starts. | Pass | 9.85 |
 | [`outage_expiry_keeps_up_with_repeated_arrivals`](examples/cfs_bpnode_app.rs#L5392) | Store | Multiple arrivals during a blackout must expire behind an older live prefix. Replay rows survive while outstanding retries and offers drain. | Pass | 8.645 |
 | [`graph_dispatch_waits_for_a_ready_open_first_hop`](examples/cfs_bpnode_app.rs#L5440) | Plan | A reverse link, an unconfigured neighbor and a future first hop cannot justify reading queued bodies. Opening a provisioned link resumes service even when an onward contact is still in the future. | Pass | 2.844 |
@@ -323,7 +509,7 @@ The default release regression passed 182 cases with four delegated to external 
 
 | Test and source | Fixture | Stimulus and expected behavior | Result | Wall ms |
 |---|---|---|---|---:|
-| [`hdtn_through_native_custody`](tests/hdtn_native_custody.rs#L44) | Mixed | Offer two actual HDTN outputs upstream, refuse A twice, accept B during A's delay, then accept A before its transport ACK. Inspect the relay's durable drain. | Not run | — |
+| [`hdtn_through_native_custody`](tests/hdtn_native_custody.rs#L44) | Mixed | Offer two actual HDTN outputs upstream, refuse A twice, accept B during A's delay, then accept A before its transport ACK. Inspect the relay's durable drain. | Pass (live supervisor) | — |
 
 ### `tests/host_custody.rs`
 
@@ -481,8 +667,8 @@ These launches are part of the inventory. **Not run in this comparison** means t
 | [BIB](examples/check_cfs_bib.sh) | Native source and destination. Accepted and rejected keys under BIB or combined protection. Combined-reference mode checks each direction with the [independent peer](examples/combined_reference_peer.py). | Not run |
 | [STCP module](examples/check_cfs_stcp.sh) | cFE STCP sample and a separate peer, including the optional legacy peer. Require an exact exchange before stopping the core. Distinct from the BPNode Software Bus test. | Not run |
 | [Combined endpoint policy](examples/check_combined_delivery.py) | C and Rust sinks in both directions. Test valid keys, wrong integrity and encryption keys, explicit IPN and optional allocator mismatch. Only authorized output may appear. | Not run |
-| [HDTN custody](examples/check_hdtn_custody.py) | C BSL input to HDTN UDP on ports 4556/4558 and native keyless Rust relay over TCPCL. Refuse A twice, accept B and eventually A. Test the type-13 conflict separately. | No live HDTN binary found. [Historical result and adapter limitations](docs/c-rust-parity.md#reproduce-the-hdtn-custody-test). |
-| [Five-node source recovery](examples/check_five_node_source_restart.py) | Restart protected C source with retained work and use HDTN plus Rust BPNode. Check recovered delivery and custody in the mixed chain. | HDTN unavailable |
+| [HDTN custody](examples/check_hdtn_custody.py) | C BSL input to HDTN UDP on ports 4556/4558 and native keyless Rust relay over TCPCL. Refuse A twice, accept B and eventually A. Test the type-13 conflict separately. | Pass, both accepted and both queues drained. [Adapter limitations](docs/c-rust-parity.md#reproduce-the-hdtn-custody-test). |
+| [Five-node source recovery](examples/check_five_node_source_restart.py) | Restart protected C source with retained work and use HDTN plus Rust BPNode. Check recovered delivery and custody in the mixed chain. | Pass with session limits 1 and 8, exact delivery and zero outstanding custody. |
 | [Plain cFE](examples/check_plain_cfs.py) | Independent BPv7 encoder. Check Previous Node handling, age, hop count, CRC-free rewriting, expired and hop-exhausted rejection, allocator 7 in both forms, and allocator mismatch. | Not run |
 | [Plain mixed delivery](examples/check_plain_delivery.py) | Test CRC-free delivery across C and Rust native relays in either direction, explicit IPNs and destination allocator choices. Require correct application payload. | Not run |
 | [Unknown extensions](examples/check_unknown_extensions.py) | Native C and Rust peers, each with CRC types 0, 1, 2 crossed with block flags 0, 16, 4, 20. Compare retention, removal, deletion and application payload for all 12 combinations per peer. | Not run |
@@ -549,3 +735,75 @@ python3 -B docs/validation/2026-12-12-native-custody/test_analysis.py -v
 | test_same_build | Repeat a single binary digest in both arms. Reject the comparison. |
 | test_missing_cost | Remove successful operations from one cost group. Reject the disagreement with the independent span count. |
 | test_interrupted_trace | Insert a SQLite timing line mid-record. Recover the exact worker counters and elapsed time. |
+
+## BPK1 package and endpoint qualification
+
+Build the test peer with
+`cargo build --locked --release --features pq --example verify_package`.
+The integration runner drives it once as sender and once as receiver
+against the C peer. Use disposable credentials only. The probe writes
+a digest of the derived keys to stderr for comparison. It is excluded
+from ordinary builds without the pq feature.
+
+The [qualification matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
+covers live delivery, a ten-second outage, a truncated first package,
+staged trust changes, data arriving without saved key state and eight
+invalid endpoint starts per implementation. It includes the probe commands
+and the distinction between package interoperation and same-stack transfers.
+
+For the Rust regression subset, run from this checkout with the confined
+binaries staged as described in the guide.
+
+```sh
+cargo check --locked --example full_endpoint
+cargo test --release --locked --features pq --test connection --test host_custody
+python3 examples/check_endpoint_ack.py "$RUST_BIN/full_endpoint" --confined --port 30951
+```
+
+## Plain STCP forwarding and restart safety
+
+The five-node profile uses the minimal STCP relay and the full endpoint.
+A source commits up to 16 already available frames together, flushing
+before it waits for missing input. The signed package commits separately.
+Source and minimal relay workers wake on admission and poll after 100 ms
+if idle, including for frames enqueued by another process. A failed
+forward still sleeps for one second. A new admission cannot interrupt
+that sleep. PAUSE scheduling continues to use its own per-peer controls.
+
+The two SQLite connections share a local writer lock for plain ingress
+and grouped release. Neither network I/O nor waiting for another frame
+holds the writer lock. Each relay still commits every incoming frame
+before its individual ACK. A worker sends in order, one frame per
+connection, checking each ACK before sending another. It retires up to
+16 confirmed IDs and digests in a FULL transaction when the queue empties,
+the group fills or a send fails. A crash can replay confirmed frames
+whose local release has yet to commit. Receivers retain their digests.
+The worker holds one outbound payload lease at a time.
+
+Run from the Rust checkout on the test VM.
+
+```sh
+cargo test --locked --release --no-default-features --features stcp --test host_custody --test connection
+cargo test --locked --release --features pq --test host_custody --test connection
+```
+
+- `source_group_rolls_back_on_conflicting_identity` inserts two rows and
+  a conflicting duplicate. It checks rollback, replay and FIFO order.
+- `plain_group_retires_only_matching_prefix_and_resumes_in_order` injects
+  a stale ACK after two successes, reopens the store and drops the next
+  ACK. It checks that retries start with the first unconfirmed frame, the
+  16-frame limit holds and replay does not recreate a released payload.
+- The [AlmaLinux report](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
+  records the five-node measurements and interrupted-contact procedure.
+
+## Parallel TCPCL relay startup
+
+The slow-peer, four-MOC handover and orbiter-loss tests launch independent
+relays in parallel. Each child binds loopback port zero and reports its
+actual listening address before the parent starts its traffic. The socket
+stays bound throughout. Previously two probes could return the same port
+before either relay started. In GitHub run 49640353389 one bind failed and
+the other relay received the wrong test payload. Exercise this case with
+`cargo test --locked --no-default-features --features tcpcl,pause --example cfs_bpnode_app concurrent_contacts:: -- --test-threads=3`.
+Require all three cases to pass with the original deadlines, peer checks,
+payload comparisons and durable custody assertions.

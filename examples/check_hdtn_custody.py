@@ -1,15 +1,17 @@
 """Forward C BSL ciphertext through HDTN, then start custody at a keyless Rust cFS relay."""
 import argparse
 import ctypes
+import json
 import os
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 
 import cbor2
 
@@ -25,6 +27,34 @@ def stop(proc):
         proc.wait()
 
 
+def audit_relay_drain(runtime, subjects):
+    """Check both relay queues after delivery without creating missing databases.
+
+    Each subject leaves a replay identity. Retry state, retained wire copies,
+    authorized offers and incomplete cross-store handoffs must all be gone.
+    Read each database in one snapshot and report only counts, never key data.
+    """
+    audit = {}
+    for name, filename in (("inbox", "rust-bpnode-in.db"), ("outbox", "rust-bpnode.db")):
+        uri = (runtime / filename).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            counts = dict(db.execute("""
+                SELECT count(*) AS identities, count(frame) AS frames,
+                       (SELECT count(*) FROM custody_retry) AS retries,
+                       (SELECT count(*) FROM custody_protected_wire) AS protected_copies,
+                       (SELECT count(*) FROM custody_offer_peers) AS offers,
+                       (SELECT count(*) FROM report_handoff) AS handoffs,
+                       (SELECT count(*) FROM pending_acceptances) AS pending_acceptances
+                FROM records
+            """).fetchone())
+        if counts["identities"] != subjects or any(
+                value for key, value in counts.items() if key != "identities"):
+            raise AssertionError(f"{name} failed custody drain for {subjects} subjects: {counts}")
+        audit[name] = counts
+    return audit
+
+
 def main():
     """Build a native relay, capture real HDTN datagrams and check TCPCL custody drain."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -38,11 +68,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rust-hdtn-custody-') as tmp, ExitStack() as stack:
         work = Path(tmp)
         lib = ctypes.CDLL(str(build / 'integration/libbplib_bsl_security.so'))
-        lib.BPLib_BSL_SecurityInitWithIntegrity.argtypes = [ctypes.c_void_p] * 2
+        lib.BPLib_BSL_SecurityInitExperimental.argtypes = [ctypes.c_void_p] * 2
         lib.BPLib_BSL_SecurityTransform.argtypes = [ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t,
                                                     ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
         aes, mac = os.urandom(32), os.urandom(64)
-        assert lib.BPLib_BSL_SecurityInitWithIntegrity(aes, mac) == 0
+        if lib.BPLib_BSL_SecurityInitExperimental(aes, mac):
+            raise RuntimeError('BSL initialization failed')
         stack.callback(lib.BPLib_BSL_SecurityClose)
         (work / 'aes').write_bytes(aes)
         (work / 'mac').write_bytes(mac)
@@ -130,6 +161,12 @@ def main():
         stack.callback(stop, core)
         if client.wait(30):
             raise RuntimeError((work / 'core.log').read_text(errors='replace')[-4000:])
+        # The TCPCL peer checks the release while BPNode is alive. Reopen
+        # the durable state after teardown as a separate restart boundary.
+        if core.poll() is not None:
+            raise RuntimeError('Rust BPNode exited before the drain audit')
+        stop(core)
+        print(json.dumps(dict(delivered=2, rust_drain=audit_relay_drain(runtime, 2))))
 
 
 if __name__ == '__main__':

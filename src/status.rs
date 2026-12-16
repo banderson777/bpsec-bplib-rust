@@ -14,9 +14,13 @@ pub struct DeletionReportPolicy {
 /// Identifies the nonfragmented bundle described by a status report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StatusSubject {
+    /// Originator of the subject bundle, independent of the reporting node.
     pub source: Ipn,
+    /// Endpoint designated by the subject for delivery of reports.
     pub report_to: Ipn,
+    /// Subject creation time in DTN milliseconds, preserved even when zero.
     pub creation_time_ms: u64,
+    /// Sequence paired with the subject creation time, independent of the report sequence.
     pub sequence: u64,
 }
 

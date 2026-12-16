@@ -150,6 +150,17 @@ pub fn verify_payload_bib_with_policy(
     required_scope: IntegrityScope,
     variant: ShaVariant,
 ) -> Result<Vec<u8>, &'static str> {
+    // ION's report-status-time flag is a two-byte CBOR integer. Dispatch
+    // before authentication and only under the configured ION lab policy.
+    if wire.starts_with(&[0x9f, 0x89, 7, 0x18, crate::bundle::REPORT_STATUS_TIME as u8]) {
+        if expected_source != Ipn(10, 0)
+            || required_scope != IntegrityScope::FULL
+            || variant != ShaVariant::Sha512
+        {
+            return Err("ION BIB does not match configured policy");
+        }
+        return crate::bpsec::open_ion_bib(key, wire);
+    }
     let (_, rest, _) = split_signable_primary(wire)?;
     let header = if rest.starts_with(HEADER_AFTER_AGE) {
         HEADER_AFTER_AGE
@@ -172,7 +183,67 @@ pub(crate) fn verify_payload_bib_header(
     expect(&mut rest, header)?;
     let length = usize::try_from(decode_uint(&mut rest, 0x40)?)
         .map_err(|_| "BIB length exceeds platform limit")?;
-    let (mut asb, payload) = rest.split_at_checked(length).ok_or("truncated BIB")?;
+    let (asb, mut payload) = rest.split_at_checked(length).ok_or("truncated BIB")?;
+    // HDTN inserts Previous Node #2 before originating BIB #3. Validate
+    // the hop-local CRC and EID, then consume it for local data delivery.
+    // Keep #3 in the authenticated IPPT. Never renumber a security block.
+    if matches!(primary[3], 0 | 4)
+        && payload.starts_with(&[0x86, 6])
+        && (header != HEADER_AFTER_AGE
+            || crate::experimental_combined::take_previous_node(&mut payload)? != Some(2)
+            || !payload.starts_with(&[0x85, 1, 1, 0, 0]))
+    {
+        return Err("invalid Previous Node or BIB payload layout");
+    }
+    // ION forwards an existing BIB #2 ahead of two mutable hop blocks.
+    // Consume exactly this pair for local delivery, never a security block.
+    if header == HEADER
+        && matches!(primary[3], 0 | 4)
+        && required_scope == IntegrityScope::FULL
+        && variant == ShaVariant::Sha512
+        && payload.starts_with(&[0x85, 6])
+    {
+        crate::bpsec::ion_previous(&mut payload, 3)?;
+        crate::bpsec::ion_age(&mut payload)?;
+        if !payload.starts_with(&[0x85, 1, 1, 0, 0]) {
+            return Err("invalid ION relay payload layout");
+        }
+    }
+    let received_mac = read_mac(asb, expected_source, required_scope, variant)?;
+    let mut plain = Vec::with_capacity(primary.len() + payload.len());
+    plain.extend(primary);
+    let (extensions, mut target) = split_target(payload)?;
+    if !extensions.is_empty() && header == HEADER {
+        return Err("duplicate Bundle Age and BIB block number");
+    }
+    // Older senders included a checksummed payload. Validate its CRC in
+    // decode_signable and verify the MAC normally for archived wire images.
+    if matches!(primary[3], 2 | 6) && target.starts_with(&[0x85, 1, 1, 0, 0]) {
+        expect(&mut target, &[0x85, 1, 1, 0, 0])?;
+        let data = crate::bpsec::bytes(&mut target)?;
+        if target != [0xff] {
+            return Err("invalid BIB target terminator");
+        }
+        plain.extend(extensions);
+        crate::bpsec::append_payload(&mut plain, data, crc);
+    } else {
+        plain.extend(payload);
+    }
+    let bundle = decode_signable(&plain, primary)?;
+    let input = scoped_input(&bundle, primary, crc, required_scope, header)?;
+    if key.verify_variant(variant, &input, received_mac).is_err() {
+        return Err("BIB payload authentication failed");
+    }
+    Ok(plain)
+}
+
+/// Require the configured source, algorithm, scope and one complete result.
+fn read_mac(
+    mut asb: &[u8],
+    expected_source: Ipn,
+    required_scope: IntegrityScope,
+    variant: ShaVariant,
+) -> Result<&[u8], &'static str> {
     let count = crate::bpsec::asb_parameters(&mut asb, 1, 1, expected_source).map_err(|err| {
         if err == "unexpected security source" {
             "unexpected BIB security source"
@@ -199,37 +270,30 @@ pub(crate) fn verify_payload_bib_header(
     if received_mac.len() != variant.size() {
         return Err("invalid BIB MAC length");
     }
-    let mut plain = Vec::with_capacity(primary.len() + payload.len());
-    plain.extend(primary);
-    let (extensions, mut target) = split_target(payload)?;
-    if !extensions.is_empty() && header == HEADER {
-        return Err("duplicate Bundle Age and BIB block number");
-    }
-    // Older senders included a checksummed payload. Validate its CRC in
-    // decode_signable and verify the MAC normally for archived wire images.
-    if matches!(primary[3], 2 | 6) && target.starts_with(&[0x85, 1, 1, 0, 0]) {
-        expect(&mut target, &[0x85, 1, 1, 0, 0])?;
-        let data = crate::bpsec::bytes(&mut target)?;
-        if target != [0xff] {
-            return Err("invalid BIB target terminator");
-        }
-        plain.extend(extensions);
-        crate::bpsec::append_payload(&mut plain, data, crc);
-    } else {
-        plain.extend(payload);
-    }
-    let bundle = decode_signable(&plain, primary)?;
-    if key
-        .verify_variant(
-            variant,
-            &scoped_input(&bundle, primary, crc, required_scope, header)?,
-            received_mac,
-        )
-        .is_err()
-    {
+    Ok(received_mac)
+}
+
+/// Check a full-scope ION BIB after structural and primary validation.
+pub(crate) fn verify_ion(
+    key: &KeyHandle,
+    primary: &[u8],
+    number: u64,
+    asb: &[u8],
+    payload: &[u8],
+    flags: u8,
+) -> Result<(), &'static str> {
+    let scope = IntegrityScope::FULL;
+    let variant = ShaVariant::Sha512;
+    let received = read_mac(asb, Ipn(10, 0), scope, variant)?;
+    let mut header = vec![11];
+    encode_uint(&mut header, 0, number);
+    header.push(0);
+    let mut prefix = ippt_prefix(scope, primary, &header, flags, payload.len());
+    prefix.extend(payload);
+    if key.verify_variant(variant, &prefix, received).is_err() {
         return Err("BIB payload authentication failed");
     }
-    Ok(plain)
+    Ok(())
 }
 
 /// Locates and validates the bounded primary block while preserving its bytes.
@@ -281,13 +345,19 @@ pub(crate) fn split_signable_primary(mut wire: &[u8]) -> Result<(&[u8], &[u8], C
 }
 
 /// Builds the RFC 9173 IPPT prefix in primary, payload, and BIB header order.
-fn ippt_prefix(scope: IntegrityScope, primary: &[u8], bib_header: &[u8], len: usize) -> Vec<u8> {
+fn ippt_prefix(
+    scope: IntegrityScope,
+    primary: &[u8],
+    bib_header: &[u8],
+    payload_flags: u8,
+    len: usize,
+) -> Vec<u8> {
     let mut prefix = vec![scope.0];
     if scope.0 & 1 != 0 {
         prefix.extend(primary);
     }
     if scope.0 & 2 != 0 {
-        prefix.extend([1, 1, 0]);
+        prefix.extend([1, 1, payload_flags]);
     }
     if scope.0 & 4 != 0 {
         prefix.extend(bib_header);
@@ -326,6 +396,7 @@ fn scoped_input(
         scope,
         &primary[1..],
         &bib_header[1..4],
+        0,
         bundle.payload.len(),
     );
     input.extend(bundle.payload);
@@ -383,7 +454,13 @@ mod tests {
     fn full_scope_ippt_matches_rfc9173() {
         let primary = hex("88070000820282010282028202018202820201820018281a000f4240");
         let payload = hex("526561647920746f2067656e657261746520612033322d62797465207061796c6f6164");
-        let mut actual = ippt_prefix(IntegrityScope::FULL, &primary, &[11, 3, 0], payload.len());
+        let mut actual = ippt_prefix(
+            IntegrityScope::FULL,
+            &primary,
+            &[11, 3, 0],
+            0,
+            payload.len(),
+        );
         actual.extend(payload);
         assert_eq!(
             actual,
@@ -431,7 +508,7 @@ mod tests {
             verify_payload_bib_with_scope(&substituted, &key, subject.source, scope),
             Err("BIB payload authentication failed")
         );
-        let encrypted = crate::combined::seal(
+        let encrypted = crate::experimental_combined::seal(
             &plain,
             &key,
             &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
@@ -439,7 +516,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            crate::combined::open(
+            crate::experimental_combined::open(
                 &encrypted,
                 &key,
                 &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),

@@ -16,7 +16,7 @@ impl Secret {
 /// Provisioning files are owned by the operator, never deleted here.
 pub struct SoftwareCryptoProvider;
 impl SoftwareCryptoProvider {
-    fn handle(bytes: Zeroizing<Vec<u8>>, usage: Usage) -> KeyHandle {
+    pub(super) fn handle(bytes: Zeroizing<Vec<u8>>, usage: Usage) -> KeyHandle {
         KeyHandle {
             usage,
             backend: Backend::Software(Secret(bytes)),
@@ -58,6 +58,10 @@ impl SoftwareCryptoProvider {
     /// Public RFC 9173 Appendix A.1 test key, outside normal file policy.
     pub fn rfc9173_a1() -> KeyHandle {
         Self::handle(Zeroizing::new([0x1a, 0x2b].repeat(8)), Usage::Integrity)
+    }
+    /// Public HMAC key from the independent ION and HDTN vectors.
+    pub fn ion_vector() -> KeyHandle {
+        Self::handle(Zeroizing::new((64..128).collect()), Usage::Integrity)
     }
     /// Public AES key for the independently encoded lab vector.
     pub fn lab_vector() -> KeyHandle {

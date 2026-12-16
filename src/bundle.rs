@@ -66,13 +66,18 @@ impl Ipn {
 /// Fields carried by the two-block interoperability profile.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Bundle<'a> {
+    /// Endpoint to which the payload is addressed.
     pub destination: Ipn,
+    /// Originating endpoint used with the creation timestamp to identify the bundle.
     pub source: Ipn,
     /// None encodes dtn:none, distinct from ipn:0.0.
     pub report_to: Option<Ipn>,
     pub creation_time_ms: u64,
+    /// Disambiguates bundles from the same source with equal creation times.
     pub sequence: u64,
+    /// Maximum bundle age in milliseconds, independent of the local retry timer.
     pub lifetime_ms: u64,
+    /// Application bytes borrowed from the caller or the decoded wire buffer.
     pub payload: &'a [u8],
 }
 
@@ -711,17 +716,24 @@ mod crc_tests {
 
     #[test]
     fn checks_administrative_extension_data_before_custody_acceptance() {
-        use crate::custody::decode_ccs_bundle;
+        use crate::custody::{decode_ccs_bundle_for, CcsFormat};
         let fixture = include_bytes!("../tests/fixtures/legacy-ccs-crc16.cbor");
         let admin = Bundle::decode_legacy_admin(fixture).unwrap();
         let crc_free = admin.encode_profile(Crc::X25, Crc::None, &[], ADMIN_RECORD);
         assert_eq!(
-            decode_ccs_bundle(&crc_free, admin.source, admin.destination).unwrap(),
-            decode_ccs_bundle(fixture, admin.source, admin.destination).unwrap()
+            decode_ccs_bundle_for(
+                &crc_free,
+                admin.source,
+                admin.destination,
+                CcsFormat::Legacy
+            )
+            .unwrap(),
+            decode_ccs_bundle_for(fixture, admin.source, admin.destination, CcsFormat::Legacy)
+                .unwrap()
         );
         let decode = |block: &[u8]| {
             let wire = admin.encode_profile(Crc::X25, Crc::X25, block, ADMIN_RECORD);
-            decode_ccs_bundle(&wire, admin.source, admin.destination)
+            decode_ccs_bundle_for(&wire, admin.source, admin.destination, CcsFormat::Legacy)
         };
         for valid in [
             &[0x85, 6, 3, 0, 0, 0x45, 0x82, 2, 0x82, 20, 0][..],

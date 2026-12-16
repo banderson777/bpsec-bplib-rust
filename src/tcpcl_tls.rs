@@ -75,15 +75,53 @@ fn identifies(der: &[u8], node: &str) -> bool {
 /// Exchange plaintext contact headers, upgrade to TLS before SESS_INIT when
 /// credentials are configured, and authenticate the advertised node before returning.
 pub fn negotiate<'a, S: Read + Write + 'a>(
-    mut stream: S,
+    stream: S,
     active: bool,
     local: &SessionInit,
     tls: Option<&Credentials>,
 ) -> io::Result<(Box<dyn Transport + 'a>, SessionInit)> {
+    let (session, peer) = negotiate_session(stream, active, local, tls)?;
+    let stream: Box<dyn Transport> = match session {
+        Session::Plain(s) => Box::new(s),
+        Session::Secure(s) => Box::new(s),
+    };
+    Ok((stream, peer))
+}
+
+/// A negotiated duplex stream retaining access to buffered TLS input.
+pub enum Session<S> {
+    /// No TLS credentials were requested.
+    Plain(S),
+    /// TLS peer identity and advertised node have been validated.
+    Secure(SslStream<S>),
+}
+
+impl<S: Read + Write> Session<S> {
+    /// Borrow the same stream for both directions of this session.
+    pub fn stream(&mut self) -> &mut dyn Transport {
+        match self {
+            Self::Plain(s) => s,
+            Self::Secure(s) => s,
+        }
+    }
+
+    /// Check decrypted bytes before waiting for more TCP input.
+    pub fn buffered(&self) -> bool {
+        matches!(self, Self::Secure(s) if s.ssl().pending() != 0)
+    }
+}
+
+/// Perform the same negotiation as [`negotiate`] while retaining TLS readiness.
+pub fn negotiate_session<S: Read + Write>(
+    mut stream: S,
+    active: bool,
+    local: &SessionInit,
+    tls: Option<&Credentials>,
+) -> io::Result<(Session<S>, SessionInit)> {
     let offered = exchange_contact(&mut stream, active, tls.is_some())?;
     let Some(ctx) = tls else {
         let peer = exchange_session(&mut stream, active, local)?;
-        return Ok((Box::new(stream), peer));
+        return Ok((Session::Plain(stream), peer));
     };
     if !offered {
         return Err(io::Error::new(
@@ -112,5 +150,5 @@ pub fn negotiate<'a, S: Read + Write + 'a>(
             "TLS peer certificate does not authenticate the TCPCL node ID",
         ));
     }
-    Ok((Box::new(secure), peer))
+    Ok((Session::Secure(secure), peer))
 }

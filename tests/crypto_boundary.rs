@@ -3,7 +3,7 @@
 use bpsec_bplib_rust::{
     bib, bpsec,
     bundle::{Bundle, Ipn},
-    combined,
+    experimental_combined,
 };
 use bpsec_crypto::{CryptoProvider, FlightCryptoProvider, Result, Sealed, Usage::*};
 use std::sync::{Arc, Mutex};
@@ -90,18 +90,18 @@ fn combined_operations_use_the_bound_session_and_separate_verification() {
     let session = FlightCryptoProvider::new(driver.clone());
     let bib = session.bind(1, Integrity).unwrap();
     let bcb = session.bind(2, Confidentiality).unwrap();
-    let wire = combined::seal(&plain(), &bib, &bcb, SOURCE).unwrap();
-    let decoded = combined::open(&wire, &bib, &bcb, SOURCE).unwrap();
+    let wire = experimental_combined::seal(&plain(), &bib, &bcb, SOURCE).unwrap();
+    let decoded = experimental_combined::open(&wire, &bib, &bcb, SOURCE).unwrap();
     assert_eq!(Bundle::decode(&decoded).unwrap().payload, b"opaque handles");
     assert_eq!(
         driver.0.lock().unwrap().calls,
         ["sign", "encrypt", "encrypt", "decrypt", "decrypt", "verify"]
     );
     driver.0.lock().unwrap().fail_verify = true;
-    assert!(combined::open(&wire, &bib, &bcb, SOURCE).is_err());
+    assert!(experimental_combined::open(&wire, &bib, &bcb, SOURCE).is_err());
     driver.0.lock().unwrap().repeat_iv = true;
     assert_eq!(
-        combined::seal(&plain(), &bib, &bcb, SOURCE),
+        experimental_combined::seal(&plain(), &bib, &bcb, SOURCE),
         Err("combined BCB IV collision")
     );
 }
@@ -154,7 +154,7 @@ fn software_handles_cannot_be_mixed_with_device_keys() {
     let session = FlightCryptoProvider::new(MockCryptoProvider::default());
     let bib = session.bind(1, Integrity).unwrap();
     let bcb = bpsec_crypto::SoftwareCryptoProvider::generate(Confidentiality).unwrap();
-    assert!(combined::seal(&plain(), &bib, &bcb, SOURCE).is_err());
+    assert!(experimental_combined::seal(&plain(), &bib, &bcb, SOURCE).is_err());
 }
 
 #[test]

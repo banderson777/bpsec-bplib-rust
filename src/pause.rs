@@ -11,16 +11,27 @@ use std::{
 #[derive(Clone)]
 pub struct Policy {
     encryption_key: Option<std::sync::Arc<bpsec_crypto::KeyHandle>>,
+    /// Optional fallback socket address and associated next-hop node number.
     pub alternate: Option<(std::net::SocketAddr, u64)>,
+    /// Local node number used to address control traffic.
     pub local: u64,
+    /// Neighbor to notify of local congestion.
     pub upstream: u64,
+    /// Primary next hop permitted to request a send pause.
     pub downstream: u64,
+    /// Configured storage capacity in bytes used to compute the congestion threshold.
     pub storage_bytes: u64,
+    /// Reference ingress rate in bytes per second for congestion detection.
     pub ingress_bytes_per_second: u64,
+    /// Storage utilization percentage that triggers notification.
     pub storage_percent: u64,
+    /// Ingress utilization percentage that triggers notification.
     pub ingress_percent: u64,
+    /// Minimum seconds between attempts per peer. Defaults to the requested duration.
     pub pause_min_interval_seconds: u64,
+    /// Relative duration in seconds carried in outbound control payloads.
     pub pause_seconds: u64,
+    /// Local upper bound in seconds on a pause requested by a peer.
     pub max_pause_seconds: u64,
 }
 /// Tracks the last notification attempt per configured neighbor across contacts.
@@ -50,6 +61,7 @@ impl PauseLimiter {
         Ok(signal)
     }
 }
+/// Construct a configuration or control-record validation error for the caller.
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,

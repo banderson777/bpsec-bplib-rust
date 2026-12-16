@@ -36,7 +36,13 @@ fn leo_trace<T>(local: &str, peer: &str, phase: &str,
 }
 
 ''' + marker)
-for name in ('arm', 'egress_negotiate', 'egress_wait_ccs'):
+# The rolling session waits during refill and again when draining.
+# Instrument both waits, retaining the baseline's single wait.
+wait = 'trace_tcpcl("egress_wait_ccs", ||'
+if code.count(wait) != (2 if 'egress_window_full' in code else 1):
+    raise ValueError("Unexpected custody wait paths")
+code = code.replace(wait, 'leo_trace(local_node, expected_peer, "egress_wait_ccs", ||')
+for name in ('arm', 'egress_negotiate'):
     replace(f'trace_tcpcl("{name}", ||', f'leo_trace(local_node, expected_peer, "{name}", ||')
 replace('if apply_offer_signals(store, &mut outstanding.borrow_mut(), &signals)? {',
         'if leo_span(local_node, expected_peer, "ccs_apply", || apply_offer_signals(store, &mut outstanding.borrow_mut(), &signals))? {')

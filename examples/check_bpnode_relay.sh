@@ -141,14 +141,14 @@ try:
 finally:
     bridge.BPLib_BSL_SecurityClose()
 
-bridge.BPLib_BSL_SecurityInitWithIntegrity.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+bridge.BPLib_BSL_SecurityInitExperimental.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 wire = (root / "combined.cbor").read_bytes()
 for label, enc, integ, accept in [
     ("correct keys", 6, 5, True),
     ("wrong integrity key", 6, 4, False),
     ("wrong encryption key", 7, 5, False),
 ]:
-    if bridge.BPLib_BSL_SecurityInitWithIntegrity(bytes([enc]) * 32, bytes([integ]) * 64) != 0:
+    if bridge.BPLib_BSL_SecurityInitExperimental(bytes([enc]) * 32, bytes([integ]) * 64) != 0:
         raise RuntimeError("could not initialize combined legacy endpoint policy")
     try:
         output = ctypes.create_string_buffer(17000)
@@ -169,7 +169,7 @@ for label, enc, integ, accept in [
     finally:
         bridge.BPLib_BSL_SecurityClose()
 
-if bridge.BPLib_BSL_SecurityInitWithIntegrity(bytes([6]) * 32, bytes([5]) * 64) != 0:
+if bridge.BPLib_BSL_SecurityInitExperimental(bytes([6]) * 32, bytes([5]) * 64) != 0:
     raise RuntimeError("could not initialize legacy combined sender")
 try:
     plain = (root / "combined-plaintext.cbor").read_bytes()

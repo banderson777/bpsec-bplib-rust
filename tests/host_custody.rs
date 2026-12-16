@@ -43,6 +43,7 @@ fn borrowed_selection_respects_retry_and_does_not_pin_released_rows() {
     );
 }
 
+/// Track durable ownership through outage, process restart and a missing ACK.
 #[test]
 #[cfg(feature = "stcp")]
 fn recover_backlog_after_outage_restart_and_lost_ack() {
@@ -118,6 +119,7 @@ fn recover_backlog_after_outage_restart_and_lost_ack() {
     }
 }
 
+/// Exercise a real five-process chain and require recovery of the failed relay.
 #[test]
 #[cfg(feature = "stcp")]
 fn five_nodes_resume_after_relay_process_restart() {
@@ -128,11 +130,13 @@ fn five_nodes_resume_after_relay_process_restart() {
     };
     struct Node(Child);
     impl Drop for Node {
+        /// Reap the fixture processes even when a test assertion fails.
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
+    /// Bound the wait for an observable custody checkpoint on a monotonic clock.
     fn wait_for(mut ready: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !ready() {
@@ -143,7 +147,8 @@ fn five_nodes_resume_after_relay_process_restart() {
             thread::sleep(Duration::from_millis(25));
         }
     }
-    fn held(db: &Path) -> usize {
+    /// Count retained payloads. An unreadable database cannot prove an empty queue.
+    fn held(db: &Path) -> Option<usize> {
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .and_then(|c| {
                 c.query_row(
@@ -152,7 +157,7 @@ fn five_nodes_resume_after_relay_process_restart() {
                     |r| r.get(0),
                 )
             })
-            .unwrap_or(0)
+            .ok()
     }
     let root = std::env::temp_dir().join(format!(
         "custody-chain-{}-{}",
@@ -195,11 +200,17 @@ fn five_nodes_resume_after_relay_process_restart() {
         src.accept(frame).unwrap();
     }
     wait_for(|| {
-        held(&dbs[2]) == payloads.len() && src.oldest().unwrap().is_none() && held(&dbs[1]) == 0
+        held(&dbs[2]) == Some(payloads.len())
+            && src.oldest().unwrap().is_none()
+            && held(&dbs[1]) == Some(0)
     });
     drop((n1, n2, n3, src));
     let nodes = [start(4), start(3), start(2)];
-    wait_for(|| held(&dbs[4]) == payloads.len() && held(&dbs[2]) == 0 && held(&dbs[3]) == 0);
+    wait_for(|| {
+        held(&dbs[4]) == Some(payloads.len())
+            && held(&dbs[2]) == Some(0)
+            && held(&dbs[3]) == Some(0)
+    });
     drop(nodes);
     let sink = rusqlite::Connection::open(&dbs[4]).unwrap();
     let received: Vec<Vec<u8>> = sink
@@ -878,4 +889,87 @@ fn aggregate_custody_release_survives_abort_and_reopen() {
     drop(recovered);
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+/// Verify that one conflicting ID rolls back all admissions in a source batch.
+#[test]
+fn source_group_rolls_back_on_conflicting_identity() {
+    let queue = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let frames = vec![vec![1; 64], vec![2; 64]];
+    let mut bad = frames[0].clone();
+    bad[63] ^= 1;
+    queue.accept_batch(&[]).unwrap();
+    assert!(queue
+        .accept_batch(&[frames[0].clone(), frames[1].clone(), bad])
+        .is_err());
+    assert!(queue.oldest().unwrap().is_none());
+    queue.accept_batch(&frames).unwrap();
+    queue.accept_batch(&frames).unwrap();
+    assert_eq!(queue.pending_sequences(0, 32).unwrap().len(), 2);
+    assert_eq!(queue.oldest().unwrap().unwrap(), frames[0]);
+}
+
+/// Confirm only the acknowledged prefix retires and the unconfirmed suffix retries in order.
+#[cfg(feature = "stcp")]
+#[test]
+fn plain_group_retires_only_matching_prefix_and_resumes_in_order() {
+    let root = std::env::temp_dir().join(format!(
+        "plain-prefix-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("queue.db");
+    let frames: Vec<_> = (1..=20).map(|v| vec![v; 64]).collect();
+    let timeout = Duration::from_secs(5);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let ingress = Store::open(&path).unwrap();
+    let out = ingress.plain_forwarder().unwrap();
+    ingress.accept_batch(&frames).unwrap();
+    // The peer acknowledges two frames, then returns a stale ACK for the third.
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for i in 0..3 {
+                let mut link =
+                    StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+                assert_eq!(link.receive().unwrap(), frames[i]);
+                link.send(&[&b"ACK1"[..], &frames[i.min(1)][..16]].concat())
+                    .unwrap();
+            }
+        });
+        assert!(out.forward_plain_batch(peer, timeout).is_err());
+    });
+    drop(out);
+    drop(ingress);
+    let out = Store::open(&path).unwrap();
+    assert_eq!(out.oldest().unwrap().unwrap(), frames[2]);
+    assert_eq!(out.pending_sequences(0, 32).unwrap().len(), 18);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            // Lose the ACK for the third frame and require that same ID on retry.
+            let mut link =
+                StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+            assert_eq!(link.receive().unwrap(), frames[2]);
+            drop(link);
+            for frame in &frames[2..] {
+                let mut link =
+                    StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+                assert_eq!(&link.receive().unwrap(), frame);
+                link.send(&[&b"ACK1"[..], &frame[..16]].concat()).unwrap();
+            }
+        });
+        assert!(out.forward_plain_batch(peer, timeout).is_err());
+        assert!(out.forward_plain_batch(peer, timeout).unwrap());
+        assert_eq!(out.oldest().unwrap().unwrap(), frames[18]);
+        assert!(out.forward_plain_batch(peer, timeout).unwrap());
+        assert!(!out.forward_plain_batch(peer, timeout).unwrap());
+    });
+    out.accept_batch(&frames).unwrap();
+    assert!(out.oldest().unwrap().is_none());
+    drop(out);
+    fs::remove_dir_all(root).unwrap();
 }

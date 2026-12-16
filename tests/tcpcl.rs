@@ -3,6 +3,7 @@
 use bpsec_bplib_rust::tcpcl::{handshake, SessionInit};
 use std::{os::unix::net::UnixStream, time::Duration};
 
+/// Validate both active and passive advertisements during session setup.
 #[test]
 fn active_and_passive_exchange_parameters() {
     let (mut active, mut passive) = UnixStream::pair().unwrap();
@@ -33,6 +34,7 @@ fn active_and_passive_exchange_parameters() {
     });
 }
 
+/// Require both the transfer identifier and byte count to match the acknowledgment.
 #[test]
 fn single_segment_checks_ack_id_and_length() {
     use bpsec_bplib_rust::tcpcl::send_single_segment;
@@ -90,6 +92,7 @@ fn single_segment_checks_ack_id_and_length() {
     }
 }
 
+/// Prevent acknowledgment before a complete segment passes receive limits.
 #[test]
 fn receives_and_acknowledges_only_a_complete_bounded_segment() {
     use bpsec_bplib_rust::tcpcl::{receive_single_segment, send_single_segment};
@@ -150,6 +153,7 @@ fn receives_and_acknowledges_only_a_complete_bounded_segment() {
     );
 }
 
+/// Check cumulative progress across multiple segment acknowledgments.
 #[test]
 fn segmented_sender_checks_cumulative_acknowledgements() {
     use bpsec_bplib_rust::tcpcl::send_bundle;
@@ -200,6 +204,7 @@ fn segmented_sender_checks_cumulative_acknowledgements() {
     });
 }
 
+/// Enforce the complete transfer bound while reassembling individual segments.
 #[test]
 fn reassembles_multiple_segments_and_enforces_the_cumulative_limit() {
     use bpsec_bplib_rust::tcpcl::{receive_bundle, send_bundle};
@@ -285,14 +290,17 @@ struct Contact {
     outbound: Vec<u8>,
 }
 impl Read for Contact {
+    /// Supply scripted peer input to the transport state machine.
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         self.inbound.read(bytes)
     }
 }
 impl Write for Contact {
+    /// Capture the local transport response for wire-level assertions.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.outbound.write(bytes)
     }
+    /// The fixture keeps all output in memory and needs no flush.
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }

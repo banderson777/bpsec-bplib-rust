@@ -31,8 +31,8 @@ def rows(database, sql):
         return db.execute(sql).fetchall()
 
 
-def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='legacy',
-               ingress_bundles=None, ingress_timeout_ms=None):
+def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, retry_ms=1500, trace=False, session_bundles=1, ccs_format='ccsds',
+               ingress_bundles=None, ingress_timeout_ms=None, rolling_window=None, egress_timeout_ms=None):
     """Build and launch one keyless native cFS custodian for adjacent C peers."""
     from test_hdtn_custody import stop_station
     (rust / 'cf').mkdir(parents=True)
@@ -51,7 +51,13 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
                RUST_BPNODE_CCS_FORMAT=ccs_format, RUST_BPNODE_TRANSIT_DUPLEX_CCS='1',
                RUST_BPNODE_CUSTODY_RETRY_MS=str(retry_ms),
                RUST_BPNODE_TCPCL_TIMEOUT_MS='5000', CFE_RAM_MOUNT='/ram4')
+    if ccs_format == 'legacy':
+        env['RUST_BPNODE_LEGACY_CCS_PEER'] = f'ipn:{upstream}.0'
     env['RUST_BPNODE_TCPCL_SESSION_BUNDLES'] = str(session_bundles)
+    if rolling_window is not None:
+        env['RUST_BPNODE_TCPCL_CUSTODY_WINDOW'] = str(rolling_window)
+    if egress_timeout_ms is not None:
+        env['RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS'] = str(egress_timeout_ms)
     if ingress_bundles is not None:
         env['RUST_BPNODE_TCPCL_INGRESS_BUNDLES'] = str(ingress_bundles)
     if ingress_timeout_ms is not None:
@@ -59,8 +65,11 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
     if trace:
         env['RUST_BPNODE_TCPCL_TRACE'] = '1'
     corelog = stack.enter_context((rust / 'core.log').open('wb'))
+    # Keep cFE console writes out of Rust's stderr trace. A console line
+    # inserted mid-record would corrupt timings and custody correlations.
+    console = stack.enter_context((rust / 'console.log').open('wb')) if trace else corelog
     relay = subprocess.Popen([build / 'install/cpu1/core-cpu1'], cwd=rust, env=env,
-                             stdout=corelog, stderr=corelog)
+                             stdout=console, stderr=corelog)
     stack.callback(stop_station, relay)
     return relay
 
@@ -68,8 +77,9 @@ def start_rust(stack, build, rust, listen, peer, upstream, local, downstream, re
 def run(integration, build, hdtn, work, port, session_bundles):
     """Prove source restart, six-block relay admission and exactly-once publication."""
     sys.path.insert(0, str(integration / 'demo'))
+    from check_hdtn_custody import audit_relay_drain
     from test_custody_edges import Lab
-    from test_hdtn_custody import bridge, configure_route, stop_station
+    from test_hdtn_custody import bridge, configure_route, stop_station, wait_station
 
     lab = Lab(work / 'lab', build, port, 150)
     rust = work / 'rust'
@@ -89,6 +99,7 @@ def run(integration, build, hdtn, work, port, session_bundles):
              '--contact-plan-file=plan.json'], cwd=station, env=dict(os.environ, HDTN_SOURCE_ROOT=str(hdtn)),
             stdout=log, stderr=log)
         stack.callback(stop_station, hdtn_process)
+        wait_station(hdtn_process, station / "hdtn.log")
         relay = start_rust(stack, build, rust, port + 24, port + 25, 30, 40, 50, session_bundles=session_bundles)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         stop = threading.Event()
@@ -179,7 +190,10 @@ def run(integration, build, hdtn, work, port, session_bundles):
                              rows(outbox, 'SELECT count(frame) FROM records')[0][0] for n in range(1, 6)]
             if any(final_custody):
                 raise AssertionError(f'custody reappeared after drain: {final_custody}')
-            evidence = dict(source_recovered_ids=sorted(ids), c3_held_at_rust_refusal=held_at_rust_refusal, source_feeder_gated=not lab.gate.exists(),
+            if lab.gate.exists():
+                raise AssertionError('source feeder reopened during recovery')
+            evidence = dict(rust_drain=audit_relay_drain(rust, len(identities)),
+                            source_recovered_ids=sorted(ids), c3_held_at_rust_refusal=held_at_rust_refusal, source_feeder_gated=not lab.gate.exists(),
                             rust_custody_identities=sorted(identities), extension_types=[6, 7, 11, 12, 12, 13],
                             final_custody=final_custody, delivered_bytes=len(segment), sha256=hashlib.sha256(segment).hexdigest())
             (work / 'result.json').write_text(json.dumps(evidence, indent=2) + '\n')

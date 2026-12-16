@@ -5,9 +5,11 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
+pq = ["software", "dep:bpsec-kem"]
 software = ["dep:openssl", "dep:ring", "dep:zeroize", "dep:subtle"]
 
 [dependencies]
+bpsec-kem = { path = "../bpsec-kem", optional = true }
 getrandom = "0.2"
 sha2 = "0.10"
 zeroize = { version = "1.9", optional = true }
@@ -17,4 +19,4 @@ subtle = { version = "2.6", optional = true }
 ring = { version = "0.17", optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
-openssl = { version = "0.10.66", optional = true }
+openssl = { version = "0.10.82", optional = true }

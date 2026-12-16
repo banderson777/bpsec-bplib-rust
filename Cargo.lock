@@ -80,11 +80,21 @@ dependencies = [
 name = "bpsec-crypto"
 version = "0.1.0"
 dependencies = [
+ "bpsec-kem",
  "getrandom",
  "openssl",
  "ring",
  "sha2",
  "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "bpsec-kem"
+version = "0.1.0"
+dependencies = [
+ "foreign-types",
+ "openssl",
  "zeroize",
 ]
 

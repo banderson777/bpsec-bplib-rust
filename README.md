@@ -1,10 +1,22 @@
 # BPSec and BPLib integration in Rust
 
+[Mixed C and Rust protected LTP tests](docs/ltp-interop.md) · [Lunar LTP timers, segmentation and outage tests](docs/ltp-lunar.md) and [native Rust protected LTP custody](docs/ltp-custody.md)
+
+[EPP for BP or LTP](docs/epp.md) and [LTP/UDP](docs/ltp.md) are disabled by default.
+See the [protected C and Rust EPP test guide](docs/epp-interop.md) for mixed five-node deployments.
+For protected source, relay and MOC deployments, see [Rust EPP custody and BPSec](docs/epp-custody.md).
+See [LunaNet v5 service coverage and remaining tests](docs/lunanet-v5.md).
+The guide covers the C and Rust builds, supported wire profile and live tests.
+
+See the [custody and security profile matrix](docs/standards-profiles.md) for strict defaults, legacy peer configuration, test vectors and verified results.
+
 Use the [BPNode performance user manual](docs/user-manual.md) to size a node for available CPU, RAM and storage, then evaluate network settings separately.
 
 See the [test case register](TEST-CASES.md) for individual test descriptions, prerequisites, network conditions, outcomes and measured durations. The [alternating disk trials and Wallops trace](docs/validation/2026-12-12-wallops/README.md) investigate the [original 4,096-bundle comparison](docs/validation/2026-12-12-node-load/README.md) with per-node CPU, workspace, storage, throughput and delivery evidence.
 
 The [native Linux custody comparison](docs/validation/2026-12-12-native-custody/README.md) covers prepared SQLite statements, atomic release of a range of accepted offers, per-worker WAL measurements and the public Ubuntu replay workflow.
+
+The [December 14 code review and regression results](docs/review-2026-12-14.md) describe durable peer authorization, endpoint validation, test assumptions and outstanding qualification work.
 
 ## Select convergence layers, Pause and storage limits
 
@@ -17,7 +29,7 @@ cargo build --locked --profile compact --no-default-features --features stcp,tcp
 make -f examples/Makefile.cfs cfs_bpnode_app CFE_FLAGS=/path/to/bpnode.dir/flags.make BPNODE_PROFILE=compact BPNODE_STCP=0 BPNODE_PAUSE=0
 ```
 
-**Build change:** `--no-default-features` alone now selects the core library with neither CLA. To repeat earlier Pause-free builds, add `--features stcp,tcpcl`. The host executables require STCP. For a default build, omit the feature flags entirely.
+**Build change:** `--no-default-features` alone now selects the core library without any CLA. To repeat earlier Pause-free builds, add `--features stcp,tcpcl`. The host executables require STCP. For a default build, omit the feature flags entirely.
 
 Set `RUST_BPNODE_MEMORY_BYTES` to share a [transfer memory budget](docs/storage-and-transports.md#native-bpnode-transfer-memory) across native workers. It is optional and independent of process RSS. The [20-node comparison](docs/validation/2026-12-11-memory/README.md) covers loads through 4,096 bundles. [Memory-aware scheduling](docs/storage-and-transports.md#memory-aware-scheduling-and-backpressure) adjusts concurrent sends and wakes waiting workers as reservations are released. See the [backpressure replay and audit](docs/validation/2026-12-11-backpressure/README.md). See [handoff batches and WAL checkpoint timing](docs/storage-and-transports.md#handoff-batches-and-wal-checkpoint-timing) for database sizing and the [4,096-bundle SQLite measurements](docs/validation/2026-12-12-sqlite/README.md).
 
@@ -37,9 +49,11 @@ tested behaviors, deployment obligations and open requirements. See
 | Concurrent ingress | `RUST_BPNODE_INGRESS_WORKERS` selects 1–32 simultaneous incoming connections (default 4). `RUST_BPNODE_TCPCL_EXTRA_IN_PEER_EIDS` adds comma-separated upstream IPN administrative EIDs to the configured inbound TCPCL peer. |
 | Concurrent egress | The primary and optional alternate contacts each have a sender. With both provisioned, each can drain its own destination while the other awaits an ACK or custody signal. A separate worker moves committed handoffs into the outbound queue. |
 | Bundles per contact | `RUST_BPNODE_TCPCL_SESSION_BUNDLES` accepts 1 through 32. The default is 1 for compatibility. Increasing it allows successive inbound transfers and several outstanding custodial offers to the same destination on the primary outbound contact. Graph-routed sources can also reuse a session for the same destination node and service. Each offer retains its own durable retry and release state. |
+| Persistent outbound custody | Set `RUST_BPNODE_TCPCL_CUSTODY_WINDOW` to 1 through 4096 live offers per sender to enable [rolling duplex sessions](docs/user-manual.md#persistent-duplex-custody). Omit it for the existing fixed limit. |
+| Rolling session lifetime | `RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS` accepts 1 to 4294967295 ms with a window and defaults to 120000. The exchange timeout still bounds idle waits and the oldest pending response. |
 | Passive TCPCL overrides | `RUST_BPNODE_TCPCL_INGRESS_BUNDLES` selects a receive target from 1 through 4096. `RUST_BPNODE_TCPCL_INGRESS_TIMEOUT_MS` sets the absolute inbound lifetime from 1 through 4294967295 ms. Omitted settings inherit the corresponding session limits. A longer lifetime keeps the shorter progress timeout. See [C peer measurements and settings](docs/validation/2026-12-12-c-interop/contact.md). |
 | Authenticated TCPCL | Set `RUST_BPNODE_TCPCL_TLS_CA`, `RUST_BPNODE_TCPCL_TLS_CERT` and `RUST_BPNODE_TCPCL_TLS_KEY` to the PEM trust anchors, local certificate chain and corresponding private key. Both peers must offer TLS 1.3 and a valid certificate with the peer's IPN administrative ID in the BundleEID otherName (`1.3.6.1.5.5.7.8.11`, IA5String). Provision both peers with credentials. An incomplete configuration or missing TLS offer fails the protected contact. With all three variables unset, native TCPCL uses the existing plaintext lab profile. |
-| Custody wire format | `RUST_BPNODE_CCS_FORMAT=ccsds` is the default. Select `legacy` on a native instance that must send direct-sequence CCS records to an older C BPNode. This setting applies to the entire instance. In CCSDS mode, configure protected destination custody acceptance and its return route before sending custodial traffic there. |
+| Custody wire format | The default is `RUST_BPNODE_CCS_FORMAT=ccsds`. An older peer requires `legacy` together with `RUST_BPNODE_LEGACY_CCS_PEER=ipn:30.0` for node 30 only. Both formats require local acceptance and a valid return path before delivery. |
 | Application send indication | A sender subscribing to `RUST_BPNODE_SEND_IND_MID` (lab default `0x09F3`, overridable at build time) receives a telemetry packet after durable ADU acceptance. The request MID and CCSDS packet sequence count correlate the indication with the original request. The source IPN node/service and BP creation time/sequence identify the stored bundle. A refused ADU produces no success indication. See the [packet definition](examples/cfs_bpnode_indication.h). |
 | BIB algorithm policy | The Rust library's `add_payload_bib_with_policy` and `verify_payload_bib_with_policy` select HMAC-SHA-256, SHA-384 or SHA-512. The existing native lab policy pins SHA-512. Omitted RFC parameters are checked against the configured policy before delivery. |
 
@@ -231,9 +245,8 @@ receipt. Replay resends the original ciphertext. Newly encoded bundles use
 fresh IVs. The outbox retains files after TCPCL acknowledgements. Custody
 acceptance is persisted in the custody modes. Reclamation is opt-in.
 
-The Rust CCS decoder reads accepted and refused sequence ranges from legacy
-BPLib administrative payloads. It preserves compact ranges and bounds their
-span. The source verifies the signal’s enclosing bundle and matches accepted
+The Rust CCS decoder reads CCSDS sequence collections by default. It preserves
+compact ranges, rejects overlap and checks arithmetic before publishing a signal. The source verifies the signal’s enclosing bundle and matches accepted
 sequences to its persisted records in the isolated loopback lab.
 
 `decode_ccs_bundle` checks the administrative flag, block CRCs, and
@@ -341,6 +354,9 @@ The default BCB API and its RFC 9173 aliases both emit and require a CRC-free
 encrypted payload. On opening a single BCB the endpoint returns a CRC-16 on
 the local plaintext. Old ciphertext carrying its own CRC is rejected. Drain
 such bundles with their original endpoint version before upgrading.
+For direct TCPCLv4 custody and strict BIB or BCB endpoints see the
+[extended HDTN qualification](docs/peer-crc-interop.md#extended-hdtn-qualification).
+
 See the [HDTN endpoint findings](docs/peer-crc-interop.md#hdtn-endpoint-findings) and [rationale for the two-BCB layout](docs/peer-crc-interop.md#why-rust-uses-two-confidentiality-blocks).
 
 `update_forwarding_blocks` removes Previous Node, advances Bundle Age by
@@ -687,8 +703,8 @@ installed. It checks unchanged transit through C BPNode and runs the C
 bridge and Rust verifier in both directions using disposable fixture keys.
 Each verifier must recover the original payload and reject an incorrect
 integrity or encryption key without producing output. The C bridge's
-combined policy is enabled with a separate integrity key. For a C BPNode
-deployment, set `BPNODE_DEMO_BIB_KEY_FILE` to a 64-byte binary key file
+experimental combined policy requires explicit selection. For a C BPNode
+lab deployment, set `BPNODE_DEMO_SECURITY_PROFILE=experimental-combined` and `BPNODE_DEMO_BIB_KEY_FILE` to a 64-byte binary key file
 and use the ordinary configured video encryption key.
 
 For a native Rust application sink, set `RUST_BPSEC_COMBINED_SINK_PORT`
@@ -860,7 +876,7 @@ The same identity pair selects TCPCLv4 for the listener configured by `RUST_BPNO
 
 Run `bash examples/check_cfs_bpnode_legacy.sh LEGACY_CHECKOUT NATIVE_BUILD PORT_BASE BPNODE_FLAGS_MAKE` to exercise Rust cFS egress against a separate native C BPNode. The test checks TCPCL acknowledgment, outbound queue release, and byte-for-byte C video sink delivery of a fixture staged in the Rust queue. The fixture uses the C demo video application format.
 
-For example, set `RUST_BPNODE_TCPCL_SESSION_BUNDLES=8` on a graph-routed source or a relay whose peers support multiple transfers per TCPCL session. The outgoing session deadline covers negotiation, transfer ACKs and custody replies together. Incoming contacts can use separate limits. Enable `RUST_BPNODE_TCPCL_TRACE=1` to record ingress exit reasons, admission counts, egress phase timings and correlate offers, acceptances and refusals by opaque store identity. The [bounded-session benchmark](docs/c-rust-parity.md#bounded-tcpcl-sessions) includes the single-bundle control, larger bursts and a lost-signal test. The [4,096-bundle replay](docs/validation/2026-12-11-source-ack/README.md) pairs source ACKs with receiver admission times and measures use of each contact. Review [extra storage for encrypted retries](docs/storage-and-transports.md#protected-source-retries) before deployment.
+For example, set `RUST_BPNODE_TCPCL_SESSION_BUNDLES=8` on a graph-routed source or a relay whose peers support multiple transfers per TCPCL session. In fixed mode the outgoing session deadline covers negotiation, transfer ACKs and custody replies together. Incoming contacts can use separate limits. Enable `RUST_BPNODE_TCPCL_TRACE=1` to record ingress exit reasons, admission counts, egress phase timings and correlate offers, acceptances and refusals by opaque store identity. The [bounded-session benchmark](docs/c-rust-parity.md#bounded-tcpcl-sessions) includes the single-bundle control, larger bursts and a lost-signal test. The [4,096-bundle replay](docs/validation/2026-12-11-source-ack/README.md) pairs source ACKs with receiver admission times and measures use of each contact. Review [extra storage for encrypted retries](docs/storage-and-transports.md#protected-source-retries) before deployment.
 
 After a failed TCP connection, each native outbound contact waits `RUST_BPNODE_TCPCL_REDIAL_MS` milliseconds before its next dial (default 1,000, range 1–4,294,967,295). For the five-node source restart, Rust storage refusal, and matched native relay load tests, see the [commands and acceptance criteria](docs/c-rust-parity.md#five-node-source-recovery-and-relay-throughput).
 
@@ -905,3 +921,29 @@ Set `RUST_BPNODE_TCPCL_IN_PEER_EID` when upstream and downstream TCPCL peers adv
 The native Rust BPNode accepts the mission Contact Setup, Start, Stop, and Teardown commands for provisioned outbound contact IDs. The legacy configuration provisions IDs 0 and 1. Operator commands gate outbound scheduling together with the Contacts table and time windows. Stop and teardown affect subsequent sends. An in-flight transfer can finish using its existing deadline. These commands do not reconfigure socket addresses or the inbound listener.
 
 The mission Channel/Contact Status housekeeping request reports lifecycle state for provisioned outbound contacts that fit in the mission packet, using the C state values. It reports the active route table destinations as exact IPN service-1 patterns, including any allocator number. Unconfigured destination slots and channel statistics are zero-filled in this profile. The reported lifecycle state is independent of table and schedule eligibility.
+
+## Experimental signed transfer keys
+
+Build the endpoint using
+`cargo build --release --locked --features pq --example full_endpoint`.
+The STCP custody relay needs no PQ feature. The ordinary pre-shared key profile remains the default.
+Set `BPNODE_DEMO_PQ=1` for BPK1. Unset the variable to disable it.
+Even a value of `0` selects the experimental profile. Use OpenSSL 3.5
+with ML-KEM-768 and ML-DSA-65 available.
+
+Use a fresh private working directory per endpoint and transfer. Provision
+the same random 16-byte binary `session` on both ends. Give the source
+`sign.pem` and the recipient's `kem.pub`. Give the sink `kem.pem` and the
+sender's `sign.pub`. Authenticate the public keys out of band. The source
+sends one signed package before encrypted data. Relays need no private keys.
+
+Preserve `pq.source` as a secret. It contains the traffic keys as well as
+the package. The sink saves `pq.package` and revalidates it on restart.
+Both endpoints check the saved signature, session and current key identities
+before reuse. If a check fails, restore the original trusted inputs or start
+a fresh transfer in new directories. Protect local state against modification.
+The signature covers the transmitted header and ciphertext only.
+
+See the [five-node qualification guide](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
+for the wire format, cross-language probes, fault injection and timing results.
+This is a lab profile with manually provisioned trust anchors.

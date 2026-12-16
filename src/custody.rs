@@ -1,4 +1,5 @@
-//! Custody transfer blocks and compressed signals for the legacy BPLib lab.
+//! CCSDS 734.6-O-1 §§3.3, 4.1–4.2 custody blocks and signals.
+//! Direct triples require explicit legacy selection before inspecting the wire.
 
 use crate::bundle::{decode_uint, encode_uint, expect, Bundle, Crc, Ipn};
 use std::ops::RangeInclusive;
@@ -6,8 +7,11 @@ use std::ops::RangeInclusive;
 /// Hop-local custody metadata carried by a legacy bundle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustodyTransfer {
+    /// Identifies the custody sequence at the offering custodian.
     pub sequence_id: u64,
+    /// Number within that sequence, matched against signal ranges.
     pub sequence_number: u64,
+    /// Administrative endpoint of the custodian requesting a disposition.
     pub admin: Ipn,
 }
 
@@ -103,7 +107,7 @@ impl CustodySignal {
 /// Lifetime of a generated legacy custody signal, in milliseconds.
 pub const ACCEPTANCE_LIFETIME_MS: u64 = 60_000;
 
-/// Creates a legacy CCS accepting one upstream bundle. Call only after the
+/// Creates a CCSDS CCS accepting one upstream bundle. Call only after the
 /// relay has durably stored the protected bundle and forwarding metadata.
 /// The caller supplies its administrative bundle timestamp and sequence.
 pub fn encode_acceptance(
@@ -112,17 +116,25 @@ pub fn encode_acceptance(
     creation_time_ms: u64,
     admin_sequence: u64,
 ) -> Result<Vec<u8>, &'static str> {
-    encode_disposition(relay, transfer, creation_time_ms, admin_sequence, 1, None)
+    encode_disposition(
+        relay,
+        transfer,
+        creation_time_ms,
+        admin_sequence,
+        1,
+        None,
+        false,
+    )
 }
 
-/// Creates a legacy CCS refusing one upstream bundle without accepting custody.
+/// Creates a CCSDS CCS refusing one upstream bundle without accepting custody.
 pub fn encode_refusal(
     relay: Ipn,
     transfer: CustodyTransfer,
     creation_time_ms: u64,
     admin_sequence: u64,
 ) -> Result<Vec<u8>, &'static str> {
-    // CBOR negative integer -1 is the legacy BPLib refusal disposition.
+    // CBOR negative integer -1 denotes refusal in §4.2.3.
     encode_disposition(
         relay,
         transfer,
@@ -130,6 +142,7 @@ pub fn encode_refusal(
         admin_sequence,
         0x20,
         None,
+        false,
     )
 }
 
@@ -150,10 +163,31 @@ pub fn encode_ccsds_signal(
         admin_sequence,
         if accepted { 1 } else { 0x20 },
         Some(destination),
+        false,
     )
 }
 
-/// Encode a single legacy custody disposition using the shared CCS layout.
+/// Historical direct triple for an explicitly configured numeric-stream peer.
+/// BSID zero cannot be represented safely by this compatibility profile.
+pub fn encode_legacy_signal(
+    relay: Ipn,
+    transfer: CustodyTransfer,
+    creation_time_ms: u64,
+    admin_sequence: u64,
+    accepted: bool,
+) -> Result<Vec<u8>, &'static str> {
+    encode_disposition(
+        relay,
+        transfer,
+        creation_time_ms,
+        admin_sequence,
+        if accepted { 1 } else { 0x20 },
+        None,
+        true,
+    )
+}
+
+/// Encode one disposition. Select the format by policy, never by trial decoding.
 fn encode_disposition(
     relay: Ipn,
     transfer: CustodyTransfer,
@@ -161,16 +195,20 @@ fn encode_disposition(
     admin_sequence: u64,
     disposition: u8,
     destination: Option<Ipn>,
+    legacy: bool,
 ) -> Result<Vec<u8>, &'static str> {
     if creation_time_ms == 0 {
         return Err("CCS encoder requires a nonzero creation timestamp");
     }
     let mut payload = vec![0x82, 13, 0xa1, disposition];
-    if destination.is_some() {
+    if !legacy {
         payload.push(0x81);
     }
     payload.push(0x83);
-    if let Some(dest) = destination.filter(|_| transfer.sequence_id == 0) {
+    if transfer.sequence_id == 0 {
+        let dest = destination
+            .filter(|d| d.0 != 0)
+            .ok_or("zero BSID requires a destination EID")?;
         payload.extend([0x82, 2, 0x82]);
         encode_uint(&mut payload, 0, dest.0);
         encode_uint(&mut payload, 0, dest.1);
@@ -191,13 +229,33 @@ fn encode_disposition(
     .encode_admin())
 }
 
-/// Validates a legacy CCS bundle and decodes records addressed to this source.
+/// Validates a CCSDS CCS bundle and decodes records addressed to this source.
 /// CRCs detect corruption. The caller must establish trust in the ingress
 /// contact independently, because endpoint fields are not authentication.
 pub fn decode_ccs_bundle(
     wire: &[u8],
     expected_custodian: Ipn,
     local_admin: Ipn,
+) -> Result<Vec<CustodySignal>, &'static str> {
+    decode_ccs_bundle_for(wire, expected_custodian, local_admin, CcsFormat::Ccsds)
+}
+
+/// The receiving contact chooses its wire format before decoding a signal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CcsFormat {
+    /// CCSDS 734.6-O-1 sequence collection, even for a single sequence.
+    #[default]
+    Ccsds,
+    /// Pre-publication BPLib numeric triple. No automatic downgrade.
+    Legacy,
+}
+
+/// Validate the envelope and require exactly the format selected for this peer.
+pub fn decode_ccs_bundle_for(
+    wire: &[u8],
+    expected_custodian: Ipn,
+    local_admin: Ipn,
+    format: CcsFormat,
 ) -> Result<Vec<CustodySignal>, &'static str> {
     if wire.len() > 17_000 {
         return Err("CCS bundle exceeds lab limit");
@@ -209,7 +267,7 @@ pub fn decode_ccs_bundle(
     {
         return Err("unexpected CCS endpoints");
     }
-    decode_ccs(bundle.payload)
+    decode_ccs_for(bundle.payload, format)
 }
 
 /// Read the age of a checked administrative bundle from a clockless sender.
@@ -227,10 +285,22 @@ pub fn clockless_ccs_age(wire: &[u8]) -> Result<u64, &'static str> {
     Ok(age)
 }
 
-/// Decodes a legacy CCS administrative payload.
+/// Decode a published CCSDS administrative payload.
 /// The caller must independently validate the containing bundle and peer
 /// identity before acting on any disposition.
-pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
+pub fn decode_ccs(wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
+    decode_ccs_for(wire, CcsFormat::Ccsds)
+}
+
+/// Bound work by encoded size, reject conflicting intervals before exposing
+/// any dispositions and never allocate proportional to a sequence span.
+pub fn decode_ccs_for(
+    mut wire: &[u8],
+    format: CcsFormat,
+) -> Result<Vec<CustodySignal>, &'static str> {
+    if wire.len() > 17_000 {
+        return Err("CCS payload exceeds lab limit");
+    }
     expect(&mut wire, &[0x82, 13])?;
     let count = decode_uint(&mut wire, 0xa0)?;
     if !(1..=2).contains(&count) {
@@ -252,6 +322,10 @@ pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
         // The published collection wraps each sequence in its own array.
         // A legacy C peer places the numeric three-field sequence directly here.
         let legacy = items == 3 && wire.first().is_some_and(|b| b >> 5 == 0);
+        // §3.3.3 allows a periodic collection to contain zero sequences.
+        if legacy != (format == CcsFormat::Legacy) {
+            return Err("invalid CCS collection layout");
+        }
         for _ in 0..if legacy { 1 } else { items } {
             if !legacy {
                 expect(&mut wire, &[0x83])?;
@@ -261,7 +335,7 @@ pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
             } else {
                 (decode_uint(&mut wire, 0)?, None)
             };
-            if !legacy && sequence_id == 0 && destination.is_none() {
+            if sequence_id == 0 && !destination.is_some_and(|d| d.0 != 0) {
                 return Err("zero BSID requires a destination EID");
             }
             let first = decode_uint(&mut wire, 0)?;
@@ -300,6 +374,22 @@ pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
     if !wire.is_empty() {
         return Err("trailing CCS bytes");
     }
+    // Compare included runs only. A gap in one disposition can carry the
+    // other. Sort by authority so different IPN destinations never alias.
+    let mut spans = Vec::new();
+    for s in &signals {
+        let scope = (s.sequence_id, s.destination.map(|d| (d.0, d.1)));
+        for run in &s.ranges {
+            spans.push((scope, *run.start(), *run.end()));
+        }
+    }
+    spans.sort_unstable();
+    if spans
+        .windows(2)
+        .any(|w| w[0].0 == w[1].0 && w[0].2 >= w[1].1)
+    {
+        return Err("overlapping CCS sequence ranges");
+    }
     Ok(signals)
 }
 
@@ -307,6 +397,7 @@ pub fn decode_ccs(mut wire: &[u8]) -> Result<Vec<CustodySignal>, &'static str> {
 mod tests {
     use super::*;
 
+    /// Recover elapsed age from the extension when a CCS has no wall-clock timestamp.
     #[test]
     fn reads_bundle_age_from_a_clockless_custody_signal() {
         let bundle = Bundle {
@@ -316,7 +407,7 @@ mod tests {
             creation_time_ms: 0,
             sequence: 3,
             lifetime_ms: 60_000,
-            payload: &[0x82, 13, 0xa1, 1, 0x83, 7, 1, 0x81, 1],
+            payload: &[0x82, 13, 0xa1, 1, 0x81, 0x83, 7, 1, 0x81, 1],
         };
         let wire = bundle.encode_admin();
         assert!(clockless_ccs_age(&wire).is_err());

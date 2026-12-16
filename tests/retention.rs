@@ -6,6 +6,7 @@ use std::{fs, path::PathBuf};
 /// Private database directory; remove WAL and shared-memory files after closing.
 struct Dir(PathBuf);
 impl Dir {
+    /// Allocate a fresh database directory with an unpredictable test-specific name.
     fn new() -> Self {
         let mut nonce = [0; 8];
         bpsec_crypto::random(&mut nonce).unwrap();
@@ -15,6 +16,7 @@ impl Dir {
     }
 }
 impl Drop for Dir {
+    /// Remove the fixture and its SQLite sidecars after use.
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }

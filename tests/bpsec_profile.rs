@@ -2,6 +2,7 @@
 use bpsec_bplib_rust::bpsec::unprotect_rfc9173;
 
 #[cfg(feature = "software")]
+/// Decode an external fixture to catch mistakes shared by the local encoder and decoder.
 #[test]
 fn decrypts_independently_encoded_crc_free_bcb_vector() {
     let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
@@ -10,6 +11,7 @@ fn decrypts_independently_encoded_crc_free_bcb_vector() {
     assert_eq!(unprotect_rfc9173(&key, encoded).unwrap(), *plain);
 }
 
+/// Exercise both creation-time and Bundle Age lifetime decisions.
 #[test]
 fn checks_lifetime_for_timestamped_and_age_based_bundles() {
     use bpsec_bplib_rust::{bpsec::prepare_forwarding, bundle::Bundle};
@@ -41,14 +43,14 @@ fn checks_lifetime_for_timestamped_and_age_based_bundles() {
 fn opens_independent_combined_bundle() {
     use bpsec_bplib_rust::{
         bundle::{Bundle, Ipn},
-        combined,
+        experimental_combined,
     };
     let (bib, bcb) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
     let wire = include_bytes!("fixtures/combined-peer.cbor");
-    let plain = combined::open(wire, &bib, &bcb, Ipn(10, 0)).unwrap();
+    let plain = experimental_combined::open(wire, &bib, &bcb, Ipn(10, 0)).unwrap();
     let bundle = Bundle::decode(&plain).unwrap();
     assert_eq!(bundle.destination, Ipn(50, 1));
     assert_eq!(bundle.source, Ipn(10, 0));
     assert_eq!(bundle.payload, b"native cFE full-scope payload BIB");
-    assert!(combined::open(wire, &bib, &bcb, Ipn(20, 0)).is_err());
+    assert!(experimental_combined::open(wire, &bib, &bcb, Ipn(20, 0)).is_err());
 }

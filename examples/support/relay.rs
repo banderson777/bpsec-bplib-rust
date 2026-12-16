@@ -3,8 +3,8 @@
 use bpsec_bplib_rust::{
     bpsec::protect,
     bundle::{Bundle, Ipn},
-    combined,
     connection::DeadlineStream,
+    experimental_combined,
     status::{encode_lifetime_expired, DeletionSubject},
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
@@ -87,7 +87,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         // Keep the interoperability fixture on a fresh pair of contacts.
         let (integrity, encryption) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
         let plaintext = bundle.encode_with_block_crcs();
-        let wire = combined::seal(&plaintext, &integrity, &encryption, Ipn(10, 0))?;
+        let wire = experimental_combined::seal(&plaintext, &integrity, &encryption, Ipn(10, 0))?;
         let directory = std::path::Path::new(&directory);
         fs::write(directory.join("combined.cbor"), &wire)?;
         fs::write(directory.join("combined-plaintext.cbor"), &plaintext)?;
@@ -111,7 +111,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         if received != wire {
             return Err("legacy BPNode changed the combined BPSec wire bytes".into());
         }
-        let decoded = combined::open(&received, &integrity, &encryption, Ipn(10, 0))?;
+        let decoded = experimental_combined::open(&received, &integrity, &encryption, Ipn(10, 0))?;
         if Bundle::decode(&decoded)? != bundle {
             return Err("combined BPSec payload or primary fields changed".into());
         }

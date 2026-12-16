@@ -4,6 +4,18 @@ The default Rust BCB now uses the same target encoding as the C BSL bridge. Seal
 
 On Ubuntu WSL2 the compiled Rust CLI and C BSL bridge opened each other's output for both BCB-only and combined BIB/BCB. A native Rust cFE source sent two protected ADUs through the C lab and the reconstructed segment matched byte for byte.
 
+## Extended HDTN qualification
+
+Use the sibling C integration checkout's `docs/hdtn-native.md` and
+`patches/hdtn-ccsds.patch`. The [standards matrix](standards-profiles.md)
+records HSEC1, HCT1 and HCT2. With the extension, Rust accepts HDTN
+BIB number 3 after checking Previous Node number 2. The signed header
+stays unchanged. Rust recognizes the exact dtn:none report-to encoding
+in administrative bundles, leaving the two IPN authority checks intact.
+These changes were necessary for HDTN to act as security source and as
+the downstream custodian on Rust's live TCPCL session. The transfer ACK
+and custody acceptance may arrive in either order.
+
 ## HDTN endpoint findings
 
 The six-case UDP regression ran against [NASA HDTN commit f92cec5](https://github.com/nasa/HDTN/tree/f92cec5cad507cb69a3a05188334ba29ffdbbf5e). It exercised node 40 as a security acceptor or transit station and node 10 as a security source. The bundle destination was `ipn:50.1`. The CCSDS BPv7 profile makes BPSec optional in §3.7. The findings below concern the RFC 9172 and 9173 services enabled for these tests. [CCSDS 734.20-O-1](https://ccsds.org/wp-content/uploads/gravity_forms/5-448e85c647331d9cbaf66c096458bdd5/2025/06/734x20o1.pdf)
@@ -20,13 +32,13 @@ The six-case UDP regression ran against [NASA HDTN commit f92cec5](https://githu
 
 **Security-source identity.** The captured HDTN blocks named `ipn:10.1`, while Rust was provisioned to accept `ipn:10.0`. Those are distinct endpoint identifiers. The rejection follows the configured trust policy. Changing an allowlist alone would still leave the combined target-layout mismatch. [RFC 9172 §3.6](https://www.rfc-editor.org/rfc/rfc9172.html#section-3.6)
 
-## Why Rust uses two confidentiality blocks
+## Why the experimental Rust fixture uses two confidentiality blocks
 
 Rust first signs the plaintext payload (block 1) using a full-scope Block Integrity Block (BIB, block 2). It then emits two Block Confidentiality Blocks (BCBs). Block 3 encrypts the payload and block 4 encrypts the BIB. Each carries a separate 96-bit IV and authentication tag. The sender draws both IVs independently and rejects a collision within the bundle. The receiver rejects equal IVs, decrypts both targets and verifies the BIB before releasing plaintext. This preserves the C endpoint wire profile and gives each AES-GCM invocation its own IV under the shared encryption key. [Rust combined codec](../src/combined.rs) · [RFC 9173 §4.6](https://www.rfc-editor.org/rfc/rfc9173.html#section-4.6)
 
-RFC 9172 §3.9 explicitly describes adding a second BCB to encrypt an existing BIB when the payload is already the shared target. Read literally, §3.8 also requires the BCB targeting the BIB to share a target with that BIB. The Rust BIB-only BCB has no such shared target. Rust follows the separate-block construction in §3.9. This is a documented profile interpretation, and the two clauses leave an interoperability ambiguity. In the pinned HDTN acceptor, each BCB is checked against the entire configured target-type mask. The split layout therefore fails even though both blocks are encrypted. [RFC 9172 §3.8](https://www.rfc-editor.org/rfc/rfc9172.html#section-3.8) · [RFC 9172 §3.9](https://www.rfc-editor.org/rfc/rfc9172.html#section-3.9) · [HDTN target check](https://github.com/nasa/HDTN/blob/f92cec5cad507cb69a3a05188334ba29ffdbbf5e/common/bpsec/src/BpSecBundleProcessor.cpp#L895)
+RFC 9172 §3.9 describes encrypting an existing BIB. Its final paragraph separately restricts originating both services at the same source. This historical same-source layout is now explicitly experimental. [Strict profile selection and regression cases](standards-profiles.md) document which operations are supported.
 
-For a lunar route that requires both services with this HDTN revision, the verified configuration uses HDTN as the transit ground station and Rust or C as the security endpoint at mission operations. A green six-case regression means that each recorded outcome was reproduced, including the expected endpoint rejections.
+For the historical combined lab test with this HDTN revision, the verified configuration uses HDTN as the transit ground station and Rust or C as the security endpoint at mission operations. A green six-case regression means that each recorded outcome was reproduced, including the expected endpoint rejections.
 
 ## NASA BPLib routing comparison
 

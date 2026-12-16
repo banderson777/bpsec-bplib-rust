@@ -1,9 +1,10 @@
 use bpsec_bplib_rust::custody::{decode_ccs, CustodySignal};
 
+/// Preserve sparse dispositions without allocating an entry for each missing number.
 #[test]
 fn decodes_accepted_and_refused_ranges_without_expanding_gaps() {
     let wire = [
-        0x82, 13, 0xa2, 1, 0x83, 7, 10, 0x83, 2, 3, 1, 0x20, 0x83, 7, 21, 0x81, 2,
+        0x82, 13, 0xa2, 1, 0x81, 0x83, 7, 10, 0x83, 2, 3, 1, 0x20, 0x81, 0x83, 7, 21, 0x81, 2,
     ];
     assert_eq!(
         decode_ccs(&wire).unwrap(),
@@ -27,24 +28,31 @@ fn decodes_accepted_and_refused_ranges_without_expanding_gaps() {
     }
 }
 
+/// Reject conflicting dispositions and arithmetic overflow at range boundaries.
 #[test]
 fn rejects_duplicate_dispositions_and_range_overflow() {
     assert!(decode_ccs(&[0x82, 13, 0xa2, 1, 0x83, 7, 10, 0x81, 1, 1]).is_err());
-    let mut overflow = vec![0x82, 13, 0xa1, 1, 0x83, 7, 0x1b];
+    let mut overflow = vec![0x82, 13, 0xa1, 1, 0x81, 0x83, 7, 0x1b];
     overflow.extend(u64::MAX.to_be_bytes());
     overflow.extend([0x81, 2]);
     assert_eq!(decode_ccs(&overflow), Err("CCS sequence overflow"));
     assert_eq!(
-        decode_ccs(&[0x82, 13, 0xa1, 1, 0x83, 7, 0, 0x81, 0x19, 0x27, 0x11]),
+        bpsec_bplib_rust::custody::decode_ccs_for(
+            &[0x82, 13, 0xa1, 1, 0x83, 7, 0, 0x81, 0x19, 0x27, 0x11],
+            bpsec_bplib_rust::custody::CcsFormat::Legacy
+        ),
         Err("invalid CCS sequence span")
     );
 }
 
+/// Validate the administrative envelope before interpreting custody ranges.
 #[test]
 fn checks_the_administrative_flag_crc_and_endpoints_before_decoding() {
     use bpsec_bplib_rust::{bundle::Ipn, custody::decode_ccs_bundle};
     let wire = include_bytes!("fixtures/legacy-ccs-crc16.cbor");
-    let signals = decode_ccs_bundle(wire, Ipn(20, 0), Ipn(10, 0)).unwrap();
+    use bpsec_bplib_rust::custody::{decode_ccs_bundle_for, CcsFormat};
+    assert!(decode_ccs_bundle(wire, Ipn(20, 0), Ipn(10, 0)).is_err());
+    let signals = decode_ccs_bundle_for(wire, Ipn(20, 0), Ipn(10, 0), CcsFormat::Legacy).unwrap();
     assert_eq!(signals[0].sequence_id, 7);
     assert!(signals[0].accepted);
     assert!(signals[0].ranges[0].contains(&0));
@@ -70,6 +78,7 @@ fn checks_the_administrative_flag_crc_and_endpoints_before_decoding() {
     );
 }
 
+/// Check that inserting the custody sequence leaves the application data unchanged.
 #[test]
 fn custody_request_preserves_bundle_payload_and_encodes_contact_sequence() {
     use bpsec_bplib_rust::bundle::{Bundle, Ipn};
@@ -82,6 +91,7 @@ fn custody_request_preserves_bundle_payload_and_encodes_contact_sequence() {
 }
 
 #[cfg(feature = "software")]
+/// Verify that a relay without endpoint keys can update hop metadata safely.
 #[test]
 fn keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication() {
     use bpsec_bplib_rust::{
@@ -115,6 +125,7 @@ fn keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication()
     assert!(replace_custody(&plain, next).is_err());
 }
 
+/// Check the upstream administrative address and checksum on an acceptance.
 #[test]
 fn encodes_a_crc_checked_acceptance_addressed_to_the_upstream_custodian() {
     use bpsec_bplib_rust::{
@@ -157,8 +168,7 @@ fn ccsds_collections_match_only_the_reported_destination_and_runs() {
     assert!(confirms_acceptance_at(&parsed, transfer, Some(dest)));
     assert!(!confirms_acceptance_at(&parsed, transfer, Some(Ipn(51, 1))));
     // The old unwrapped numeric zero cannot distinguish two destinations.
-    let unscoped = decode_ccs(&[0x82, 13, 0xa1, 1, 0x83, 0, 5, 1]).unwrap();
-    assert!(!confirms_acceptance_at(&unscoped, transfer, Some(dest)));
+    assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x83, 0, 5, 1]).is_err());
     let payload = [
         0x82, 13, 0xa1, 1, 0x82, 0x83, 7, 5, 3, 0x83, 8, 10, 0x83, 2, 3, 1,
     ];

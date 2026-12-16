@@ -80,6 +80,7 @@ fn pending_volume_validates_each_wire_image() {
     assert!(store.pending_wire_bytes().is_err());
 }
 
+/// Reopen the store and distinguish an exact retransmission from changed bytes.
 #[test]
 fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
     let temp = TestDirectory::new();
@@ -116,6 +117,7 @@ fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
     .is_ok());
 }
 
+/// Require durable persistence before the relay can promise custody.
 #[test]
 fn storage_failure_does_not_return_a_custody_record() {
     let temp = TestDirectory::new();
@@ -132,6 +134,7 @@ fn storage_failure_does_not_return_a_custody_record() {
         .is_empty());
 }
 
+/// Check that a recovered acceptance suppresses duplicate upstream retries.
 #[test]
 fn acceptance_survives_restart_without_requeuing_upstream_retries() {
     use bpsec_bplib_rust::custody::CustodySignal;
@@ -224,7 +227,7 @@ fn expired_terminal_record_suppresses_interrupted_pending_cleanup() {
 /// verify that rewriting custody and age preserves end-to-end authentication.
 #[test]
 fn restores_combined_c_bundle_and_releases_matched_custody() {
-    use bpsec_bplib_rust::{bpsec, combined, custody::CustodySignal};
+    use bpsec_bplib_rust::{bpsec, custody::CustodySignal, experimental_combined};
     let root = TestDirectory::new();
     let path = root.0.join("queue");
     let wire = include_bytes!("fixtures/combined-c-bpnode-custody.cbor");
@@ -240,7 +243,7 @@ fn restores_combined_c_bundle_and_releases_matched_custody() {
         std::slice::from_ref(&record)
     );
     let forwarded = bpsec::prepare_forwarding(&record.wire, 6, 1000).unwrap();
-    let (plain, age) = combined::open_for_delivery(
+    let (plain, age) = experimental_combined::open_for_delivery(
         &forwarded,
         &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0,
         &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
@@ -337,10 +340,9 @@ fn downstream_refusal_preserves_custody_across_restart() {
     // A single CCS can contain both dispositions, but overlapping claims
     // must not release a record that the same CCS also refuses.
     let contradictory = bpsec_bplib_rust::custody::decode_ccs(&[
-        0x82, 13, 0xa2, 1, 0x83, 0x18, 99, 4, 0x81, 1, 0x20, 0x83, 0x18, 99, 3, 0x81, 2,
-    ])
-    .unwrap();
-    assert!(!store.acknowledge(&record, &contradictory).unwrap());
+        0x82, 13, 0xa2, 1, 0x81, 0x83, 0x18, 99, 4, 0x81, 1, 0x20, 0x81, 0x83, 0x18, 99, 3, 0x81, 2,
+    ]);
+    assert_eq!(contradictory, Err("overlapping CCS sequence ranges"));
     drop(store);
 
     let reopened = RelayStore::open(&path).unwrap();

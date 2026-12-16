@@ -152,7 +152,8 @@ After the signal handoff, another valid upstream retry stages a fresh acceptance
 even inside the 60-second CCS lifetime. The durable replay identity prevents
 a second delivery. Pending signals for the same acceptance coalesce before
 handoff. CCSDS sequence collections are the native default. Use the legacy
-wire setting when sending CCS to a peer that requires the older C format.
+wire setting with an explicit peer EID only for older C contacts. See the
+[profile matrix](standards-profiles.md) for tested configurations.
 
 The opt-in native protected transit profile below implements custody rewriting and downstream retention. The local custody
 restart test uses the production stores and codec. C peer receipt of the CCS
@@ -183,7 +184,7 @@ Rust BPNode's separate outbound CCS return route is a different path.
 
 Native TCPCL egress retains a queued bundle with a locally assigned custody
 block after the transfer acknowledgment. On the same session, a current
-legacy CCS from the configured downstream administrative EID must accept
+CCS in the configured peer format from the downstream administrative EID must accept
 the matching custody sequence before egress releases the payload. Refusal,
 unrelated signals, and a lost reply leave it queued. Bundle lifetime
 expiration continues to retire pending payloads independently. This path
@@ -298,7 +299,9 @@ Graph-routed sources can reuse the negotiated session for preselected, locally o
 
 The native relay can now send several eligible custodial bundles on its primary contact before receiving the first custody signal. Each transfer uses a distinct TCPCL transfer ID. Its transport ACK allows the next offer. A valid downstream custody acceptance releases the matching durable record and clears its retry deadline. Refusal, disconnection and expiry retain the existing custody rules. The alternate route and noncustodial sends still use one outgoing offer. Ingress keeps segmented transfer state across duplex replies and applies the same peer policy, negotiated size limits and durable admission checks to each transfer. The receiver also services transfers already underway while sending replies.
 
-Set `RUST_BPNODE_TCPCL_SESSION_BUNDLES` to a limit from 1 to 32. The application defaults to 1. A higher value is appropriate when the peer can handle multiple transfers on one session. The limit bounds the number of outgoing subjects held for correlation. Their payloads stay in SQLite. The existing `RUST_BPNODE_TCPCL_TIMEOUT_MS` covers the entire outgoing session, including negotiation and the final wait. In-flight work can finish while a contact closes to new offers. This mode does not provide an indefinitely open, idle TCPCL connection.
+For [persistent duplex sessions](user-manual.md#persistent-duplex-custody), set `RUST_BPNODE_TCPCL_CUSTODY_WINDOW`. See the [C peer validation](validation/2026-12-12-c-interop/rolling.md).
+
+For fixed sessions set `RUST_BPNODE_TCPCL_SESSION_BUNDLES` to a limit from 1 to 32. The application defaults to 1. A higher value is appropriate when the peer can handle multiple transfers on one session. The limit bounds the number of outgoing subjects held for correlation. Their payloads stay in SQLite. The existing `RUST_BPNODE_TCPCL_TIMEOUT_MS` covers the entire outgoing session, including negotiation and the final wait. In-flight work can finish while a contact closes to new offers. This mode does not provide an indefinitely open, idle TCPCL connection.
 
 For passive contacts, `RUST_BPNODE_TCPCL_INGRESS_BUNDLES` and `RUST_BPNODE_TCPCL_INGRESS_TIMEOUT_MS` override the shared limits independently. The [C contact study](validation/2026-12-12-c-interop/contact.md) tests both settings individually and together. The comparison accepts `--ingress-bundles` and `--ingress-timeout-ms` because it isolates the worker from inherited node configuration.
 

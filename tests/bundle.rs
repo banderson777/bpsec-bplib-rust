@@ -1,5 +1,6 @@
 use bpsec_bplib_rust::bundle::{Bundle, Ipn};
 
+/// Require a checksum on an unprotected primary block.
 #[test]
 fn default_encoder_checksums_the_unprotected_primary() {
     assert!(Bundle::decode(include_bytes!("fixtures/rfc9173-exA113.cbor")).is_err());
@@ -19,6 +20,7 @@ fn default_encoder_checksums_the_unprotected_primary() {
     assert!(Bundle::decode(&[wire.as_slice(), &[0]].concat()).is_err());
 }
 
+/// Compare primary CRC bytes to the fixture and detect subsequent changes.
 #[test]
 fn primary_crc_matches_fixture_and_rejects_changed_primary_block() {
     let profile = include_bytes!("fixtures/bpv7-primary-crc16.cbor");
@@ -30,6 +32,7 @@ fn primary_crc_matches_fixture_and_rejects_changed_primary_block() {
     assert_eq!(Bundle::decode(&changed), Err("invalid primary CRC-16"));
 }
 
+/// Verify payload corruption is rejected even with the primary block intact.
 #[test]
 fn payload_crc_matches_fixture_and_rejects_corruption() {
     let fixture = include_bytes!("fixtures/bpv7-block-crc16.cbor");
@@ -43,6 +46,7 @@ fn payload_crc_matches_fixture_and_rejects_corruption() {
     }
 }
 
+/// Check the return address pair and independent identity of a reply.
 #[test]
 fn legacy_payload_crc_is_optional_and_must_match_its_array_length() {
     let wire = include_bytes!("fixtures/bpv7-primary-crc16.cbor");
@@ -72,6 +76,7 @@ fn reply_fixture_reverses_endpoints_and_has_its_own_sequence() {
     assert_eq!(reply.payload, request.payload);
 }
 
+/// Verify that the legacy extension layout remains decodable.
 #[test]
 fn validates_legacy_lab_bundle_with_extensions() {
     let wire = include_bytes!("fixtures/legacy-bpnode-data.cbor");

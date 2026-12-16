@@ -10,6 +10,12 @@ use std::io;
 /// Admit one complete application data unit with the identity assigned by the calling node.
 /// Retrying the same identity and payload is idempotent. Reuse with different data fails.
 pub fn admit(store: &Store, bundle: &Bundle<'_>) -> io::Result<()> {
+    admit_bounded(store, bundle, MAX_FRAME - 16)
+}
+
+/// Reject a bundle larger than the selected CLA permits before committing
+/// it to the head of the queue. The 16-byte local identity stays off the link.
+pub fn admit_bounded(store: &Store, bundle: &Bundle<'_>, max_wire: usize) -> io::Result<()> {
     if bundle.payload.len() > MAX_FRAME - 16 || bundle.lifetime_ms == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -31,6 +37,9 @@ pub fn admit(store: &Store, bundle: &Bundle<'_>) -> io::Result<()> {
     let mut id = [0; 16];
     id.copy_from_slice(&identity.finalize()[..16]);
     let frame = bundle.encode_flight_frame(&id);
+    if frame.len() - 16 > max_wire {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     store.accept(&frame)
 }
 
@@ -39,6 +48,7 @@ mod tests {
     use super::*;
     use crate::bundle::Ipn;
 
+    /// Require a decodable queue entry and reject reuse of its ID for different content.
     #[test]
     fn queues_a_decodable_bundle_and_rejects_conflicting_replays() {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();

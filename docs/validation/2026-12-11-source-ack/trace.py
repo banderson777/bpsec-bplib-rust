@@ -31,11 +31,15 @@ fn probe<T>(phase: &str, peer: &str, wire: &[u8], op: impl FnOnce()->std::io::Re
 if 'trace_tcpcl("arm"' not in source:
     replace('let offer = CustodyOffer::arm(store, frame, bundle, transfer, now, expected_peer)?;',
             'let offer = trace_tcpcl("arm", || CustodyOffer::arm(store, frame, bundle, transfer, now, expected_peer))?;')
-replace('''        trace_tcpcl("egress_ack", || {
-            duplex.send_with_commit(&mut socket, &local, &peer, id, 65536, wire, &mut commit)
-        })?;''','''        probe("ack", expected_peer, wire, || trace_tcpcl("egress_ack", || {
-            duplex.send_with_commit(&mut socket, &local, &peer, id, 65536, wire, &mut commit)
-        }))?;''')
-replace('            admit_tcpcl_wire(\n                store,', '            probe("commit", &peer.node_id, wire, || admit_tcpcl_wire(\n                store,')
+# Keep the sender intact. The baseline owns a socket and the rolling
+# sender borrows a stream. Its local variable named probe shadows the module function.
+start = '        trace_tcpcl("egress_ack", || {'
+if source.count(start) != 1:
+    raise ValueError("Expected exactly one outgoing data ACK span")
+span = start + source.split(start)[1].split('        })?;', 1)[0] + '        })?;'
+if span.count('duplex.send_with_commit(') != 1 or 'wire,' not in span:
+    raise ValueError("Unexpected outgoing transfer")
+replace(span, '        self::probe("ack", expected_peer, wire, || ' + span.strip()[:-2] + ')?;')
+replace('            admit_tcpcl_wire(\n                store,', '            self::probe("commit", &peer.node_id, wire, || admit_tcpcl_wire(\n                store,')
 replace('                &mut duplex_reply,\n            )\n        };', '                &mut duplex_reply,\n            ))\n        };')
 path.write_text(source)

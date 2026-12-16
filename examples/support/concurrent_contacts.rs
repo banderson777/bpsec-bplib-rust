@@ -31,6 +31,7 @@ struct Relay {
     directory: PathBuf,
 }
 impl Drop for Relay {
+    /// Reap the test relay and expose routing diagnostics if a checkpoint panicked.
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -249,9 +250,8 @@ fn slow_peers_do_not_block_other_contacts() {
     }
     let primary = listener();
     let alternate = listener();
-    let ingress = listener().local_addr().unwrap();
     let core = std::env::var_os("BPNODE_TEST_NATIVE_CORE");
-    let mut relay = start_relay(ingress, &primary, &alternate, None);
+    let (ingress, mut relay) = start_relay(&primary, &alternate, None);
     for (round, (slow, fast, slow_link, fast_link)) in [
         (50, 51, &primary, &alternate),
         (51, 50, &alternate, &primary),
@@ -318,13 +318,11 @@ fn slow_peers_do_not_block_other_contacts() {
 
 /// Launch the same native worker child or cFE module for both contact fixtures.
 fn start_relay(
-    ingress: SocketAddr,
     primary: &TcpListener,
     alternate: &TcpListener,
     plan: Option<&str>,
-) -> Relay {
+) -> (SocketAddr, Relay) {
     start_node(
-        ingress,
         40,
         10,
         primary.local_addr().unwrap(),
@@ -335,13 +333,12 @@ fn start_relay(
 
 /// Start one isolated relay with its own identity, listener, stores and contact plan.
 fn start_node(
-    ingress: SocketAddr,
     local: u64,
     upstream: u64,
     primary: SocketAddr,
     alternate: SocketAddr,
     plan: Option<&str>,
-) -> Relay {
+) -> (SocketAddr, Relay) {
     let mut nonce = [0u8; 16];
     bpsec_crypto::random(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!(
@@ -384,7 +381,7 @@ fn start_node(
     command
         .current_dir(&dir)
         .stdin(Stdio::piped())
-        .env("RUST_BPNODE_LISTEN", ingress.to_string())
+        .env("RUST_BPNODE_LISTEN", "127.0.0.1:0")
         .env("RUST_BPNODE_PEER", primary.to_string())
         .env("RUST_BPNODE_ALT_PEER", alternate.to_string())
         .env("RUST_BPNODE_TCPCL_LOCAL_EID", format!("ipn:{local}.0"))
@@ -418,15 +415,33 @@ fn start_node(
         }
         command.env("RUST_BPNODE_ROUTING_TABLE", "routes.conf");
     }
-    if plan.is_some() {
-        command.stderr(Stdio::from(
-            fs::File::create(dir.join("routing.log")).unwrap(),
-        ));
-    }
-    let child = command.spawn().unwrap();
-    Relay {
-        child,
+    // Reading the child's post-bind announcement eliminates the window
+    // in which another parallel relay could claim a released probe port.
+    let log = dir.join("routing.log");
+    command.stderr(Stdio::from(fs::File::create(&log).unwrap()));
+    let mut relay = Relay {
+        child: command.spawn().unwrap(),
         directory: dir,
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(
+            relay.child.try_wait().unwrap().is_none(),
+            "relay exited before announcing ingress"
+        );
+        let text = fs::read_to_string(&log).unwrap();
+        // Ignore a partially written final line, including a truncated port.
+        if let Some(address) = text
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .find_map(|line| line.trim_end().strip_prefix("BPNode bound ingress "))
+        {
+            let addr: SocketAddr = address.parse().unwrap();
+            assert!(addr.ip().is_loopback() && addr.port() != 0);
+            return (addr, relay);
+        }
+        assert!(Instant::now() < deadline, "no bound address from relay");
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -435,7 +450,6 @@ fn start_node(
 #[test]
 fn four_mocs_and_timed_handover() {
     let links = [listener(), listener(), listener(), listener()];
-    let ingress = listener().local_addr().unwrap();
     let row = |slot: usize, d: u64| {
         format!(
             "ipn:{}.0 {} transit {d}",
@@ -444,7 +458,7 @@ fn four_mocs_and_timed_handover() {
         )
     };
     let rows = (0..4).map(|i| row(i, 50 + i as u64)).collect::<Vec<_>>();
-    let relay = start_relay(ingress, &links[0], &links[1], Some(&rows.join("\n")));
+    let (ingress, relay) = start_relay(&links[0], &links[1], Some(&rows.join("\n")));
     let send = |dest, seq| {
         let (mut sock, peer) = upstream(ingress, 10);
         submit(&mut sock, &peer, 10, dest, seq);
@@ -581,14 +595,12 @@ fn lost_orbiter_downlink_recomputes_path_and_drains_custody() {
     let moc_b = listener();
     let mut orbiters = Vec::new();
     for (node, sink) in [(70, &moc_a), (71, &moc_b)] {
-        let addr = listener().local_addr().unwrap();
         let target = sink.local_addr().unwrap();
         let plan = format!("ipn:50.0 {target} transit 50");
-        let host = start_node(addr, node, 40, target, target, Some(&plan));
+        let (addr, host) = start_node(node, 40, target, target, Some(&plan));
         drop(connect_nodes(addr, 40, node));
         orbiters.push((addr, host));
     }
-    let surface_addr = listener().local_addr().unwrap();
     let a = orbiters[0].0;
     let b = orbiters[1].0;
     let surviving = format!(
@@ -597,7 +609,7 @@ fn lost_orbiter_downlink_recomputes_path_and_drains_custody() {
         end = u64::MAX
     );
     let original = format!("{surviving}\nlink 70 50 0 {} 1000000 10", u64::MAX);
-    let surface = start_node(surface_addr, 40, 10, a, b, Some(&original));
+    let (surface_addr, surface) = start_node(40, 10, a, b, Some(&original));
     let transmit = |n| {
         let (mut stream, peer) = upstream(surface_addr, 10);
         submit(&mut stream, &peer, 10, 50, n);

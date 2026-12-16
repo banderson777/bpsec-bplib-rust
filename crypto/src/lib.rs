@@ -1,6 +1,8 @@
 //! Capability boundary for BPSec. No export, serialization or raw key constructor.
 #![forbid(unsafe_code)]
 use std::sync::Arc;
+#[cfg(feature = "pq")]
+pub mod bpk1;
 pub mod pkcs11;
 #[cfg(feature = "software")]
 mod software;
@@ -88,7 +90,19 @@ impl KeyHandle {
     pub fn check_pair(&self, encryption: &Self) -> Result<()> {
         self.require(Usage::Integrity)?;
         encryption.require(Usage::Confidentiality)?;
-        let distinct = match (&self.backend, &encryption.backend) {
+        self.require_distinct(encryption)
+    }
+
+    /// Require separate integrity keys on adjacent custody links.
+    pub fn check_integrity_pair(&self, other: &Self) -> Result<()> {
+        self.require(Usage::Integrity)?;
+        other.require(Usage::Integrity)?;
+        self.require_distinct(other)
+            .map_err(|_| "custody links require distinct integrity keys")
+    }
+
+    fn require_distinct(&self, other: &Self) -> Result<()> {
+        let distinct = match (&self.backend, &other.backend) {
             (Backend::Device(a, i), Backend::Device(b, j)) => Arc::ptr_eq(a, b) && i != j,
             #[cfg(feature = "software")]
             (Backend::Software(a), Backend::Software(b)) => a.distinct(b),

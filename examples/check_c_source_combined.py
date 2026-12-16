@@ -110,6 +110,7 @@ def main():
             """Start a C node, optionally keeping its downstream contact offline."""
             command, environment = node_command(run, node, base)
             if node == 1:
+                environment["BPNODE_DEMO_SECURITY_PROFILE"] = "experimental-combined"
                 environment["BPNODE_DEMO_BIB_KEY_FILE"] = str(key)
             if pause:
                 environment["BPNODE_DEMO_DISABLE_CONTACT"] = "1"

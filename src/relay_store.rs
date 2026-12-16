@@ -21,8 +21,11 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// A durably stored forwarding decision and its protected bundle.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RelayRecord {
+    /// Original offer to acknowledge when durable acceptance succeeds.
     pub upstream: CustodyTransfer,
+    /// Replacement custody identity used to match the next custodian’s signal.
     pub downstream: CustodyTransfer,
+    /// Serialized outbound bundle with its replacement custody block.
     pub wire: Vec<u8>,
 }
 

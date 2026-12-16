@@ -7,13 +7,16 @@ use std::num::NonZeroU32;
 /// exceed every supported late retransmission, outage and clock uncertainty.
 #[derive(Clone, Copy, Default)]
 pub struct StoragePolicy {
+    /// Limit the main SQLite image in pages. Budget additional space for the WAL and shared memory.
     pub max_pages: Option<NonZeroU32>,
+    /// Seconds to retain released identities for deduplication. None disables pruning.
     pub replay_seconds: Option<NonZeroU32>,
 }
 
 impl StoragePolicy {
     /// Parse once per connection. Never turn invalid input into an unlimited store.
     pub(super) fn from_environment() -> Result<Self> {
+        /// Treat absence as unconfigured. Reject non-Unicode, zero and overflowing values.
         fn read(name: &str) -> Result<Option<NonZeroU32>> {
             std::env::var_os(name)
                 .map(|v| {

@@ -90,7 +90,7 @@ fi
 for node in "${nodes[@]}"; do
     fault=()
     if [[ "$combined" == 1 && "$node" == 5 ]]; then
-        fault+=(BPNODE_DEMO_BIB_KEY_FILE="$stage/integrity.key")
+        fault+=(BPNODE_DEMO_SECURITY_PROFILE=experimental-combined BPNODE_DEMO_BIB_KEY_FILE="$stage/integrity.key")
     fi
     if [[ "$mode" == withhold-custody && "$node" == 2 ]]; then
         fault=(BPNODE_DEMO_HOLD_CCS_UNTIL="$stage/release-custody-signal")
@@ -119,7 +119,7 @@ fi
 
 source_env=(RUST_BPSEC_SOURCE_DIR="$stage/run/node1" RUST_BPSEC_RELAY_PORT="$((base + 2))")
 if [[ "$combined" == 1 ]]; then
-    source_env+=(RUST_BPSEC_BIB_KEY_FILE="$stage/integrity.key")
+    source_env+=(RUST_BPSEC_EXPERIMENTAL_COMBINED=1 RUST_BPSEC_BIB_KEY_FILE="$stage/integrity.key")
 fi
 if [[ "$mode" == observe-custody ]]; then
     source_env+=(RUST_BPSEC_OBSERVE_CUSTODY=1)
@@ -163,7 +163,7 @@ if [[ "$mode" == restart-source ]]; then
 elif [[ "$mode" == restart-sink ]]; then
     sink_restart_env=()
     if [[ "$combined" == 1 ]]; then
-        sink_restart_env+=(BPNODE_DEMO_BIB_KEY_FILE="$stage/integrity.key")
+        sink_restart_env+=(BPNODE_DEMO_SECURITY_PROFILE=experimental-combined BPNODE_DEMO_BIB_KEY_FILE="$stage/integrity.key")
     fi
     kill "$sink_pid"
     wait "$sink_pid" || true
