@@ -45,7 +45,7 @@ From the repository root, keep the outputs in a fresh directory. The case runner
 ```sh
 cargo fetch --locked
 cargo test --locked --release --all-targets
-cargo test --locked --release --no-default-features --features tcpcl,handoff-batching \
+cargo test --locked --release --no-default-features --features software,tcpcl,handoff-batching \
   --test host_custody --test memory --example cfs_bpnode_app
 out=$(mktemp -d)
 python3 docs/validation/2026-12-12-node-load/cases.py "$out/cases.csv"

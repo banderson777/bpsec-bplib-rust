@@ -33,6 +33,55 @@ pub struct RelayStore {
     max_records: Option<std::num::NonZeroUsize>,
 }
 
+/// Open a directory for metadata flushes. Windows requires a directory
+/// handle with write access for FlushFileBuffers.
+fn open_directory(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    options.open(path)
+}
+
+/// Flush a directory after publishing a custody record or source artifact.
+pub fn sync_directory(path: &Path) -> io::Result<()> {
+    open_directory(path)?.sync_all()
+}
+
+/// Publish a flushed temporary file in the same directory without overwriting
+/// an existing record. On success the temporary name is gone.
+#[cfg(not(windows))]
+pub fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
+    fs::hard_link(temporary, path)?;
+    fs::remove_file(temporary)
+}
+
+#[cfg(windows)]
+pub fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+        if name.contains(&0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        name.push(0);
+        Ok(name)
+    }
+    let from = wide(temporary)?;
+    let to = wide(path)?;
+    // SAFETY: Both NUL-terminated paths remain alive for the synchronous call.
+    // No REPLACE_EXISTING or COPY_ALLOWED flags. Hard links can be unavailable.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 impl RelayStore {
     /// Opens or creates a queue and syncs its parent directory.
     pub fn open(directory: &Path) -> io::Result<Self> {
@@ -62,7 +111,7 @@ impl RelayStore {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && directory.is_dir() => (),
             Err(error) => return Err(error),
         }
-        File::open(parent)?.sync_all()?;
+        sync_directory(parent)?;
         Ok(Self {
             directory: directory.to_owned(),
             max_records,
@@ -84,7 +133,7 @@ impl RelayStore {
             return Err(invalid_data("relay custody record has expired"));
         }
         if read_matching(&path.with_extension("accepted"), &bytes)? {
-            File::open(&self.directory)?.sync_all()?;
+            sync_directory(&self.directory)?;
             return Ok(record);
         }
         match fs::read(&path) {
@@ -111,7 +160,7 @@ impl RelayStore {
             }
             Err(error) => return Err(error),
         }
-        File::open(&self.directory)?.sync_all()?;
+        sync_directory(&self.directory)?;
         Ok(record)
     }
 
@@ -168,7 +217,10 @@ impl RelayStore {
         }
         if !read_matching(&accepted, &expected)? {
             self.require_pending(&pending, &expected)?;
+            #[cfg(not(windows))]
             fs::hard_link(&pending, &accepted)?;
+            #[cfg(windows)]
+            self.publish(&accepted, &expected, false)?;
         }
         self.remove_pending(&pending)?;
         Ok(true)
@@ -218,18 +270,17 @@ impl RelayStore {
         let result = (|| {
             file.write_all(bytes)?;
             file.sync_all()?;
+            drop(file);
             if replace {
                 fs::rename(&temporary, path)
             } else {
-                fs::hard_link(&temporary, path)
+                publish_new(&temporary, path)
             }
         })();
-        if !replace || result.is_err() {
-            let removed = fs::remove_file(&temporary);
-            result?;
-            removed?;
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
         }
-        Ok(())
+        result
     }
 
     /// Requires the matching pending record before publishing a new terminal state.
@@ -245,7 +296,7 @@ impl RelayStore {
 
     /// Syncs the terminal name before unlinking pending, then syncs the removal.
     fn remove_pending(&self, pending: &Path) -> io::Result<()> {
-        let directory = File::open(&self.directory)?;
+        let directory = open_directory(&self.directory)?;
         directory.sync_all()?;
         match fs::remove_file(pending) {
             Ok(()) => directory.sync_all(),
@@ -366,7 +417,7 @@ impl RelayStore {
             return Err(invalid_data("expiration report changed before retirement"));
         }
         self.publish(&path, &bytes[..HEADER], true)?;
-        File::open(&self.directory)?.sync_all()
+        sync_directory(&self.directory)
     }
 
     /// Loads validated terminal records and migrates legacy full-wire records.
@@ -395,7 +446,7 @@ impl RelayStore {
                 .then(|| bytes[HEADER..].to_vec());
             transfers.push((upstream, downstream, report));
         }
-        File::open(&self.directory)?.sync_all()?;
+        sync_directory(&self.directory)?;
         transfers.sort_by_key(|(_, transfer, _)| transfer.sequence_number);
         Ok(transfers)
     }

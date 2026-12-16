@@ -2,8 +2,9 @@
 
 use bpsec_bplib_rust::{
     bpsec::{
-        prepare_forwarding, prepare_plain_forwarding, requested_deletion_report,
-        validate_reception, BLOCK_UNSUPPORTED, HOP_LIMIT_EXCEEDED, LIFETIME_EXPIRED,
+        forwarding_destination, prepare_forwarding, prepare_plain_forwarding,
+        requested_deletion_report, validate_reception, BLOCK_UNSUPPORTED, HOP_LIMIT_EXCEEDED,
+        LIFETIME_EXPIRED,
     },
     bundle::{Bundle, Ipn},
     connection::DeadlineStream,
@@ -163,15 +164,66 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
     socket.listen(1)?;
     let listener: TcpListener = socket.into();
     let gate = std::env::var_os("RUST_BPSEC_RELAY_GATE");
+    let data_routes = std::env::var_os("RUST_BPSEC_DATA_ROUTES_FILE");
     run_contacts(
         store.as_ref(),
         &listener,
         ((Ipv4Addr::LOCALHOST, base + 4).into(), downstream_node),
         count,
-        gate.as_deref().map(Path::new),
-        report_policy,
-        &routes,
+        ContactPolicy {
+            gate: gate.as_deref().map(Path::new),
+            report_policy,
+            routes: &routes,
+            data_routes: data_routes.as_deref().map(Path::new),
+        },
     )
+}
+
+struct DownstreamContact {
+    address: SocketAddr,
+    socket: TcpStream,
+    peer: SessionInit,
+}
+
+impl DownstreamContact {
+    fn connect(
+        address: SocketAddr,
+        local: &SessionInit,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let deadline = Instant::now() + WAIT;
+        let mut downstream = loop {
+            match TcpStream::connect_timeout(&address, Duration::from_secs(2)) {
+                Ok(socket) => break socket,
+                Err(error)
+                    if error.kind() == io::ErrorKind::ConnectionRefused
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let peer = handshake(
+            &mut DeadlineStream::new(&mut downstream, WAIT)?,
+            true,
+            local,
+        )?;
+        if peer.node_id != "ipn:40.0" {
+            return Err("unexpected downstream relay identity".into());
+        }
+        Ok(Self {
+            address,
+            socket: downstream,
+            peer,
+        })
+    }
+}
+
+struct ContactPolicy<'a> {
+    gate: Option<&'a Path>,
+    report_policy: Option<&'a DeletionReportPolicy>,
+    routes: &'a ReportRoutes,
+    data_routes: Option<&'a Path>,
 }
 
 /// Runs the relay over a bound listener and its configured downstream address.
@@ -180,10 +232,14 @@ fn run_contacts(
     listener: &TcpListener,
     downstream: (SocketAddr, u64),
     count: usize,
-    gate: Option<&Path>,
-    report_policy: Option<&DeletionReportPolicy>,
-    routes: &ReportRoutes,
+    policy: ContactPolicy<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let ContactPolicy {
+        gate,
+        report_policy,
+        routes,
+        data_routes,
+    } = policy;
     let (downstream_address, downstream_node) = downstream;
     // A route may reach a destination in another allocator through the existing
     // lab contact. Session authentication still checks the next hop's own EID.
@@ -258,6 +314,11 @@ fn run_contacts(
         }
         return Ok(());
     };
+    let mut downstream = DownstreamContact {
+        address: downstream_address,
+        socket: downstream,
+        peer,
+    };
     let recovered = store.pending()?;
     let accepted = store.accepted_sequences()?;
     let expired = store.expired()?;
@@ -284,7 +345,15 @@ fn run_contacts(
             "Rust relay recovered pending sequence {}",
             record.downstream.sequence_number
         )?;
-        forward(store, record, &mut downstream, &local, &peer, report_policy)?;
+        forward(
+            store,
+            record,
+            (&mut upstream, &upstream_peer),
+            &mut downstream,
+            &local,
+            report_policy,
+            data_routes,
+        )?;
     }
     let mut next_index = next_sequence;
     let mut reconnects = 0;
@@ -295,7 +364,10 @@ fn run_contacts(
         .transpose()?
         .flatten();
     #[cfg(feature = "pause")]
-    if pause_policy.is_some_and(|p| p.local != NODE.0 || p.upstream != 20) {
+    if pause_policy
+        .as_ref()
+        .is_some_and(|p| p.local != NODE.0 || p.upstream != 20)
+    {
         return Err("Pause policy must match the local and upstream contact EIDs".into());
     }
     #[cfg(feature = "pause")]
@@ -402,7 +474,7 @@ fn run_contacts(
         }
         // A Pause is a separate TCPCL transfer after the ordinary custody signal.
         #[cfg(feature = "pause")]
-        if let Some(policy) = pause_policy {
+        if let Some(policy) = pause_policy.clone() {
             let instant = Instant::now();
             if instant.duration_since(ingress_window) >= Duration::from_secs(1) {
                 ingress_window = instant;
@@ -451,21 +523,45 @@ fn run_contacts(
         forward(
             store,
             &record,
+            (&mut upstream, &upstream_peer),
             &mut downstream,
             &local,
-            &peer,
             report_policy,
+            data_routes,
         )?;
         // Bound retries without progress. A completed downstream custody
         // transfer gives the next bundle a fresh recovery budget.
         reconnects = 0;
     }
-    dispatch_expiration_reports(
-        store,
-        (&mut upstream, &upstream_peer),
-        (&mut downstream, &peer),
-        routes,
-    )
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let pending = store.pending()?;
+        dispatch_expiration_reports(
+            store,
+            (&mut upstream, &upstream_peer),
+            (&mut downstream.socket, &downstream.peer),
+            routes,
+        )?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let path = data_routes.ok_or("no configured data route; custody remains pending")?;
+        if Instant::now() >= deadline {
+            return Err("data route wait expired with custody pending".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        for record in pending {
+            forward(
+                store,
+                &record,
+                (&mut upstream, &upstream_peer),
+                &mut downstream,
+                &local,
+                report_policy,
+                Some(path),
+            )?;
+        }
+    }
 }
 
 /// Identify I/O failures that require a fresh upstream TCPCL session.
@@ -529,9 +625,10 @@ fn dispatch_expiration_reports(
             };
             // Bind the reporting EID and full payload to a reporter-specific key.
             let wire = if let Some(path) = std::env::var_os("RUST_BPSEC_REPORT_SIGNING_KEY") {
-                let key: [u8; 64] = std::fs::read(path)?
-                    .try_into()
-                    .map_err(|_| "report signing key must contain 64 bytes")?;
+                let key = bpsec_crypto::SoftwareCryptoProvider::load(
+                    path,
+                    bpsec_crypto::Usage::Integrity,
+                )?;
                 bpsec_bplib_rust::bib::add_payload_bib_with_scope(
                     &wire,
                     &key,
@@ -558,43 +655,91 @@ fn dispatch_expiration_reports(
 fn forward(
     store: &RelayStore,
     record: &RelayRecord,
-    downstream: &mut TcpStream,
+    upstream: (&mut TcpStream, &SessionInit),
+    downstream: &mut DownstreamContact,
     local: &SessionInit,
-    peer: &SessionInit,
     report_policy: Option<&DeletionReportPolicy>,
+    data_routes: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let index = record.downstream.sequence_number;
     let staged_at = store.staged_at(record)?;
-    let now = SystemTime::now();
-    // A wall-clock step or filesystem clock skew can put staging in the future.
-    // In that case there is no positive local residence time to add.
-    let residence_ms = now
-        .duration_since(staged_at)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()?;
-    let now_dtn_ms = dtn_time(now)?;
-    let forwarded = match prepare_forwarding(&record.wire, residence_ms, now_dtn_ms) {
-        Ok(wire) => wire,
-        Err(error) => return retire_unforwardable(store, record, now_dtn_ms, report_policy, error),
-    };
-    send_bundle(
-        &mut DeadlineStream::new(downstream, WAIT)?,
-        peer,
-        index + 1,
-        4096,
-        &forwarded,
-    )?;
-    let (_, signal) = receive_bundle(&mut DeadlineStream::new(downstream, WAIT)?, local, 17000)?;
-    let signals = decode_ccs_bundle(&signal, Ipn(40, 0), NODE)?;
-    if !store.acknowledge(record, &signals)? {
-        return Err("downstream did not accept the pending relay bundle".into());
+    let mut reconnected = false;
+    loop {
+        let now = SystemTime::now();
+        // A wall-clock step or filesystem clock skew can put staging in the future.
+        // In that case there is no positive local residence time to add.
+        let residence_ms = now
+            .duration_since(staged_at)
+            .unwrap_or_default()
+            .as_millis()
+            .try_into()?;
+        let now_dtn_ms = dtn_time(now)?;
+        let forwarded = match prepare_forwarding(&record.wire, residence_ms, now_dtn_ms) {
+            Ok(wire) => wire,
+            Err(error) => {
+                return retire_unforwardable(store, record, now_dtn_ms, report_policy, error)
+            }
+        };
+        let destination = forwarding_destination(&forwarded)?;
+        let next_hop = match data_routes {
+            Some(path) => {
+                ReportRoutes::parse(&std::fs::read_to_string(path)?)?.next_hop(destination.0)
+            }
+            None => match destination.0 {
+                50 | 40 => Some(40),
+                20 => Some(20),
+                _ => None,
+            },
+        };
+        let (socket, peer, custodian) = match next_hop {
+            Some(20) => (&mut *upstream.0, upstream.1, Ipn(20, 0)),
+            Some(40) => (&mut downstream.socket, &downstream.peer, Ipn(40, 0)),
+            _ => return Ok(()),
+        };
+        let signal = (|| -> io::Result<_> {
+            send_bundle(
+                &mut DeadlineStream::new(socket, WAIT)?,
+                peer,
+                index + 1,
+                4096,
+                &forwarded,
+            )?;
+            receive_bundle(&mut DeadlineStream::new(socket, WAIT)?, local, 17000)
+        })();
+        let (_, signal) = match signal {
+            Ok(value) => value,
+            Err(error)
+                if !reconnected
+                    && custodian == Ipn(40, 0)
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::WouldBlock
+                    ) =>
+            {
+                // Release the old session even on timeout. A single-contact
+                // peer may wait for EOF before accepting another handshake.
+                let _ = downstream.socket.shutdown(std::net::Shutdown::Both);
+                *downstream = DownstreamContact::connect(downstream.address, local)?;
+                reconnected = true;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let signals = decode_ccs_bundle(&signal, custodian, NODE)?;
+        if !store.acknowledge(record, &signals)? {
+            return Err("downstream did not accept the pending relay bundle".into());
+        }
+        writeln!(
+            io::stdout(),
+            "Rust relay closed custody for sequence {index}"
+        )?;
+        return Ok(());
     }
-    writeln!(
-        io::stdout(),
-        "Rust relay closed custody for sequence {index}"
-    )?;
-    Ok(())
 }
 
 /// Retires a bundle after a supported terminal decision and persists its report.
@@ -727,18 +872,106 @@ mod tests {
     /// An older expired record is skipped and keeps its assigned ordinal.
     /// Its report is retried through a static next hop to the final endpoint.
     #[test]
+    fn withdrawn_route_retains_custody_until_a_different_contact_accepts() {
+        let mut nonce = [0; 16];
+        bpsec_crypto::SoftwareCryptoProvider::random(&mut nonce).unwrap();
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("relay-route-{:x}", u128::from_be_bytes(nonce))),
+        );
+        let store = RelayStore::open(&scratch.0).unwrap();
+        let routes = scratch.0.join("routes");
+        let gate = scratch.0.join("gate");
+        fs::write(&routes, "50=40").unwrap();
+        let bundle = Bundle {
+            destination: Ipn(50, 1),
+            source: Ipn(10, 1),
+            report_to: None,
+            creation_time_ms: 1,
+            sequence: 0,
+            lifetime_ms: u64::MAX,
+            payload: b"route change",
+        };
+        let key =
+            bpsec_crypto::SoftwareCryptoProvider::generate(bpsec_crypto::Usage::Confidentiality)
+                .unwrap();
+        let protected = protect(&key, &bundle.encode_with_custody(1, 1, Ipn(20, 0))).unwrap();
+        let incoming = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let outgoing = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = outgoing.local_addr().unwrap();
+        std::thread::scope(|scope| {
+            let relay = scope.spawn(|| {
+                run_contacts(
+                    Some(&store),
+                    &incoming,
+                    (address, 40),
+                    1,
+                    ContactPolicy {
+                        gate: Some(&gate),
+                        report_policy: None,
+                        routes: &ReportRoutes::default(),
+                        data_routes: Some(&routes),
+                    },
+                )
+                .map_err(|e| e.to_string())
+            });
+            let (mut next, _) = outgoing.accept().unwrap();
+            handshake(
+                &mut DeadlineStream::new(&mut next, WAIT).unwrap(),
+                false,
+                &peer("ipn:40.0"),
+            )
+            .unwrap();
+            let mut previous = TcpStream::connect(incoming.local_addr().unwrap()).unwrap();
+            let upstream = peer("ipn:20.0");
+            let mut source = DeadlineStream::new(&mut previous, WAIT).unwrap();
+            let local = handshake(&mut source, true, &upstream).unwrap();
+            send_bundle(&mut source, &local, 1, 4096, &protected).unwrap();
+            let (_, acceptance) = receive_bundle(&mut source, &upstream, 17000).unwrap();
+            assert!(decode_ccs_bundle(&acceptance, NODE, Ipn(20, 0)).unwrap()[0].accepted);
+            fs::write(&routes, "").unwrap();
+            fs::write(&gate, "").unwrap();
+            next.set_read_timeout(Some(Duration::from_millis(400)))
+                .unwrap();
+            let error = next.peek(&mut [0]).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ));
+            let pending = store.pending().unwrap();
+            assert_eq!(pending.len(), 1);
+            let replacement = scratch.0.join("replacement");
+            fs::write(&replacement, "50=20").unwrap();
+            fs::rename(replacement, &routes).unwrap();
+            let (_, forwarded) = receive_bundle(&mut source, &upstream, 17000).unwrap();
+            assert_eq!(
+                Bundle::decode_legacy_lab(&unprotect(&key, &forwarded).unwrap()).unwrap(),
+                bundle
+            );
+            let ccs = encode_acceptance(Ipn(20, 0), pending[0].downstream, 1, 0).unwrap();
+            send_bundle(&mut source, &local, 2, 4096, &ccs).unwrap();
+            relay.join().unwrap().unwrap();
+            assert!(store.pending().unwrap().is_empty());
+            assert_eq!(store.accepted().unwrap(), pending);
+        });
+    }
+
+    /// Proves a transport ACK alone leaves custody pending and that reopening
+    /// the store retries the same protected bundle without upstream replay.
+    /// An older expired record is skipped and keeps its assigned ordinal.
+    /// Its report is retried through a static next hop to the final endpoint.
+    #[test]
     fn recovers_after_downstream_disconnect_before_custody_signal() {
         let mut nonce = [0; 16];
-        openssl::rand::rand_bytes(&mut nonce).unwrap();
+        bpsec_crypto::random(&mut nonce).unwrap();
         let scratch = Scratch(std::env::temp_dir().join(format!(
             "bpsec-relay-recovery-{:032x}",
             u128::from_be_bytes(nonce)
         )));
-        let key = [5; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let bundle = Bundle {
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(10, 0),
+            report_to: Some(Ipn(10, 0)),
             creation_time_ms: 1,
             sequence: 0,
             lifetime_ms: u64::MAX,
@@ -747,7 +980,7 @@ mod tests {
         let custodian = Ipn(20, 0);
         let wire = protect(&key, &bundle.encode_with_custody(7, 3, custodian)).unwrap();
         let stale = Bundle {
-            report_to: Ipn(10, 7),
+            report_to: Some(Ipn(10, 7)),
             sequence: 1,
             lifetime_ms: 1,
             ..bundle
@@ -854,15 +1087,18 @@ mod tests {
                         &incoming,
                         (downstream_address, 40),
                         if attempt == 0 { 3 } else { 2 },
-                        None,
-                        Some(&allowed_policy),
-                        &routes,
+                        ContactPolicy {
+                            gate: None,
+                            report_policy: Some(&allowed_policy),
+                            routes: &routes,
+                            data_routes: None,
+                        },
                     )
                     .map_err(|error| error.to_string())
                 });
                 let (mut socket, _) = outgoing.accept().unwrap();
                 let mut receiver = DeadlineStream::new(&mut socket, WAIT).unwrap();
-                let relay_peer = handshake(&mut receiver, false, &downstream).unwrap();
+                handshake(&mut receiver, false, &downstream).unwrap();
 
                 let mut source_socket = TcpStream::connect(upstream_address).unwrap();
                 let mut source = DeadlineStream::new(&mut source_socket, WAIT).unwrap();
@@ -923,6 +1159,17 @@ mod tests {
                     b"relay recovery"
                 );
                 if restarting {
+                    // Lose the contact after the transport ACK and restore
+                    // it without restarting node 3 or replaying upstream.
+                    socket.shutdown(std::net::Shutdown::Both).unwrap();
+                    let (mut restored, _) = outgoing.accept().unwrap();
+                    let mut receiver = DeadlineStream::new(&mut restored, WAIT).unwrap();
+                    let relay_peer = handshake(&mut receiver, false, &downstream).unwrap();
+                    let (retry_id, retry) =
+                        receive_bundle(&mut receiver, &downstream, 17000).unwrap();
+                    assert_eq!(retry_id, id);
+                    assert_eq!(retry, forwarded);
+                    assert_eq!(store.pending().unwrap(), pending);
                     let ccs = encode_acceptance(Ipn(40, 0), pending[0].downstream, 1, 0).unwrap();
                     send_bundle(&mut receiver, &relay_peer, 1, 4096, &ccs).unwrap();
                     // Observe the report transfer without acknowledging it.

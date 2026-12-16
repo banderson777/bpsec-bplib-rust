@@ -27,7 +27,7 @@ fn main() {
         let bundle = Bundle {
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(10, 0),
+            report_to: Some(Ipn(10, 0)),
             creation_time_ms: 850_000_000_000,
             sequence: 1,
             lifetime_ms: 300_000,

@@ -11,11 +11,11 @@ use std::fs;
 #[test]
 fn verifies_report_source_before_publication() {
     let mut random = [0; 8];
-    openssl::rand::rand_bytes(&mut random).unwrap();
+    bpsec_crypto::random(&mut random).unwrap();
     let root = std::env::temp_dir().join(format!("report-auth-{:x}", u64::from_be_bytes(random)));
     let keys = root.join("keys");
     fs::create_dir_all(&keys).unwrap();
-    fs::write(keys.join("30-0.key"), [11u8; 64]).unwrap();
+    fs::write(keys.join("30-0.key"), [5u8; 64]).unwrap();
     std::env::set_var("RUST_BPSEC_REPORT_KEYS", &keys);
     let endpoint = Ipn(50, 0);
     let archive = ReportArchive::open(&root.join("reports"), endpoint).unwrap();
@@ -36,16 +36,33 @@ fn verifies_report_source_before_publication() {
     .unwrap();
     assert!(archive.save(&wire).is_err());
     for (key, source, scope) in [
-        ([12; 64], reporter, IntegrityScope::FULL),
-        ([11; 64], Ipn(40, 0), IntegrityScope::FULL),
-        ([11; 64], reporter, IntegrityScope::PAYLOAD_ONLY),
+        (
+            bpsec_crypto::SoftwareCryptoProvider::rfc9173_a1(),
+            reporter,
+            IntegrityScope::FULL,
+        ),
+        (
+            bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0,
+            Ipn(40, 0),
+            IntegrityScope::FULL,
+        ),
+        (
+            bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0,
+            reporter,
+            IntegrityScope::PAYLOAD_ONLY,
+        ),
     ] {
         let signed = add_payload_bib_with_scope(&wire, &key, source, scope).unwrap();
         assert!(archive.save(&signed).is_err());
     }
     assert_eq!(fs::read_dir(root.join("reports")).unwrap().count(), 0);
-    let signed =
-        add_payload_bib_with_scope(&wire, &[11; 64], reporter, IntegrityScope::FULL).unwrap();
+    let signed = add_payload_bib_with_scope(
+        &wire,
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0,
+        reporter,
+        IntegrityScope::FULL,
+    )
+    .unwrap();
     let (path, retry) = std::thread::scope(|scope| {
         let first = scope.spawn(|| archive.save(&signed).unwrap());
         let second = archive.save(&signed).unwrap();

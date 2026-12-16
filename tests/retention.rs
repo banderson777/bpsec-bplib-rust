@@ -8,7 +8,7 @@ struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
         let mut nonce = [0; 8];
-        openssl::rand::rand_bytes(&mut nonce).unwrap();
+        bpsec_crypto::random(&mut nonce).unwrap();
         let path = std::env::temp_dir().join(format!("retention-{}", u64::from_le_bytes(nonce)));
         fs::create_dir(&path).unwrap();
         Self(path)
@@ -116,6 +116,7 @@ fn paired_transit_cleanup_preserves_sequence_across_restart() {
 /// Upgrade a queue containing a released pre-age replay identity. A changed
 /// candidate cannot establish its own baseline. Only an exact replay can.
 #[test]
+#[cfg(feature = "software")]
 fn upgrade_keyless_retry_history_without_replacing_old_digests() {
     use bpsec_bplib_rust::{
         bpsec::{protect, update_forwarding_blocks},
@@ -127,7 +128,7 @@ fn upgrade_keyless_retry_history_without_replacing_old_digests() {
     let bundle = Bundle {
         source: Ipn(10, 1),
         destination: Ipn(50, 1),
-        report_to: Ipn(0, 0),
+        report_to: Some(Ipn(0, 0)),
         creation_time_ms: 0,
         sequence: 1,
         lifetime_ms: 60_000,
@@ -136,7 +137,11 @@ fn upgrade_keyless_retry_history_without_replacing_old_digests() {
     let mut plain = bundle.encode_with_custody(1, 7, Ipn(40, 0));
     let offset = plain.windows(3).position(|w| w == [0x86, 13, 2]).unwrap();
     plain.splice(offset..offset, [0x85, 7, 3, 0, 0, 0x41, 13]);
-    let wire = protect(&[7; 32], &plain).unwrap();
+    let wire = protect(
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+        &plain,
+    )
+    .unwrap();
     let frame = [key.as_slice(), &wire].concat();
     let original = Store::open_with_policy(&path, POLICY).unwrap();
     original

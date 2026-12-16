@@ -270,7 +270,7 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
         &Bundle {
             destination: Ipn(dest, 1),
             source: Ipn(source, 1),
-            report_to: Ipn(report_to, 0),
+            report_to: Some(Ipn(report_to, 0)),
             creation_time_ms,
             sequence,
             lifetime_ms,
@@ -425,7 +425,7 @@ fn planned_contact(
     store: &Store,
     frame: &[u8],
     now: u64,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
 ) -> Option<usize> {
     if plan.graph_root().is_none() {
         return plan.lookup(wire_destination(frame)?, now);
@@ -538,7 +538,8 @@ fn discard_expired(
         Lifetime::Expired => {}
     }
     let mut reported = false;
-    if let Some(node) = report_node.filter(|node| *node == bundle.report_to.0) {
+    if let Some(node) = report_node.filter(|node| *node == bundle.report_to.map_or(0, |eid| eid.0))
+    {
         let (reporter, sequence_store) = match inbound {
             Some((local, source, output))
                 if bundle.destination == Ipn(local, 1) && bundle.source == Ipn(source, 1) =>
@@ -765,11 +766,7 @@ static EGRESS: Mutex<Option<Workers>> = Mutex::new(None);
 /// An omitted identity pair selects the existing Rust host custody protocol.
 fn transport_compiled(tcpcl: bool) -> bool {
     // Never silently fall back to a different wire protocol.
-    if tcpcl {
-        cfg!(feature = "tcpcl")
-    } else {
-        cfg!(feature = "stcp")
-    }
+    [cfg!(feature = "stcp"), cfg!(feature = "tcpcl")][usize::from(tcpcl)]
 }
 
 /// Resolve configured local and remote TCPCL identities.
@@ -792,7 +789,10 @@ fn tcpcl_identities() -> std::io::Result<Option<(String, String)>> {
 }
 
 /// Load an optional binary AES-256 key exactly once during worker initialization.
-fn tcpcl_bcb_key(variable: &str, tcpcl_enabled: bool) -> std::io::Result<Option<[u8; 32]>> {
+fn tcpcl_bcb_key(
+    variable: &str,
+    tcpcl_enabled: bool,
+) -> std::io::Result<Option<bpsec_crypto::KeyHandle>> {
     use std::io;
 
     let Some(path) = std::env::var_os(variable) else {
@@ -804,17 +804,9 @@ fn tcpcl_bcb_key(variable: &str, tcpcl_enabled: bool) -> std::io::Result<Option<
             "BCB requires TCPCL",
         ));
     }
-    let mut key = [0; 32];
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    file.read_exact(&mut key)?;
-    if file.read(&mut [0])? != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected a 32-byte BCB key",
-        ));
-    }
-    Ok(Some(key))
+    bpsec_crypto::SoftwareCryptoProvider::load(path, bpsec_crypto::Usage::Confidentiality)
+        .map(Some)
+        .map_err(io::Error::other)
 }
 
 /// Update the forwarding blocks of a zero-timestamp bundle from its durable receipt time.
@@ -841,7 +833,7 @@ fn forward_tcpcl(
     address: std::net::SocketAddr,
     local_node: &str,
     expected_peer: &str,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
 ) -> std::io::Result<bool> {
     use std::io;
 
@@ -1247,7 +1239,7 @@ fn send_tcpcl_frame(
     address: std::net::SocketAddr,
     local_node: &str,
     expected_peer: &str,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
 ) -> std::io::Result<()> {
     let timeout = tcpcl_timeout()?;
     let socket = std::net::TcpStream::connect_timeout(&address, timeout)?;
@@ -1295,6 +1287,7 @@ impl CustodyOffer {
     }
 
     /// Keep the original residence-time and expiration rules for every offer in a batch.
+    #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
     fn arm(
         store: &Store,
         frame: &[u8],
@@ -1337,7 +1330,7 @@ impl CustodyOffer {
 /// Count a completed handoff exactly once, including successful members of a
 /// batch whose remaining transfers subsequently fail.
 fn count_forwarded() {
-    let _ = FORWARDED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+    let _ = FORWARDED.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
         Some(n.saturating_add(1))
     });
 }
@@ -1472,7 +1465,7 @@ fn protected_source_image(
     store: &Store,
     frame: &[u8],
     subject: &[u8],
-    key: &[u8; 32],
+    key: &bpsec_crypto::KeyHandle,
     pin: bool,
 ) -> std::io::Result<Vec<u8>> {
     use bpsec_bplib_rust::bpsec::{protect_for_pair, validate_protected_retry};
@@ -1497,6 +1490,7 @@ fn source_batch_destination(wire: &[u8], local: Ipn) -> Option<Ipn> {
 
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 #[cfg(feature = "tcpcl")]
+#[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
 fn send_connected_frame(
     store: &Store,
     initial: impl AsRef<[u8]>,
@@ -1504,7 +1498,7 @@ fn send_connected_frame(
     timeout: Duration,
     local_node: &str,
     expected_peer: &str,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
     burst: usize,
     report_node: Option<u64>,
     contact: u32,
@@ -1958,7 +1952,7 @@ fn dispatch_graph(
     store: &Store,
     plan: &native_routes::Routes,
     now: u64,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
     slots: &[DispatchSlot],
     burst: usize,
 ) -> std::io::Result<usize> {
@@ -2018,13 +2012,14 @@ fn dispatch_graph(
 
 /// Expire the selected frame or offer it on an open contact when a dial is due.
 #[cfg(feature = "tcpcl")]
+#[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
 fn forward_tcpcl_route(
     store: &Store,
     frame: Option<impl AsRef<[u8]>>,
     address: std::net::SocketAddr,
     local: &str,
     remote: &str,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
     report_node: Option<u64>,
     contact: u32,
     redial: &mut ContactRedial,
@@ -2108,7 +2103,7 @@ fn account_ingress(
 ) {
     if accepted {
         count_transfer(ingress, bytes);
-        let _ = received.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        let _ = received.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             Some(count.saturating_add(1))
         });
     } else {
@@ -2258,6 +2253,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
+    let key = key.map(std::sync::Arc::new);
     let Ok(relay) = has_transit_routes() else {
         return false;
     };
@@ -2407,6 +2403,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             }
             let local = local.clone();
 
+            let key = key.clone();
             if workers
                 .start(format!("bpnode-egress-{contact}"), move |stop| {
                     let mut redial = ContactRedial {
@@ -2442,7 +2439,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                             queue.reserved_eligible(now, |frame| {
                                 if let Some(t) = &snapshot {
                                     return !DispatchClaim::held(frame)
-                                        && planned_contact(t, &queue, frame, now, key.as_ref())
+                                        && planned_contact(t, &queue, frame, now, key.as_deref())
                                             == Some(contact.trailing_zeros() as usize);
                                 }
                                 alt_dest.is_some_and(|d| uses_alternate(frame, d))
@@ -2457,7 +2454,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                                 address,
                                 &local,
                                 &remote,
-                                key.as_ref(),
+                                key.as_deref(),
                                 report_node,
                                 contact,
                                 &mut redial,
@@ -2512,7 +2509,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         idle = events::RESYNC;
                         if let (Some(now), Some(plan)) = (dtn_now_ms(), native_routes::active()) {
                             if let Err(err) = trace_tcpcl("queue_select", || {
-                                dispatch_graph(&queue, &plan, now, key.as_ref(), &slots, burst)
+                                dispatch_graph(&queue, &plan, now, key.as_deref(), &slots, burst)
                             }) {
                                 eprintln!("Rust BPNode graph dispatch: {err}");
                             }
@@ -2606,7 +2603,7 @@ fn receive_tcpcl(
     socket: std::net::TcpStream,
     local_node: &str,
     expected_peer: &str,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
     stopping: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::io::Result<usize> {
@@ -2655,12 +2652,13 @@ fn receive_tcpcl(
 
 /// Admit successive transfers with one negotiated MRU snapshot and a single session deadline.
 #[cfg(feature = "tcpcl")]
+#[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
 fn receive_tcpcl_with_limit(
     store: &Store,
     mut socket: std::net::TcpStream,
     local_node: &str,
     expected_peer: &str,
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
     limit: u32,
     limits: PassiveContact<'_>,
@@ -2797,7 +2795,7 @@ fn receive_tcpcl_with_limit(
 fn admit_tcpcl_wire(
     store: &Store,
     wire: &[u8],
-    key: Option<&[u8; 32]>,
+    key: Option<&bpsec_crypto::KeyHandle>,
     archive: Option<&bpsec_bplib_rust::report_archive::ReportArchive>,
     local_node: &str,
     expected_peer: &str,
@@ -2866,7 +2864,8 @@ fn admit_tcpcl_wire(
         // queue retains the verified application bundle without hop state.
         let bundle = Bundle::decode_legacy_lab(&opened)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        plaintext = if bundle.creation_time_ms == 0 || bundle.report_to.0 != 0 {
+        plaintext = if bundle.creation_time_ms == 0 || bundle.report_to.map_or(0, |eid| eid.0) != 0
+        {
             opened
         } else {
             bundle.encode_with_crc32c()
@@ -2929,7 +2928,7 @@ fn stage_transit_custody(
     upstream: Ipn,
     now: u64,
     duplex: bool,
-    retry_key: Option<&[u8; 32]>,
+    retry_key: Option<&bpsec_crypto::KeyHandle>,
 ) -> std::io::Result<Option<Vec<u8>>> {
     use bpsec_bplib_rust::{
         bpsec::{custody_transfer, prepare_forwarding, replace_custody, validate_reception},
@@ -3143,6 +3142,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
     let Ok(key) = tcpcl_bcb_key("RUST_BPNODE_TCPCL_IN_BCB_KEY_FILE", tcpcl.is_some()) else {
         return false;
     };
+    let key = key.map(std::sync::Arc::new);
     let Ok(relay) = has_transit_routes() else {
         return false;
     };
@@ -3205,6 +3205,8 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         #[cfg(feature = "tcpcl")]
         let stopping = workers.stopping.clone();
         let tcpcl = tcpcl.clone();
+        #[cfg(feature = "tcpcl")]
+        let key = key.clone();
         if workers
             .start(format!("bpnode-ingress-{index}"), move |stop| {
                 while wait_for_worker_cycle(&stop, pacing) {
@@ -3220,7 +3222,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
                                 socket,
                                 local,
                                 remote,
-                                key.as_ref(),
+                                key.as_deref(),
                                 archive.as_ref().as_ref(),
                                 Some(&stopping),
                             )
@@ -3400,7 +3402,7 @@ mod tests {
             len as i32
         }
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let path = std::env::temp_dir().join(format!(
             "bpnode-poll-{:032x}.db",
             u128::from_be_bytes(suffix)
@@ -3411,7 +3413,7 @@ mod tests {
         let wire = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: dtn_now_ms().unwrap(),
             sequence: 1,
             lifetime_ms: 180_000,
@@ -3477,7 +3479,7 @@ mod tests {
         use bpsec_bplib_rust::custody::{decode_ccs_bundle, CustodyTransfer};
 
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let path = std::env::temp_dir().join(format!(
             "bpnode-custody-{:032x}.db",
             u128::from_be_bytes(suffix)
@@ -3492,7 +3494,7 @@ mod tests {
         let wire = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: now,
             sequence: 1,
             lifetime_ms: 180_000,
@@ -3586,13 +3588,19 @@ mod tests {
             return;
         }
 
-        let key = [42; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let now = dtn_now_ms().unwrap();
         for (sequence, upstream, created, signing_key, disposition) in [
-            (1, Ipn(10, 0), now, key, Some(true)),
-            (2, Ipn(10, 0), now - 90_000, key, Some(false)),
-            (3, Ipn(11, 0), now, key, None),
-            (4, Ipn(10, 0), now, [41; 32], None),
+            (1, Ipn(10, 0), now, &key, Some(true)),
+            (2, Ipn(10, 0), now - 90_000, &key, Some(false)),
+            (3, Ipn(11, 0), now, &key, None),
+            (
+                4,
+                Ipn(10, 0),
+                now,
+                &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+                None,
+            ),
         ] {
             let request = CustodyTransfer {
                 admin: upstream,
@@ -3602,16 +3610,17 @@ mod tests {
             let bundle = Bundle {
                 source: Ipn(10, 1),
                 destination: Ipn(50, 1),
-                report_to: Ipn(0, 0),
+                report_to: Some(Ipn(0, 0)),
                 creation_time_ms: created,
                 sequence,
                 lifetime_ms: 60_000,
                 payload: b"authenticated custody request",
             };
-            let wire = protect(&signing_key, &bundle.encode_with_custody_crc32c(request)).unwrap();
+            let wire = protect(signing_key, &bundle.encode_with_custody_crc32c(request)).unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let accepted = disposition == Some(true);
+            let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
             let receiver = thread::spawn(move || {
                 let inbox = Store::open(Path::new(":memory:")).unwrap();
                 let (socket, _) = listener.accept().unwrap();
@@ -3688,7 +3697,7 @@ mod tests {
         let wire = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: now,
             sequence: 1,
             lifetime_ms: 60_000,
@@ -3697,7 +3706,7 @@ mod tests {
         .encode_with_crc32c();
         let inbox = Store::open(Path::new(":memory:")).unwrap();
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let path = std::env::temp_dir().join(format!(
             "bpnode-custody-egress-{:032x}.db",
             u128::from_be_bytes(suffix)
@@ -3759,7 +3768,7 @@ mod tests {
                 address,
                 "ipn:50.0",
                 "ipn:10.0",
-                Some(&[42; 32]),
+                Some(&bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1),
             )
             .unwrap_err();
             if mismatch {
@@ -3777,7 +3786,7 @@ mod tests {
             address,
             "ipn:50.0",
             "ipn:10.0",
-            Some(&[42; 32]),
+            Some(&bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1),
         )
         .unwrap();
         assert!(outbox.oldest().unwrap().is_none());
@@ -3793,7 +3802,7 @@ mod tests {
         use bpsec_bplib_rust::custody::{decode_ccs_bundle, CustodyTransfer};
 
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let path = std::env::temp_dir().join(format!(
             "bpnode-refusal-{:032x}.db",
             u128::from_be_bytes(suffix)
@@ -3807,7 +3816,7 @@ mod tests {
         let wire = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 100,
             sequence: 1,
             lifetime_ms: 10,
@@ -3984,7 +3993,7 @@ mod tests {
             let wire = Bundle {
                 destination: Ipn(43, 1),
                 source: Ipn(42, 1),
-                report_to: Ipn(0, 0),
+                report_to: Some(Ipn(0, 0)),
                 creation_time_ms: dtn_now_ms().unwrap(),
                 sequence,
                 lifetime_ms: 60000,
@@ -4089,7 +4098,7 @@ mod tests {
         let mut subject = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: now,
             sequence: 27,
             lifetime_ms: 60000,
@@ -4098,7 +4107,7 @@ mod tests {
         let plain = subject.encode_with_custody_crc32c(ct);
         let frame = incoming_frame(&plain);
         let path = std::env::temp_dir().join(format!("bp-retry-{}-{now}.db", std::process::id()));
-        let key = [77; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let worker = thread::spawn(move || {
@@ -4152,7 +4161,14 @@ mod tests {
             assert!(db.protected_retry(&frame).unwrap().is_some());
         }
         let reopened = Store::open(&path).unwrap();
-        assert!(protected_source_image(&reopened, &frame, &plain, &[55; 32], true).is_err());
+        assert!(protected_source_image(
+            &reopened,
+            &frame,
+            &plain,
+            &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+            true
+        )
+        .is_err());
         let due = reopened.next_retry_after(0).unwrap().unwrap();
         subject.payload = b"changed";
         assert!(protected_source_image(
@@ -4195,7 +4211,7 @@ mod tests {
             custody::{confirms_acceptance, decode_ccs_bundle, CustodyTransfer},
         };
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let path = std::env::temp_dir().join(format!(
             "native-clockless-{:032x}.db",
             u128::from_be_bytes(suffix)
@@ -4210,7 +4226,7 @@ mod tests {
         let data = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 0,
             sequence: 2,
             lifetime_ms: 60_000,
@@ -4220,7 +4236,11 @@ mod tests {
         let offset = plain.windows(3).position(|w| w == [0x86, 13, 2]).unwrap();
         // Bundle Age block 3, no flags or CRC, original age 13 ms.
         plain.splice(offset..offset, [0x85, 7, 3, 0, 0, 0x41, 13]);
-        let original = protect(&[7; 32], &plain).unwrap();
+        let original = protect(
+            &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+            &plain,
+        )
+        .unwrap();
         let retry = update_forwarding_blocks(&original, 30_000).unwrap();
         let send = |inbox: &Store, wire: &[u8], at| {
             stage_transit_custody(inbox, wire, local, ct.admin, at, true, None)
@@ -4282,7 +4302,7 @@ mod tests {
         };
 
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let path = std::env::temp_dir().join(format!(
             "native-fresh-iv-retry-{:032x}.db",
             u128::from_be_bytes(suffix)
@@ -4297,13 +4317,13 @@ mod tests {
         let mut bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: now,
             sequence: 1,
             lifetime_ms: 60_000,
             payload: b"original protected payload",
         };
-        let key = [42; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let plaintext = bundle.encode_with_custody_crc32c(upstream);
         let original = protect(&key, &plaintext).unwrap();
         let retry = protect(&key, &plaintext).unwrap();
@@ -4390,7 +4410,7 @@ mod tests {
         };
 
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let root = std::env::temp_dir().join(format!(
             "native-transit-{:032x}",
             u128::from_be_bytes(suffix)
@@ -4407,13 +4427,13 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: now,
             sequence: 1,
             lifetime_ms: 120_000,
             payload: b"protected native transit",
         };
-        let key = [42; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let wire = protect(&key, &bundle.encode_with_custody_crc32c(upstream)).unwrap();
         {
             let inbox = Store::open(&root.join("in.db")).unwrap();
@@ -4486,12 +4506,12 @@ mod tests {
             assert!(status.success());
             return;
         }
-        let key = [43; 32];
-        std::fs::write("aes", key).unwrap();
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        std::fs::write("aes", [6; 32]).unwrap();
         let bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: dtn_now_ms().unwrap(),
             sequence: 1,
             lifetime_ms: 60000,
@@ -4690,7 +4710,7 @@ mod tests {
                     } else {
                         Ipn(if n == 1 { 99 } else { 43 }, 1)
                     },
-                    report_to: Ipn(0, 0),
+                    report_to: Some(Ipn(0, 0)),
                     creation_time_ms: now,
                     sequence: n,
                     lifetime_ms: 60000,
@@ -4792,7 +4812,7 @@ mod tests {
             Bundle {
                 destination: Ipn(43, 1),
                 source: Ipn(42, 1),
-                report_to: Ipn(0, 0),
+                report_to: Some(Ipn(0, 0)),
                 creation_time_ms: dtn_now_ms().unwrap(),
                 sequence,
                 lifetime_ms: 60_000,
@@ -4869,7 +4889,7 @@ mod tests {
         let wire = Bundle {
             source: Ipn(42, 1),
             destination: Ipn(43, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: now,
             sequence: 1,
             lifetime_ms: 60_000,
@@ -4992,7 +5012,7 @@ mod tests {
         let wire = Bundle {
             source: Ipn(42, 1),
             destination: Ipn(43, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 1000,
             sequence: 1,
             lifetime_ms: 60_000,
@@ -5042,7 +5062,7 @@ mod tests {
         let bundle = Bundle {
             destination: Ipn(43, 1),
             source: Ipn(42, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 1_000,
             sequence: 1,
             lifetime_ms: 300_000,
@@ -5081,7 +5101,7 @@ mod tests {
         let bundle = Bundle {
             destination: Ipn(43, 1),
             source: Ipn(42, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 1000,
             sequence: 1,
             lifetime_ms: 300_000,
@@ -5158,12 +5178,12 @@ mod tests {
         use bpsec_bplib_rust::flight_ingress::admit;
         use std::net::TcpListener;
 
-        let key = [42; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let outbound = Store::open(std::path::Path::new(":memory:")).unwrap();
         let bundle = Bundle {
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 1_000,
             sequence: 1,
             lifetime_ms: 300_000,
@@ -5173,6 +5193,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let receiver = thread::spawn(move || {
+            let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
             let inbox = Store::open(std::path::Path::new(":memory:")).unwrap();
             let ingress = Mutex::new(TransferTotals { bits: 0, count: 0 });
             let rejected = Mutex::new(TransferTotals { bits: 0, count: 0 });
@@ -5231,7 +5252,14 @@ mod tests {
         });
         admit(&outbound, &bundle).unwrap();
         assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", None).is_err());
-        assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", Some(&[3; 32])).is_err());
+        assert!(forward_tcpcl(
+            &outbound,
+            address,
+            "ipn:42.0",
+            "ipn:43.0",
+            Some(&bpsec_crypto::SoftwareCryptoProvider::lab_vector())
+        )
+        .is_err());
         assert!(forward_tcpcl(&outbound, address, "ipn:42.0", "ipn:43.0", Some(&key)).unwrap());
         let replay = Store::open(std::path::Path::new(":memory:")).unwrap();
         admit(&replay, &bundle).unwrap();
@@ -5247,7 +5275,7 @@ mod tests {
         let bundle = Bundle {
             destination: Ipn(43, 1),
             source: Ipn(42, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 1000,
             sequence: 1,
             lifetime_ms: 10,
@@ -5354,7 +5382,7 @@ mod tests {
             let b = Bundle {
                 source: Ipn(10, 1),
                 destination: Ipn(50, 1),
-                report_to: Ipn(0, 0),
+                report_to: Some(Ipn(0, 0)),
                 creation_time_ms: 1000,
                 sequence: 1,
                 lifetime_ms: 30000,
@@ -5362,7 +5390,7 @@ mod tests {
             };
             let plain = b.encode_with_crc32c();
             let frame = incoming_frame(&plain);
-            let key = [7; 32];
+            let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
             let encoded =
                 bpsec_bplib_rust::bpsec::protect_for_pair(&key, &plain, lunar_pair().unwrap())
                     .unwrap();
@@ -5398,7 +5426,7 @@ mod tests {
                 &Bundle {
                     source: Ipn(10, 1),
                     destination: Ipn(50, 1),
-                    report_to: Ipn(0, 0),
+                    report_to: Some(Ipn(0, 0)),
                     creation_time_ms: 100,
                     sequence: seq,
                     lifetime_ms: lifetime,
@@ -5454,7 +5482,7 @@ mod tests {
             let bundle = Bundle {
                 source: Ipn(10, 1),
                 destination: Ipn(50, 1),
-                report_to: Ipn(0, 0),
+                report_to: Some(Ipn(0, 0)),
                 creation_time_ms: 900,
                 sequence,
                 lifetime_ms: 10000,
@@ -5514,7 +5542,7 @@ mod tests {
                 &Bundle {
                     source: Ipn(10, 1),
                     destination: Ipn(50, 1),
-                    report_to: Ipn(0, 0),
+                    report_to: Some(Ipn(0, 0)),
                     creation_time_ms: 900,
                     sequence,
                     lifetime_ms: 20000,
@@ -5565,7 +5593,7 @@ mod tests {
                     &Bundle {
                         source: Ipn(10, 1),
                         destination: Ipn(50, 1),
-                        report_to: Ipn(0, 0),
+                        report_to: Some(Ipn(0, 0)),
                         creation_time_ms: 1000,
                         sequence: seq,
                         lifetime_ms: 20000,
@@ -5623,7 +5651,7 @@ mod tests {
         let bundle = Bundle {
             destination: Ipn(43, 1),
             source: Ipn(42, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 1000,
             sequence: 1,
             lifetime_ms: 10,
@@ -5642,7 +5670,7 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(20, 0),
+            report_to: Some(Ipn(20, 0)),
             creation_time_ms: 1000,
             sequence: 1,
             lifetime_ms: 10,
@@ -5668,7 +5696,7 @@ mod tests {
         let subject = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(20, 0),
+            report_to: Some(Ipn(20, 0)),
             creation_time_ms: 1000,
             sequence: 1,
             lifetime_ms: 10,
@@ -5688,7 +5716,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut random = [0; 8];
-        openssl::rand::rand_bytes(&mut random).unwrap();
+        bpsec_crypto::random(&mut random).unwrap();
         let directory = std::env::temp_dir().join(format!(
             "bpnode-reports-{:016x}",
             u64::from_be_bytes(random)
@@ -5702,7 +5730,7 @@ mod tests {
                 socket,
                 "ipn:20.0",
                 "ipn:10.0",
-                Some(&[42; 32]),
+                Some(&bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1),
                 Some(&archive),
                 None,
             )
@@ -5732,7 +5760,7 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(42, 1),
             destination: Ipn(43, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 0,
             sequence: 1,
             lifetime_ms: 10,
@@ -5779,7 +5807,7 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(20, 0),
+            report_to: Some(Ipn(20, 0)),
             creation_time_ms: 1000,
             sequence: 1,
             lifetime_ms: 10,
@@ -5814,7 +5842,7 @@ mod tests {
         let mut bundle = Bundle {
             destination: Ipn(20, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: dtn_now_ms().unwrap(),
             sequence: 1,
             lifetime_ms: 60000,
@@ -5919,7 +5947,7 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: dtn_now_ms().unwrap(),
             sequence: 1,
             lifetime_ms: 60000,

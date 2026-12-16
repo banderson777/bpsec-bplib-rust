@@ -9,8 +9,12 @@ use std::{
 /// Wraps a small file as one lab ADU and encodes it for the legacy sink.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths: Vec<_> = std::env::args_os().skip(1).collect();
-    let [session_path, payload_path, output, options @ ..] = paths.as_slice() else {
-        return Err("usage: legacy_sink_bundle SESSION PAYLOAD OUTPUT [SEGMENT]".into());
+    let (paths, report_to) = match paths.split_last() {
+        Some((flag, rest)) if flag == "--null-report-to" => (rest, None),
+        _ => (paths.as_slice(), Some(Ipn(10, 0))),
+    };
+    let [session_path, payload_path, output, options @ ..] = paths else {
+        return Err("usage: legacy_sink_bundle SESSION PAYLOAD OUTPUT [--null-report-to]".into());
     };
     let segment: u32 = match options {
         [] => 0,
@@ -39,12 +43,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bundle = Bundle {
         destination: Ipn(50, 1),
         source: Ipn(10, 1),
-        report_to: Ipn(10, 0),
+        report_to,
         creation_time_ms: timestamp.as_millis().try_into()?,
         sequence: u64::from(segment_count),
         lifetime_ms: 60_000,
         payload: &adu,
     };
-    fs::write(output, bundle.encode_with_block_crcs())?;
+    // Bind a nonzero payload processing flag into the Rust BCB and verify
+    // that the native C recipient authenticates the same canonical header.
+    fs::write(output, bundle.encode_with_payload_flags(4))?;
     Ok(())
 }

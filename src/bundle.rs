@@ -6,7 +6,18 @@ pub const CCSDS_BUNDLE_LIMIT: usize = 10 * 1024 * 1024;
 
 pub(crate) const REPORT_DELETION: u64 = 1 << 18;
 pub(crate) const REPORT_STATUS_TIME: u64 = 1 << 6;
-pub(crate) const LAB_DATA_FLAGS: u64 = 4 | REPORT_DELETION | REPORT_STATUS_TIME;
+pub(crate) const MAX_EXTENSIONS: usize = 5;
+const FRAGMENT: u64 = 1;
+const ADMIN_RECORD: u64 = 2;
+const STATUS_REQUESTS: u64 = (1 << 14) | (1 << 16) | (1 << 17) | REPORT_DELETION;
+
+/// BPLib treats other primary bits as opaque on reception. The lab cannot
+/// process fragment offsets or reassemble ADUs, so reject fragments at ingress.
+pub(crate) fn legacy_flags_valid(flags: u64, administrative: bool) -> bool {
+    flags & FRAGMENT == 0
+        && (flags & ADMIN_RECORD != 0) == administrative
+        && (!administrative || flags & STATUS_REQUESTS == 0)
+}
 
 /// An IPN endpoint as a packed fully qualified node number and service.
 /// Allocator zero preserves the legacy `Ipn(node, service)` representation.
@@ -57,7 +68,8 @@ impl Ipn {
 pub struct Bundle<'a> {
     pub destination: Ipn,
     pub source: Ipn,
-    pub report_to: Ipn,
+    /// None encodes dtn:none, distinct from ipn:0.0.
+    pub report_to: Option<Ipn>,
     pub creation_time_ms: u64,
     pub sequence: u64,
     pub lifetime_ms: u64,
@@ -170,6 +182,21 @@ impl<'a> Bundle<'a> {
         self.encode_profile(Crc::X25, Crc::X25, &[], 0)
     }
 
+    pub fn encode_with_payload_flags(&self, flags: u64) -> Vec<u8> {
+        let mut wire = vec![0x9f];
+        self.append_primary(&mut wire, Crc::X25, 0);
+        append_payload(&mut wire, self.payload, flags, Crc::X25);
+        wire
+    }
+
+    /// Encodes a nonfragmented legacy data bundle with the supplied BPv7 flags.
+    pub fn encode_legacy_data(&self, flags: u64) -> Result<Vec<u8>, &'static str> {
+        if !legacy_flags_valid(flags, false) {
+            return Err("unsupported primary flags");
+        }
+        Ok(self.encode_profile(Crc::X25, Crc::X25, &[], flags))
+    }
+
     /// Encodes the two-block bundle with CRC-32C on both blocks.
     pub fn encode_with_crc32c(&self) -> Vec<u8> {
         self.encode_profile(Crc::Crc32c, Crc::Crc32c, &[], 0)
@@ -244,7 +271,7 @@ impl<'a> Bundle<'a> {
     /// Build the host envelope and BP image in one allocation. The transport
     /// ID precedes the outer array and is never included in a block checksum.
     pub(crate) fn encode_flight_frame(&self, id: &[u8; 16]) -> Vec<u8> {
-        let flags = if self.report_to.0 == 0 {
+        let flags = if self.report_to.map_or(0, |eid| eid.0) == 0 {
             0
         } else {
             REPORT_DELETION | REPORT_STATUS_TIME
@@ -301,10 +328,14 @@ impl<'a> Bundle<'a> {
         out.extend([0x88 + u8::from(primary_crc != Crc::None), 7]);
         encode_uint(out, 0, flags);
         out.push(primary_crc as u8);
-        for (eid, explicit) in [self.destination, self.source, self.report_to]
+        for (eid, explicit) in [Some(self.destination), Some(self.source), self.report_to]
             .into_iter()
             .zip(explicit)
         {
+            let Some(eid) = eid else {
+                out.extend([0x82, 1, 0]);
+                continue;
+            };
             if explicit {
                 let (allocator, node, _) = eid.parts();
                 out.extend([0x82, 2, 0x83]);
@@ -351,6 +382,12 @@ impl<'a> Bundle<'a> {
         Ok((bundle, custody))
     }
 
+    pub fn decode_legacy_data_with_flags(wire: &'a [u8]) -> Result<(Self, u64), &'static str> {
+        let bundle = Self::decode_legacy_lab(wire)?;
+        let mut fields = &wire[3..];
+        Ok((bundle, decode_uint(&mut fields, 0)?))
+    }
+
     /// Parses the common primary fields and the selected canonical block profile.
     fn decode_profile(
         mut wire: &'a [u8],
@@ -367,8 +404,8 @@ impl<'a> Bundle<'a> {
         let flags = decode_uint(&mut wire, 0)?;
         let valid_flags = match profile {
             DecodeProfile::TwoBlock => matches!(flags, 0 | 4),
-            DecodeProfile::LegacyData => flags & !LAB_DATA_FLAGS == 0,
-            DecodeProfile::LegacyAdministrative => flags == 2 || flags == 6,
+            DecodeProfile::LegacyData => legacy_flags_valid(flags, false),
+            DecodeProfile::LegacyAdministrative => legacy_flags_valid(flags, true),
         };
         if !valid_flags {
             return Err("unsupported primary flags");
@@ -379,7 +416,7 @@ impl<'a> Bundle<'a> {
         }
         let destination = decode_ipn(&mut wire)?;
         let source = decode_ipn(&mut wire)?;
-        let report_to = decode_ipn(&mut wire)?;
+        let report_to = decode_report_to(&mut wire)?;
         expect(&mut wire, &[0x82])?;
         let creation_time_ms = decode_uint(&mut wire, 0)?;
         let sequence = decode_uint(&mut wire, 0)?;
@@ -389,6 +426,9 @@ impl<'a> Bundle<'a> {
             let mut numbers = std::collections::HashSet::new();
             let mut singleton_types = 0;
             while matches!(wire.first(), Some(0x85 | 0x86)) && wire.get(1) != Some(&1) {
+                if numbers.len() >= MAX_EXTENSIONS {
+                    return Err("too many extension blocks");
+                }
                 let block = wire;
                 let with_crc = wire[0] == 0x86;
                 wire = &wire[1..];
@@ -402,15 +442,16 @@ impl<'a> Bundle<'a> {
                     return Err("security block requires BPSec processing");
                 }
                 let block_flags = decode_uint(&mut wire, 0)?;
-                if admin && (kind != 7 || number != 2 || block_flags != 0) {
-                    return Err("unsupported administrative extension");
-                }
+
                 let crc = Crc::decode(&mut wire, with_crc)?;
                 let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
                     .map_err(|_| "extension length does not fit this platform")?;
                 let (data, rest) = wire
                     .split_at_checked(length)
                     .ok_or("truncated extension payload")?;
+                if admin {
+                    validate_admin_extension(kind, block_flags, data)?;
+                }
                 if kind == 13 {
                     *custody = Some(crate::custody::CustodyTransfer::decode(data)?);
                 } else if local && !matches!(kind, 6 | 7 | 10) && block_flags & 4 != 0 {
@@ -422,7 +463,15 @@ impl<'a> Bundle<'a> {
         }
         let payload_block = wire;
         let has_crc = wire.starts_with(&[0x86]);
-        expect(&mut wire, &[if has_crc { 0x86 } else { 0x85 }, 1, 1, 0])?;
+        expect(&mut wire, &[if has_crc { 0x86 } else { 0x85 }])?;
+        if decode_uint(&mut wire, 0)? != 1 || decode_uint(&mut wire, 0)? != 1 {
+            return Err("invalid payload block type or number");
+        }
+        let payload_flags = decode_uint(&mut wire, 0)?;
+        if !legacy && payload_flags != 0 {
+            return Err("unsupported payload flags");
+        }
+
         let payload_crc = Crc::decode(&mut wire, has_crc)?;
         let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
             .map_err(|_| "payload length does not fit this platform")?;
@@ -457,7 +506,10 @@ pub(crate) fn expect(wire: &mut &[u8], marker: &[u8]) -> Result<(), &'static str
 
 /// Decode either RFC 9758 IPN array into the same endpoint identity.
 pub(crate) fn decode_ipn(wire: &mut &[u8]) -> Result<Ipn, &'static str> {
-    expect(wire, &[0x82, 2])?;
+    expect(wire, &[0x82])?;
+    if decode_uint(wire, 0)? != 2 {
+        return Err("unsupported endpoint scheme");
+    }
     match decode_uint(wire, 0x80)? {
         2 => Ok(Ipn(decode_uint(wire, 0)?, decode_uint(wire, 0)?)),
         3 => {
@@ -564,6 +616,53 @@ fn crc32c(bytes: impl IntoIterator<Item = u8>) -> u32 {
     !crc
 }
 
+pub(crate) fn decode_report_to(wire: &mut &[u8]) -> Result<Option<Ipn>, &'static str> {
+    if let Some(rest) = wire.strip_prefix(&[0x82, 1, 0]) {
+        *wire = rest;
+        Ok(None)
+    } else {
+        decode_ipn(wire).map(Some)
+    }
+}
+pub(crate) fn append_payload(out: &mut Vec<u8>, data: &[u8], flags: u64, crc: Crc) {
+    let start = out.len();
+    out.extend([0x85 + u8::from(crc != Crc::None), 1, 1]);
+    encode_uint(out, 0, flags);
+    out.push(crc as u8);
+    encode_uint(out, 0x40, data.len() as u64);
+    out.extend(data);
+    crc.append(out, start);
+    out.push(0xff);
+}
+
+/// Validates an extension before exposing the administrative record to its consumer.
+fn validate_admin_extension(kind: u64, flags: u64, mut data: &[u8]) -> Result<(), &'static str> {
+    match kind {
+        6 => {
+            decode_ipn(&mut data)?;
+        }
+        7 => {
+            decode_uint(&mut data, 0)?;
+        }
+        10 => {
+            expect(&mut data, &[0x82])?;
+            let limit = decode_uint(&mut data, 0)?;
+            let count = decode_uint(&mut data, 0)?;
+            if !(1..=255).contains(&limit) || count > limit {
+                return Err("invalid administrative hop count");
+            }
+        }
+        13 => return crate::custody::CustodyTransfer::decode(data).map(|_| ()),
+        11 | 12 => return Err("security block requires BPSec processing"),
+        _ if flags & 4 != 0 => return Err("unsupported administrative extension"),
+        _ => return Ok(()),
+    }
+    if !data.is_empty() {
+        return Err("trailing administrative extension data");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod crc_tests {
     use super::*;
@@ -590,6 +689,108 @@ mod crc_tests {
         }
     }
 
+    #[test]
+    fn accepts_ipn_scheme_encoded_as_a_cbor_unsigned_integer() {
+        let canonical = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
+        let expected = Bundle::decode(canonical).unwrap();
+        let primary_end = canonical.len() - expected.payload.len() - 8;
+        for start in canonical
+            .windows(3)
+            .enumerate()
+            .filter_map(|(i, b)| (b == [0x82, 2, 0x82]).then_some(i))
+        {
+            for scheme in [2, 3] {
+                let mut wire = canonical[..primary_end - 3].to_vec();
+                wire.splice(start + 1..start + 2, [0x18, scheme]);
+                Crc::X25.append(&mut wire, 1);
+                wire.extend(&canonical[primary_end..]);
+                assert_eq!(Bundle::decode(&wire).is_ok(), scheme == 2);
+            }
+        }
+    }
+
+    #[test]
+    fn checks_administrative_extension_data_before_custody_acceptance() {
+        use crate::custody::decode_ccs_bundle;
+        let fixture = include_bytes!("../tests/fixtures/legacy-ccs-crc16.cbor");
+        let admin = Bundle::decode_legacy_admin(fixture).unwrap();
+        let crc_free = admin.encode_profile(Crc::X25, Crc::None, &[], ADMIN_RECORD);
+        assert_eq!(
+            decode_ccs_bundle(&crc_free, admin.source, admin.destination).unwrap(),
+            decode_ccs_bundle(fixture, admin.source, admin.destination).unwrap()
+        );
+        let decode = |block: &[u8]| {
+            let wire = admin.encode_profile(Crc::X25, Crc::X25, block, ADMIN_RECORD);
+            decode_ccs_bundle(&wire, admin.source, admin.destination)
+        };
+        for valid in [
+            &[0x85, 6, 3, 0, 0, 0x45, 0x82, 2, 0x82, 20, 0][..],
+            &[0x85, 7, 3, 0, 0, 0x41, 1],
+            &[0x85, 10, 3, 0, 0, 0x43, 0x82, 10, 2],
+            &[0x85, 0x18, 192, 3, 16, 0, 0x41, 0],
+        ] {
+            assert_eq!(decode(valid).unwrap(), decode(&[]).unwrap());
+        }
+        for invalid in [
+            &[0x85, 6, 3, 0, 0, 0x41, 0][..],
+            &[0x85, 7, 3, 0, 0, 0x42, 1, 2],
+            &[0x85, 10, 3, 0, 0, 0x43, 0x82, 1, 2],
+            &[0x85, 0x18, 192, 3, 4, 0, 0x41, 0],
+            &[0x85, 12, 3, 0, 0, 0x41, 0],
+            &[0x86, 7, 3, 0, 0, 0x41, 1, 0x40],
+            &[0x85, 7, 3, 0, 1, 0x41, 1],
+        ] {
+            assert!(decode(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_primary_flag_combinations_match_bplib_reception() {
+        let subject = Bundle {
+            destination: Ipn(50, 1),
+            source: Ipn(10, 1),
+            report_to: None,
+            creation_time_ms: 1,
+            sequence: 0,
+            lifetime_ms: 60000,
+            payload: b"flags",
+        };
+        let bits = [1, 2, 4, 32, 64, 0x4000, 0x10000, 0x20000, 0x40000, 1 << 63];
+        for selection in 0..1 << bits.len() {
+            let flags = bits
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| selection & (1 << i) != 0)
+                .fold(0, |flags, (_, bit)| flags | bit);
+            let wire = subject.encode_profile(Crc::X25, Crc::X25, &[], flags);
+            assert_eq!(
+                Bundle::decode_legacy_lab(&wire).is_ok(),
+                flags & 3 == 0,
+                "{flags:x}"
+            );
+            assert_eq!(
+                Bundle::decode_legacy_admin(&wire).is_ok(),
+                flags & 0x74003 == 2,
+                "{flags:x}"
+            );
+        }
+        // A complete eleven-field primary, offset zero, total ADU length two,
+        // one byte of payload, and valid CRC-16 on both blocks.
+        let fragment = include_bytes!("../tests/fixtures/bpv7-fragment-crc16.cbor");
+        assert!(Bundle::decode_legacy_lab(fragment).is_err());
+        #[cfg(feature = "software")]
+        {
+            let key = bpsec_crypto::SoftwareCryptoProvider::generate(
+                bpsec_crypto::Usage::Confidentiality,
+            )
+            .unwrap();
+            assert!(crate::bpsec::protect(&key, fragment).is_err());
+            let wire = subject.encode_legacy_data(0x74064).unwrap();
+            let protected = crate::bpsec::protect(&key, &wire).unwrap();
+            assert_eq!(crate::bpsec::unprotect(&key, &protected).unwrap(), wire);
+        }
+    }
+
     /// Verifies the standard Castagnoli check value and detects corruption.
     #[test]
     fn crc32c_matches_check_value_and_bundle_round_trips() {
@@ -597,7 +798,7 @@ mod crc_tests {
         let bundle = Bundle {
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(10, 0),
+            report_to: Some(Ipn(10, 0)),
             creation_time_ms: 300,
             sequence: 0,
             lifetime_ms: 60_000,

@@ -37,7 +37,7 @@ fn fixture_wire(
     let subject = Bundle {
         source: identity.source,
         destination: Ipn(50, 1),
-        report_to: identity.report_to,
+        report_to: Some(identity.report_to),
         creation_time_ms: identity.creation_time_ms,
         sequence: identity.sequence,
         lifetime_ms: match reason {
@@ -65,7 +65,7 @@ fn fixture_wire(
             .ok_or("fixture custody block is missing")?;
         wire.splice(custody..custody, extension.iter().copied());
     }
-    protect(&[7; 32], &wire)
+    protect(&bpsec_crypto::SoftwareCryptoProvider::lab_vector(), &wire)
 }
 
 /// Stages the expired record for the Rust relay to recover.
@@ -205,7 +205,7 @@ fn verify_reception(
     let valid = Bundle {
         source: SUBJECT.source,
         destination: Ipn(50, 1),
-        report_to: SUBJECT.report_to,
+        report_to: Some(SUBJECT.report_to),
         creation_time_ms: SystemTime::now()
             .duration_since(UNIX_EPOCH)?
             .checked_sub(Duration::from_secs(946_684_800))
@@ -220,7 +220,7 @@ fn verify_reception(
     send_bundle(source, relay, 3, 4096, &valid.encode_with_primary_crc())?;
     send_bundle(source, relay, 4, 4096, &valid.encode_with_block_crcs())?;
     let protected = protect(
-        &[7; 32],
+        &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
         &valid.encode_with_custody_crc32c(CustodyTransfer {
             sequence_number: 1,
             ..UPSTREAM
@@ -246,7 +246,7 @@ fn verify_reception(
             verify_report(&wire, subject, DeletionReason::BlockUnsupported)?;
             received_report = true;
         } else {
-            let plaintext = unprotect(&[7; 32], &wire)?;
+            let plaintext = unprotect(&bpsec_crypto::SoftwareCryptoProvider::lab_vector(), &wire)?;
             if Bundle::decode_legacy_lab(&plaintext)? != valid {
                 return Err("forwarded data did not match the valid ingress bundle".into());
             }

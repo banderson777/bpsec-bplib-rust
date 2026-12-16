@@ -3,7 +3,6 @@
 #[cfg(feature = "stcp")]
 use crate::connection::StcpConnection;
 use rusqlite::{params, Connection, OptionalExtension};
-use sha2::{Digest, Sha256};
 #[cfg(feature = "stcp")]
 use std::net::{SocketAddr, TcpStream};
 use std::{io, path::Path, time::Duration};
@@ -241,7 +240,7 @@ impl Store {
     /// transit admission, which must commit the handoff before acknowledging.
     fn record_frame(&self, frame: &[u8], keep_payload: bool) -> io::Result<()> {
         let key = id(frame)?;
-        let digest = Sha256::digest(frame);
+        let digest = bpsec_crypto::sha256(frame);
         let inserted = self
             .0
             .prepare_cached(

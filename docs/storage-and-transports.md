@@ -16,11 +16,11 @@ These are separate choices: Cargo features determine what gets compiled. Storage
 # All supported CLAs and Pause (default)
 cargo build --locked --release --example cfs_bpnode_app
 # All supported CLAs without Pause
-cargo build --locked --profile compact --no-default-features --features stcp,tcpcl --example cfs_bpnode_app
+cargo build --locked --profile compact --no-default-features --features software,stcp,tcpcl --example cfs_bpnode_app
 # TCPCLv4, including its TLS support, without STCP or Pause
-cargo build --locked --profile compact --no-default-features --features tcpcl --example cfs_bpnode_app
+cargo build --locked --profile compact --no-default-features --features software,tcpcl --example cfs_bpnode_app
 # STCP with Pause, without TCPCL
-cargo build --locked --profile compact --no-default-features --features stcp,pause --bins
+cargo build --locked --profile compact --no-default-features --features software,stcp,pause --bins
 # Core library, no CLA or Pause
 cargo build --locked --profile compact --no-default-features --lib
 ```

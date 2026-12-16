@@ -45,7 +45,7 @@ for mode in "${modes[@]}"; do
     destination_log="$stage/$mode/destination.log"
     source_log="$stage/$mode/source.log"
     if [[ "$mode" == rust-to-reference ]]; then
-        timeout --kill-after=2s 24s python3 examples/combined_reference_peer.py destination \
+        timeout --kill-after=2s 24s "${BPSEC_REFERENCE_PYTHON:-python3}" examples/combined_reference_peer.py destination \
             "$stage/shared.key" "$stage/encryption.key" >"$destination_log" 2>&1 &
     else
         (cd "$stage/$mode/destination" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE=destination \
@@ -59,7 +59,11 @@ for mode in "${modes[@]}"; do
         [[ -n "$address" ]] && break
         sleep 0.05
     done
-    [[ -n "$address" ]]
+    if [[ -z "$address" ]]; then
+        echo "BIB destination did not announce a loopback address" >&2
+        tail -n 15 "$destination_log" >&2
+        exit 1
+    fi
 
     source_role=source
     key="$stage/shared.key"
@@ -68,7 +72,7 @@ for mode in "${modes[@]}"; do
         key="$stage/wrong.key"
     fi
     if [[ "$mode" == reference-to-rust ]]; then
-        timeout --kill-after=2s 24s python3 examples/combined_reference_peer.py source \
+        timeout --kill-after=2s 24s "${BPSEC_REFERENCE_PYTHON:-python3}" examples/combined_reference_peer.py source \
             "$stage/shared.key" "$stage/encryption.key" "$address" >"$source_log" 2>&1 &
     else
         (cd "$stage/$mode/source" && exec env "${encryption_env[@]}" RUST_BPSEC_BIB_ROLE="$source_role" \

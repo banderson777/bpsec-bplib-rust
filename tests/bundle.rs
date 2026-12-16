@@ -7,7 +7,7 @@ fn default_encoder_checksums_the_unprotected_primary() {
     let bundle = Bundle::decode(wire).unwrap();
     assert_eq!(bundle.destination, Ipn(1, 2));
     assert_eq!(bundle.source, Ipn(2, 1));
-    assert_eq!(bundle.report_to, Ipn(2, 1));
+    assert_eq!(bundle.report_to, Some(Ipn(2, 1)));
     assert_eq!(bundle.creation_time_ms, 0);
     assert_eq!(bundle.sequence, 40);
     assert_eq!(bundle.lifetime_ms, 1_000_000);
@@ -44,12 +44,30 @@ fn payload_crc_matches_fixture_and_rejects_corruption() {
 }
 
 #[test]
+fn legacy_payload_crc_is_optional_and_must_match_its_array_length() {
+    let wire = include_bytes!("fixtures/bpv7-primary-crc16.cbor");
+    let bundle = Bundle::decode_legacy_lab(wire).unwrap();
+    assert_eq!(bundle.encode_with_primary_crc(), *wire);
+    let header = wire
+        .windows(5)
+        .position(|part| part == [0x85, 1, 1, 0, 0])
+        .unwrap();
+    let mut invalid = *wire;
+    invalid[header + 4] = 1;
+    assert!(Bundle::decode_legacy_lab(&invalid).is_err());
+    invalid = *wire;
+    invalid[header] = 0x86;
+    assert!(Bundle::decode_legacy_lab(&invalid).is_err());
+    assert_eq!(Bundle::decode_legacy_lab(&bundle.encode()).unwrap(), bundle);
+}
+
+#[test]
 fn reply_fixture_reverses_endpoints_and_has_its_own_sequence() {
     let request = Bundle::decode(include_bytes!("fixtures/bpv7-block-crc16.cbor")).unwrap();
     let reply = Bundle::decode(include_bytes!("fixtures/bpv7-reply-crc16.cbor")).unwrap();
     assert_eq!(reply.source, request.destination);
     assert_eq!(reply.destination, request.source);
-    assert_eq!(reply.report_to, reply.source);
+    assert_eq!(reply.report_to, Some(reply.source));
     assert_eq!(reply.sequence, request.sequence + 1);
     assert_eq!(reply.payload, request.payload);
 }
@@ -68,4 +86,36 @@ fn validates_legacy_lab_bundle_with_extensions() {
         Bundle::decode_legacy_lab(&changed),
         Err("invalid extension CRC-16")
     );
+}
+#[test]
+fn null_endpoint_is_distinct_from_ipn_zero_and_only_allowed_for_reports() {
+    let fixture = include_bytes!("fixtures/bpv7-primary-crc16.cbor");
+    let original = Bundle::decode(fixture).unwrap();
+    let null = Bundle {
+        report_to: None,
+        ..original
+    };
+    let mut wire = null.encode();
+    let offset = wire
+        .windows(3)
+        .position(|bytes| bytes == [0x82, 1, 0])
+        .unwrap();
+    assert_eq!(Bundle::decode(&wire).unwrap(), null);
+    let zero = Bundle {
+        report_to: Some(Ipn(0, 0)),
+        ..null
+    };
+    assert_eq!(Bundle::decode(&zero.encode()).unwrap(), zero);
+    wire[offset + 2] = 1;
+    assert!(Bundle::decode(&wire).is_err());
+    for start in fixture
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, bytes)| (bytes == [0x82, 2, 0x82]).then_some(i))
+        .take(2)
+    {
+        let mut invalid = fixture.to_vec();
+        invalid.splice(start..start + 5, [0x82, 1, 0]);
+        assert!(Bundle::decode(&invalid).is_err());
+    }
 }

@@ -15,7 +15,9 @@ For this mission, apply the CCSDS BPv7 profile first, including its explicit RFC
 
 For release qualification, complete Annex A for the shipping configuration, verify the mission IPN node and service allocations (§§3.2.3–4 and 3.5), and trace the selected roles against the DIG. The 964 indexed DIG entries are a requirements inventory. A passing suite alone cannot establish all of those requirements. The review preserves the requested fragmentation deferral. Separate evidence is needed for full CREB/CRS behavior, mission operations and performance. A recording of a peer rejection counts as an interoperability observation. See [HDTN and C peer regression](docs/peer-crc-interop.md).
 
-Run `cargo test --locked --all-targets` and `cargo test --locked --doc` for the Rust crate. The Unix TLS test uses the OpenSSL CLI to issue disposable certificates. The live HDTN custody driver explicitly runs its environment-dependent Rust test. Use `examples/check_cfs_bpnode.sh` with the built cFE core and mission flags for send indications and restart, and the mixed C-peer and HDTN commands in the README for independent process evidence. Earlier entries below record the historical lab baseline at `95c01c1`.
+The [cryptographic boundary](CRYPTO_BOUNDARY.md) enforces opaque key roles. Mission provisioning and hardware validation remain open.
+
+Run `cargo test --locked --workspace --all-targets` and `cargo test --locked --doc` for the Rust crate. The Unix TLS test uses the OpenSSL CLI to issue disposable certificates. The live HDTN custody driver explicitly runs its environment-dependent Rust test. Use `examples/check_cfs_bpnode.sh` with the built cFE core and mission flags for send indications and restart, and the mixed C-peer and HDTN commands in the README for independent process evidence. Earlier entries below record the historical lab baseline at `95c01c1`.
 
 ## Regression record for December 10, 2026
 
@@ -65,7 +67,9 @@ the tests.
   Append `combined` to exercise BIB verification after BCB decryption,
   or `combined-reference` to exchange bundles with the Python peer.
 
-- Run `cargo test --locked --all-targets` for codec, expiration, custody,
+- The [cryptographic boundary](CRYPTO_BOUNDARY.md) enforces opaque key roles. Mission provisioning and hardware validation remain open.
+
+Run `cargo test --locked --workspace --all-targets` for codec, expiration, custody,
   report retry, and controlled two-hop receipt.
 - Run the [five-node native harness](examples/check_bpsec_five_node.sh) in
   `rust-relay` and `restart-rust-relay` modes for the mixed custody path.

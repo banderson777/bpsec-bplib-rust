@@ -1,5 +1,7 @@
 //! Transport primitives for the Rust DTN integration.
 
+pub use bpsec_crypto as crypto;
+
 pub mod bib;
 pub mod bpsec;
 pub mod bundle;

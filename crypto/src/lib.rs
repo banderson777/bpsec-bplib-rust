@@ -1,0 +1,212 @@
+//! Capability boundary for BPSec. No export, serialization or raw key constructor.
+#![forbid(unsafe_code)]
+use std::sync::Arc;
+pub mod pkcs11;
+#[cfg(feature = "software")]
+mod software;
+#[cfg(feature = "software")]
+pub use software::SoftwareCryptoProvider;
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Usage {
+    Integrity,
+    Confidentiality,
+}
+
+pub struct Sealed {
+    pub iv: [u8; 12],
+    pub ciphertext: Vec<u8>,
+    pub tag: [u8; 16],
+}
+
+/// Trusted mission driver contract. References are provider-local, immutable
+/// key versions. The driver must enforce policy on every operation, including
+/// revocation, and never return plaintext before authentication succeeds.
+pub trait CryptoProvider: Send + Sync {
+    fn authorize(&self, id: u64, usage: Usage) -> Result<()>;
+    fn encrypt(&self, id: u64, aad: &[u8], plain: &[u8]) -> Result<Sealed>;
+    fn decrypt(
+        &self,
+        id: u64,
+        aad: &[u8],
+        iv: &[u8; 12],
+        ciphertext: &[u8],
+        tag: &[u8; 16],
+    ) -> Result<Vec<u8>>;
+    fn mac(&self, id: u64, input: &[u8]) -> Result<[u8; 64]>;
+    fn verify(&self, id: u64, input: &[u8], mac: &[u8; 64]) -> Result<()>;
+}
+
+/// One authenticated hardware session. Never resolves a missing slot in software.
+pub struct FlightCryptoProvider(Arc<dyn CryptoProvider>);
+impl FlightCryptoProvider {
+    pub fn new(driver: impl CryptoProvider + 'static) -> Self {
+        Self(Arc::new(driver))
+    }
+    pub fn bind(&self, id: u64, usage: Usage) -> Result<KeyHandle> {
+        self.0.authorize(id, usage)?;
+        Ok(KeyHandle {
+            usage,
+            backend: Backend::Device(self.0.clone(), id),
+        })
+    }
+}
+
+enum Backend {
+    Device(Arc<dyn CryptoProvider>, u64),
+    #[cfg(feature = "software")]
+    Software(software::Secret),
+}
+
+/// Opaque, role-bound capability. Dropping a handle does not delete a token key.
+///
+/// ```compile_fail
+/// fn export(handle: &bpsec_crypto::KeyHandle) -> &[u8] { handle.as_ref() }
+/// ```
+/// ```compile_fail
+/// fn log(handle: &bpsec_crypto::KeyHandle) { println!("{handle:?}"); }
+/// ```
+pub struct KeyHandle {
+    usage: Usage,
+    backend: Backend,
+}
+impl KeyHandle {
+    fn require(&self, usage: Usage) -> Result<()> {
+        if self.usage != usage {
+            return Err("wrong key usage");
+        }
+        match &self.backend {
+            Backend::Device(provider, id) => provider.authorize(*id, usage),
+            #[cfg(feature = "software")]
+            Backend::Software(_) => Ok(()),
+        }
+    }
+
+    /// Refuse mixed sessions, repeated device IDs, and identical software keys.
+    /// Drivers must assign a single immutable ID to each provisioned key.
+    pub fn check_pair(&self, encryption: &Self) -> Result<()> {
+        self.require(Usage::Integrity)?;
+        encryption.require(Usage::Confidentiality)?;
+        let distinct = match (&self.backend, &encryption.backend) {
+            (Backend::Device(a, i), Backend::Device(b, j)) => Arc::ptr_eq(a, b) && i != j,
+            #[cfg(feature = "software")]
+            (Backend::Software(a), Backend::Software(b)) => a.distinct(b),
+            #[cfg(feature = "software")]
+            _ => false,
+        };
+        if !distinct {
+            return Err("combined BPSec requires distinct keys on one provider");
+        }
+        Ok(())
+    }
+
+    pub fn encrypt(&self, aad: &[u8], plain: &[u8]) -> Result<Sealed> {
+        self.require(Usage::Confidentiality)?;
+        let sealed = match &self.backend {
+            Backend::Device(d, id) => d.encrypt(*id, aad, plain),
+            #[cfg(feature = "software")]
+            Backend::Software(k) => k.encrypt(aad, plain),
+        }?;
+        if sealed.ciphertext.len() != plain.len() {
+            return Err("incorrect GCM output length");
+        }
+        Ok(sealed)
+    }
+    pub fn decrypt(&self, aad: &[u8], iv: &[u8], ct: &[u8], tag: &[u8]) -> Result<Vec<u8>> {
+        self.require(Usage::Confidentiality)?;
+        let iv = iv.try_into().map_err(|_| "invalid IV")?;
+        let tag = tag.try_into().map_err(|_| "invalid tag")?;
+        let plain = match &self.backend {
+            Backend::Device(d, id) => d.decrypt(*id, aad, iv, ct, tag),
+            #[cfg(feature = "software")]
+            Backend::Software(k) => k.decrypt(aad, iv, ct, tag),
+        }?;
+        if plain.len() != ct.len() {
+            return Err("incorrect GCM output length");
+        }
+        Ok(plain)
+    }
+    pub fn mac(&self, input: &[u8]) -> Result<[u8; 64]> {
+        self.require(Usage::Integrity)?;
+        match &self.backend {
+            Backend::Device(d, id) => d.mac(*id, input),
+            #[cfg(feature = "software")]
+            Backend::Software(k) => k.mac(input),
+        }
+    }
+    pub fn verify(&self, input: &[u8], mac: &[u8]) -> Result<()> {
+        self.require(Usage::Integrity)?;
+        let mac = mac.try_into().map_err(|_| "invalid MAC")?;
+        match &self.backend {
+            Backend::Device(d, id) => d.verify(*id, input, mac),
+            #[cfg(feature = "software")]
+            Backend::Software(k) => k.verify(input, mac),
+        }
+    }
+}
+
+/// Unkeyed custody receipt digest. Independent of BPSec key providers.
+pub fn sha256(input: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(input).into()
+}
+/// The RFC 9173 HMAC algorithm selected by local policy. Existing lab APIs
+/// pin SHA-512. Select SHA-384 explicitly when using the RFC default policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ShaVariant {
+    Sha256 = 5,
+    Sha384 = 6,
+    Sha512 = 7,
+}
+
+impl ShaVariant {
+    pub fn size(self) -> usize {
+        match self {
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+}
+
+impl KeyHandle {
+    pub fn sign_variant(&self, variant: ShaVariant, input: &[u8]) -> Result<Vec<u8>> {
+        if variant == ShaVariant::Sha512 {
+            return self.mac(input).map(Vec::from);
+        }
+        self.require(Usage::Integrity)?;
+        match &self.backend {
+            #[cfg(feature = "software")]
+            Backend::Software(k) => k.short_mac(variant, input),
+            Backend::Device(..) => Err("unsupported device HMAC variant"),
+        }
+    }
+    pub fn verify_variant(&self, variant: ShaVariant, input: &[u8], mac: &[u8]) -> Result<()> {
+        if variant == ShaVariant::Sha512 {
+            return self.verify(input, mac);
+        }
+        if mac.len() != variant.size() {
+            return Err("invalid MAC");
+        }
+        self.require(Usage::Integrity)?;
+        match &self.backend {
+            #[cfg(feature = "software")]
+            Backend::Software(k) => {
+                use subtle::ConstantTimeEq;
+                if k.short_mac(variant, input)?.ct_eq(mac).into() {
+                    Ok(())
+                } else {
+                    Err("MAC verification failed")
+                }
+            }
+            Backend::Device(..) => Err("unsupported device HMAC variant"),
+        }
+    }
+}
+
+/// OS randomness for non-key values such as temporary publication names.
+pub fn random(bytes: &mut [u8]) -> Result<()> {
+    getrandom::getrandom(bytes).map_err(|_| "system randomness unavailable")
+}

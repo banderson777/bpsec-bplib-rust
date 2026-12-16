@@ -49,11 +49,25 @@ This is the starting point for a Rust rewrite of the
 [original integration](https://github.com/banderson777/bpsec-bplib-integration).
 It implements bounded STCP framing and tests the existing wire layout.
 
-Run `cargo test --locked` to check framing. Protocol and deployment parity
+Run `cargo test --locked --workspace --all-targets` to check the host profiles. Protocol and deployment parity
 remain open, including BPv7, BPSec, TCPCLv4, routing, durable custody, the
 five-node runtime, video tools, and the original fault and interoperability tests.
 
-See the [conformance review](CONFORMANCE.md) for the tested profile and open requirements.
+Use the [C compatibility work list](PARITY.md) for implementation order and
+acceptance tests. The [conformance review](CONFORMANCE.md) records the tested
+standards profiles.
+
+## BPSec key handling
+
+The Rust BIB, BCB and combined codecs take opaque `KeyHandle` references.
+See the [cryptographic boundary](CRYPTO_BOUNDARY.md) for the architecture,
+caller migration, software and device builds, PKCS #11 session contract,
+key lifecycle and verification steps. The default build enables lab software
+keys. Use `--no-default-features` to exclude that provider.
+
+Run `python3 examples/check_crypto.py --host-only` for the two build
+configurations, API checks, lint, static library and host exchanges. On Linux,
+omit `--host-only` to include the native cFE and five-node harnesses.
 
 ## Deployment target
 
@@ -180,8 +194,7 @@ Two separate Rust sender processes also protect the same bundle with the
 same key and the harness checks that their IVs differ. Rust runs as a host
 peer for this endpoint check. The separate relay harness covers the cFE task.
 
-The Rust BPSec implementation uses the OpenSSL AES-256-GCM and random number
-APIs. It supports the lab BCB profile with one payload target, a shared key,
+The BPSec software provider uses OpenSSL on Linux and ring on Windows. It supports the lab BCB profile with one payload target, a shared key,
 scope 7, a checksummed primary and CRC-free ciphertext. Session fixtures and unit
 tests cover rejection of wrong keys, missing BCBs, and modified ciphertext.
 A restart test samples distinct random IVs. It does not establish a
@@ -367,6 +380,24 @@ that acknowledgment, the next relay run retries the same encoded report.
 An interruption after acknowledgment and before durable retirement may
 cause duplicate delivery. Reports with no matching route remain queued until a later run finds a route
 or their lifetime expires.
+
+Node 3 reads the destination of each protected data bundle without an endpoint
+key. Its default route for node 50 uses peer 40. For live route changes, set
+`RUST_BPSEC_DATA_ROUTES_FILE` to a file containing comma-separated entries
+such as `50=40,10=20`. Nodes 20 and 40 are always directly connected in
+this finite harness. An empty file withdraws the indirect routes. Replace the
+file atomically to publish a complete update. Node 3 reads it before sending
+new or recovered data and checks the custody signal against the selected peer.
+After the configured ingress count is reached, it retries unrouted pending
+data for up to 15 seconds. On timeout, the task returns an error and keeps
+the records available for recovery. The file controls data routing only.
+
+If the established node 4 data contact disconnects or times out before a
+matching custody signal arrives, node 3 opens one replacement TCPCL session
+and checks its negotiated identity. It reevaluates the route, lifetime and
+forwarding blocks from the stored record before replay. The custody ID stays
+the same. A failed replacement handshake, second transport failure or invalid
+custody signal leaves the record pending for the next run.
 
 The controlled recovery test verifies two TCPCL hops for a report addressed
 to `ipn:10.7`. It checks retry after a lost acknowledgment, receipt by the

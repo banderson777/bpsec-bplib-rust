@@ -6,9 +6,9 @@ use bpsec_bplib_rust::{
     combined,
     connection::StcpConnection,
 };
+use bpsec_crypto::{KeyHandle, SoftwareCryptoProvider, Usage};
 use std::{
-    fs::File,
-    io::{self, Read, Write},
+    io::{self, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -21,9 +21,9 @@ const PAYLOAD: &[u8] = b"native cFE full-scope payload BIB";
 /// Loads the fixture key and runs the configured source or destination task.
 pub fn run(role: &str) -> Result<(), Box<dyn std::error::Error>> {
     let key_path = std::env::var_os("RUST_BPSEC_BIB_KEY_FILE").ok_or("missing BIB key file")?;
-    let key = read_key::<64>(key_path)?;
+    let key = SoftwareCryptoProvider::load(key_path, Usage::Integrity)?;
     let encryption = std::env::var_os("RUST_BPSEC_BCB_KEY_FILE")
-        .map(read_key::<32>)
+        .map(|path| SoftwareCryptoProvider::load(path, Usage::Confidentiality))
         .transpose()?;
     match role {
         "source" => send(&key, encryption.as_ref(), false),
@@ -33,23 +33,10 @@ pub fn run(role: &str) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// Loads exactly the selected context's fixture key length.
-pub(super) fn read_key<const N: usize>(
-    path: std::ffi::OsString,
-) -> Result<[u8; N], Box<dyn std::error::Error>> {
-    let mut file = File::open(path)?;
-    let mut key = [0; N];
-    file.read_exact(&mut key)?;
-    if file.read(&mut [0])? != 0 {
-        return Err("unexpected BPSec fixture key length".into());
-    }
-    Ok(key)
-}
-
 /// Signs the fixed plaintext fixture and checks the destination response.
 fn send(
-    key: &[u8; 64],
-    encryption: Option<&[u8; 32]>,
+    key: &KeyHandle,
+    encryption: Option<&KeyHandle>,
     expect_rejection: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let peer: SocketAddr = std::env::var("RUST_BPSEC_BIB_PEER")?.parse()?;
@@ -65,7 +52,7 @@ fn send(
     let bundle = Bundle {
         source: SOURCE,
         destination: DESTINATION,
-        report_to: SOURCE,
+        report_to: Some(SOURCE),
         creation_time_ms,
         sequence: 0,
         lifetime_ms: 60_000,
@@ -99,8 +86,8 @@ fn send(
 
 /// Delivers the payload to the echo step only after full-scope verification.
 fn receive(
-    key: &[u8; 64],
-    encryption: Option<&[u8; 32]>,
+    key: &KeyHandle,
+    encryption: Option<&KeyHandle>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;

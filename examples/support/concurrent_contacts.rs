@@ -105,11 +105,11 @@ fn subject(source: u64, dest: u64, n: u64) -> (Vec<u8>, CustodyTransfer) {
         creation_time_ms: dtn_now_ms().unwrap(),
         lifetime_ms: 120_000,
         sequence: n,
-        report_to: Ipn(0, 0),
+        report_to: Some(Ipn(0, 0)),
         payload: &data,
     };
     let wire = protect_for_pair(
-        &[42; 32],
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
         &bundle.encode_with_custody_crc32c(ct),
         LunarPair::new((dest - 49) as u8).unwrap(),
     )
@@ -184,8 +184,12 @@ fn receive_from(
     let peer = handshake(&mut stream, false, &local).unwrap();
     assert_eq!(peer.node_id, format!("ipn:{previous}.0"));
     let (_, wire) = receive_bundle(&mut stream, &local, 65536).unwrap();
-    let opened =
-        unprotect_for_pair(&[42; 32], &wire, LunarPair::new((dest - 49) as u8).unwrap()).unwrap();
+    let opened = unprotect_for_pair(
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+        &wire,
+        LunarPair::new((dest - 49) as u8).unwrap(),
+    )
+    .unwrap();
     let b = Bundle::decode_legacy_lab(&opened).unwrap();
     assert_eq!(
         (b.source, b.destination, b.sequence),
@@ -339,7 +343,7 @@ fn start_node(
     plan: Option<&str>,
 ) -> Relay {
     let mut nonce = [0u8; 16];
-    openssl::rand::rand_bytes(&mut nonce).unwrap();
+    bpsec_crypto::random(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!(
         "bpnode-contacts-{:032x}",
         u128::from_be_bytes(nonce)

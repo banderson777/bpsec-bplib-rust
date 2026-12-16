@@ -4,17 +4,14 @@
 //! Mutable nonsecurity extension blocks are preserved as opaque wire bytes.
 
 use crate::bundle::{
-    decode_ipn, decode_uint, encode_uint, expect, Bundle, Crc, Ipn, LAB_DATA_FLAGS,
-    REPORT_DELETION, REPORT_STATUS_TIME,
+    decode_ipn, decode_uint, encode_uint, expect, legacy_flags_valid, Bundle, Crc, Ipn,
+    MAX_EXTENSIONS, REPORT_DELETION, REPORT_STATUS_TIME,
 };
 use crate::custody::CustodyTransfer;
 use crate::status::{
     encode_deletion_report, DeletionReason, DeletionReportPolicy, DeletionSubject,
 };
-use openssl::{
-    rand::rand_bytes,
-    symm::{decrypt_aead, encrypt_aead, Cipher},
-};
+use bpsec_crypto::{KeyHandle, Sealed};
 
 use crate::bundle::CCSDS_BUNDLE_LIMIT as LIMIT;
 /// A mission-configured lunar source and its corresponding operations center.
@@ -46,11 +43,13 @@ struct Layout<'a> {
     primary: &'a [u8],
     destination: Ipn,
     subject: DeletionSubject,
+    report_to: Option<Ipn>,
     flags: u64,
     lifetime_ms: u64,
     extensions: Vec<&'a [u8]>,
     payload: &'a [u8],
     payload_crc: Crc,
+    payload_flags: u64,
     security: Option<(u64, &'a [u8])>,
     combined: bool,
     highest: u64,
@@ -59,37 +58,57 @@ struct Layout<'a> {
 
 /// Adds one BCB with a random 96-bit IV from the system crypto provider.
 /// Returns only complete encoded output within the configured BP bundle limit.
-pub fn protect(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
+/// ```compile_fail
+/// let _ = bpsec_bplib_rust::bpsec::protect(&[0u8; 32], b"bundle");
+/// ```
+pub fn protect(key: &KeyHandle, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
     protect_rfc9173(key, plain)
 }
 
 /// Protects the lab's single payload target using RFC 9173 CRC handling.
 /// The encrypted target is encoded with CRC type zero.
-pub fn protect_rfc9173(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, &'static str> {
+pub fn protect_rfc9173(key: &KeyHandle, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
     protect_for_pair(key, plain, LunarPair::DEFAULT)
 }
 
 /// Protect a payload only when both endpoints match the configured policy.
 pub fn protect_for_pair(
-    key: &[u8; 32],
+    key: &KeyHandle,
     plain: &[u8],
     pair: LunarPair,
 ) -> Result<Vec<u8>, &'static str> {
+    protect_profile(key, plain, pair, false)
+}
+
+/// Explicit compatibility mode for historical lab ciphertext with a CRC.
+pub fn protect_legacy_crc(key: &KeyHandle, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
+    protect_profile(key, plain, LunarPair::DEFAULT, true)
+}
+
+fn protect_profile(
+    key: &KeyHandle,
+    plain: &[u8],
+    pair: LunarPair,
+    legacy: bool,
+) -> Result<Vec<u8>, &'static str> {
     let (layout, number) = pair_layout(plain, pair)?;
-    let mut iv = [0; 12];
-    rand_bytes(&mut iv).map_err(|_| "IV generation failed")?;
-    let mut tag = [0; 16];
-    let encrypted = encrypt_aead(
-        Cipher::aes_256_gcm(),
-        key,
-        Some(&iv),
-        &aad(layout.primary, number),
-        layout.payload,
-        &mut tag,
-    )
-    .map_err(|_| "payload protection failed")?;
+    let crc = match (legacy, layout.payload_crc) {
+        (false, _) => Crc::None,
+        (true, Crc::None) => Crc::X25,
+        (true, c) => c,
+    };
+    let Sealed {
+        iv,
+        tag,
+        ciphertext: encrypted,
+    } = key
+        .encrypt(
+            &aad(layout.primary, number, layout.payload_flags),
+            layout.payload,
+        )
+        .map_err(|_| "payload protection failed")?;
     let mut out = pair_prefix(&layout, pair, number, &iv, &tag);
-    append_payload(&mut out, &encrypted, Crc::None);
+    crate::bundle::append_payload(&mut out, &encrypted, layout.payload_flags, crc);
     if out.len() > LIMIT {
         return Err("protected bundle exceeds lab limit");
     }
@@ -101,7 +120,7 @@ pub fn protect_for_pair(
 /// regenerates the payload CRC, so compare data rather than that CRC encoding.
 /// A failed check must never fall back to a new IV for the same pending offer.
 pub fn validate_protected_retry(
-    key: &[u8; 32],
+    key: &KeyHandle,
     plain: &[u8],
     wire: &[u8],
     pair: LunarPair,
@@ -111,6 +130,7 @@ pub fn validate_protected_retry(
     let decoded = parse(&opened)?;
     if original.primary != decoded.primary
         || original.extensions != decoded.extensions
+        || original.payload_flags != decoded.payload_flags
         || original.payload != decoded.payload
     {
         return Err("protected retry does not match custody subject");
@@ -126,6 +146,9 @@ fn pair_layout(plain: &[u8], pair: LunarPair) -> Result<(Layout<'_>, u64), &'sta
     }
     if !pair.permits(layout.subject.source, layout.destination) {
         return Err("bundle endpoints do not match the lab policy");
+    }
+    if layout.extensions.len() >= MAX_EXTENSIONS {
+        return Err("no extension slot for BCB");
     }
     let number = layout
         .highest
@@ -174,7 +197,12 @@ fn pair_prefix(
 pub fn protected_len_for_pair(plain: &[u8], pair: LunarPair) -> Result<usize, &'static str> {
     let (layout, number) = pair_layout(plain, pair)?;
     let mut prefix = pair_prefix(&layout, pair, number, &[0; 12], &[0; 16]);
-    append_payload_header(&mut prefix, layout.payload.len(), Crc::None);
+    append_payload_header(
+        &mut prefix,
+        layout.payload.len(),
+        layout.payload_flags,
+        Crc::None,
+    );
     let len = prefix.len() + layout.payload.len() + 1; // outer break after the CRC-free ciphertext block
     (len <= LIMIT)
         .then_some(len)
@@ -182,7 +210,7 @@ pub fn protected_len_for_pair(plain: &[u8], pair: LunarPair) -> Result<usize, &'
 }
 
 /// Verifies the BCB policy and authentication tag before returning plaintext.
-pub fn unprotect(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+pub fn unprotect(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     unprotect_rfc9173(key, wire)
 }
 
@@ -195,7 +223,7 @@ pub fn protected_custody_metadata(wire: &[u8]) -> Result<Bundle<'_>, &'static st
     Ok(Bundle {
         source: layout.subject.source,
         destination: layout.destination,
-        report_to: layout.subject.report_to,
+        report_to: layout.report_to,
         creation_time_ms: layout.subject.creation_time_ms,
         sequence: layout.subject.sequence,
         lifetime_ms: layout.lifetime_ms,
@@ -210,13 +238,13 @@ pub fn custody_transfer(wire: &[u8]) -> Result<Option<CustodyTransfer>, &'static
 
 /// Opens a legacy BCB for the local application queue. Consume the validated
 /// hop-local custody block while preserving Bundle Age and the report request.
-pub fn unprotect_for_delivery(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+pub fn unprotect_for_delivery(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     unprotect_for_pair_delivery(key, wire, LunarPair::DEFAULT)
 }
 
 /// Open the configured pair and consume hop-local custody metadata for delivery.
 pub fn unprotect_for_pair_delivery(
-    key: &[u8; 32],
+    key: &KeyHandle,
     wire: &[u8],
     pair: LunarPair,
 ) -> Result<Vec<u8>, &'static str> {
@@ -229,36 +257,54 @@ pub fn unprotect_for_pair_delivery(
 
 /// Authenticates the restricted RFC 9173 wire profile and restores a local
 /// plaintext CRC-16 for the lab's downstream bundle decoder.
-pub fn unprotect_rfc9173(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+pub fn unprotect_rfc9173(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     unprotect_for_pair(key, wire, LunarPair::DEFAULT)
 }
 
 /// Authenticate the configured endpoints and security-source EID before returning plaintext.
 pub fn unprotect_for_pair(
-    key: &[u8; 32],
+    key: &KeyHandle,
     wire: &[u8],
     pair: LunarPair,
+) -> Result<Vec<u8>, &'static str> {
+    unprotect_profile(key, wire, pair, false)
+}
+
+/// Open only the historical lab profile, with an explicit ciphertext CRC.
+pub fn unprotect_legacy_crc(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
+    unprotect_profile(key, wire, LunarPair::DEFAULT, true)
+}
+
+fn unprotect_profile(
+    key: &KeyHandle,
+    wire: &[u8],
+    pair: LunarPair,
+    legacy: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let layout = parse(wire)?;
     if !pair.permits(layout.subject.source, layout.destination) {
         return Err("bundle endpoints do not match the lab policy");
     }
     let (number, asb) = layout.security.ok_or("missing BCB")?;
-    if layout.payload_crc != Crc::None {
+    if (layout.payload_crc != Crc::None) != legacy {
         return Err("encrypted payload CRC does not match the selected profile");
     }
     let (iv, asb) = decode_lab_asb(asb, layout.subject.source)?;
-    let plaintext = decrypt_aead(
-        Cipher::aes_256_gcm(),
-        key,
-        Some(iv),
-        &aad(layout.primary, number),
-        layout.payload,
-        asb,
-    )
-    .map_err(|_| "payload authentication failed")?;
+    let plaintext = key
+        .decrypt(
+            &aad(layout.primary, number, layout.payload_flags),
+            iv,
+            layout.payload,
+            asb,
+        )
+        .map_err(|_| "payload authentication failed")?;
     let mut out = start_bundle(&layout);
-    append_payload(&mut out, &plaintext, Crc::X25);
+    crate::bundle::append_payload(
+        &mut out,
+        &plaintext,
+        layout.payload_flags,
+        if legacy { layout.payload_crc } else { Crc::X25 },
+    );
     Bundle::decode_legacy_lab(&out)?;
     Ok(out)
 }
@@ -390,13 +436,13 @@ pub(crate) fn matches_custody_retry(original: &[u8], retry: &[u8]) -> Result<boo
 }
 
 /// Authenticate a lab BCB and fingerprint the original data and forwarding metadata.
-pub fn transit_retry_fingerprint(key: &[u8; 32], wire: &[u8]) -> Result<[u8; 32], &'static str> {
+pub fn transit_retry_fingerprint(key: &KeyHandle, wire: &[u8]) -> Result<[u8; 32], &'static str> {
     transit_retry_fingerprint_for_pair(key, wire, LunarPair::DEFAULT)
 }
 
 /// Compute a retry fingerprint only after authentication under the configured lunar pair.
 pub fn transit_retry_fingerprint_for_pair(
-    key: &[u8; 32],
+    key: &KeyHandle,
     wire: &[u8],
     pair: LunarPair,
 ) -> Result<[u8; 32], &'static str> {
@@ -518,7 +564,8 @@ pub fn requested_deletion_report(
     reason: DeletionReason,
 ) -> Result<Option<Vec<u8>>, &'static str> {
     let layout = parse_relay(wire)?;
-    if layout.flags & REPORT_DELETION == 0
+    if layout.report_to.is_none()
+        || layout.flags & REPORT_DELETION == 0
         || !policy.report_to_nodes.contains(&layout.subject.report_to.0)
         || !policy.sources.contains(&layout.subject.source)
         || layout.subject.source.0 == 0
@@ -741,10 +788,12 @@ fn append_crc_block(out: &mut Vec<u8>, kind: u64, number: u64, flags: u64, crc: 
 }
 
 /// Builds scope-7 AAD from the primary block and the target and BCB headers.
-fn aad(primary: &[u8], number: u64) -> Vec<u8> {
+fn aad(primary: &[u8], number: u64, flags: u64) -> Vec<u8> {
     let mut bytes = vec![7];
     bytes.extend(primary);
-    bytes.extend([1, 1, 0, 12]);
+    bytes.extend([1, 1]);
+    encode_uint(&mut bytes, 0, flags);
+    bytes.push(12);
     encode_uint(&mut bytes, 0, number);
     bytes.push(1);
     bytes
@@ -763,7 +812,7 @@ fn start_bundle(layout: &Layout<'_>) -> Vec<u8> {
 /// Writes the payload block with its selected CRC type and closes the bundle.
 pub(crate) fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
     let start = out.len();
-    append_payload_header(out, data.len(), crc);
+    append_payload_header(out, data.len(), 0, crc);
     // Include the largest CRC byte string (five bytes) and the outer break
     // before copying the payload, so the trailer cannot force a second copy.
     out.reserve_exact(data.len() + 6);
@@ -773,8 +822,10 @@ pub(crate) fn append_payload(out: &mut Vec<u8>, data: &[u8], crc: Crc) {
 }
 
 /// Encode the canonical payload fields including the byte-string length.
-fn append_payload_header(out: &mut Vec<u8>, len: usize, crc: Crc) {
-    out.extend([0x85 + u8::from(crc != Crc::None), 1, 1, 0, crc as u8]);
+fn append_payload_header(out: &mut Vec<u8>, len: usize, flags: u64, crc: Crc) {
+    out.extend([0x85 + u8::from(crc != Crc::None), 1, 1]);
+    encode_uint(out, 0, flags);
+    out.push(crc as u8);
     encode_uint(out, 0x40, len as u64);
 }
 
@@ -820,19 +871,19 @@ fn parse_blocks(
     let primary_start = wire;
     expect(&mut wire, &[0x89, 7])?;
     let primary_flags = decode_uint(&mut wire, 0)?;
-    if primary_flags & !LAB_DATA_FLAGS != 0 {
+    if !legacy_flags_valid(primary_flags, false) {
         return Err("unsupported primary flags");
     }
     let primary_crc = Crc::decode(&mut wire, true)?;
     let destination = decode_ipn(&mut wire)?;
     let source = decode_ipn(&mut wire)?;
-    let report_to = decode_ipn(&mut wire)?;
+    let report_to = crate::bundle::decode_report_to(&mut wire)?;
     expect(&mut wire, &[0x82])?;
     let creation_time_ms = decode_uint(&mut wire, 0)?;
     let sequence = decode_uint(&mut wire, 0)?;
     let subject = DeletionSubject {
         source,
-        report_to,
+        report_to: report_to.unwrap_or(Ipn(0, 0)),
         creation_time_ms,
         sequence,
     };
@@ -861,6 +912,9 @@ fn parse_blocks(
         let number = decode_uint(&mut wire, 0)?;
         let flags = decode_uint(&mut wire, 0)?;
         let crc = Crc::decode(&mut wire, array == 0x86)?;
+        if kind != 1 && numbers.len() >= MAX_EXTENSIONS {
+            return Err("too many extension blocks");
+        }
         if number == 0 || !numbers.insert(number) {
             return Err("invalid canonical block number");
         }
@@ -871,7 +925,7 @@ fn parse_blocks(
             return Err("security or custody block requires the protected profile");
         }
         match (array, kind, number, flags, crc) {
-            (0x85 | 0x86, 1, 1, 0, _) => {
+            (0x85 | 0x86, 1, 1, _, _) => {
                 crc.check(block, &mut wire)?;
                 if wire != [0xff] {
                     return Err("payload must end the bundle");
@@ -880,11 +934,13 @@ fn parse_blocks(
                     primary,
                     destination,
                     subject,
+                    report_to,
                     flags: primary_flags,
                     lifetime_ms,
                     extensions,
                     payload: data,
                     payload_crc: crc,
+                    payload_flags: flags,
                     security,
                     combined: combined_offset.is_some(),
                     highest,
@@ -917,20 +973,20 @@ fn parse_blocks(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "software"))]
 mod tests {
     use super::*;
 
     /// Equal keys across missions must not make other endpoint pairs acceptable.
     #[test]
     fn lunar_policy_binds_source_destination_and_security_source() {
-        let key = [9; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         for n in 1..=4 {
             let pair = LunarPair::new(n).unwrap();
             let mut data = Bundle {
                 source: Ipn(9 + u64::from(n), 1),
                 destination: Ipn(49 + u64::from(n), 1),
-                report_to: Ipn(0, 0),
+                report_to: Some(Ipn(0, 0)),
                 creation_time_ms: 1,
                 sequence: 1,
                 lifetime_ms: 1000,
@@ -961,7 +1017,7 @@ mod tests {
         let base = Bundle {
             source: Ipn(20, 1),
             destination: Ipn(40, 1),
-            report_to: Ipn(20, 1),
+            report_to: Some(Ipn(20, 1)),
             creation_time_ms: 1,
             sequence: 1,
             lifetime_ms: 10,
@@ -992,7 +1048,7 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(10, 0),
+            report_to: Some(Ipn(10, 0)),
             creation_time_ms: 0,
             sequence: 1,
             lifetime_ms: 60000,
@@ -1003,9 +1059,21 @@ mod tests {
         let mut wire = base[..offset].to_vec();
         append_crc_block(&mut wire, 7, 3, 0, Crc::X25, &[4]);
         wire.extend_from_slice(&base[offset..]);
-        let encrypted = protect(&[1; 32], &wire).unwrap();
-        assert!(unprotect_for_delivery(&[2; 32], &encrypted).is_err());
-        let opened = unprotect_for_delivery(&[1; 32], &encrypted).unwrap();
+        let encrypted = protect(
+            &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+            &wire,
+        )
+        .unwrap();
+        assert!(unprotect_for_delivery(
+            &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+            &encrypted
+        )
+        .is_err());
+        let opened = unprotect_for_delivery(
+            &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+            &encrypted,
+        )
+        .unwrap();
         assert_eq!(bundle_age_ms(&opened), Ok(Some(4)));
         assert_eq!(Bundle::decode_legacy_lab(&opened).unwrap(), bundle);
     }
@@ -1014,7 +1082,7 @@ mod tests {
     #[test]
     fn relay_custody_retry_preserves_original_assignment_when_age_advances() {
         let mut suffix = [0; 16];
-        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        bpsec_crypto::random(&mut suffix).unwrap();
         let path = std::env::temp_dir().join(format!(
             "relay-age-retry-{:032x}",
             u128::from_be_bytes(suffix)
@@ -1029,7 +1097,7 @@ mod tests {
             let bundle = Bundle {
                 source: Ipn(10, 1),
                 destination: Ipn(50, 1),
-                report_to: Ipn(10, 0),
+                report_to: Some(Ipn(10, 0)),
                 creation_time_ms,
                 sequence: 1,
                 lifetime_ms: 60_000,
@@ -1040,7 +1108,11 @@ mod tests {
             let mut wire = base[..offset].to_vec();
             append_crc_block(&mut wire, 7, 3, 0, Crc::X25, &[4]);
             wire.extend_from_slice(&base[offset..]);
-            let wire = protect(&[1; 32], &wire).unwrap();
+            let wire = protect(
+                &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+                &wire,
+            )
+            .unwrap();
             let record = store.accept(&wire, downstream).unwrap();
             let retry = update_forwarding_blocks(&wire, 250).unwrap();
             let candidate = CustodyTransfer {
@@ -1065,7 +1137,7 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(20, 1),
             destination: Ipn(40, 1),
-            report_to: Ipn(20, 1),
+            report_to: Some(Ipn(20, 1)),
             creation_time_ms: 0,
             sequence: 1,
             lifetime_ms: 10,
@@ -1100,11 +1172,14 @@ mod tests {
     #[test]
     fn authentication_rejects_wrong_key_and_modified_ciphertext() {
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
-        let key = [7; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let protected = protect(&key, plain).unwrap();
         assert_eq!(unprotect(&key, &protected).unwrap(), plain);
         assert_eq!(
-            unprotect(&[8; 32], &protected),
+            unprotect(
+                &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+                &protected
+            ),
             Err("payload authentication failed")
         );
         assert_eq!(unprotect(&key, plain), Err("missing BCB"));
@@ -1125,14 +1200,14 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "software"))]
 mod rfc9173_tests {
     use super::*;
 
     #[test]
     fn ciphertext_crc_profiles_are_explicit_and_incompatible() {
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
-        let key = [7; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let standard = protect_rfc9173(&key, plain).unwrap();
         let layout = parse(&standard).unwrap();
         assert_eq!(layout.payload_crc, Crc::None);
@@ -1153,7 +1228,7 @@ mod rfc9173_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "software"))]
 mod forwarding_tests {
     use super::*;
 
@@ -1163,7 +1238,7 @@ mod forwarding_tests {
         let subject = Bundle {
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(10, 0),
+            report_to: Some(Ipn(10, 0)),
             creation_time_ms: 300,
             sequence: 0,
             lifetime_ms: 60_000,
@@ -1179,7 +1254,7 @@ mod forwarding_tests {
         let mut hop = Vec::new();
         append_crc_block(&mut hop, 10, 3, 0, Crc::Crc32c, &[0x82, 10, 0]);
         plain.splice(start..start, hop);
-        let key = [7; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let protected = protect(&key, &plain).unwrap();
         let replacement = CustodyTransfer {
             admin: Ipn(30, 0),
@@ -1211,8 +1286,9 @@ mod forwarding_tests {
     #[test]
     fn applies_unsupported_block_flags_without_changing_the_bcb_target() {
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
-        let key = [7; 32];
-        let protected = protect(&key, plain).unwrap();
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        // Remove Previous Node before inserting a fifth extension.
+        let protected = update_forwarding_blocks(&protect(&key, plain).unwrap(), 0).unwrap();
         let layout = parse(&protected).unwrap();
         let start = layout.extensions[0].as_ptr() as usize - protected.as_ptr() as usize;
         let expected = Bundle::decode_legacy_lab(plain).unwrap();
@@ -1241,7 +1317,7 @@ mod forwarding_tests {
     #[test]
     fn mutable_blocks_update_without_invalidating_bcb() {
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
-        let key = [7; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let wire = protect_rfc9173(&key, plain).unwrap();
         let forwarded = update_forwarding_blocks(&wire, 5).unwrap();
         let recovered = unprotect_rfc9173(&key, &forwarded).unwrap();
@@ -1268,7 +1344,7 @@ mod forwarding_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "software"))]
 mod parameter_tests {
     use super::*;
 
@@ -1276,7 +1352,7 @@ mod parameter_tests {
     /// ciphertext authenticatable. Corrupting the tag still blocks delivery.
     #[test]
     fn authenticates_bcb_with_implicit_parameters() {
-        let key = [23; 32];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let plain = include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor");
         let original = protect(&key, plain).unwrap();
         let (_, asb) = parse(&original).unwrap().security.unwrap();
@@ -1305,7 +1381,7 @@ mod parameter_tests {
         let bundle = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 1,
             sequence: 0,
             lifetime_ms: 10000,
@@ -1349,5 +1425,205 @@ mod parameter_tests {
                 );
             }
         }
+    }
+}
+
+pub fn forwarding_destination(wire: &[u8]) -> Result<Ipn, &'static str> {
+    Ok(parse_relay(wire)?.destination)
+}
+
+#[cfg(all(test, feature = "software"))]
+mod boundary_tests {
+    use super::*;
+    fn test_key() -> KeyHandle {
+        bpsec_crypto::SoftwareCryptoProvider::generate(bpsec_crypto::Usage::Confidentiality)
+            .unwrap()
+    }
+    #[test]
+    fn null_report_destination_survives_protected_forwarding_without_generating_reports() {
+        let bundle = Bundle {
+            destination: Ipn(50, 1),
+            source: Ipn(10, 1),
+            report_to: None,
+            creation_time_ms: 100,
+            sequence: 1,
+            lifetime_ms: 500,
+            payload: b"null report destination",
+        };
+        let transfer = CustodyTransfer {
+            sequence_id: 1,
+            sequence_number: 0,
+            admin: Ipn(10, 0),
+        };
+        let plain = bundle.encode_with_deletion_request(transfer, true);
+        let key = test_key();
+        let protected = protect(&key, &plain).unwrap();
+        let (_, outgoing) = replace_custody(
+            &protected,
+            CustodyTransfer {
+                admin: Ipn(20, 0),
+                ..transfer
+            },
+        )
+        .unwrap();
+        let forwarded = prepare_forwarding(&outgoing, 1, 110).unwrap();
+        let delivered = unprotect(&key, &forwarded).unwrap();
+        assert_eq!(Bundle::decode_legacy_lab(&delivered).unwrap(), bundle);
+        let policy = DeletionReportPolicy {
+            sources: [bundle.source].into_iter().collect(),
+            report_to_nodes: [0, 10].into_iter().collect(),
+        };
+        assert_eq!(
+            requested_expiration_report(&forwarded, Ipn(20, 0), 601, 1, &policy),
+            Ok(None)
+        );
+    }
+    #[test]
+    fn enforces_native_extension_capacity_including_the_bcb() {
+        let source =
+            Bundle::decode_legacy_lab(include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor"))
+                .unwrap();
+        let plain = source.encode_with_block_crcs();
+        let offset = 1 + parse(&plain).unwrap().primary.len();
+        let mut wire = plain;
+        let key = test_key();
+        for count in 1..=MAX_EXTENSIONS + 1 {
+            let mut block = Vec::new();
+            append_crc_block(&mut block, 192, 100 + count as u64, 0, Crc::X25, &[0]);
+            wire.splice(offset..offset, block);
+            match count.cmp(&MAX_EXTENSIONS) {
+                std::cmp::Ordering::Less => {
+                    let protected = protect(&key, &wire).unwrap();
+                    assert_eq!(unprotect(&key, &protected).unwrap(), wire);
+                }
+                std::cmp::Ordering::Equal => {
+                    assert_eq!(Bundle::decode_legacy_lab(&wire).unwrap(), source);
+                    assert_eq!(protect(&key, &wire), Err("no extension slot for BCB"));
+                }
+                std::cmp::Ordering::Greater => {
+                    assert_eq!(
+                        Bundle::decode_legacy_lab(&wire),
+                        Err("too many extension blocks")
+                    );
+                    assert_eq!(
+                        update_forwarding_blocks(&wire, 0),
+                        Err("too many extension blocks")
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn keyless_forwarding_preserves_crc_free_extension_encoding() {
+        let subject =
+            Bundle::decode_legacy_lab(include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor"))
+                .unwrap();
+        let mut wire = subject.encode_with_block_crcs();
+        let offset = 1 + parse(&wire).unwrap().primary.len();
+        let previous = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 1,
+            sequence_number: 2,
+        };
+        let next = CustodyTransfer {
+            admin: Ipn(20, 0),
+            ..previous
+        };
+        let mut blocks = previous.encode(2, 0, Crc::None);
+        append_crc_block(&mut blocks, 7, 3, 0, Crc::None, &[1]);
+        append_crc_block(&mut blocks, 10, 4, 0, Crc::None, &[0x82, 10, 0]);
+        wire.splice(offset..offset, blocks);
+        let key = test_key();
+        let protected = protect(&key, &wire).unwrap();
+        validate_reception(&protected).unwrap();
+        let (received, staged) = replace_custody(&protected, next).unwrap();
+        assert_eq!(received, previous);
+        let forwarded = update_forwarding_blocks(&staged, 4).unwrap();
+        let plain = unprotect(&key, &forwarded).unwrap();
+        assert_eq!(Bundle::decode_legacy_lab(&plain).unwrap(), subject);
+        let layout = parse(&plain).unwrap();
+        assert_eq!(layout.custody.unwrap().4, Crc::None);
+        assert_eq!(layout.custody.unwrap().5, next);
+        assert!(layout
+            .extensions
+            .contains(&[0x85, 7, 3, 0, 0, 1 + 0x40, 5].as_slice()));
+        assert!(layout
+            .extensions
+            .contains(&[0x85, 10, 4, 0, 0, 0x43, 0x82, 10, 1].as_slice()));
+    }
+    #[test]
+    fn rejects_colliding_numbers_and_duplicate_singletons_before_forwarding() {
+        let source =
+            Bundle::decode_legacy_lab(include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor"))
+                .unwrap();
+        let plain = source.encode_with_block_crcs();
+        let offset = 1 + parse(&plain).unwrap().primary.len();
+        for (kind, first, second) in [
+            (192, 2, 0),
+            (192, 2, 1),
+            (192, 2, 2),
+            (6, 2, 3),
+            (7, 2, 3),
+            (10, 2, 3),
+        ] {
+            let mut blocks = Vec::new();
+            for number in [first, second] {
+                append_crc_block(&mut blocks, kind, number, 0, Crc::X25, &[0]);
+            }
+            let mut wire = plain.clone();
+            wire.splice(offset..offset, blocks);
+            assert!(Bundle::decode_legacy_lab(&wire).is_err());
+            assert!(parse(&wire).is_err());
+        }
+    }
+    #[test]
+    fn payload_processing_flags_are_preserved_and_authenticated() {
+        let source =
+            Bundle::decode_legacy_lab(include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor"))
+                .unwrap();
+        let mut wire = source.encode_with_block_crcs();
+        let offset = 1 + parse(&wire).unwrap().primary.len();
+        wire.truncate(offset);
+        crate::bundle::append_payload(&mut wire, source.payload, 0x100, Crc::X25);
+        let key = test_key();
+        let protected = protect(&key, &wire).unwrap();
+        assert_eq!(unprotect(&key, &protected).unwrap(), wire);
+        let layout = parse(&protected).unwrap();
+        let mut changed = protected[..offset].to_vec();
+        let payload_start = layout.payload.as_ptr() as usize - protected.as_ptr() as usize;
+        let prefix = &protected[offset..payload_start];
+        let header = [0x85, 1, 1, 0x19, 1, 0, 0];
+        let pos = prefix
+            .windows(header.len())
+            .rposition(|bytes| bytes == header)
+            .unwrap();
+        changed.extend(&prefix[..pos]);
+        crate::bundle::append_payload(&mut changed, layout.payload, 0x101, Crc::None);
+        assert_eq!(
+            unprotect(&key, &changed),
+            Err("payload authentication failed")
+        );
+    }
+    #[test]
+    fn protects_crc_free_application_data_under_each_encrypted_target_profile() {
+        let subject =
+            Bundle::decode_legacy_lab(include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor"))
+                .unwrap();
+        let key = test_key();
+        let plain = subject.encode_with_primary_crc();
+        let legacy = protect_legacy_crc(&key, &plain).unwrap();
+        let standard = protect_rfc9173(&key, &plain).unwrap();
+        assert_eq!(parse(&legacy).unwrap().payload_crc, Crc::X25);
+        assert_eq!(parse(&standard).unwrap().payload_crc, Crc::None);
+        assert_eq!(
+            unprotect_legacy_crc(&key, &legacy).unwrap(),
+            subject.encode_with_block_crcs()
+        );
+        assert_eq!(
+            unprotect_rfc9173(&key, &standard).unwrap(),
+            subject.encode_with_block_crcs()
+        );
+        assert!(unprotect_legacy_crc(&key, &standard).is_err());
+        assert!(unprotect_rfc9173(&key, &legacy).is_err());
     }
 }

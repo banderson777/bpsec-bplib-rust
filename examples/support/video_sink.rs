@@ -106,8 +106,11 @@ impl VideoSink {
             return Err(invalid("invalid video record or session"));
         }
         let mut fields = record[20..40]
-            .chunks_exact(4)
-            .map(|field| u32::from_be_bytes(field.try_into().expect("four-byte field")));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_be_bytes);
         let [segment, part, count, total, size] = std::array::from_fn(|_| fields.next().unwrap());
         let data = &record[40..];
         if size as usize != data.len()
@@ -169,16 +172,12 @@ impl VideoSink {
             }
             self.total = Some(total);
         }
-        if !self.end_received
-            || self.total != Some(self.segments.len() as u32)
-            || self
+        Ok(self.end_received
+            && self.total == Some(self.segments.len() as u32)
+            && self
                 .segments
                 .values()
-                .any(|segment| segment.parts.len() != segment.count as usize)
-        {
-            return Ok(false);
-        }
-        Ok(true)
+                .all(|segment| segment.parts.len() == segment.count as usize))
     }
 
     /// Sync a complete private file and publish it without replacing an existing video.
@@ -238,7 +237,7 @@ mod tests {
     #[test]
     fn completes_only_after_missing_parts_arrive() {
         let mut nonce = [0; 8];
-        openssl::rand::rand_bytes(&mut nonce).unwrap();
+        bpsec_crypto::random(&mut nonce).unwrap();
         let path = std::env::temp_dir().join(format!("bp-video-{:x}", u64::from_be_bytes(nonce)));
         let mut sink = VideoSink::open([9; 16], &path).unwrap();
         let last = record(b"BPD1", [0, 1, 2, 1], b"DEF");

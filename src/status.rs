@@ -142,7 +142,7 @@ pub fn encode_status_report(
     Ok(Bundle {
         destination: subject.report_to,
         source: reporter,
-        report_to: reporter,
+        report_to: Some(reporter),
         creation_time_ms,
         sequence,
         lifetime_ms,

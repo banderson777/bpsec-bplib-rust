@@ -61,9 +61,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         17000,
     )?;
     let plain = if let Some(key_path) = key_path {
-        let key: [u8; 32] = std::fs::read(key_path)?
-            .try_into()
-            .map_err(|_| "expected a 32-byte key")?;
+        let key = bpsec_crypto::SoftwareCryptoProvider::load(
+            key_path,
+            bpsec_crypto::Usage::Confidentiality,
+        )?;
         unprotect(&key, &wire)?
     } else {
         wire.clone()

@@ -8,9 +8,9 @@ use std::{
 };
 
 /// Site-private service endpoints must agree on the configured adjacent node numbers.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Policy {
-    encryption_key: Option<[u8; 32]>,
+    encryption_key: Option<std::sync::Arc<bpsec_crypto::KeyHandle>>,
     pub alternate: Option<(std::net::SocketAddr, u64)>,
     pub local: u64,
     pub upstream: u64,
@@ -64,8 +64,8 @@ fn associated_data(b: &Bundle<'_>) -> Vec<u8> {
         b.source.1,
         b.destination.0,
         b.destination.1,
-        b.report_to.0,
-        b.report_to.1,
+        b.report_to.unwrap_or(Ipn(0, 0)).0,
+        b.report_to.unwrap_or(Ipn(0, 0)).1,
         b.creation_time_ms,
         b.sequence,
         b.lifetime_ms,
@@ -119,7 +119,20 @@ impl Policy {
             .remove("encryption_key_file")
             .map(|name| {
                 let file = path.parent().unwrap_or(Path::new(".")).join(name);
-                fs::read(file)?.try_into().map_err(|_| invalid())
+                #[cfg(feature = "software")]
+                {
+                    bpsec_crypto::SoftwareCryptoProvider::load(
+                        file,
+                        bpsec_crypto::Usage::Confidentiality,
+                    )
+                    .map(std::sync::Arc::new)
+                    .map_err(|_| invalid())
+                }
+                #[cfg(not(feature = "software"))]
+                {
+                    let _ = file;
+                    Err(invalid())
+                }
             })
             .transpose()?;
         let seconds =
@@ -193,7 +206,7 @@ impl Policy {
         let mut bundle = Bundle {
             source: Ipn(self.local, 65000),
             destination: Ipn(self.upstream, 65000),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: now.checked_sub(946684800000).ok_or_else(invalid)?,
             sequence,
             lifetime_ms: 60000,
@@ -201,19 +214,14 @@ impl Policy {
         };
         let mut envelope = Vec::new();
         if let Some(secret) = &self.encryption_key {
-            let mut nonce = [0u8; 12];
-            openssl::rand::rand_bytes(&mut nonce).map_err(io::Error::other)?;
-            let mut tag = [0u8; 16];
-            let ciphertext = openssl::symm::encrypt_aead(
-                openssl::symm::Cipher::aes_256_gcm(),
-                secret,
-                Some(&nonce),
-                &associated_data(&bundle),
-                &data,
-                &mut tag,
-            )
-            .map_err(io::Error::other)?;
-            envelope.extend(nonce);
+            let bpsec_crypto::Sealed {
+                iv,
+                ciphertext,
+                tag,
+            } = secret
+                .encrypt(&associated_data(&bundle), &data)
+                .map_err(io::Error::other)?;
+            envelope.extend(iv);
             envelope.extend(ciphertext);
             envelope.extend(tag);
             bundle.payload = &envelope;
@@ -229,15 +237,9 @@ impl Policy {
             if e.len() != 57 {
                 return Err(invalid());
             }
-            clear = openssl::symm::decrypt_aead(
-                openssl::symm::Cipher::aes_256_gcm(),
-                secret,
-                Some(&e[..12]),
-                &associated_data(&b),
-                &e[12..41],
-                &e[41..],
-            )
-            .map_err(|_| invalid())?;
+            clear = secret
+                .decrypt(&associated_data(&b), &e[..12], &e[12..41], &e[41..])
+                .map_err(|_| invalid())?;
             clear.as_slice()
         } else {
             b.payload
@@ -267,14 +269,14 @@ impl Policy {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "software"))]
 mod tests {
     use super::*;
     /// An omitted resend interval follows the advertised lease, including a zero lease.
     #[test]
     fn resend_interval_defaults_to_configured_lease() {
         let mut random = [0; 8];
-        openssl::rand::rand_bytes(&mut random).unwrap();
+        bpsec_crypto::random(&mut random).unwrap();
         let path =
             std::env::temp_dir().join(format!("pause-policy-{}", u64::from_be_bytes(random)));
         for (lease, setting, expected) in [
@@ -315,23 +317,39 @@ mod tests {
         let tx = Policy {
             local: 1,
             downstream: 2,
-            ..rx
+            ..rx.clone()
         };
         let id = [7; 16];
         let mut limiter = PauseLimiter::default();
         let now = Instant::now();
-        assert!(limiter.signal(rx, &id, 0, 0, 1, now).unwrap().is_none());
-        assert!(limiter.signal(rx, &id, 75, 0, 2, now).unwrap().is_some());
         assert!(limiter
-            .signal(rx, &id, 75, 0, 3, now + Duration::from_secs(29))
+            .signal(rx.clone(), &id, 0, 0, 1, now)
             .unwrap()
             .is_none());
         assert!(limiter
-            .signal(Policy { upstream: 4, ..rx }, &id, 75, 0, 4, now)
+            .signal(rx.clone(), &id, 75, 0, 2, now)
             .unwrap()
             .is_some());
         assert!(limiter
-            .signal(rx, &id, 75, 0, 5, now + Duration::from_secs(30))
+            .signal(rx.clone(), &id, 75, 0, 3, now + Duration::from_secs(29))
+            .unwrap()
+            .is_none());
+        assert!(limiter
+            .signal(
+                Policy {
+                    upstream: 4,
+                    ..rx.clone()
+                },
+                &id,
+                75,
+                0,
+                4,
+                now
+            )
+            .unwrap()
+            .is_some());
+        assert!(limiter
+            .signal(rx.clone(), &id, 75, 0, 5, now + Duration::from_secs(30))
             .unwrap()
             .is_some());
 
@@ -344,12 +362,14 @@ mod tests {
             assert!(rx.delay(&wire, &id).is_err());
             for seconds in [0, 864000, u64::MAX] {
                 let a = Policy {
-                    encryption_key: Some([9; 32]),
+                    encryption_key: Some(std::sync::Arc::new(
+                        bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+                    )),
                     pause_seconds: seconds,
-                    ..rx
+                    ..rx.clone()
                 };
                 let b = Policy {
-                    encryption_key: a.encryption_key,
+                    encryption_key: a.encryption_key.clone(),
                     max_pause_seconds: u64::MAX,
                     ..tx
                 };
@@ -359,7 +379,9 @@ mod tests {
                 assert!(tx.delay(&sealed, &id).is_err());
                 assert!(b.delay(&wire, &id).is_err());
                 assert!(Policy {
-                    encryption_key: Some([8; 32]),
+                    encryption_key: Some(std::sync::Arc::new(
+                        bpsec_crypto::SoftwareCryptoProvider::lab_vector()
+                    )),
                     ..b
                 }
                 .delay(&sealed, &id)

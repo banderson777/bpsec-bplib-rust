@@ -44,7 +44,7 @@ fn feed(node: u64, count: u64, bytes: usize) {
             destination: Ipn(node + 40, 1),
             creation_time_ms: dtn_now_ms().unwrap(),
             sequence: seq,
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             lifetime_ms: 300000,
             payload: &payload,
         };

@@ -21,7 +21,7 @@ def compile_host(tcpcl_only=False):
     """Locate Cargo's optimized native-worker test executable without guessing its hash."""
     cmd=['cargo','test','--locked','--release','--example','cfs_bpnode_app','--no-run','--message-format=json']
     if tcpcl_only:
-        cmd.extend(['--no-default-features','--features','tcpcl'])
+        cmd.extend(['--no-default-features','--features','software,tcpcl'])
     output=subprocess.check_output(cmd,cwd=ROOT,text=True)
     return next(r['executable'] for r in map(json.loads,output.splitlines()) if r.get('executable'))
 
