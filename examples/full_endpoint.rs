@@ -38,6 +38,61 @@ fn valid_record(data: &[u8], index: usize, count: usize) -> bool {
         && data[36..40] == size.to_be_bytes()
 }
 
+#[cfg(feature = "pq")]
+fn package_frame(session: &[u8; 16], state: &pq::Source) -> Vec<u8> {
+    let control = Bundle {
+        source: Ipn(10, 1),
+        destination: Ipn(50, 1),
+        report_to: Some(Ipn(10, 0)),
+        creation_time_ms: state.timestamp,
+        sequence: u64::MAX,
+        lifetime_ms: 3600000,
+        payload: &state.packet,
+    };
+    let mut frame = session[..8].to_vec();
+    frame.extend(u64::MAX.to_be_bytes());
+    frame.extend(control.encode_with_block_crcs());
+    frame
+}
+
+/// The immutable source commits the control frame first, then consecutive
+/// records. Never reseal committed IDs with a new IV on restart.
+#[cfg(feature = "pq")]
+fn resume_index(
+    db: &Store,
+    session: &[u8; 16],
+    saved: Option<&pq::Source>,
+    count: usize,
+) -> std::io::Result<usize> {
+    use std::io::{Error, ErrorKind};
+    let mut control = true;
+    let mut next = 0;
+    db.visit_receipts(|id, digest| {
+        if control {
+            let state = saved
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing BPK1 source cache"))?;
+            let frame = package_frame(session, state);
+            if id != frame[..16] || digest != bpsec_crypto::sha256(&frame) {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "BPK1 queue package mismatch",
+                ));
+            }
+            control = false;
+        } else {
+            if next >= count || id[..8] != session[..8] || id[8..] != (next as u64).to_be_bytes() {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "invalid BPK1 queue sequence",
+                ));
+            }
+            next += 1;
+        }
+        Ok(())
+    })?;
+    Ok(next)
+}
+
 /// Run a source or sink. Reject malformed transfers without acknowledging
 /// them. Local persistence failures must surface to the supervisor.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -77,6 +132,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args[1] == "source" {
         #[cfg(feature = "pq")]
         let saved = if use_pq { pq::restore(&session)? } else { None };
+        #[cfg(feature = "pq")]
+        let first = if use_pq {
+            resume_index(&db, &session, saved.as_ref(), count)?
+        } else {
+            0
+        };
+        #[cfg(not(feature = "pq"))]
+        let first = 0;
         let peer = args[2].parse()?;
         let out = db.plain_forwarder()?;
         let forwarder = thread::spawn(move || loop {
@@ -102,25 +165,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64 - 946684800000,
                 )?,
             };
+            let frame = package_frame(&session, &state);
             handles = Some(state.keys);
-            let control = Bundle {
-                source: Ipn(10, 1),
-                destination: Ipn(50, 1),
-                report_to: Some(sec),
-                creation_time_ms: state.timestamp,
-                sequence: u64::MAX,
-                lifetime_ms: 3600000,
-                payload: &state.packet,
-            };
-            let mut frame = session[..8].to_vec();
-            frame.extend(u64::MAX.to_be_bytes());
-            frame.extend(control.encode_with_block_crcs());
             db.accept(&frame)?;
             forwarder.thread().unpark();
         }
         let (key, bib) = handles.ok_or("missing session keys")?;
         let mut ready = Vec::with_capacity(16);
-        for i in 0..count {
+        for i in first..count {
             let path = format!("input/{i:08}.adu");
             while !Path::new(&path).exists() {
                 thread::sleep(Duration::from_millis(5));

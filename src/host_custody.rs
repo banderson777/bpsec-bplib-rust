@@ -212,6 +212,26 @@ impl Store {
         .map_err(io::Error::other)
     }
 
+    /// Visit admitted IDs and frame digests in commit order, including released
+    /// frames. A single-writer source can validate its session before draining.
+    pub fn visit_receipts(
+        &self,
+        mut visit: impl FnMut([u8; ID_BYTES], [u8; 32]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT id,digest FROM records ORDER BY sequence")
+            .map_err(io::Error::other)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(io::Error::other)?;
+        for row in rows {
+            let (id, digest) = row.map_err(io::Error::other)?;
+            visit(id, digest)?;
+        }
+        Ok(())
+    }
+
     /// Return the first durable receipt time, when available for the stored frame.
     pub fn receipt_time_ms(&self, frame: &[u8]) -> io::Result<Option<u64>> {
         self.0

@@ -942,7 +942,12 @@ the package. The sink saves `pq.package` and revalidates it on restart.
 Both endpoints check the saved signature, session and current key identities
 before reuse. If a check fails, restore the original trusted inputs or start
 a fresh transfer in new directories. Protect local state against modification.
-The signature covers the transmitted header and ciphertext only.
+The wire signature covers the transmitted header and ciphertext. A separate
+local signature binds the source package, cached traffic keys and timestamp.
+The source validates this cache and its queue before forwarding. Use the
+same immutable inputs and record count on restart. Older unsigned source
+caches cannot be resumed with this version. Finish those transfers with the
+previous build or start a new session in fresh directories.
 
 See the [five-node qualification guide](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma10-pq.md)
 for the wire format, cross-language probes, fault injection and timing results.

@@ -84,7 +84,7 @@ def check(binary, root, port):
         wait_for(sink / "ready", proc)
         # No malformed contact may kill the sink, be acknowledged or reserve
         # an ID that prevents the authenticated transfer below from succeeding.
-        for candidate in (frame[:8],frame[:20], frame[:-1] + bytes([frame[-1] ^ 1]),
+        for candidate in (frame[:8], frame[:20], frame[:-1] + bytes([frame[-1] ^ 1]),
                           bytes([frame[0] ^ 1]) + frame[1:]):
             with socket.create_connection(address, timeout=5) as conn:
                 conn.sendall(struct.pack("!I", len(candidate)) + candidate)
@@ -108,6 +108,47 @@ def check(binary, root, port):
         proc.terminate()
         proc.wait(timeout=5)
         assert "Custody ACK lost for sequence 0" in proc.stderr.read()
+
+
+def check_cache_rejection(binary, source, port):
+    """No cached key, timestamp or package may change before source recovery."""
+    cache = source / "pq.source"
+    original = cache.read_bytes()
+    ready = source / "ready"
+    ready.unlink()
+
+    def rejected():
+        with endpoint(binary, source, "source", port, True) as proc:
+            assert proc.wait(timeout=5) != 0
+            assert "BPK1" in proc.stderr.read()
+            assert not ready.exists()
+
+    try:
+        for offset in (0, 4485, 4485 + 32, 4485 + 96, -1):
+            changed = bytearray(original)
+            changed[offset] ^= 1
+            cache.write_bytes(changed)
+            rejected()
+        cache.write_bytes(original[:4485 + 104])  # unsigned legacy cache
+        rejected()
+        cache.write_bytes(original)
+        cache.chmod(0o640)
+        rejected()
+        cache.chmod(0o600)
+        # Validate the package binding even when the cache signature is valid.
+        with closing(sqlite3.connect(source / "store.db")) as db:
+            digest, = db.execute("SELECT digest FROM records ORDER BY sequence LIMIT 1").fetchone()
+            db.execute("UPDATE records SET digest=zeroblob(32) WHERE sequence=(SELECT min(sequence) FROM records)")
+            db.commit()
+            rejected()
+            db.execute("UPDATE records SET digest=? WHERE sequence=(SELECT min(sequence) FROM records)", (digest,))
+            db.commit()
+        cache.unlink()
+        rejected()
+    finally:
+        if not cache.exists():
+            cache.touch(mode=0o600)
+        cache.write_bytes(original)
 
 
 def check_completion(binary, root, port, pq):
@@ -138,10 +179,17 @@ def check_completion(binary, root, port, pq):
     record = b"BPD1" + session + struct.pack("!5I", 0, 0, 1, 1, len(payload)) + payload
     eof = b"BPE1" + session + struct.pack("!5I", 1, 0, 0, 1, 0)
     (source / "input/00000000.adu").write_bytes(record)
-    (source / "input/00000001.adu").write_bytes(eof)
     (source / "input/release").touch()
     with endpoint(binary, sink, "sink", port, pq) as receiver:
         wait_for(sink / "ready", receiver)
+        if pq:
+            # Interrupt after one committed segment. The restarted source must
+            # reuse the recorded ciphertext and continue with the missing EOF.
+            with endpoint(binary, source, "source", port, True) as sender:
+                wait_for(source / "ready", sender)
+                wait_for(sink / "output/ground-000000.ts", receiver)
+            check_cache_rejection(binary, source, port)
+        (source / "input/00000001.adu").write_bytes(eof)
         with endpoint(binary, source, "source", port, pq) as sender:
             wait_for(source / "ready", sender)
             wait_for(sink / "output/complete", receiver)
