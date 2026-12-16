@@ -482,7 +482,9 @@ extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
 fn mixed_file_node() {
     let p = Plan::read().unwrap();
     assert!(RustBpNode_StartEgress() && RustBpNode_StartIngress());
-    if p.role == Role::Source {
+    // A deliberate crash after the supervisor verified durable admission
+    // must replay the existing outbox without assigning new BP identities.
+    if p.role == Role::Source && env::var_os("TEST_MIXED_RESUME").is_none() {
         for i in 0..4 {
             let bytes = fs::read(format!("input/{i:08}.adu")).unwrap();
             // The ADU remains alive throughout the synchronous admission call.

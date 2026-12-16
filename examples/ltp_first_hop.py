@@ -25,13 +25,13 @@ class FirstHop:
     messages. Each direction learns the ephemeral sender from its session.
     """
 
-    def __init__(self, links, encapsulated, delay):
-        """Keep node listeners untouched, interpose only on the sending ports."""
+    def __init__(self, links, encapsulated, delay, ports=(0, 0)):
+        """Bind to fixed ports for C mission peers or ephemeral ports for Rust."""
         self.targets = [("127.0.0.1", int(links[i].split(":")[1])) for i in (1, 0)]
         self.sockets = []
-        for _ in self.targets:
+        for port in ports:
             sock = socket.socket(type=socket.SOCK_DGRAM)
-            sock.bind(("127.0.0.1", 0))
+            sock.bind(("127.0.0.1", port))
             self.sockets.append(sock)
         self.encapsulated = encapsulated
         self.delay = delay
@@ -115,7 +115,13 @@ class FirstHop:
                 "packet custody response:" in log_text(work / "source") and
                 "EPP test completed three messages" in log_text(work / "destination")):
             return False
-        path = work / "source" / "rust-bpnode.db"
+        self.check_source(work / "source" / "rust-bpnode.db", 3)
+        self.clean.set()
+        return True
+
+    @staticmethod
+    def check_source(path, count):
+        """A link receipt must leave every unacknowledged BP offer intact."""
         db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
         try:
             row = db.execute("""SELECT count(frame),
@@ -124,8 +130,6 @@ class FirstHop:
                 (SELECT count(*) FROM custody_protected_wire) FROM records""").fetchone()
         finally:
             db.close()
-        if row != (3, 3, 3, 3):
+        if row != (count,) * 4:
             raise AssertionError(f"premature custody release {row}")
         print(f"Retained {row} after selective repair and rejected CCS, restoring return path")
-        self.clean.set()
-        return True

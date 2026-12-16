@@ -3544,7 +3544,13 @@ fn stage_custody_reply(
         }
         // Publish no success before the SQLite transaction commits. A
         // failed admission closes this exchange without acknowledging it.
-        store.accept(&subject)?;
+        if bundle.creation_time_ms == 0 && protected_packet() {
+            // Packet peers may refresh Bundle Age and its CRC while the
+            // protected subject remains unchanged across LTP sessions.
+            store.accept_aged_delivery(wire, now)?;
+        } else {
+            store.accept(&subject)?;
+        }
         *reply = Some(signal);
         return Ok(());
     }

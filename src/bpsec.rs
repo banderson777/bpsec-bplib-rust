@@ -600,6 +600,23 @@ pub(crate) fn transit_age(wire: &[u8]) -> Result<Option<TransitAge>, &'static st
             layout.payload,
         )?;
     }
+    mutable_age(wire, layout)
+}
+
+/// Locate the age only after the destination has opened the protected
+/// bundle and removed its hop custody block. The transit parser above
+/// still requires a protected image for keyless forwarding.
+pub(crate) fn delivery_age(wire: &[u8]) -> Result<TransitAge, &'static str> {
+    let layout = parse_blocks(wire, Mode::Plain, None)?;
+    if layout.subject.creation_time_ms != 0 || layout.custody.is_some() {
+        return Err("expected clockless local data without custody metadata");
+    }
+    mutable_age(wire, layout)?.ok_or("clockless delivery requires Bundle Age")
+}
+
+/// Retain offsets for rebuilding the original age and CRC on a retry.
+fn mutable_age(wire: &[u8], layout: Layout<'_>) -> Result<Option<TransitAge>, &'static str> {
+    let mut result = None;
     for block in layout.extensions {
         let mut fields = &block[1..];
         if decode_uint(&mut fields, 0)? != 7 {
@@ -610,20 +627,20 @@ pub(crate) fn transit_age(wire: &[u8]) -> Result<Option<TransitAge>, &'static st
         let crc = Crc::decode(&mut fields, block[0] == 0x86)?;
         let mut data = bytes(&mut fields)?;
         let value = decode_uint(&mut data, 0)?;
-        if !data.is_empty() || value > layout.lifetime_ms {
-            return Err("invalid or expired transit age");
+        if !data.is_empty() || value > layout.lifetime_ms || result.is_some() {
+            return Err("invalid, duplicate or expired Bundle Age");
         }
         let start = block.as_ptr() as usize - wire.as_ptr() as usize;
-        return Ok(Some(TransitAge {
+        result = Some(TransitAge {
             value,
             start,
             len: block.len(),
             number,
             flags,
             crc,
-        }));
+        });
     }
-    Ok(None)
+    Ok(result)
 }
 
 /// Checked offsets are relative to the wire immediately following the frame ID.
@@ -1164,6 +1181,71 @@ mod tests {
         let opened = unprotect_for_delivery(&[1; 32], &encrypted).unwrap();
         assert_eq!(bundle_age_ms(&opened), Ok(Some(4)));
         assert_eq!(Bundle::decode_legacy_lab(&opened).unwrap(), bundle);
+    }
+
+    /// A clockless C retry can cross a CBOR width boundary and change
+    /// the age CRC. Reopen the receipt after consumption. Never deliver
+    /// twice, extend the lifetime, or mask a conflicting payload.
+    #[test]
+    fn clockless_local_custody_replay_restores_age_after_restart() {
+        use crate::host_custody::Store;
+        let opened = |age: u64, sequence: u64, payload: &[u8]| {
+            let bundle = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: Ipn(10, 0),
+                creation_time_ms: 0,
+                sequence,
+                lifetime_ms: 60_000,
+                payload,
+            };
+            let base = bundle.encode_with_custody(1, 2, Ipn(40, 0));
+            let offset = 1 + parse(&base).unwrap().primary.len();
+            let mut wire = base[..offset].to_vec();
+            let mut data = Vec::new();
+            encode_uint(&mut data, 0, age);
+            append_crc_block(&mut wire, 7, 3, 0, Crc::X25, &data);
+            wire.extend_from_slice(&base[offset..]);
+            let key = [23; 32];
+            unprotect_for_delivery(&key, &protect(&key, &wire).unwrap()).unwrap()
+        };
+        let mut suffix = [0u8; 16];
+        openssl::rand::rand_bytes(&mut suffix).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("bp-local-age-{:032x}", u128::from_be_bytes(suffix)));
+        let first = opened(5, 1, b"packet");
+        let receipt = {
+            let db = Store::open(&path).unwrap();
+            db.accept_aged_delivery(&first, 0).unwrap();
+            let frame = db.oldest().unwrap().unwrap();
+            let time = db.receipt_time_ms(&frame).unwrap().unwrap();
+            db.accept_aged_delivery(&opened(31000, 1, b"packet"), time + 31000)
+                .unwrap();
+            assert_eq!(&frame[16..], first);
+            assert_eq!(db.oldest().unwrap(), Some(frame.clone()));
+            db.release_local(&frame).unwrap();
+            time
+        };
+        {
+            let db = Store::open(&path).unwrap();
+            assert!(db
+                .accept_aged_delivery(&opened(30999, 1, b"packet"), receipt + 31000)
+                .is_err());
+            assert!(db
+                .accept_aged_delivery(&opened(45000, 1, b"changed"), receipt + 32000)
+                .is_err());
+            // The failed conflicting admission must not advance the ledger.
+            db.accept_aged_delivery(&opened(32000, 1, b"packet"), receipt + 32000)
+                .unwrap();
+            assert!(db
+                .accept_aged_delivery(&opened(33000, 1, b"packet"), receipt + 60000)
+                .is_err());
+            assert!(db.oldest().unwrap().is_none());
+            db.accept_aged_delivery(&opened(5, 2, b"packet"), receipt + 33000)
+                .unwrap();
+            assert!(db.oldest().unwrap().is_some());
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     /// A timestamped retry may advance age without changing the protected bytes.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise BSL and Rust BPSec together on five native direct-EPP nodes.
+"""Exercise BSL and Rust BPSec together on direct EPP, raw LTP or encapsulated LTP.
 
-Requires a C integration checkout and its --epp native build. The harness
+Build the C integration mission with the selected --epp and/or --ltp options. The harness
 creates private, temporary mission files. It never changes an installed core.
 """
 import argparse
@@ -18,9 +18,9 @@ import time
 from check_cfs_epp import build, drained
 
 
-def rust_host():
+def rust_host(ltp):
     """Locate the test-only file application built against the same native workers."""
-    cmd = ["cargo", "test", "--locked", "--no-default-features", "--features", "epp",
+    cmd = ["cargo", "test", "--locked", "--no-default-features", "--features", "epp,ltp" if ltp else "epp",
            "--example", "cfs_bpnode_app", "--no-run", "--message-format=json"]
     output = subprocess.check_output(cmd, cwd=Path(__file__).resolve().parents[1], text=True)
     return next(row["executable"] for row in map(json.loads, output.splitlines())
@@ -40,7 +40,8 @@ def run_case(args, mode, root):
     prepare(runtime, args.native, parts, 4096)
     rust = {"endpoints": {1: 0, 5: 2}, "relay": {4: 1}, "source": {1: 0}, "sink": {5: 2}}[mode]
     files = mode in ("source", "sink")
-    host = rust_host() if files else None
+    host = rust_host(args.ltp) if files else None
+    transport = "LTP" if args.ltp else "EPP"
     expected = [p.read_bytes() for p in sorted((runtime / "node1/input").glob("*.adu"))]
     if len(expected) != 4:
         raise RuntimeError("expected three segments and one end record")
@@ -91,6 +92,56 @@ def run_case(args, mode, root):
             time.sleep(.1)
         raise RuntimeError(f"{mode} timeout or core exit in {root}")
 
+    proxy = None
+    if args.disrupt:
+        from ltp_first_hop import FirstHop
+        # C sends to fixed ports. Move only the adjacent Rust listener,
+        # then route both halves of that one contact through the adapter.
+        if mode == "source":
+            proxy = FirstHop([addr(112), addr(2)], args.ltp == "epp", 1.3, (0, args.base + 12))
+        else:
+            proxy = FirstHop([addr(15), addr(105)], args.ltp == "epp", 1.3, (args.base + 5, 0))
+
+    def restart_file_endpoint():
+        """Stop only our test child after delivery. Reopen its original WAL
+        and keys without feeding the input again or changing the C neighbors."""
+        i = 1 if mode == "source" else 5
+        index = 5 - i
+        children[index].kill()
+        children[index].wait(5)
+        marker = nodes[i] / "endpoint-ready"
+        marker.unlink()
+        with (root / f"node{i}.log").open("ab") as log:
+            children[index] = subprocess.Popen(file_cmd, cwd=nodes[i], env=file_env,
+                                               stdout=log, stderr=subprocess.STDOUT)
+        wait(marker.exists)
+        print(f"Restarted Rust {mode} with original databases and no new input")
+
+    def retained():
+        """Require receiver delivery, link progress and failed MAC validation
+        before checking retention on the sending side of the mixed link."""
+        if proxy.error:
+            raise proxy.error
+        if not (proxy.damaged and proxy.repaired and len(proxy.acked) >= 4 and finished()):
+            return False
+        if mode == "source":
+            if "packet custody response:" not in text(1):
+                return False
+            proxy.check_source(nodes[1] / "rust-bpnode.db", len(expected))
+        else:
+            if "DEMO LTP rejected inbound CCS" not in text(4):
+                return False
+            n = custody_count(runtime, 4)
+            if n is None:
+                return False
+            if n != len(expected):
+                raise RuntimeError(f"C retained {n} of {len(expected)} after invalid MAC")
+            print(f"C retained {n} after selective repair and rejected CCS")
+        if args.restart:
+            restart_file_endpoint()
+        proxy.clean.set()
+        return True
+
     children = []
     try:
         for i in range(5, 0, -1):
@@ -110,6 +161,20 @@ def run_case(args, mode, root):
                 else:
                     env["RUST_BPNODE_EPP_BCB_KEY_FILE"] = str(nodes[i] / "video.key")
                 prefix = "RUST_BPNODE_EPP_"
+                if args.ltp:
+                    # Match the C linear mission's engine numbers. The relay
+                    # has a separate upstream listener and return outduct.
+                    env = {k.replace(prefix, "RUST_BPNODE_LTP_"): v for k, v in env.items()}
+                    prefix = "RUST_BPNODE_LTP_"
+                    if args.ltp == "udp":
+                        del env["RUST_BPNODE_EPP"]
+                    engine = 2097152 + i
+                    env.update(RUST_BPNODE_LTP_ENGINE_ID=str(engine),
+                               RUST_BPNODE_LTP_PEER_ID=str(engine - 1 if i == 5 else engine + 1),
+                               RUST_BPNODE_LTP_PEER_IP="127.0.0.1",
+                               RUST_BPNODE_LTP_MAX_SEGMENT_BYTES="256")
+                    if i == 4:
+                        env["RUST_BPNODE_LTP_UPSTREAM_PEER_ID"] = str(engine - 1)
             else:
                 env.update(BPNODE_DEMO_NODE=str(i), BPNODE_DEMO_PORT_BASE=str(args.base),
                            BPNODE_DEMO_EPP="1")
@@ -117,11 +182,32 @@ def run_case(args, mode, root):
                     env["BPNODE_DEMO_APPEND_AUTHTAG"] = "1"
                 if i == 5 and args.drop_ccs:
                     env["BPNODE_DEMO_DROP_CCS"] = "1"
-                prefix = "BPNODE_DEMO_EPP_"
+                prefix = f"BPNODE_DEMO_{transport}_"
+                if args.ltp:
+                    if args.ltp == "udp":
+                        del env["BPNODE_DEMO_EPP"]
+                    env.update(BPNODE_DEMO_LTP="1", BPNODE_LTP_MAX_SEGMENT_BYTES="256")
+            if proxy and i in rust:
+                env.update(RUST_BPNODE_LISTEN=addr(112 if i == 1 else 105),
+                           RUST_BPNODE_PEER=proxy.address(0 if i == 1 else 1),
+                           RUST_BPNODE_LTP_ONE_WAY_LIGHT_TIME_MS="1300",
+                           RUST_BPNODE_LTP_PROCESSING_MARGIN_MS="500",
+                           RUST_BPNODE_LTP_MAX_RETRIES="1",
+                           RUST_BPNODE_CUSTODY_RETRY_MS="18000")
+            if proxy and i == (2 if mode == "source" else 4):
+                contact = 0 if i == 2 else 1
+                env[f"BPNODE_LTP_ONE_WAY_LIGHT_TIME_MS_{contact}"] = "1300"
+                env[f"BPNODE_LTP_PROCESSING_MARGIN_MS_{contact}"] = "500"
+                env[f"BPNODE_LTP_MAX_RETRIES_{contact}"] = "1"
             if i > 1:
                 env[prefix+"UPSTREAM_BIB_KEY_FILE"] = str(root / f"hop{i-1}")
             if i < 5:
                 env[prefix+"DOWNSTREAM_BIB_KEY_FILE"] = str(root / f"hop{i}")
+            if files and i in rust:
+                file_cmd = ["stdbuf", "-oL", "-eL", *cmd]
+                file_env = env.copy()
+                file_env["TEST_MIXED_RESUME"] = "1"
+                env.pop("TEST_MIXED_RESUME", None)
             with (root / f"node{i}.log").open("wb") as log:
                 children.append(subprocess.Popen(["stdbuf", "-oL", "-eL", *cmd], cwd=nodes[i],
                                                  env=env, stdout=log, stderr=subprocess.STDOUT))
@@ -131,6 +217,8 @@ def run_case(args, mode, root):
             wait(lambda: (("RUST_BPNODE: command pipe ready" in text(i) and
                            (i != 5 or "EPP test subscriber ready" in text(i))) if i in rust else
                           f"DEMO node={i} recovered " in text(i)))
+        if proxy:
+            wait(retained, 45)
         wait(lambda: finished() and all(empty(i) for i in nodes), args.timeout)
         if mode == "sink":
             if [p.read_bytes() for p in sorted(nodes[5].glob("record-*.adu"))] != expected:
@@ -142,9 +230,13 @@ def run_case(args, mode, root):
         if args.append_tag and "DEMO BCB source appended" not in text(1):
             raise RuntimeError("source never used appended tag")
         for i in nodes.keys() - rust.keys():
-            if i > 1 and "DEMO EPP signed CCS" not in text(i):
+            if f"DEMO {transport} authenticated custody enabled" not in text(i):
+                raise RuntimeError(f"missing C custody policy at {i}")
+            if args.ltp and (("DEMO EPP enabled for LTP segments" in text(i)) != (args.ltp == "epp")):
+                raise RuntimeError(f"wrong C LTP framing at {i}")
+            if i > 1 and f"DEMO {transport} signed CCS" not in text(i):
                 raise RuntimeError(f"missing C signing at {i}")
-            if i < 5 and "DEMO EPP verified CCS" not in text(i):
+            if i < 5 and f"DEMO {transport} verified CCS" not in text(i):
                 raise RuntimeError(f"missing C verification at {i}")
     except Exception:
         for i in nodes:
@@ -168,11 +260,14 @@ def run_case(args, mode, root):
             except subprocess.TimeoutExpired:
                 c.kill()
                 c.wait()
+        if proxy:
+            proxy.close()
     if files and any(children[5-i].returncode != 0 for i in rust):
         raise RuntimeError("Rust file endpoint failed or did not shut down cleanly")
     if not all(empty(i) for i in nodes):
         raise RuntimeError("outstanding custody after shutdown")
-    print(f"PASS: Rust {mode} with C peers, signed custody, exact delivery and zero outstanding custody")
+    link = f"LTP/{args.ltp}" if args.ltp else "direct EPP"
+    print(f"PASS: Rust {mode} with C peers, signed custody, exact delivery and zero outstanding custody ({link})")
 
 
 def main():
@@ -180,15 +275,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("integration", type=Path)
     parser.add_argument("native", type=Path)
+    parser.add_argument("--ltp", choices=("udp", "epp"),
+                        help="Use 256-byte red data segments, raw UDP or EPI 1")
     parser.add_argument("--base", type=int, default=28600)
     parser.add_argument("--timeout", type=int, default=70)
     parser.add_argument("--case", choices=("endpoints", "relay", "source", "sink", "all"), default="all")
     parser.add_argument("--evidence", type=Path, help="fresh private directory containing keys and logs")
+    parser.add_argument("--restart", action="store_true",
+                        help="With --disrupt, crash and restart the Rust file endpoint before recovery")
+    parser.add_argument("--disrupt", action="store_true",
+                        help="Delay the mixed hop 1300 ms each way, lose a segment and corrupt CCS HMACs")
     parser.add_argument("--drop-ccs", action="store_true", help="withhold one C sink acknowledgment")
     parser.add_argument("--append-tag", action="store_true", help="use the second C BCB tag layout")
     args = parser.parse_args()
     # Restrict the generated key files even when the invoking shell uses 022.
     os.umask(0o077)
+    if args.restart and not args.disrupt:
+        parser.error("--restart requires --disrupt")
+    if args.disrupt and (not args.ltp or args.case not in ("source", "sink") or args.drop_ccs):
+        parser.error("--disrupt requires --ltp and a single Rust endpoint without --drop-ccs")
+    if args.disrupt and args.base > 65423:
+        parser.error("leave 112 ports above the disrupted case base")
     if args.drop_ccs and args.case not in ("relay", "source"):
         parser.error("--drop-ccs requires a C sink")
     if args.append_tag and args.case not in ("relay", "sink"):

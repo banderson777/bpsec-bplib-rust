@@ -115,6 +115,6 @@ The disrupted runs used 500 ms margin, one additional LTP retry and a
 receipt counts in source, relay and destination outbox/inbox pairs
 (3/0, 3/3 and 0/3) and zero frames, retries, offer peers, protected images,
 pending acceptances and handoffs in every store. This establishes a
-three-node Rust host result. Protected C/Rust LTP interoperability, restart
-during a disrupted exchange, independent contact gates and real AOS/USLP
-bearers still require verification.
+three-node Rust host result. See [the mixed C/Rust mission](ltp-interop.md)
+for additional LTP interoperability and endpoint restart tests. Independent
+contact gates and real AOS/USLP bearers still require verification.

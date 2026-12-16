@@ -1069,6 +1069,50 @@ impl Store {
         let Some(age) = crate::bpsec::transit_age(&frame[ID_BYTES..]).map_err(invalid)? else {
             return Ok(());
         };
+        let key = key.try_into().expect("frame ID");
+        self.restore_age(frame, key, age)?;
+        Ok(())
+    }
+
+    /// Admit one already authenticated, clockless local delivery. A C
+    /// custodian advances Bundle Age on retries. Bind the receipt to the
+    /// nonfragmented BP source and creation tuple, then compare the complete
+    /// opened image with only the age restored. A retry after application
+    /// consumption must regenerate a CCS without republishing the payload.
+    pub fn accept_aged_delivery(&self, wire: &[u8], now_ms: u64) -> io::Result<()> {
+        let age = crate::bpsec::delivery_age(wire).map_err(invalid)?;
+        let b = crate::bundle::Bundle::decode_legacy_lab(wire).map_err(invalid)?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"native-clockless-delivery-v1");
+        for n in [b.source.0, b.source.1, b.creation_time_ms, b.sequence] {
+            hasher.update(n.to_be_bytes());
+        }
+        let digest = hasher.finalize();
+        let key: [u8; ID_BYTES] = digest[..ID_BYTES].try_into().expect("frame ID");
+        let mut frame = [key.as_slice(), wire].concat();
+        let _writer = self.writer()?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        let original = self.restore_age(&mut frame, key, age)?;
+        // The peer's new age and the time since our first receipt overlap.
+        // Check each bound independently instead of counting residence twice.
+        let receipt = self.receipt_time_ms(&frame)?.unwrap_or(now_ms);
+        if original.saturating_add(now_ms.saturating_sub(receipt)) > b.lifetime_ms {
+            return Err(invalid("expired clockless custody replay"));
+        }
+        self.record_frame(&frame, true)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// Share the durable age ledger with transit. The surrounding admission
+    /// transaction rolls back an age advance on any digest or expiry failure.
+    fn restore_age(
+        &self,
+        frame: &mut Vec<u8>,
+        key: [u8; ID_BYTES],
+        age: crate::bpsec::TransitAge,
+    ) -> io::Result<u64> {
         let value = age.value.to_be_bytes();
         let original: [u8; 8] = self
             .0
@@ -1085,7 +1129,7 @@ impl Store {
         if original != value {
             age.restore(frame, ID_BYTES, u64::from_be_bytes(original));
         }
-        Ok(())
+        Ok(u64::from_be_bytes(original))
     }
 
     /// Atomically accept transit custody, stage the upstream signal, and queue forwarding.

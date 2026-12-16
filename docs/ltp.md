@@ -1,5 +1,6 @@
 # Optional LTP convergence layer
 
+For protected transfers and signed custody, see [C and Rust interoperability](ltp-interop.md).
 For one LTP segment per CCSDS packet, see [EPP configuration and tests](epp.md).
 
 The Linux C and Rust builds leave Licklider Transmission Protocol (LTP)

@@ -58,6 +58,13 @@ The all-feature release regression passed 217 tests with five separately
 driven cases ignored. The native example also passed with LTP alone,
 LTP plus EPP, EPP alone and STCP alone.
 
+## Mixed protected LTP custody
+
+[Five-node build, matrix, acceptance criteria and results](docs/ltp-interop.md)
+cover both C/Rust directions, paired endpoints and Rust transit. The
+clockless delivery regression checks increasing Bundle Age across restart,
+age rollback, content conflicts, expiration and distinct sequence numbers.
+
 ## Optional LTP/UDP tests
 
 See [builds, lab assumptions and reproduction steps](docs/ltp.md). Run

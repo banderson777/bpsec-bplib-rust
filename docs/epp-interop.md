@@ -52,9 +52,9 @@ The C endpoints use `video.key`. Rust endpoints use
 the complete key set for the node. Omitting both preserves the old
 unsigned CCS mode. Configure all participants together. The C bridge
 rejects unsupported combinations including the lunar topology, PQ,
-plaintext sink, combined BIB/BCB data and LTP. Its BIB processing is
-specific to this mission's direct EPP channel. Other transports keep
-their existing policy.
+plaintext sink and combined BIB/BCB data. LTP requires a separate
+[protected LTP configuration](ltp-interop.md), including for EPI 1.
+Only complete BP bundles enter the shared custody security policy.
 
 For Rust, `RUST_BPNODE_EPP_RELAY_NODE` is 20 on the source, 40 at
 the destination, and 40 when running the final relay itself. Only that
