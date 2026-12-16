@@ -72,6 +72,7 @@ pub struct Bundle<'a> {
     pub source: Ipn,
     /// None encodes dtn:none, distinct from ipn:0.0.
     pub report_to: Option<Ipn>,
+    /// Milliseconds since the DTN epoch, or zero for a clockless source.
     pub creation_time_ms: u64,
     /// Disambiguates bundles from the same source with equal creation times.
     pub sequence: u64,
@@ -187,6 +188,7 @@ impl<'a> Bundle<'a> {
         self.encode_profile(Crc::X25, Crc::X25, &[], 0)
     }
 
+    /// Encode both blocks with CRC-16 and set the payload block processing flags.
     pub fn encode_with_payload_flags(&self, flags: u64) -> Vec<u8> {
         let mut wire = vec![0x9f];
         self.append_primary(&mut wire, Crc::X25, 0);
@@ -387,6 +389,7 @@ impl<'a> Bundle<'a> {
         Ok((bundle, custody))
     }
 
+    /// Decode legacy data and return the primary block processing flags alongside it.
     pub fn decode_legacy_data_with_flags(wire: &'a [u8]) -> Result<(Self, u64), &'static str> {
         let bundle = Self::decode_legacy_lab(wire)?;
         let mut fields = &wire[3..];

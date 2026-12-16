@@ -34,5 +34,6 @@ jobs:
         run: |
           cargo test --locked --workspace --all-features --all-targets --no-fail-fast
           cargo test --locked --workspace --all-features --doc
+          RUSTDOCFLAGS="-D missing-docs -D rustdoc::broken_intra_doc_links" cargo doc --locked --all-features --no-deps --lib
           cargo build --locked --all-features --example full_endpoint --example verify_package
           python3 examples/check_endpoint_ack.py "$CARGO_TARGET_DIR/debug/examples/full_endpoint" --pq

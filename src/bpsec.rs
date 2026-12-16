@@ -1672,6 +1672,7 @@ mod parameter_tests {
     }
 }
 
+/// Read the destination after relay parsing, without decrypting the payload.
 pub fn forwarding_destination(wire: &[u8]) -> Result<Ipn, &'static str> {
     Ok(parse_relay(wire)?.destination)
 }
