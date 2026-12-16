@@ -121,3 +121,7 @@ required-features = ["pq"]
 [[example]]
 name = "mixed_cla_peer"
 required-features = ["stcp", "tcpcl", "ltp", "epp"]
+
+[[example]]
+name = "lunar_ltp_peer"
+required-features = ["ltp", "epp"]

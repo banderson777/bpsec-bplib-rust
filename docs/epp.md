@@ -19,8 +19,8 @@ Use the [mixed C and Rust guide](epp-interop.md) for encrypted traffic, signed c
   representation. A received bundle still has to pass normal BP processing.
 * [CCSDS 734.1-B-1 B2](https://ccsds.org/Pubs/734x1b1.pdf#page=56)
   maps one LTP segment to EPI 1. Wrap data segments, reports and report
-  acknowledgments individually. The current LTP profile sends one red
-  data segment per BP bundle. Never send a bare LTP segment to an EPP peer.
+  acknowledgments individually. [Segmented LTP](ltp-lunar.md) carries a
+  bundle in one or more red data segments. Never send a bare LTP segment to an EPP peer.
 * Encode the **total** length in network byte order using the shortest
   valid header. Payloads of 1–253, 254–65,531 and 65,532–4,294,967,287
   octets use 2, 4 and 8 header octets respectively. The upper boundary

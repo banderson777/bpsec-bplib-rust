@@ -32,31 +32,70 @@ pub(super) fn channel() -> io::Result<Arc<epp::Channel>> {
     Ok(link)
 }
 
+/// Load the primary packet contact once per worker. Invalid values fail
+/// startup rather than falling back to the one-second laboratory interval.
+#[cfg(feature = "ltp")]
+fn ltp_options() -> io::Result<ltp::Options> {
+    let read = |name: &str, default: u32| -> io::Result<u32> {
+        match std::env::var(format!("RUST_BPNODE_LTP_{name}")) {
+            Ok(s) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => {
+                s.parse().map_err(io::Error::other)
+            }
+            Err(std::env::VarError::NotPresent) => Ok(default),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    };
+    let o = ltp::Options::default();
+    ltp::Options {
+        one_way_ms: read("ONE_WAY_LIGHT_TIME_MS", o.one_way_ms)?,
+        margin_ms: read("PROCESSING_MARGIN_MS", o.margin_ms)?,
+        checkpoint_ms: read("CHECKPOINT_TIMEOUT_MS", 0)?,
+        report_ms: read("REPORT_TIMEOUT_MS", 0)?,
+        max_retries: read("MAX_RETRIES", o.max_retries)?,
+        segment_bytes: read("MAX_SEGMENT_BYTES", o.segment_bytes as u32)? as usize,
+        sessions: read("MAX_ACTIVE_SESSIONS", o.sessions as u32)? as usize,
+        suspend: match read("SUSPEND_ON_CONTACT_LOSS", 1)? {
+            0 => false,
+            1 => true,
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        },
+    }
+    .resolve()
+}
+
 /// Select one service at startup. A missing engine denotes direct BP.
 /// EPI 1 is only available when LTP and EPP are both compiled.
 enum Outbound {
     #[cfg(feature = "epp")]
     Direct(Arc<epp::Channel>),
     #[cfg(feature = "ltp")]
-    Reliable(SocketAddrV4, u64, bool),
+    Reliable(SocketAddrV4, u64, bool, ltp::Options),
 }
 
 impl Outbound {
     /// Keep the local channel handoff distinct from the LTP report exchange.
-    fn submit(&self, wire: &[u8]) -> io::Result<()> {
+    fn submit(
+        &self,
+        wire: &[u8],
+        _stop: &mpsc::Receiver<()>,
+        _stopping: &mut bool,
+    ) -> io::Result<()> {
         match self {
             #[cfg(feature = "epp")]
             Self::Direct(link) => link.send(wire),
             #[cfg(feature = "ltp")]
-            Self::Reliable(peer, engine, false) => {
-                ltp::send(*peer, *engine, wire, Duration::from_secs(1))
+            Self::Reliable(peer, engine, epp, options) => {
+                ltp::transfer(*peer, *engine, wire, *epp, *options, || {
+                    if !matches!(_stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                        *_stopping = true;
+                        ltp::Availability::Stop
+                    } else if contact_open(PRIMARY_CONTACT) {
+                        ltp::Availability::Open
+                    } else {
+                        ltp::Availability::Paused
+                    }
+                })
             }
-            #[cfg(all(feature = "ltp", feature = "epp"))]
-            Self::Reliable(peer, engine, true) => {
-                ltp::send_epp(*peer, *engine, wire, Duration::from_secs(1))
-            }
-            #[cfg(all(feature = "ltp", not(feature = "epp")))]
-            Self::Reliable(_, _, true) => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 }
@@ -76,7 +115,10 @@ impl Inbound {
             #[cfg(feature = "epp")]
             Self::Direct(link, buf) => link.poll(buf, admit),
             #[cfg(feature = "ltp")]
-            Self::Reliable(rx) => rx.poll(admit),
+            Self::Reliable(rx) => {
+                rx.set_available(contact_open(PRIMARY_CONTACT));
+                rx.poll(admit)
+            }
         }
     }
 }
@@ -96,13 +138,14 @@ pub(super) fn sender(
         #[cfg(feature = "epp")]
         (None, true, _) => Outbound::Direct(channel()?),
         #[cfg(feature = "ltp")]
-        (Some(id), encap, peer) => Outbound::Reliable(peer, id, encap),
+        (Some(id), encap, peer) => Outbound::Reliable(peer, id, encap, ltp_options()?),
         _ => return Err(io::ErrorKind::Unsupported.into()),
     };
     workers.start("bpnode-packet-out".into(), move |stop| {
         let mut seen = 0;
         let mut idle = Duration::ZERO;
         while events::SEND.wait(&stop, &mut seen, pacing, idle) {
+            let mut stopping = false;
             let result = (|| {
                 if !contact_open(PRIMARY_CONTACT) {
                     return Ok(false);
@@ -116,11 +159,14 @@ pub(super) fn sender(
                 }
                 let wire = &frame[16..];
                 store.check_ltp_send(&frame)?;
-                link.submit(wire)?;
+                link.submit(wire, &stop, &mut stopping)?;
                 store.complete_ltp(&frame)?;
                 count_transfer(&EGRESS_TOTALS, wire.len());
                 Ok(true)
             })();
+            if stopping {
+                break;
+            }
             idle = if matches!(result, Ok(true)) {
                 Duration::ZERO
             } else {
@@ -150,7 +196,7 @@ pub(super) fn receiver(
                 .map_err(io::Error::other)?
                 .parse()
                 .map_err(io::Error::other)?;
-            let induct = if encap {
+            let mut induct = if encap {
                 #[cfg(feature = "epp")]
                 {
                     ltp::Receiver::bind_epp(local, ip, engine)?
@@ -162,6 +208,7 @@ pub(super) fn receiver(
             } else {
                 ltp::Receiver::bind(local, ip, engine)?
             };
+            induct.configure(ltp_options()?)?;
             Inbound::Reliable(induct)
         }
         _ => return Err(io::ErrorKind::Unsupported.into()),

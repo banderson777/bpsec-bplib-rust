@@ -17,34 +17,44 @@ Use assigned engine numbers on operational networks. The examples use
 private engine numbers. A sender uses a fresh UDP source port for each
 block. Permit replies to that port.
 
-* One encoded BP bundle of 1–17,000 bytes occupies a single all-red data
-  segment (type 3, checkpoint, end of red part and end of block). The
-  offset and triggering report number are zero. No extension fields are used.
-  The host's local queue identifier is never sent.
-* The induct checks the configured engine and source IP, then hands the
-  block to its local admission function. Only a successful admission
-  generates a reception report (type 8). The report contains one claim
-  covering the whole block. The sender checks the peer socket, session,
-  checkpoint, serial and exact range, then sends a report ACK (type 9).
-* The native workers allow one second per attempt and up to two checkpoint
-  retries. They reuse the same session and bytes. The receiver keeps the
-  last accepted checkpoint in volatile memory and repeats its report on
-  identical retries. It retries an unacknowledged report twice at one-second
-  intervals while polled. Poll regularly and keep worker pacing well below
-  the timeout. The sender may take about three seconds to finish a failed
-  exchange. A later queue retry can start a new session.
-* An LTP report records link reception. BP custody release still requires
-  its own valid custody signal or expiration. The in-memory duplicate
-  check covers the most recent session only. BP replay handling remains
-  necessary after restart, delayed duplicates or lost acknowledgments.
-* This profile has **no LTP segmentation or reassembly**, partial reception
-  reports, green segments, cancellation exchange, timer suspension across
-  loss of contact, aggregation or LTP authentication extensions. A full-size
-  lab bundle needs a large MTU or IP fragmentation. For a 1,500-byte IPv4
-  path use at most 1,376 encoded bytes as a conservative starting limit
-  (20 IP, 8 UDP and 96 reserved LTP header bytes). Account for tunnels too.
-  The one-second native timers target short lab links. Do not assume a
-  lunar propagation delay or a lossy long-haul link will work with them.
+* One encoded bundle (1–17,000 bytes) is one all-red LTP block. BP
+  fragmentation is unchanged. Ordinary segments carry offset and length
+  (type 0). Only the last segment is the end-of-red-part and end-of-block
+  checkpoint (type 3). Each segment, including control traffic, travels in
+  one UDP datagram or one EPI 1 encapsulation packet on the lab channel.
+* Receivers check the engine, source IP, session and source port. The
+  byte map accepts reordering and identical overlaps. Inconsistent overlap
+  cannot overwrite received data. No wire length selects an allocation.
+  Capacity applies per induct. An incomplete session holds its slot until
+  completion, cancellation or inactivity. At capacity, the oldest completed
+  receipt can be replaced. A new session cannot evict an incomplete one.
+* An incomplete checkpoint elicits a type 8 report of contiguous received
+  ranges. After checking the scope, session, checkpoint and nonoverlapping
+  claims, the sender acknowledges the report (type 9) and resends gaps.
+  The final repair segment is a type 1 checkpoint referencing the report
+  that requested the repair. A timer expiry repeats only the checkpoint.
+  The receiver repeats a cached report for a matching duplicate checkpoint.
+  Only successful local admission authorizes a complete positive report.
+* Transfers use one synchronous report covering [0, EOB) with up to 136
+  coalesced claims. A 64-byte sender limit needs at most 266 data segments
+  and 133 disjoint runs for this block ceiling. The peers do not implement
+  multi-report partitioning, green data, LTP authentication extensions,
+  aggregation, persistent mid-block recovery or arbitrary external LTP
+  profiles. Control datagrams can exceed a small data segment limit.
+* Checkpoint or repair exhaustion produces a sender cancel (CS, type 12).
+  Its acknowledgment (CAS, type 13) stops cleanup retries. An expired
+  incomplete receive session sends a best-effort receiver cancel (CR,
+  type 14). A live sender returns CAR (type 15). Teardown can interrupt
+  cleanup. Application rejection withholds a positive report. A link
+  failure leaves the caller responsible for a later fresh session.
+  Receiver state is volatile, so BP replay protection remains necessary.
+  A link report never authorizes BP custody release.
+* The C `BP_LtpTransfer` and Rust `ltp::transfer` APIs implement this
+  configurable profile. Existing `BP_LtpSend`, `BP_LtpSendEpp`,
+  `ltp::send` and `ltp::send_epp` callers retain their explicit timeout
+  and single-segment behavior. Configure both inducts as well as senders.
+* Use the [lunar replay and configuration guide](ltp-lunar.md) for
+  per-contact timer calculations, link-state cues and test results.
 * Engine IDs and address checks do not authenticate a peer. Use an isolated
   network and a separately validated security policy. The C five-node lab
   retains its existing BSL transforms. The Rust native LTP endpoint handles

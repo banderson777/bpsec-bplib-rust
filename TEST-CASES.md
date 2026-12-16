@@ -52,10 +52,16 @@ space-link and provider tests still needed.
 
 See [builds, lab assumptions and reproduction steps](docs/ltp.md). Run
 `cargo test --locked --no-default-features --features ltp --lib ltp::tests`
-on Linux. The four tests require no external peer.
+on Linux. Eight library tests require no external peer. The
+[28-case mixed matrix and native delayed custody replay](docs/ltp-lunar.md)
+use the matching C integration checkout.
 
 | Test | Expected result |
 | --- | --- |
+| `lunar_timer_limits` | Derive both intervals, honor an independent override and reject overflow, invalid segment sizes and unbounded slots. |
+| `report_gap_bounds` | Return exact gaps and reject overlapping, truncated, out-of-range or checkpoint-excluding claims. |
+| `overlap_bound_and_cancel` | At one session, reject conflicting bytes and competing incomplete admission. Release the slot after cancellation. |
+| `stopped_during_blackout` | Terminate promptly on a hard stop while suspended with a 60-second interval. |
 | `segment_vectors_and_bounds` | Exact SDNV bytes and boundary round trips. Reject malformed and mismatched reports. |
 | `retry_after_refusal_at_maximum_size` | Refuse the initial 17,000-byte block, then accept the retransmission. Reject larger blocks. |
 | `replay_keeps_serial_and_does_not_readmit` | Reuse the same report after a duplicate. A report ACK cancels the timer. Reject conflicting data. |
