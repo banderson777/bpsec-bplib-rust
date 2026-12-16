@@ -140,7 +140,9 @@ fn invalid_input_and_malformed_device_output_are_rejected() {
     let bib = session.bind(1, Integrity).unwrap();
     let bcb = session.bind(2, Confidentiality).unwrap();
     assert!(bib.verify(b"", &[0; 63]).is_err());
-    assert!(bcb.decrypt(&[], &[0; 11], &[], &[0; 16]).is_err());
+    for n in [7, 8, 11, 13, 16, 17] {
+        assert!(bcb.decrypt(&[], &vec![0; n], b"data", &[4; 16]).is_err());
+    }
     assert!(bcb.decrypt(&[], &[0; 12], &[], &[0; 17]).is_err());
     assert!(driver.0.lock().unwrap().calls.is_empty());
     driver.0.lock().unwrap().malformed = true;

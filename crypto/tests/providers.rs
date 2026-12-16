@@ -68,6 +68,12 @@ fn token_gcm_framing_and_failed_authentication() {
     let token = Pkcs11CryptoProvider::new(TestToken);
     let key = token.bind(2, Confidentiality).unwrap();
     let sealed = key.encrypt(b"header", b"abc").unwrap();
+    for size in [8, 16] {
+        assert_eq!(
+            key.decrypt(b"header", &vec![1; size], b"xyz", &[3; 16]),
+            Err("unsupported device IV length")
+        );
+    }
     assert_eq!(sealed.ciphertext, b"xyz");
     assert_eq!(sealed.tag, [3; 16]);
     assert_eq!(
@@ -110,6 +116,24 @@ mod software {
             }
         }
         fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn receive_iv_policy_rejects_out_of_range_lengths_before_opening() {
+        let key = Software::generate(Confidentiality).unwrap();
+        for size in [0, 7, 17, 32] {
+            assert_eq!(
+                key.decrypt(&[], &vec![0; size], &[], &[0; 16]),
+                Err("invalid IV")
+            );
+        }
+        #[cfg(windows)]
+        for size in [8, 16] {
+            assert_eq!(
+                key.decrypt(&[], &vec![0; size], &[], &[0; 16]),
+                Err("unsupported ring IV length")
+            );
+        }
     }
 
     #[test]

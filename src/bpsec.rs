@@ -408,7 +408,7 @@ fn bcb_fields(mut data: &[u8], target: u8, source: Ipn) -> Result<(&[u8], &[u8])
         }
     }
     let iv = iv
-        .filter(|v| (8..=16).contains(&v.len()))
+        .filter(|v| bpsec_crypto::GCM_IV_LENGTHS.contains(&v.len()))
         .ok_or("invalid BCB IV")?;
     if variant.unwrap_or(3) != 3 || scope.unwrap_or(7) != 7 {
         return Err("BCB parameters do not match endpoint policy");

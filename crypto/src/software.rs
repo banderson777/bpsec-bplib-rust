@@ -111,14 +111,15 @@ mod platform {
         pub(crate) fn decrypt(
             &self,
             aad: &[u8],
-            iv: &[u8; 12],
+            iv: &[u8],
             ct: &[u8],
             tag: &[u8; 16],
         ) -> Result<Vec<u8>> {
+            let iv = iv.try_into().map_err(|_| "unsupported ring IV length")?;
             let mut data = ct.to_vec();
             data.extend(tag);
             let result = self.aes()?.open_in_place(
-                aead::Nonce::assume_unique_for_key(*iv),
+                aead::Nonce::assume_unique_for_key(iv),
                 aead::Aad::from(aad),
                 &mut data,
             );
@@ -176,7 +177,7 @@ mod platform {
         pub(crate) fn decrypt(
             &self,
             aad: &[u8],
-            iv: &[u8; 12],
+            iv: &[u8],
             ct: &[u8],
             tag: &[u8; 16],
         ) -> Result<Vec<u8>> {

@@ -34,6 +34,8 @@ The default BCB APIs use CRC-free ciphertext. Only the explicit `protect_legacy_
 
 ### Local testing
 
+All providers generate 12-byte AES-GCM IVs and 16-byte tags. On receipt the BCB parser and key handle accept IVs from 8 through 16 bytes. The OpenSSL software provider authenticates the full IV at every length in that range. Windows ring and the current device interface, including PKCS #11, require exactly 12 bytes. Unsupported lengths fail without padding, truncation or fallback. Use 12-byte IVs when sending to these endpoints.
+
 The default `software` feature retains the host and cFE lab workflows. The [software provider](crypto/src/software.rs) uses ring on Windows and OpenSSL on other targets. It reads exactly 64 binary bytes for integrity and 32 for confidentiality. Short, trailing, missing and unreadable data fail. Hex text and newline termination are unsupported. Public test vectors have dedicated constructors, including the short RFC Appendix A.1 example.
 
 ```rust
@@ -78,6 +80,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 
 - [Provider tests](crypto/tests/providers.rs) exercise key-file sizes, generated keys, authenticated data, token permissions, verify-only dispatch and tag framing.
 - [Boundary tests](tests/crypto_boundary.rs) use a test-only mock to check call order, role separation, revocation, malformed output, IV collisions, mixed sessions and failure before delivery. Compile-fail doctests cover raw keys, debug output and key export.
+- [IV compatibility tests](tests/standards_profiles.rs) cover both tag placements at every receive length, mixed IV lengths in a combined bundle and rejection of modified inputs. Regenerate the checked-in public vectors with `python3 tests/fixtures/generate_gcm_iv.py` using `cbor2` and `cryptography`.
 - [Profile tests](tests/bpsec_profile.rs) include independent BCB and combined fixtures. The combined fixture uses the public relay vectors, the Python reference peer's wire logic, a small deterministic CBOR encoder and Node's AES-GCM implementation. It can be verified offline with Rust alone.
 - [Host task](examples/host_bib.rs) runs the same exchange function as the cFE shim. Build with `cargo build --example host_bib`. Set `RUST_BPSEC_BIB_KEY_FILE` on both sides and add both `RUST_BPSEC_EXPERIMENTAL_COMBINED=1` and `RUST_BPSEC_BCB_KEY_FILE` for experimental combined mode. Run the destination with `RUST_BPSEC_BIB_ROLE=destination`. Give the source the printed loopback address in `RUST_BPSEC_BIB_PEER` and use role `source`. For rejection use a different integrity file and role `source-expect-rejection`.
 - On a configured cFS host, run the [native exchange harness](examples/check_cfs_bib.sh) and [five-node harness](examples/check_bpsec_five_node.sh). Before deployment repeat the device tests with the actual token or mission driver, including logout, key rotation, concurrent sends, restart and token removal.

@@ -16,6 +16,10 @@ pub enum Usage {
     Confidentiality,
 }
 
+/// RFC 9173 receive range in bytes. Providers may support a subset.
+/// Encryption always generates a 96-bit IV.
+pub const GCM_IV_LENGTHS: std::ops::RangeInclusive<usize> = 8..=16;
+
 pub struct Sealed {
     pub iv: [u8; 12],
     pub ciphertext: Vec<u8>,
@@ -129,12 +133,19 @@ impl KeyHandle {
         }
         Ok(sealed)
     }
+    /// Authenticate with the complete received IV. Device sessions require
+    /// exactly 96 bits and never retry unsupported inputs in software.
     pub fn decrypt(&self, aad: &[u8], iv: &[u8], ct: &[u8], tag: &[u8]) -> Result<Vec<u8>> {
         self.require(Usage::Confidentiality)?;
-        let iv = iv.try_into().map_err(|_| "invalid IV")?;
+        if !GCM_IV_LENGTHS.contains(&iv.len()) {
+            return Err("invalid IV");
+        }
         let tag = tag.try_into().map_err(|_| "invalid tag")?;
         let plain = match &self.backend {
-            Backend::Device(d, id) => d.decrypt(*id, aad, iv, ct, tag),
+            Backend::Device(d, id) => {
+                let iv = iv.try_into().map_err(|_| "unsupported device IV length")?;
+                d.decrypt(*id, aad, iv, ct, tag)
+            }
             #[cfg(feature = "software")]
             Backend::Software(k) => k.decrypt(aad, iv, ct, tag),
         }?;

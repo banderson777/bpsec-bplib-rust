@@ -14,6 +14,7 @@ use bpsec_bplib_rust::{
 fn vector(name: &str) -> Vec<u8> {
     let hex = include_str!("fixtures/ccsds-vectors.txt")
         .lines()
+        .chain(include_str!("fixtures/gcm-iv.txt").lines())
         .filter_map(|line| line.split_once(' '))
         .find(|(id, _)| *id == name)
         .unwrap()
@@ -65,6 +66,58 @@ fn independent_rfc9173_scope_seven_vectors() {
         }
     }
     assert_ne!(bcb.protect(&plain).unwrap(), bcb.protect(&plain).unwrap());
+}
+
+/// Independent AES-GCM inputs from fixtures/generate_gcm_iv.py. Exercise
+/// the full wire decoder, provider dispatch, authentication and delivery.
+#[cfg(feature = "software")]
+#[test]
+fn gcm_iv_lengths_with_detached_and_appended_tags() {
+    let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+    let profile = Profile::select(Some(&key), None).unwrap();
+    let plain = vector("plain");
+    for n in 8..=16 {
+        for layout in ["detached", "appended"] {
+            let name = format!("{layout}-{n}");
+            let mut wire = vector(&name);
+            let result = profile.accept(&wire);
+            if cfg!(windows) && n != 12 {
+                assert!(result.is_err(), "{name}");
+                continue;
+            }
+            let opened = result.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                Bundle::decode(&opened).unwrap(),
+                Bundle::decode(&plain).unwrap()
+            );
+            // Last byte before the break is ciphertext or the appended tag.
+            let last = wire.len() - 2;
+            wire[last] ^= 1;
+            assert!(profile.accept(&wire).is_err(), "{name}");
+        }
+    }
+}
+
+#[cfg(feature = "software")]
+#[test]
+fn combined_gcm_iv_lengths_authenticate_both_targets() {
+    use bpsec_bplib_rust::experimental_combined;
+    let aes = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+    let mac = bpsec_crypto::SoftwareCryptoProvider::ion_vector();
+    let mut wire = vector("combined-8-16");
+    let open = |data: &[u8]| experimental_combined::open(data, &mac, &aes, Ipn(10, 0));
+    if cfg!(windows) {
+        assert!(open(&wire).is_err());
+        return;
+    }
+    assert_eq!(open(&wire).unwrap(), vector("plain"));
+    for iv in [&[0xb1; 8][..], &[0xb2; 16][..]] {
+        let start = wire.windows(iv.len()).position(|w| w == iv).unwrap();
+        let last = start + iv.len() - 1;
+        wire[last] ^= 1;
+        assert!(open(&wire).is_err());
+        wire[last] ^= 1;
+    }
 }
 
 /// Exercise both identifier alternatives, sparse dispositions, explicit
