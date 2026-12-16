@@ -1621,6 +1621,18 @@ fn send_connected_frame(
     // a renewable idle budget and an absolute contact lifetime.
     socket.set_nodelay(true)?;
     let probe = rolling.map(|_| socket.try_clone()).transpose()?;
+    // Winsock can keep a duplicated socket alive past the contact deadline.
+    // Signal EOF even on early return, after the session releases its stream.
+    #[cfg(windows)]
+    struct EndContact<'a>(&'a std::net::TcpStream);
+    #[cfg(windows)]
+    impl Drop for EndContact<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Write);
+        }
+    }
+    #[cfg(windows)]
+    let _end_contact = probe.as_ref().map(EndContact);
     let lifetime = rolling.map_or(timeout, |w| w.lifetime);
     let end = Instant::now() + lifetime;
     let exchange = Mutex::new(Instant::now() + timeout);
@@ -5383,14 +5395,7 @@ mod tests {
                         probe
                             .set_read_timeout(Some(Duration::from_secs(2)))
                             .unwrap();
-                        // Interrupted contacts can end with a reset on Winsock.
-                        // No further offer or timeout is acceptable.
-                        match probe.peek(&mut [0]) {
-                            Ok(0) => {}
-                            #[cfg(windows)]
-                            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
-                            other => panic!("{mode}: expected contact close, got {other:?}"),
-                        }
+                        assert_eq!(probe.peek(&mut [0]).unwrap(), 0);
                     }
                     _ => {} // Disconnect with subjects 0 and 2 unconfirmed.
                 }
