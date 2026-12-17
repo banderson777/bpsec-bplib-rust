@@ -105,6 +105,8 @@ The scratch-only [probe](probe.py) takes thread-local snapshots in the instrumen
 
 Run at the desired candidate revision in a full Linux clone with Rust, Python 3, Git, Bash, GNU tools, OpenSSL development files, pkg-config and a C compiler. The launcher builds committed HEAD. Use a new private directory on local disk. Avoid live workloads sharing the volume during measurement.
 
+The launcher exports the complete source tree for each revision. Both builds disable default features and use TCPCL as their only transport. The baseline at `30d2de1` uses `tcpcl`. The candidate uses `software,tcpcl` to enable the software provider for the test keys. The hosted comparison also runs on pull requests to `main` that change this launcher, its workflow or a Cargo manifest.
+
 ```sh
 study=docs/validation/2026-12-12-native-custody
 cargo fetch --locked
