@@ -46,7 +46,6 @@ python3 "$study/probe.py" "$d"
     echo "online_cpus=$(nproc)"
     df -T -k "$d" | tail -1 | awk '{print "trial_fs=" $2, "available_KiB=" $5}'
 } >> "$d/environment.txt"
-features=tcpcl
 sed -n '/^python3 .*trace.py.*label/,/^    trial=/ { /^    trial=/!p; }' "$new/replay.sh" > "$d/build.sh"
 # Separate Cargo fingerprints. Archive timestamps can predate a shared
 # target, causing the second example to link against the first arm's library.
@@ -55,8 +54,14 @@ grep -Fq -- '--target-dir "$d/$label/target"' "$d/build.sh"
 for label in before after; do
     mkdir "$d/$label"
     ref=$baseline
-    if [[ $label == after ]]; then ref=HEAD; fi
-    git archive "$ref" Cargo.toml Cargo.lock src examples tests | tar -x -C "$d/$label"
+    # The baseline predates the software provider feature. Both hosts use TCPCL only.
+    features=tcpcl
+    if [[ $label == after ]]; then
+        ref=HEAD
+        features=software,tcpcl
+    fi
+    # Include each revision's workspace members and transitive path dependencies.
+    git archive "$ref" | tar -x -C "$d/$label"
     source "$d/build.sh"
     test -x "$d/$label-host"
     sha256sum "$d/$label-host" | cut -d' ' -f1 > "$d/$label.sha256"
