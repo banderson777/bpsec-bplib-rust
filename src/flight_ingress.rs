@@ -55,7 +55,7 @@ mod tests {
         let mut bundle = Bundle {
             source: Ipn(42, 3),
             destination: Ipn(43, 3),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 123_456,
             sequence: 7,
             lifetime_ms: 60_000,
@@ -66,7 +66,7 @@ mod tests {
         let frame = store.oldest().unwrap().unwrap();
         assert_eq!(&frame[16..], bundle.encode_with_crc32c());
         let reporting = Bundle {
-            report_to: Ipn(42, 0),
+            report_to: Some(Ipn(42, 0)),
             ..bundle
         };
         assert_eq!(

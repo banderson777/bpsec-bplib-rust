@@ -172,16 +172,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("invalid test configuration".into());
     }
-    let key = if node == 10 || node == 50 {
-        fs::read("key")?
+    use bpsec_crypto::{SoftwareCryptoProvider, Usage};
+    let key;
+    let profile = if node == 10 || node == 50 {
+        let usage = match service.as_str() {
+            "bib" => Usage::Integrity,
+            "bcb" => Usage::Confidentiality,
+            _ => return Err("invalid mode".into()),
+        };
+        key = SoftwareCryptoProvider::load("key", usage)?;
+        Some(match usage {
+            Usage::Integrity => Profile::Integrity(&key),
+            Usage::Confidentiality => Profile::Confidentiality(&key),
+        })
     } else {
-        Vec::new()
-    };
-    let profile = match (service.as_str(), key.len()) {
-        ("bib", 64) => Some(Profile::Integrity(key.as_slice().try_into()?)),
-        ("bcb", 32) => Some(Profile::Confidentiality(key.as_slice().try_into()?)),
-        (_, 0) if node != 10 && node != 50 => None,
-        _ => return Err("invalid key or mode".into()),
+        None
     };
     let mut incoming = open(input, node, base, false)?;
     let mut outgoing = open(output, node, base, true)?;

@@ -11,7 +11,7 @@ BPNODE_PROFILE ?= dev
 BPNODE_PAUSE ?= 1
 BPNODE_STCP ?= 1
 BPNODE_TCPCL ?= 1
-BPNODE_FEATURES := --no-default-features
+BPNODE_FEATURES := --no-default-features --features software
 ifeq ($(BPNODE_PAUSE),1)
 BPNODE_FEATURES += --features pause
 else ifneq ($(BPNODE_PAUSE),0)
@@ -54,18 +54,21 @@ BPNODE_LINK := -Wl,--version-script=examples/bpnode.exports,--gc-sections,-s
 else
 $(error BPNODE_PROFILE must be dev, release or compact)
 endif
+# The suite can reuse Cargo objects while keeping each module and log isolated.
+BPSEC_ARCHIVE_DIR ?= $(RUST_TARGET_DIR)
 
 ifndef CFE_FLAGS
-$(error Set CFE_FLAGS to the generated sample_app.dir/flags.make)
+$(error Set CFE_FLAGS to the generated native application flags.make)
 endif
 include $(CFE_FLAGS)
 
 .PHONY: cfs_stcp_app
 cfs_stcp_app:
-	$(CARGO) build --locked $(BPNODE_FEATURES) --example cfs_stcp_app --target-dir "$(RUST_TARGET_DIR)"
+	mkdir -p "$(RUST_TARGET_DIR)"
+	$(CARGO) build --locked $(BPNODE_FEATURES) --example cfs_stcp_app --target-dir "$(BPSEC_ARCHIVE_DIR)"
 	$(CC) $(C_DEFINES) $(C_INCLUDES) $(C_FLAGS) -shared \
 		-o "$(RUST_TARGET_DIR)/rust_stcp_app.so" examples/cfs_stcp_app.c \
-		"$(RUST_TARGET_DIR)/debug/examples/libcfs_stcp_app.a" -lpthread -ldl -lm -lssl -lcrypto
+		"$(BPSEC_ARCHIVE_DIR)/debug/examples/libcfs_stcp_app.a" -lpthread -ldl -lm -lssl -lcrypto
 
 .PHONY: cfs_bpnode_app
 cfs_bpnode_app:

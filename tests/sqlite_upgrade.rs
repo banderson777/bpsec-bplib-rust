@@ -38,7 +38,8 @@ fn existing_custody_database() {
     let bundle = Bundle {
         source: Ipn(10, 1),
         destination: Ipn(50, 1),
-        report_to: Ipn(0, 0),
+        // This fixture is also compiled against the pre-upgrade writer.
+        report_to: Ipn(0, 0).into(),
         creation_time_ms: base,
         sequence: 7,
         lifetime_ms: 3_600_000,

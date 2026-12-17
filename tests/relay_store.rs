@@ -12,7 +12,7 @@ impl TestDirectory {
     /// Creates a unique scratch directory for a filesystem-backed store test.
     fn new() -> Self {
         let mut nonce = [0; 16];
-        openssl::rand::rand_bytes(&mut nonce).unwrap();
+        bpsec_crypto::SoftwareCryptoProvider::random(&mut nonce).unwrap();
         let path = std::env::temp_dir().join(format!(
             "rust-relay-store-{:032x}",
             u128::from_be_bytes(nonce)
@@ -33,7 +33,11 @@ impl Drop for TestDirectory {
 fn protected() -> Vec<u8> {
     let source =
         Bundle::decode_legacy_lab(include_bytes!("fixtures/legacy-bpnode-data.cbor")).unwrap();
-    protect(&[5; 32], &source.encode_with_custody(7, 3, Ipn(20, 0))).unwrap()
+    protect(
+        &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+        &source.encode_with_custody(7, 3, Ipn(20, 0)),
+    )
+    .unwrap()
 }
 
 const DOWNSTREAM: CustodyTransfer = CustodyTransfer {
@@ -54,7 +58,11 @@ fn pending_volume_validates_each_wire_image() {
         Bundle::decode_legacy_lab(include_bytes!("fixtures/legacy-bpnode-data.cbor")).unwrap();
     let mut total = 0;
     for n in [1, 24, 256] {
-        let wire = protect(&[5; 32], &source.encode_with_custody(7, n, Ipn(20, 0))).unwrap();
+        let wire = protect(
+            &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+            &source.encode_with_custody(7, n, Ipn(20, 0)),
+        )
+        .unwrap();
         let record = store
             .accept(
                 &wire,
@@ -102,7 +110,11 @@ fn recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries() {
         io::ErrorKind::InvalidData
     );
     assert_eq!(recovered.pending().unwrap(), [retry]);
-    assert!(unprotect(&[5; 32], &record.wire).is_ok());
+    assert!(unprotect(
+        &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+        &record.wire
+    )
+    .is_ok());
 }
 
 /// Require durable persistence before the relay can promise custody.
@@ -158,7 +170,10 @@ fn acceptance_survives_restart_without_requeuing_upstream_retries() {
     );
     let accepted = path.join("20-0-7-3.accepted");
     // Recreate the crash window after linking acceptance but before cleanup.
+    #[cfg(not(windows))]
     fs::hard_link(&accepted, path.join("20-0-7-3.pending")).unwrap();
+    #[cfg(windows)]
+    fs::copy(&accepted, path.join("20-0-7-3.pending")).unwrap();
     #[cfg(feature = "pause")]
     assert_eq!(restarted.pending_wire_bytes().unwrap(), 0);
     assert!(restarted.pending().unwrap().is_empty());
@@ -181,7 +196,10 @@ fn expired_terminal_record_suppresses_interrupted_pending_cleanup() {
     let store = RelayStore::open(&path).unwrap();
     let record = store.accept(&wire, DOWNSTREAM).unwrap();
     let pending = path.join("20-0-7-3.pending");
+    #[cfg(not(windows))]
     fs::hard_link(&pending, pending.with_extension("expired")).unwrap();
+    #[cfg(windows)]
+    fs::copy(&pending, pending.with_extension("expired")).unwrap();
     drop(store);
 
     let reopened = RelayStore::open(&path).unwrap();
@@ -225,9 +243,13 @@ fn restores_combined_c_bundle_and_releases_matched_custody() {
         std::slice::from_ref(&record)
     );
     let forwarded = bpsec::prepare_forwarding(&record.wire, 6, 1000).unwrap();
-    let (plain, age) =
-        experimental_combined::open_for_delivery(&forwarded, &[5; 64], &[6; 32], Ipn(10, 0))
-            .unwrap();
+    let (plain, age) = experimental_combined::open_for_delivery(
+        &forwarded,
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0,
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+        Ipn(10, 0),
+    )
+    .unwrap();
     assert_eq!(age, Some(10));
     assert_eq!(
         Bundle::decode(&plain).unwrap().payload,
@@ -311,7 +333,8 @@ fn downstream_refusal_preserves_custody_across_restart() {
     assert_eq!(signals.len(), 1);
     assert!(!signals[0].accepted);
     assert_eq!(signals[0].sequence_id, DOWNSTREAM.sequence_id);
-    assert_eq!(signals[0].ranges, [4..=4]);
+    assert_eq!(signals[0].ranges.len(), 1);
+    assert_eq!(signals[0].ranges[0], 4..=4);
     assert!(!store.acknowledge(&record, &signals).unwrap());
 
     // A single CCS can contain both dispositions, but overlapping claims
@@ -341,11 +364,29 @@ fn relay_limit_survives_restart_and_expiry() {
     let a = protected();
     let source =
         Bundle::decode_legacy_lab(include_bytes!("fixtures/legacy-bpnode-data.cbor")).unwrap();
-    let b = protect(&[5; 32], &source.encode_with_custody(7, 4, Ipn(20, 0))).unwrap();
+    let b = protect(
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+        &source.encode_with_custody(7, 4, Ipn(20, 0)),
+    )
+    .unwrap();
     let record = open().accept(&a, DOWNSTREAM).unwrap();
     assert_eq!(open().accept(&a, DOWNSTREAM).unwrap(), record);
     assert!(open().accept(&b, DOWNSTREAM).is_err());
     open().expire(&record).unwrap();
     assert!(open().accept(&b, DOWNSTREAM).is_err());
     assert_eq!(open().expired().unwrap(), [DOWNSTREAM]);
+}
+#[test]
+fn publish_new_never_replaces_a_committed_record() {
+    use bpsec_bplib_rust::relay_store::publish_new;
+    let temp = TestDirectory::new();
+    let staged = temp.0.join("staged");
+    let final_path = temp.0.join("record");
+    fs::write(&staged, b"original").unwrap();
+    publish_new(&staged, &final_path).unwrap();
+    assert!(!staged.exists());
+    fs::write(&staged, b"conflict").unwrap();
+    assert!(publish_new(&staged, &final_path).is_err());
+    assert_eq!(fs::read(final_path).unwrap(), b"original");
+    assert_eq!(fs::read(staged).unwrap(), b"conflict");
 }

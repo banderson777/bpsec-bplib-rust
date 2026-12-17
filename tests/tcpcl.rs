@@ -404,7 +404,7 @@ fn forwards_ten_mib_encoded_bundle_and_rejects_one_extra_byte() {
         Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 100,
             sequence: 1,
             lifetime_ms: 10000,

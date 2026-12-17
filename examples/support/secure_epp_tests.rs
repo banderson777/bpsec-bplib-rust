@@ -50,6 +50,7 @@ fn node() {
     }
     assert!(RustBpNode_StartEgress());
     assert!(RustBpNode_StartIngress());
+    fs::write("ready", []).unwrap();
     if p.role == Role::Source && !Path::new("fed").exists() {
         let send = |data: &[u8]| unsafe { RustBpNode_Admit(data.as_ptr(), data.len(), 10, 50) };
         assert!(!send(&vec![1; MAX_BUNDLE]));
@@ -116,6 +117,7 @@ impl Nodes {
                 thread::sleep(Duration::from_millis(10));
             }
             fs::remove_file(dir.join("stop")).unwrap();
+            fs::remove_file(dir.join("ready")).unwrap();
         }
         self.0.clear();
     }
@@ -157,6 +159,10 @@ fn protected_chain() {
     ] {
         fs::write(root.join(name), key).unwrap();
     }
+    use bpsec_crypto::{SoftwareCryptoProvider as Software, Usage};
+    let payload_key = Software::load(root.join("payload"), Usage::Confidentiality).unwrap();
+    let macs =
+        ["first", "second"].map(|name| Software::load(root.join(name), Usage::Integrity).unwrap());
     let mut original = std::collections::BTreeMap::new();
     let mut replayed = std::collections::BTreeSet::new();
     let mut rejected = [0; 2];
@@ -198,6 +204,18 @@ fn protected_chain() {
             nodes.0.push((dir, cmd.spawn().unwrap()));
         }
         let start = Instant::now();
+        // Forward only after every UDP port is bound. Winsock reports an ICMP
+        // port-unreachable from early sends on the shim's next receive.
+        for (dir, child) in &mut nodes.0 {
+            while !dir.join("ready").exists() {
+                assert!(child.try_wait().unwrap().is_none(), "worker exited");
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{dir:?} not ready"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
         loop {
             for (_, c) in &mut nodes.0 {
                 assert!(c.try_wait().unwrap().is_none(), "worker exited");
@@ -219,9 +237,12 @@ fn protected_chain() {
                 if from == addr[2 * i] {
                     let ct = bpsec::custody_transfer(wire).unwrap().unwrap();
                     assert_eq!(ct.admin, Ipn([10, 20][i], 0));
-                    let opened =
-                        bpsec::unprotect_for_pair_delivery(&[17; 32], wire, lunar_pair().unwrap())
-                            .unwrap();
+                    let opened = bpsec::unprotect_for_pair_delivery(
+                        &payload_key,
+                        wire,
+                        lunar_pair().unwrap(),
+                    )
+                    .unwrap();
                     let b = decode_local_data(&opened).unwrap();
                     assert_eq!(b.payload, payload(b.payload[0]));
                     assert!(!wire
@@ -237,10 +258,10 @@ fn protected_chain() {
                     s.send_to(data, addr[2 * i + 1]).unwrap();
                 } else {
                     assert_eq!(from, addr[2 * i + 1]);
-                    let mac = [if i == 0 { 21 } else { 22 }; 64];
+                    let mac = &macs[i];
                     verify_payload_bib_with_scope(
                         wire,
-                        &mac,
+                        mac,
                         Ipn([20, 50][i], 0),
                         IntegrityScope::FULL,
                     )
@@ -283,7 +304,15 @@ fn protected_chain() {
         nodes.stop();
         // Do not forward packets from the old socket generation after restart.
         for s in &shims {
-            while s.recv_from(&mut [0; 1]).is_ok() {}
+            // A short receive buffer returns WSAEMSGSIZE instead of truncating.
+            let mut buf = [0; MAX_BUNDLE + 9];
+            loop {
+                match s.recv_from(&mut buf) {
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
         }
     }
     assert!(!root.join("destination/duplicate").exists());
@@ -306,7 +335,7 @@ fn subject() -> (Vec<u8>, CustodyTransfer) {
     let wire = Bundle {
         source: Ipn(10, 1),
         destination: Ipn(50, 1),
-        report_to: Ipn(0, 0),
+        report_to: Some(Ipn(0, 0)),
         creation_time_ms: 1000,
         lifetime_ms: 300_000,
         sequence: 23,
@@ -323,7 +352,7 @@ fn only_a_fresh_signed_acceptance_for_an_actual_offer_releases() {
     let (frame, transfer) = subject();
     let db = Store::open(Path::new(":memory:")).unwrap();
     db.accept(&frame).unwrap();
-    let mac = [19; 64];
+    let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
     let local = Ipn(10, 0);
     let peer = Ipn(50, 0);
     let p = Plan {
@@ -343,7 +372,14 @@ fn only_a_fresh_signed_acceptance_for_an_actual_offer_releases() {
     assert!(db.is_pending(&frame).unwrap());
     assert!(db.arm_peer_offer(&frame, "ipn:50.0", 1200, 2200).unwrap());
     assert!(signal(&db, &p, &mac, &ok, 1201).is_err());
-    assert!(signal(&db, &p, &[7; 64], &signed, 1201).is_err());
+    assert!(signal(
+        &db,
+        &p,
+        &bpsec_crypto::SoftwareCryptoProvider::ion_vector(),
+        &signed,
+        1201
+    )
+    .is_err());
     assert!(signal(&db, &p, &mac, &signed, u64::MAX).is_err());
     assert!(signal(
         &db,
@@ -381,7 +417,7 @@ fn only_a_fresh_signed_acceptance_for_an_actual_offer_releases() {
 fn admission_failures_are_atomic() {
     let (frame, ct) = subject();
     let db = Store::open(Path::new(":memory:")).unwrap();
-    let key = [9; 32];
+    let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
     let wire = bpsec::protect(&key, &frame[16..]).unwrap();
     let mut p = Plan {
         role: Role::Destination,
@@ -394,11 +430,11 @@ fn admission_failures_are_atomic() {
     // The C primary names the administrative EID of the data source.
     // No other Report-to endpoint is allowed, even on authenticated input.
     let mut metadata = bpsec::protected_custody_metadata(&wire).unwrap();
-    metadata.report_to = Ipn(10, 0);
+    metadata.report_to = Some(Ipn(10, 0));
     assert!(p.check(&metadata).is_ok());
-    metadata.report_to = Ipn(11, 0);
+    metadata.report_to = Some(Ipn(11, 0));
     assert!(p.check(&metadata).is_err());
-    metadata.report_to = Ipn(10, 0);
+    metadata.report_to = Some(Ipn(10, 0));
     metadata.creation_time_ms = 0;
     metadata.payload = b"clockless";
     let clockless = metadata.encode_with_custody_crc32c(ct);
@@ -409,7 +445,14 @@ fn admission_failures_are_atomic() {
     assert!(p.check(&metadata).is_err());
     p.role = Role::Destination;
     assert!(accept(&db, &p, Some(&key), &frame[16..], 1200).is_err());
-    assert!(accept(&db, &p, Some(&[5; 32]), &wire, 1200).is_err());
+    assert!(accept(
+        &db,
+        &p,
+        Some(&bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1),
+        &wire,
+        1200
+    )
+    .is_err());
     assert!(accept(&db, &p, Some(&key), &wire, 301001).is_err());
     let mut bad = wire.clone();
     let index = bad.len() - 2;

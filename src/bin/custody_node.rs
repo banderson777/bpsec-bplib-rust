@@ -78,8 +78,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 #[cfg(feature = "pause")]
                 {
                     use std::time::Instant;
-                    let mut routes = vec![(peer, policy, (Instant::now(), Duration::ZERO))];
-                    if let Some(p) = policy {
+                    let mut routes = vec![(peer, policy.clone(), (Instant::now(), Duration::ZERO))];
+                    if let Some(p) = policy.clone() {
                         if let Some((other, node)) = p.alternate {
                             if other == peer || node == p.downstream {
                                 return Err("alternate must be a distinct peer".into());
@@ -96,7 +96,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             .iter_mut()
                             .find(|(_, _, (since, delay))| since.elapsed() >= *delay)
                         {
-                            match out.forward_controlled(*addr, timeout, *profile) {
+                            match out.forward_controlled(*addr, timeout, profile.clone()) {
                                 Ok((true, delay)) => *ready = (Instant::now(), delay),
                                 Ok((false, _)) => thread::sleep(Duration::from_millis(100)),
                                 Err(err) => {
@@ -143,7 +143,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             store.receive_controlled(
                                 stream,
                                 timeout,
-                                policy,
+                                policy.clone(),
                                 &mut ingress,
                                 sequence,
                                 &mut limiter,

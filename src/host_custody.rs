@@ -3,7 +3,6 @@
 #[cfg(feature = "stcp")]
 use crate::connection::StcpConnection;
 use rusqlite::{params, Connection, OptionalExtension};
-use sha2::{Digest, Sha256};
 #[cfg(feature = "stcp")]
 use std::net::{SocketAddr, TcpStream};
 use std::{io, path::Path, time::Duration};
@@ -213,6 +212,26 @@ impl Store {
         .map_err(io::Error::other)
     }
 
+    /// Visit admitted IDs and frame digests in commit order, including released
+    /// frames. A single-writer source can validate its session before draining.
+    pub fn visit_receipts(
+        &self,
+        mut visit: impl FnMut([u8; ID_BYTES], [u8; 32]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT id,digest FROM records ORDER BY sequence")
+            .map_err(io::Error::other)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(io::Error::other)?;
+        for row in rows {
+            let (id, digest) = row.map_err(io::Error::other)?;
+            visit(id, digest)?;
+        }
+        Ok(())
+    }
+
     /// Return the first durable receipt time, when available for the stored frame.
     pub fn receipt_time_ms(&self, frame: &[u8]) -> io::Result<Option<u64>> {
         self.0
@@ -290,7 +309,7 @@ impl Store {
     /// transit admission, which must commit the handoff before acknowledging.
     fn record_frame(&self, frame: &[u8], keep_payload: bool) -> io::Result<()> {
         let key = id(frame)?;
-        let digest = Sha256::digest(frame);
+        let digest = bpsec_crypto::sha256(frame);
         let inserted = self
             .0
             .prepare_cached(
@@ -740,7 +759,7 @@ impl Store {
                 Self::exchange(peer, timeout, &frame)?;
                 accepted.push((
                     frame[..ID_BYTES].try_into().unwrap(),
-                    Sha256::digest(&*frame).into(),
+                    bpsec_crypto::sha256(&frame),
                 ));
             }
             Ok(())
@@ -1082,6 +1101,7 @@ impl Store {
     pub fn accept_aged_delivery(&self, wire: &[u8], now_ms: u64) -> io::Result<()> {
         let age = crate::bpsec::delivery_age(wire).map_err(invalid)?;
         let b = crate::bundle::Bundle::decode_legacy_lab(wire).map_err(invalid)?;
+        use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(b"native-clockless-delivery-v1");
         for n in [b.source.0, b.source.1, b.creation_time_ms, b.sequence] {

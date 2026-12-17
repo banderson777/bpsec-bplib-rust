@@ -1,13 +1,15 @@
 //! Rust source for a finite legacy five-node lab run.
 
 use bpsec_bplib_rust::{
-    bpsec::{protect, unprotect},
+    bpsec::{protect_rfc9173, unprotect_rfc9173},
     bundle::{Bundle, Ipn},
     connection::DeadlineStream,
     custody::decode_ccs_bundle,
     experimental_combined,
+    relay_store::{publish_new, sync_directory},
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
 };
+use bpsec_crypto::KeyHandle;
 use std::{
     fs,
     io::{self, Write},
@@ -22,11 +24,10 @@ pub fn send_run(
     key_path: &Path,
     port: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let key: [u8; 32] = fs::read(key_path)?
-        .try_into()
-        .map_err(|_| "expected a 32-byte key")?;
+    let key =
+        bpsec_crypto::SoftwareCryptoProvider::load(key_path, bpsec_crypto::Usage::Confidentiality)?;
     let integrity = std::env::var_os("RUST_BPSEC_BIB_KEY_FILE")
-        .map(super::bib_exchange::read_key::<64>)
+        .map(|p| bpsec_crypto::SoftwareCryptoProvider::load(p, bpsec_crypto::Usage::Integrity))
         .transpose()?;
     // Do not infer the experimental combined profile from a
     // second key file. Both choices must agree before loading staged ADUs.
@@ -45,7 +46,7 @@ pub fn send_run(
     let mut contact = None;
     let outbox = input.with_file_name("protected-outbox");
     match fs::create_dir(&outbox) {
-        Ok(()) => fs::File::open(input.parent().ok_or("missing run directory")?)?.sync_all()?,
+        Ok(()) => sync_directory(input.parent().ok_or("missing run directory")?)?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error.into()),
     }
@@ -75,7 +76,7 @@ pub fn send_run(
         let bundle = Bundle {
             destination: Ipn(50, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(10, 0),
+            report_to: Some(Ipn(10, 0)),
             creation_time_ms,
             sequence: sequence as u64,
             lifetime_ms: 3_600_000,
@@ -90,7 +91,7 @@ pub fn send_run(
         let marker = outbox.join(format!("{sequence:08}.accepted"));
         let identity = format!("ipn:20.0 ipn:10.0 {creation_time_ms} {sequence}\n");
         let mut evidence = format!("CCS2 {identity}").into_bytes();
-        evidence.extend(openssl::sha::sha256(&plain));
+        evidence.extend(bpsec_crypto::sha256(&plain));
         if observe_custody {
             if let Some(can_reclaim) =
                 check_acceptance(&marker, &artifact, &evidence, &identity, &key, &plain)?
@@ -139,7 +140,7 @@ pub fn send_run(
             }) {
                 return Err("legacy CCS did not accept the expected custody sequence".into());
             }
-            evidence.extend(openssl::sha::sha256(&protected));
+            evidence.extend(bpsec_crypto::sha256(&protected));
             publish(&marker, &evidence)?;
             if reclaim_custody {
                 reclaim(&artifact)?;
@@ -203,7 +204,7 @@ fn check_acceptance(
     artifact: &Path,
     evidence: &[u8],
     identity: &str,
-    key: &[u8; 32],
+    key: &KeyHandle,
     plain: &[u8],
 ) -> Result<Option<bool>, Box<dyn std::error::Error>> {
     let saved = match fs::read(marker) {
@@ -216,7 +217,7 @@ fn check_acceptance(
         .filter(|digest| digest.len() == 32);
     if let Some(digest) = modern {
         match fs::read(artifact) {
-            Ok(wire) if openssl::sha::sha256(&wire) == digest => (),
+            Ok(wire) if bpsec_crypto::sha256(&wire) == digest => (),
             Ok(_) => return Err("protected artifact does not match custody marker".into()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error.into()),
@@ -224,8 +225,8 @@ fn check_acceptance(
     } else {
         let wire = fs::read(artifact)?;
         let mut legacy = format!("CCS1 {identity}").into_bytes();
-        legacy.extend(openssl::sha::sha256(&wire));
-        if saved != legacy || unprotect(key, &wire)? != plain {
+        legacy.extend(bpsec_crypto::sha256(&wire));
+        if saved != legacy || unprotect_rfc9173(key, &wire)? != plain {
             return Err("custody acceptance evidence mismatch".into());
         }
     }
@@ -245,14 +246,14 @@ fn reclaim(artifact: &Path) -> io::Result<()> {
 
 /// Flushes the directory entry containing the given outbox path.
 fn sync_parent(path: &Path) -> io::Result<()> {
-    fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+    sync_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
 }
 
 /// Reuses a protected artifact or durably publishes it before transport starts.
 fn staged_bundle(
     path: &Path,
-    key: &[u8; 32],
-    integrity: Option<&[u8; 64]>,
+    key: &KeyHandle,
+    integrity: Option<&KeyHandle>,
     expected_plain: &[u8],
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     match fs::read(path) {
@@ -261,7 +262,7 @@ fn staged_bundle(
                 let plain = experimental_combined::open(&wire, integrity, key, Ipn(10, 0))?;
                 Bundle::decode(&plain)? == Bundle::decode(expected_plain)?
             } else {
-                unprotect(key, &wire)? == expected_plain
+                unprotect_rfc9173(key, &wire)? == expected_plain
             };
             if !matches {
                 return Err("protected outbox entry does not match staged ADU".into());
@@ -273,7 +274,7 @@ fn staged_bundle(
             let wire = if let Some(integrity) = integrity {
                 experimental_combined::seal(expected_plain, integrity, key, Ipn(10, 0))?
             } else {
-                protect(key, expected_plain)?
+                protect_rfc9173(key, expected_plain)?
             };
             publish(path, &wire)?;
             Ok(wire)
@@ -292,8 +293,8 @@ fn publish(path: &Path, wire: &[u8]) -> io::Result<()> {
     let result = (|| -> io::Result<()> {
         file.write_all(wire)?;
         file.sync_all()?;
-        fs::hard_link(&temporary, path)?;
-        fs::remove_file(&temporary)?;
+        drop(file);
+        publish_new(&temporary, path)?;
         sync_parent(path)
     })();
     if result.is_err() {

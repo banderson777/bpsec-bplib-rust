@@ -1,6 +1,7 @@
 //! Durable BPv7 administrative report collection for the IPN lab profile.
 
 use crate::bundle::{decode_uint, Bundle, Ipn};
+use crate::relay_store::sync_directory;
 #[cfg(feature = "tcpcl")]
 use crate::{
     connection::DeadlineStream,
@@ -42,7 +43,7 @@ fn create_archive_directory(directory: &Path) -> io::Result<()> {
             .parent()
             .ok_or_else(|| io::Error::other("missing filesystem root"))?;
     }
-    let mut builder = fs::DirBuilder::new();
+    let builder = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
     for path in missing.into_iter().rev() {
@@ -51,13 +52,13 @@ fn create_archive_directory(directory: &Path) -> io::Result<()> {
                 return Err(error);
             }
         }
-        File::open(path.parent().expect("missing directory has a parent"))?.sync_all()?;
+        sync_directory(path.parent().expect("missing directory has a parent"))?;
     }
     if !absolute.is_dir() {
         return Err(io::Error::other("archive path must be a directory"));
     }
     if let Some(parent) = absolute.canonicalize()?.parent() {
-        File::open(parent)?.sync_all()?;
+        sync_directory(parent)?;
     }
     Ok(())
 }
@@ -93,7 +94,7 @@ impl ReportArchive {
     pub fn save(&self, wire: &[u8]) -> io::Result<PathBuf> {
         let suffix = verify_report(wire, self.endpoint)?;
         let mut random = [0; 16];
-        openssl::rand::rand_bytes(&mut random).map_err(io::Error::other)?;
+        bpsec_crypto::random(&mut random).map_err(io::Error::other)?;
         let id = u128::from_be_bytes(random);
         let temporary = self.directory.join(format!(".report-{id:032x}"));
         use sha2::{Digest, Sha256};
@@ -150,7 +151,7 @@ impl ReportArchive {
         let cleanup = fs::remove_file(&temporary);
         result?;
         cleanup?;
-        File::open(&self.directory)?.sync_all()?;
+        sync_directory(&self.directory)?;
         Ok(published)
     }
 }
@@ -181,9 +182,7 @@ pub fn verify_report(wire: &[u8], endpoint: Ipn) -> io::Result<&'static str> {
         crate::bundle::decode_ipn(&mut fields).map_err(invalid)?;
         let reporter = crate::bundle::decode_ipn(&mut fields).map_err(invalid)?;
         let path = Path::new(&directory).join(format!("{}-{}.key", reporter.0, reporter.1));
-        let key: [u8; 64] = fs::read(path)?
-            .try_into()
-            .map_err(|_| invalid("invalid reporter key length"))?;
+        let key = load_report_key(&path)?;
         plain = crate::bib::verify_payload_bib_with_scope(
             wire,
             &key,
@@ -290,6 +289,20 @@ fn serve_connections(
     })
 }
 
+fn load_report_key(path: &Path) -> io::Result<bpsec_crypto::KeyHandle> {
+    let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
+    #[cfg(feature = "software")]
+    {
+        bpsec_crypto::SoftwareCryptoProvider::load(path, bpsec_crypto::Usage::Integrity)
+            .map_err(invalid)
+    }
+    #[cfg(not(feature = "software"))]
+    {
+        let _ = path;
+        Err(invalid("report key files require software provider"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,7 +375,7 @@ mod tests {
         let wire = Bundle {
             source: Ipn(40, 0),
             destination: node,
-            report_to: Ipn(40, 0),
+            report_to: Some(Ipn(40, 0)),
             creation_time_ms: 1,
             sequence: 2,
             lifetime_ms: 600_000,
@@ -402,7 +415,7 @@ mod tests {
             let mut wire = Bundle {
                 destination,
                 source: Ipn(40, 0),
-                report_to: Ipn(40, 0),
+                report_to: Some(Ipn(40, 0)),
                 creation_time_ms: 1,
                 sequence: 2,
                 lifetime_ms: 600_000,
@@ -417,7 +430,7 @@ mod tests {
         let custody = Bundle {
             destination,
             source: Ipn(40, 0),
-            report_to: Ipn(40, 0),
+            report_to: Some(Ipn(40, 0)),
             creation_time_ms: 1,
             sequence: 2,
             lifetime_ms: 600_000,

@@ -102,7 +102,7 @@ pub enum Availability {
 /// Obtain a nonzero identifier without retaining a counter across restarts.
 fn random_id() -> io::Result<u64> {
     let mut bytes = [0; 8];
-    openssl::rand::rand_bytes(&mut bytes).map_err(io::Error::other)?;
+    bpsec_crypto::random(&mut bytes).map_err(io::Error::other)?;
     Ok((u64::from_ne_bytes(bytes) >> 1) + 1)
 }
 
@@ -1050,7 +1050,7 @@ mod tests {
         let b = Bundle {
             destination: Ipn(20, 1),
             source: Ipn(10, 1),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 10,
             sequence: 1,
             lifetime_ms: 60000,

@@ -230,7 +230,7 @@ fn five_nodes_resume_after_relay_process_restart() {
 fn cleanup_preserves_pending_data_and_replay_records() {
     use bpsec_bplib_rust::host_custody::Store;
     let mut random = [0; 8];
-    openssl::rand::rand_bytes(&mut random).unwrap();
+    bpsec_crypto::random(&mut random).unwrap();
     let path = std::env::temp_dir().join(format!("bp-cleanup-{}.db", u64::from_be_bytes(random)));
     Store::compact_existing(&path).unwrap();
     assert!(!path.exists());
@@ -262,7 +262,7 @@ fn cleanup_preserves_pending_data_and_replay_records() {
 fn boot_era_advances_across_store_reopen_and_compaction() {
     use bpsec_bplib_rust::host_custody::Store;
     let mut random = [0; 8];
-    openssl::rand::rand_bytes(&mut random).unwrap();
+    bpsec_crypto::random(&mut random).unwrap();
     let path = std::env::temp_dir().join(format!("bp-boot-era-{}.db", u64::from_be_bytes(random)));
     assert_eq!(Store::open(&path).unwrap().advance_boot_era().unwrap(), 1);
     Store::compact_existing(&path).unwrap();
@@ -349,7 +349,7 @@ fn retained_custody_retry_does_not_block_next_frame() {
         "rust-retry-{:032x}",
         u128::from_be_bytes({
             let mut bytes = [0; 16];
-            openssl::rand::rand_bytes(&mut bytes).unwrap();
+            bpsec_crypto::random(&mut bytes).unwrap();
             bytes
         })
     ));
@@ -476,7 +476,7 @@ fn custody_sequence_assignment_is_durable_and_transactional() {
 #[test]
 fn handoff_preserves_refreshed_signal_during_copy() {
     let mut suffix = [0; 16];
-    openssl::rand::rand_bytes(&mut suffix).unwrap();
+    bpsec_crypto::random(&mut suffix).unwrap();
     let root = std::env::temp_dir().join(format!(
         "bpnode-refresh-{:032x}",
         u128::from_be_bytes(suffix)
@@ -686,7 +686,7 @@ fn protected_wire_expiry_is_atomic_with_deletion_report() {
 #[test]
 fn handoff_batch_restarts_between_commits_without_duplicate_delivery() {
     let mut suffix = [0; 16];
-    openssl::rand::rand_bytes(&mut suffix).unwrap();
+    bpsec_crypto::random(&mut suffix).unwrap();
     let dir = std::env::temp_dir().join(format!("bp-batch-{:032x}", u128::from_be_bytes(suffix)));
     fs::create_dir(&dir).unwrap();
     let inbox = dir.join("in.db");
@@ -766,7 +766,7 @@ fn handoff_conflict_never_discards_or_blocks_the_valid_head() {
 fn handoff_batch_respects_destination_page_ceiling() {
     use bpsec_bplib_rust::host_custody::StoragePolicy;
     let mut suffix = [0; 16];
-    openssl::rand::rand_bytes(&mut suffix).unwrap();
+    bpsec_crypto::random(&mut suffix).unwrap();
     let path = std::env::temp_dir().join(format!(
         "bp-limited-{:032x}.db",
         u128::from_be_bytes(suffix)

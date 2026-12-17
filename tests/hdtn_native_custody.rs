@@ -71,8 +71,16 @@ fn hdtn_through_native_custody() {
             original
         ));
     }
-    let mac = fs::read(work.join("mac")).unwrap();
-    let aes = fs::read(work.join("aes")).unwrap().try_into().unwrap();
+    let mac = bpsec_crypto::SoftwareCryptoProvider::load(
+        work.join("mac"),
+        bpsec_crypto::Usage::Integrity,
+    )
+    .unwrap();
+    let aes = bpsec_crypto::SoftwareCryptoProvider::load(
+        work.join("aes"),
+        bpsec_crypto::Usage::Confidentiality,
+    )
+    .unwrap();
     let dest = session(50);
     listener.set_nonblocking(true).unwrap();
     for (expected, refused) in [(1, true), (2, false), (1, false)] {

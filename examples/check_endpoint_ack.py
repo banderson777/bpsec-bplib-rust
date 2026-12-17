@@ -1,4 +1,4 @@
-"""Exercise lost ACK replay on Linux with a release build of full_endpoint."""
+"""Exercise lost ACK replay with full_endpoint on Linux and Windows."""
 
 import argparse
 from contextlib import contextmanager, closing
@@ -13,10 +13,13 @@ import time
 
 
 @contextmanager
-def endpoint(binary, directory, role, port, pq=False):
+def endpoint(binary, directory, role, port, pq=False, *, reset_first_ack=False):
     """Run one endpoint and ensure it exits even when an assertion fails."""
     env = os.environ.copy()
     env.pop("BPNODE_DEMO_PQ", None)
+    env.pop("BPNODE_TEST_RESET_FIRST_ACK", None)
+    if reset_first_ack:
+        env["BPNODE_TEST_RESET_FIRST_ACK"] = "1"
     if pq:
         env["BPNODE_DEMO_PQ"] = "1"
     proc = subprocess.Popen(
@@ -80,11 +83,11 @@ def check(binary, root, port):
                 frame = read_exact(conn, size)
 
     address = ("127.0.0.1", port)
-    with endpoint(binary, sink, "sink", port) as proc:
+    with endpoint(binary, sink, "sink", port, reset_first_ack=True) as proc:
         wait_for(sink / "ready", proc)
         # No malformed contact may kill the sink, be acknowledged or reserve
         # an ID that prevents the authenticated transfer below from succeeding.
-        for candidate in (frame[:20], frame[:-1] + bytes([frame[-1] ^ 1]),
+        for candidate in (frame[:8], frame[:20], frame[:-1] + bytes([frame[-1] ^ 1]),
                           bytes([frame[0] ^ 1]) + frame[1:]):
             with socket.create_connection(address, timeout=5) as conn:
                 conn.sendall(struct.pack("!I", len(candidate)) + candidate)
@@ -92,12 +95,17 @@ def check(binary, root, port):
         with closing(sqlite3.connect((sink / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
             assert db.execute("SELECT count(*) FROM records").fetchone() == (0,)
         assert not list((sink / "output").iterdir())
+        output = sink / "output/ground-000000.ts"
         with socket.create_connection(address, timeout=5) as conn:
             conn.sendall(header + frame)
-            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-        output = sink / "output/ground-000000.ts"
-        wait_for(output, proc)
-        inode = output.stat().st_ino
+            # sendall only queues bytes. An earlier RST can discard unread data.
+            # Wait until publication finishes. Windows can expose the output
+            # name while the write-through move still holds the file.
+            wait_for(sink / "reset-ready", proc)
+            assert output.read_bytes() == payload
+            inode = output.stat().st_ino
+            linger = struct.pack("HH" if os.name == "nt" else "ii", 1, 0)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
         with socket.create_connection(address, timeout=5) as conn:
             conn.sendall(header + frame)
             ack = read_exact(conn, 24)
@@ -108,6 +116,47 @@ def check(binary, root, port):
         proc.terminate()
         proc.wait(timeout=5)
         assert "Custody ACK lost for sequence 0" in proc.stderr.read()
+
+
+def check_cache_rejection(binary, source, port):
+    """No cached key, timestamp or package may change before source recovery."""
+    cache = source / "pq.source"
+    original = cache.read_bytes()
+    ready = source / "ready"
+    ready.unlink()
+
+    def rejected():
+        with endpoint(binary, source, "source", port, True) as proc:
+            assert proc.wait(timeout=5) != 0
+            assert "BPK1" in proc.stderr.read()
+            assert not ready.exists()
+
+    try:
+        for offset in (0, 4485, 4485 + 32, 4485 + 96, -1):
+            changed = bytearray(original)
+            changed[offset] ^= 1
+            cache.write_bytes(changed)
+            rejected()
+        cache.write_bytes(original[:4485 + 104])  # unsigned legacy cache
+        rejected()
+        cache.write_bytes(original)
+        cache.chmod(0o640)
+        rejected()
+        cache.chmod(0o600)
+        # Validate the package binding even when the cache signature is valid.
+        with closing(sqlite3.connect(source / "store.db")) as db:
+            digest, = db.execute("SELECT digest FROM records ORDER BY sequence LIMIT 1").fetchone()
+            db.execute("UPDATE records SET digest=zeroblob(32) WHERE sequence=(SELECT min(sequence) FROM records)")
+            db.commit()
+            rejected()
+            db.execute("UPDATE records SET digest=? WHERE sequence=(SELECT min(sequence) FROM records)", (digest,))
+            db.commit()
+        cache.unlink()
+        rejected()
+    finally:
+        if not cache.exists():
+            cache.touch(mode=0o600)
+        cache.write_bytes(original)
 
 
 def check_completion(binary, root, port, pq):
@@ -138,21 +187,29 @@ def check_completion(binary, root, port, pq):
     record = b"BPD1" + session + struct.pack("!5I", 0, 0, 1, 1, len(payload)) + payload
     eof = b"BPE1" + session + struct.pack("!5I", 1, 0, 0, 1, 0)
     (source / "input/00000000.adu").write_bytes(record)
-    (source / "input/00000001.adu").write_bytes(eof)
     (source / "input/release").touch()
     with endpoint(binary, sink, "sink", port, pq) as receiver:
         wait_for(sink / "ready", receiver)
+        if pq:
+            # Interrupt after one committed segment. The restarted source must
+            # reuse the recorded ciphertext and continue with the missing EOF.
+            with endpoint(binary, source, "source", port, True) as sender:
+                wait_for(source / "ready", sender)
+                wait_for(sink / "output/ground-000000.ts", receiver)
+            check_cache_rejection(binary, source, port)
+        (source / "input/00000001.adu").write_bytes(eof)
         with endpoint(binary, source, "source", port, pq) as sender:
             wait_for(source / "ready", sender)
             wait_for(sink / "output/complete", receiver)
-            assert (sink / "output/complete").read_bytes() == eof
-            assert (sink / "output/ground-000000.ts").read_bytes() == payload
             deadline = time.monotonic() + 5
             with closing(sqlite3.connect((source / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
                 while db.execute("SELECT count(*), count(frame) FROM records").fetchone() != (2 + int(pq), 0):
                     if time.monotonic() > deadline:
                         raise TimeoutError("source custody failed to drain")
                     time.sleep(0.01)
+            # The final ACK confirms publication has finished on the sink.
+            assert (sink / "output/complete").read_bytes() == eof
+            assert (sink / "output/ground-000000.ts").read_bytes() == payload
             if pq:
                 assert (source / "pq.source").stat().st_mode & 0o077 == 0
                 assert (source / "pq.source").read_bytes()[:4485] == (sink / "pq.package").read_bytes()

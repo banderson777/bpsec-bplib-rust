@@ -5,9 +5,10 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
-pq = ["dep:foreign-types"]
+pq = ["software", "bpsec-crypto/pq"]
 # Preserve existing builds. Minimal deployments omit experimental Pause v2.
-default = ["pause", "stcp", "tcpcl"]
+software = ["bpsec-crypto/software"]
+default = ["software", "pause", "stcp", "tcpcl"]
 # Only build the native transport app when a CLA brings in this target.
 native-node = ["dep:libc"]
 stcp = ["native-node"]
@@ -15,7 +16,7 @@ stcp = ["native-node"]
 ltp = ["native-node"]
 # Direct BP encapsulation. Combine with ltp for EPI 1 carriage.
 epp = ["native-node"]
-tcpcl = ["native-node", "dep:x509-parser", "dep:socket2"]
+tcpcl = ["native-node", "dep:x509-parser", "dep:openssl"]
 pause = []
 # Group ready inbox rows in the native worker only after deployment testing.
 handoff-batching = []
@@ -27,21 +28,20 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "cfs_stcp_app"
-required-features = ["stcp"]
+required-features = ["software", "stcp"]
 crate-type = ["staticlib"]
 
 [dependencies]
-foreign-types = {version = "0.3", optional = true}
+bpsec-crypto = { path = "crypto" }
 libc = { version = "0.2", optional = true }
-openssl = "0.10.82"
-socket2 = { version = "0.5.7", optional = true }
+openssl = { version = "0.10.82", optional = true }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 sha2 = "0.10"
 x509-parser = { version = "0.18.1", optional = true, default-features = false }
 
 [[example]]
 name = "cfs_bpnode_app"
-required-features = ["native-node"]
+required-features = ["software", "native-node"]
 crate-type = ["staticlib"]
 
 # Size-oriented host executables and opt-in native cFE deployment builds.
@@ -67,11 +67,11 @@ required-features = ["tcpcl"]
 
 [[example]]
 name = "native_expiration_report"
-required-features = ["tcpcl"]
+required-features = ["software", "tcpcl"]
 
 [[example]]
 name = "tcpcl_legacy_source"
-required-features = ["tcpcl"]
+required-features = ["software", "tcpcl"]
 
 [[example]]
 name = "tcpcl_probe"
@@ -79,7 +79,7 @@ required-features = ["tcpcl"]
 
 [[example]]
 name = "tcpcl_relay"
-required-features = ["tcpcl"]
+required-features = ["software", "tcpcl"]
 
 [[test]]
 name = "tcpcl"
@@ -91,7 +91,7 @@ required-features = ["tcpcl"]
 
 [[test]]
 name = "hdtn_native_custody"
-required-features = ["tcpcl"]
+required-features = ["tcpcl", "software"]
 
 [[test]]
 name = "connection"
@@ -109,10 +109,35 @@ required-features = ["stcp"]
 name = "lunar_node"
 required-features = ["stcp"]
 
-# The endpoint exchanges host frames over STCP even when PQ is disabled.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+socket2 = "0.5.7"
+
+[workspace]
+members = ["crypto"]
+exclude = ["bpsec-kem"]
+
+[[example]]
+name = "lab_bpsec"
+required-features = ["software"]
+
+[[example]]
+name = "host_bib"
+required-features = ["software", "stcp"]
+
 [[example]]
 name = "full_endpoint"
-required-features = ["stcp"]
+required-features = ["software", "stcp"]
+
+[[test]]
+name = "relay_store"
+required-features = ["software"]
+
+[[test]]
+name = "report_auth"
+required-features = ["software"]
 
 [[example]]
 name = "verify_package"
@@ -120,7 +145,7 @@ required-features = ["pq"]
 
 [[example]]
 name = "mixed_cla_peer"
-required-features = ["stcp", "tcpcl", "ltp", "epp"]
+required-features = ["software", "stcp", "tcpcl", "ltp", "epp"]
 
 [[example]]
 name = "lunar_ltp_peer"

@@ -188,7 +188,6 @@ pub fn encode_legacy_signal(
 }
 
 /// Encode one disposition. Select the format by policy, never by trial decoding.
-
 fn encode_disposition(
     relay: Ipn,
     transfer: CustodyTransfer,
@@ -221,7 +220,7 @@ fn encode_disposition(
     Ok(Bundle {
         destination: transfer.admin,
         source: relay,
-        report_to: Ipn(0, 0),
+        report_to: Some(Ipn(0, 0)),
         creation_time_ms,
         sequence: admin_sequence,
         lifetime_ms: ACCEPTANCE_LIFETIME_MS,
@@ -264,7 +263,7 @@ pub fn decode_ccs_bundle_for(
     let bundle = Bundle::decode_legacy_admin(wire)?;
     if bundle.source != expected_custodian
         || bundle.destination != local_admin
-        || bundle.report_to != Ipn(0, 0)
+        || !matches!(bundle.report_to, None | Some(Ipn(0, 0)))
     {
         return Err("unexpected CCS endpoints");
     }
@@ -404,7 +403,7 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(50, 0),
             destination: Ipn(40, 0),
-            report_to: Ipn(0, 0),
+            report_to: Some(Ipn(0, 0)),
             creation_time_ms: 0,
             sequence: 3,
             lifetime_ms: 60_000,
@@ -420,6 +419,7 @@ mod tests {
         assert_eq!(clockless_ccs_age(&aged), Ok(25));
         let signals = decode_ccs_bundle(&aged, bundle.source, bundle.destination).unwrap();
         assert!(signals[0].accepted);
-        assert_eq!(signals[0].ranges, [1..=1]);
+        assert_eq!(signals[0].ranges.len(), 1);
+        assert_eq!(signals[0].ranges[0], 1..=1);
     }
 }

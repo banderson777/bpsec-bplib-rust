@@ -17,7 +17,7 @@ use bpsec_bplib_rust::{
     bpsec,
     custody::CustodyTransfer,
 };
-use std::{env, io, io::Read, net::SocketAddrV4, path::Path};
+use std::{env, io, net::SocketAddrV4, path::Path};
 
 /// One configured pair per process. The optional intermediate node owns
 /// two separate channels and no payload decryption material.
@@ -111,7 +111,7 @@ impl Plan {
         if previous.is_some() && (previous == relay || previous == Some(end)) {
             return Err(invalid());
         }
-        let (role, local, upstream, downstream) = match env::var(&setting("ROLE")).as_deref() {
+        let (role, local, upstream, downstream) = match env::var(setting("ROLE")).as_deref() {
             Ok("source") => (Role::Source, origin, None, Some(relay.unwrap_or(end))),
             Ok("relay") => (
                 Role::Relay,
@@ -143,8 +143,8 @@ impl Plan {
             || b.destination != self.dest
             || (self.role == Role::Source && b.creation_time_ms == 0)
             || b.lifetime_ms == 0
-            || (b.report_to != Ipn(0, 0)
-                && !(self.role != Role::Source && b.report_to == Ipn(self.source.0, 0)))
+            || (b.report_to != Some(Ipn(0, 0))
+                && !(self.role != Role::Source && b.report_to == Some(Ipn(self.source.0, 0))))
         {
             return Err(invalid());
         }
@@ -223,14 +223,9 @@ pub(super) fn validate() -> io::Result<()> {
 
 /// Load exact-length binary keys at worker startup without logging paths
 /// or bytes. HMAC and AES use separate files and different sizes.
-fn key<const N: usize>(name: &str) -> io::Result<[u8; N]> {
-    let mut file = std::fs::File::open(env::var_os(name).ok_or_else(invalid)?)?;
-    let mut bytes = [0u8; N];
-    file.read_exact(&mut bytes)?;
-    if file.read(&mut [0])? != 0 {
-        return Err(invalid());
-    }
-    Ok(bytes)
+fn key(name: &str, usage: bpsec_crypto::Usage) -> io::Result<bpsec_crypto::KeyHandle> {
+    bpsec_crypto::SoftwareCryptoProvider::load(env::var_os(name).ok_or_else(invalid)?, usage)
+        .map_err(io::Error::other)
 }
 
 /// Create the source CT block with the durable cFE bundle sequence.
@@ -268,7 +263,7 @@ fn offer(
     store: &Store,
     mut transmit: impl FnMut(&[u8]) -> io::Result<()>,
     p: &Plan,
-    secret: Option<&[u8; 32]>,
+    secret: Option<&bpsec_crypto::KeyHandle>,
     now: u64,
     retry: u64,
 ) -> io::Result<bool> {
@@ -339,7 +334,12 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     }
     let link = data_link(&plan)?;
     let secret = (plan.role == Role::Source)
-        .then(|| key::<32>(&setting("BCB_KEY_FILE")))
+        .then(|| {
+            key(
+                &setting("BCB_KEY_FILE"),
+                bpsec_crypto::Usage::Confidentiality,
+            )
+        })
         .transpose()?;
     let retry = custody_retry_ms()?;
     // Budget both the data and the independent signed CCS exchange on
@@ -386,7 +386,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
 fn accept(
     store: &Store,
     p: &Plan,
-    secret: Option<&[u8; 32]>,
+    secret: Option<&bpsec_crypto::KeyHandle>,
     wire: &[u8],
     now: u64,
 ) -> io::Result<Vec<u8>> {
@@ -427,7 +427,13 @@ fn accept(
 /// Require the provisioned neighbor's full-scope HMAC before decoding
 /// a CCS. The durable peer association, current lifetime, endpoint pair
 /// and accepted sequence range are additional release prerequisites.
-fn signal(store: &Store, p: &Plan, mac: &[u8; 64], wire: &[u8], now: u64) -> io::Result<()> {
+fn signal(
+    store: &Store,
+    p: &Plan,
+    mac: &bpsec_crypto::KeyHandle,
+    wire: &[u8],
+    now: u64,
+) -> io::Result<()> {
     let peer = p.downstream.ok_or_else(invalid)?;
     let ccs = verify_payload_bib_with_scope(wire, mac, peer, IntegrityScope::FULL)
         .map_err(io::Error::other)?;
@@ -599,17 +605,32 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     let p = Plan::read()?;
     let up = p
         .upstream
-        .map(|_| key::<64>(&setting("UPSTREAM_BIB_KEY_FILE")))
+        .map(|_| {
+            key(
+                &setting("UPSTREAM_BIB_KEY_FILE"),
+                bpsec_crypto::Usage::Integrity,
+            )
+        })
         .transpose()?;
     let down = p
         .downstream
-        .map(|_| key::<64>(&setting("DOWNSTREAM_BIB_KEY_FILE")))
+        .map(|_| {
+            key(
+                &setting("DOWNSTREAM_BIB_KEY_FILE"),
+                bpsec_crypto::Usage::Integrity,
+            )
+        })
         .transpose()?;
-    if up.is_some() && up == down {
-        return Err(invalid());
+    if let (Some(a), Some(b)) = (&up, &down) {
+        a.check_integrity_pair(b).map_err(io::Error::other)?;
     }
     let secret = (p.role == Role::Destination)
-        .then(|| key::<32>(&setting("BCB_KEY_FILE")))
+        .then(|| {
+            key(
+                &setting("BCB_KEY_FILE"),
+                bpsec_crypto::Usage::Confidentiality,
+            )
+        })
         .transpose()?;
     let inbox = Store::open(Path::new(INBOX)).map_err(io::Error::other)?;
     let output = Store::open(Path::new("rust-bpnode.db")).map_err(io::Error::other)?;

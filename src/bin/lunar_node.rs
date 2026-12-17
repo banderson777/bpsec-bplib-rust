@@ -58,7 +58,7 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
                     };
                     let period: u64 = period.parse()?;
                     let phase: u64 = phase.parse()?;
-                    if period < 2 || period % 2 != 0 || phase > 1 {
+                    if period < 2 || !period.is_multiple_of(2) || phase > 1 {
                         return Err("invalid contact window".into());
                     }
                     windows.push((period, phase));
@@ -95,7 +95,7 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
                             interval = Instant::now();
                             ingress = 0;
                         }
-                        let mut p = policy;
+                        let mut p = policy.clone();
                         p.upstream = *peer;
                         sequence += 1;
                         store.receive_controlled(
@@ -127,8 +127,11 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
                 continue;
             }
             #[cfg(feature = "pause")]
-            let result =
-                store.forward_controlled(r.addr, timeout, Some(policy.for_downstream(r.peer)));
+            let result = store.forward_controlled(
+                r.addr,
+                timeout,
+                Some(policy.clone().for_downstream(r.peer)),
+            );
             #[cfg(not(feature = "pause"))]
             let result = store
                 .forward_one(r.addr, timeout)
@@ -172,7 +175,7 @@ fn main() -> Result<()> {
  ["run",dir,epoch]=>serve(Path::new(dir),epoch.parse()?),
  ["inject",dir,source,seq,service,file]=>{
  let src:u64=source.parse()?;let seq:u64=seq.parse()?;let service=service.parse()?;
- let payload=read_payload(fs::File::open(file)?, MAX_FRAME-16)?; let b=Bundle{source:Ipn(src,service),destination:Ipn(10,service),report_to:Ipn(0,0),sequence:seq,creation_time_ms:now()? - 946684800000,lifetime_ms:86400000,payload:&payload};
+ let payload=read_payload(fs::File::open(file)?, MAX_FRAME-16)?; let b=Bundle{source:Ipn(src,service),destination:Ipn(10,service),report_to:Some(Ipn(0,0)),sequence:seq,creation_time_ms:now()? - 946684800000,lifetime_ms:86400000,payload:&payload};
  let mut frame=src.to_be_bytes().to_vec();frame.extend(seq.to_be_bytes());frame.extend(b.encode_with_crc32c());Store::open(&Path::new(dir).join("store.db"))?.accept(&frame)?;Ok(())}
  ["extract",file,out]=>{let frame=fs::read(file)?;let b=Bundle::decode(frame.get(16..).ok_or("short frame")?)?;
  if b.destination!=Ipn(10,b.source.1){return Err("wrong destination".into())}fs::write(out,b.payload)?;println!("{} {} {}",b.source.0,b.sequence,b.source.1);Ok(())}

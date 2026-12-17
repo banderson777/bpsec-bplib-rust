@@ -23,7 +23,9 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, base + 3))?;
     listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + TIMEOUT;
+    // The native BPNode process initializes cFE and its storage before
+    // opening this contact, which takes longer than a transfer on loopback.
+    let deadline = Instant::now() + Duration::from_secs(12);
     let mut receiver = loop {
         match listener.accept() {
             Ok((socket, _)) => break socket,
@@ -75,7 +77,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     let bundle = Bundle {
         source: Ipn(10, 1),
         destination: Ipn(50, 1),
-        report_to: Ipn(10, 1),
+        report_to: None,
         creation_time_ms: timestamp.as_millis().try_into()?,
         sequence: 0,
         lifetime_ms: 60_000,
@@ -83,8 +85,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     };
     if let Some(directory) = std::env::var_os("RUST_TCPCL_COMBINED_FIXTURE_DIR") {
         // Keep the interoperability fixture on a fresh pair of contacts.
-        let encryption = [6; 32];
-        let integrity = [5; 64];
+        let (integrity, encryption) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
         let plaintext = bundle.encode_with_block_crcs();
         let wire = experimental_combined::seal(&plaintext, &integrity, &encryption, Ipn(10, 0))?;
         let directory = std::path::Path::new(&directory);
@@ -117,12 +118,24 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         println!("Legacy BPNode forwarded the combined BPSec bundle byte for byte");
         return Ok(());
     }
+    // Exercise the application acknowledgment and all four status requests
+    // together with the do-not-fragment and status-time bits.
+    let flagged = bundle.encode_legacy_data(0x74064)?;
+    // TCPCL acknowledges complete frames before BPv7 reception. The first
+    // onward bundle must be the valid control, never this one-byte fragment.
     send_bundle(
         &mut DeadlineStream::new(&mut sender, TIMEOUT)?,
         &relay,
         1,
         32,
-        &bundle.encode_with_block_crcs(),
+        include_bytes!("../../tests/fixtures/bpv7-fragment-crc16.cbor"),
+    )?;
+    send_bundle(
+        &mut DeadlineStream::new(&mut sender, TIMEOUT)?,
+        &relay,
+        2,
+        32,
+        &flagged,
     )?;
     println!("Legacy relay acknowledged the segmented inbound transfer");
     let (_, wire) = receive_bundle(
@@ -130,14 +143,37 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         &sink,
         17000,
     )?;
-    let received = Bundle::decode(&wire)?;
-    if received != bundle {
+    let (received, flags) = Bundle::decode_legacy_data_with_flags(&wire)?;
+    if received != bundle || flags != 0x74064 || wire != flagged {
         return Err("forwarded endpoint, timestamp, or payload mismatch".into());
     }
     println!("Legacy relay forwarded exact Rust payload from ipn:10.1 to ipn:50.1");
+    // A distinct creation tuple prevents duplicate suppression from masking
+    // the independent cleartext payload-CRC case.
+    let crc_free = Bundle {
+        sequence: bundle.sequence + 1,
+        ..bundle
+    };
+    let plain = crc_free.encode_with_primary_crc();
+    send_bundle(
+        &mut DeadlineStream::new(&mut sender, TIMEOUT)?,
+        &relay,
+        3,
+        32,
+        &plain,
+    )?;
+    let (_, forwarded) = receive_bundle(
+        &mut DeadlineStream::new(&mut receiver, TIMEOUT)?,
+        &sink,
+        17000,
+    )?;
+    if forwarded != plain || Bundle::decode_legacy_lab(&forwarded)? != crc_free {
+        return Err("CRC-free application bundle changed in transit".into());
+    }
+    println!("Legacy BPNode forwarded the CRC-free application payload byte for byte");
     // Node 2 routes traffic for ipn:10.0 back over its upstream contact.
     let timestamp_ms = bundle.creation_time_ms;
-    let report = encode_lifetime_expired(
+    let mut report = encode_lifetime_expired(
         Ipn(30, 0),
         DeletionSubject {
             source: Ipn(10, 0),
@@ -150,6 +186,13 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         60_000,
         Some(timestamp_ms),
     )?;
+    // Insert a five-field (CRC-free) Hop Count block before this fixture's
+    // checksummed payload. The sink must still recognize the returned report.
+    let payload = report
+        .windows(5)
+        .position(|bytes| bytes == [0x86, 1, 1, 0, 1])
+        .ok_or("missing report payload header")?;
+    report.splice(payload..payload, [0x85, 10, 3, 0, 0, 0x43, 0x82, 10, 0]);
     send_bundle(
         &mut DeadlineStream::new(&mut receiver, TIMEOUT)?,
         &outbound_relay,
@@ -164,6 +207,13 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     if Bundle::decode_legacy_admin(&received_report)? != Bundle::decode_legacy_admin(&report)? {
         return Err("forwarded deletion report envelope or payload mismatch".into());
+    }
+    let hop_after_relay = [0x85, 10, 3, 0, 0, 0x43, 0x82, 10, 1];
+    if !received_report
+        .windows(hop_after_relay.len())
+        .any(|field| field == hop_after_relay)
+    {
+        return Err("expected CRC-free Hop Count increment on the forwarded report".into());
     }
     println!("Legacy relay forwarded the BPv7 deletion report from ipn:30.0 to ipn:10.0");
     Ok(())

@@ -8,7 +8,7 @@ The `pause` Cargo feature is enabled by default. Runtime `enabled=false` disable
 # Standard release with no experimental Pause protocol
 cargo build --locked --release --no-default-features --features stcp,tcpcl --bins
 # Compact host with Pause explicitly included
-cargo build --locked --profile compact --no-default-features --features stcp,tcpcl,pause --bins
+cargo build --locked --profile compact --no-default-features --features software,stcp,tcpcl,pause --bins
 # Verify all eight combinations of transport and Pause features
 bash examples/check_build_features.sh
 ```

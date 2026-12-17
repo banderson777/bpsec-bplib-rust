@@ -10,10 +10,7 @@ use crate::{
     bpsec::{append_payload, bytes},
     bundle::{decode_ipn, decode_uint, encode_uint, expect, Crc, Ipn},
 };
-use openssl::{
-    rand::rand_bytes,
-    symm::{decrypt_aead, encrypt_aead, Cipher},
-};
+use bpsec_crypto::{KeyHandle, Sealed};
 
 use crate::bundle::CCSDS_BUNDLE_LIMIT as LIMIT;
 const BIB: &[u8] = crate::bib::HEADER;
@@ -39,11 +36,11 @@ const BIB_OP: Operation<'static> = Operation {
 /// keys for the selected security source.
 pub fn seal(
     wire: &[u8],
-    integrity_key: &[u8],
-    encryption_key: &[u8; 32],
+    integrity_key: &KeyHandle,
+    encryption_key: &KeyHandle,
     security_source: Ipn,
 ) -> Result<Vec<u8>, &'static str> {
-    check_keys(integrity_key, encryption_key)?;
+    integrity_key.check_pair(encryption_key)?;
     let signed =
         add_payload_bib_with_scope(wire, integrity_key, security_source, IntegrityScope::FULL)?;
     let (primary, mut rest, _) = split_primary(&signed)?;
@@ -55,23 +52,13 @@ pub fn seal(
     Crc::decode(&mut header, has_crc)?;
     let payload = bytes(&mut header)?;
 
-    let mut ivs = [[0; 12]; 2];
-    for iv in &mut ivs {
-        rand_bytes(iv).map_err(|_| "combined BCB IV generation failed")?;
-    }
-    if ivs[0] == ivs[1] {
+    let (payload, payload_bcb, first) =
+        PAYLOAD_OP.encrypt(&primary[1..], security_source, encryption_key, payload)?;
+    let (bib, bib_bcb, second) =
+        BIB_OP.encrypt(&primary[1..], security_source, encryption_key, bib)?;
+    if first == second {
         return Err("combined BCB IV collision");
     }
-    let (payload, payload_bcb) = PAYLOAD_OP.encrypt(
-        &primary[1..],
-        security_source,
-        encryption_key,
-        &ivs[0],
-        payload,
-    )?;
-    let (bib, bib_bcb) =
-        BIB_OP.encrypt(&primary[1..], security_source, encryption_key, &ivs[1], bib)?;
-
     let mut output = primary.to_vec();
     output.extend(BIB);
     encode_uint(&mut output, 0x40, bib.len() as u64);
@@ -89,8 +76,8 @@ pub fn seal(
 /// BIB. Returns the verified two-block bundle with a CRC-free payload block.
 pub fn open(
     wire: &[u8],
-    integrity_key: &[u8],
-    encryption_key: &[u8; 32],
+    integrity_key: &KeyHandle,
+    encryption_key: &KeyHandle,
     expected_source: Ipn,
 ) -> Result<Vec<u8>, &'static str> {
     open_for_delivery(wire, integrity_key, encryption_key, expected_source).map(|(plain, _)| plain)
@@ -100,11 +87,11 @@ pub fn open(
 /// Bundle Age is hop metadata and is outside the end-to-end security operations.
 pub fn open_for_delivery(
     wire: &[u8],
-    integrity_key: &[u8],
-    encryption_key: &[u8; 32],
+    integrity_key: &KeyHandle,
+    encryption_key: &KeyHandle,
     expected_source: Ipn,
 ) -> Result<(Vec<u8>, Option<u64>), &'static str> {
-    check_keys(integrity_key, encryption_key)?;
+    integrity_key.check_pair(encryption_key)?;
     let (primary, mut rest, _) = split_primary(wire)?;
     let (security, previous) = read_security_prefix(&mut rest, expected_source)?;
     let bib_header = security.bib_header;
@@ -294,14 +281,7 @@ fn skip_lab_extensions(
     Ok(age)
 }
 
-/// Rejects accidental reuse of a key for both security contexts.
-fn check_keys(integrity_key: &[u8], encryption_key: &[u8; 32]) -> Result<(), &'static str> {
-    if integrity_key == encryption_key {
-        return Err("combined BPSec requires distinct integrity and encryption keys");
-    }
-    Ok(())
-}
-
+type EncryptedTarget = (Vec<u8>, Vec<u8>, [u8; 12]);
 impl Operation<'_> {
     /// Builds full-scope AAD for the operation's target and BCB headers.
     fn aad(&self, primary: &[u8]) -> Vec<u8> {
@@ -317,21 +297,14 @@ impl Operation<'_> {
         &self,
         primary: &[u8],
         source: Ipn,
-        key: &[u8; 32],
-        iv: &[u8; 12],
+        key: &KeyHandle,
         plaintext: &[u8],
-    ) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
-        let mut tag = [0; 16];
-        let ciphertext = encrypt_aead(
-            Cipher::aes_256_gcm(),
-            key,
-            Some(iv),
-            &self.aad(primary),
-            plaintext,
-            &mut tag,
-        )
-        .map_err(|_| "combined BCB encryption failed")?;
-
+    ) -> Result<EncryptedTarget, &'static str> {
+        let Sealed {
+            iv,
+            tag,
+            ciphertext,
+        } = key.encrypt(&self.aad(primary), plaintext)?;
         let mut asb = vec![0x81, self.target[2], 2, 1, 0x82, 2, 0x82];
         encode_uint(&mut asb, 0, source.0);
         encode_uint(&mut asb, 0, source.1);
@@ -342,7 +315,7 @@ impl Operation<'_> {
         let mut bcb = self.bcb.to_vec();
         encode_uint(&mut bcb, 0x40, asb.len() as u64);
         bcb.extend(asb);
-        Ok((ciphertext, bcb))
+        Ok((ciphertext, bcb, iv))
     }
 
     /// Reads the fixed single-target AES-256-GCM ASB and validates its source.
@@ -359,24 +332,17 @@ impl Operation<'_> {
     fn decrypt(
         &self,
         primary: &[u8],
-        key: &[u8; 32],
+        key: &KeyHandle,
         iv: &[u8],
         tag: &[u8],
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, &'static str> {
-        decrypt_aead(
-            Cipher::aes_256_gcm(),
-            key,
-            Some(iv),
-            &self.aad(primary),
-            ciphertext,
-            tag,
-        )
-        .map_err(|_| "combined BCB authentication failed")
+        key.decrypt(&self.aad(primary), iv, ciphertext, tag)
+            .map_err(|_| "combined BCB authentication failed")
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "software"))]
 mod tests {
     use super::*;
     use crate::bundle::Bundle;
@@ -387,8 +353,8 @@ mod tests {
         let plain = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
         let mut bundle = Bundle::decode(plain).unwrap();
         bundle.creation_time_ms = 123;
-        let key = [7; 32];
-        let mac = [8; 64];
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        let mac = bpsec_crypto::SoftwareCryptoProvider::rfc9173_a1();
         let source = Ipn(10, 0);
         let sealed = seal(&bundle.encode(), &mac, &key, source).unwrap();
         let (primary, rest, _) = split_primary(&sealed).unwrap();
@@ -421,14 +387,14 @@ mod tests {
         let bundle = Bundle {
             source: Ipn(10, 0),
             destination: Ipn(50, 1),
-            report_to: Ipn(10, 0),
+            report_to: Some(Ipn(10, 0)),
             creation_time_ms: 300,
             sequence: 7,
             lifetime_ms: 60_000,
             payload: b"combined BPSec fixture",
         };
-        let integrity = [5; 64];
-        let encryption = [6; 32];
+        let integrity = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        let encryption = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         let wire = seal(
             &bundle.encode_with_crc32c(),
             &integrity,
@@ -446,11 +412,21 @@ mod tests {
         let plain = open(&wire, &integrity, &encryption, bundle.source).unwrap();
         assert_eq!(Bundle::decode(&plain).unwrap(), bundle);
         assert_eq!(
-            open(&wire, &[8; 64], &encryption, bundle.source),
+            open(
+                &wire,
+                &bpsec_crypto::SoftwareCryptoProvider::rfc9173_a1(),
+                &encryption,
+                bundle.source
+            ),
             Err("BIB payload authentication failed")
         );
         assert_eq!(
-            open(&wire, &integrity, &[9; 32], bundle.source),
+            open(
+                &wire,
+                &integrity,
+                &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+                bundle.source
+            ),
             Err("combined BCB authentication failed")
         );
 

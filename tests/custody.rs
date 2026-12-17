@@ -90,6 +90,7 @@ fn custody_request_preserves_bundle_payload_and_encodes_contact_sequence() {
     assert!(wire.windows(expected.len()).any(|part| part == expected));
 }
 
+#[cfg(feature = "software")]
 /// Verify that a relay without endpoint keys can update hop metadata safely.
 #[test]
 fn keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication() {
@@ -98,7 +99,8 @@ fn keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication()
         bundle::{Bundle, Ipn},
         custody::CustodyTransfer,
     };
-    let key = [8; 32];
+    let key = bpsec_crypto::SoftwareCryptoProvider::generate(bpsec_crypto::Usage::Confidentiality)
+        .unwrap();
     let original =
         Bundle::decode_legacy_lab(include_bytes!("fixtures/legacy-bpnode-data.cbor")).unwrap();
     let plain = original.encode_with_custody(7, 3, Ipn(10, 0));
@@ -171,7 +173,8 @@ fn ccsds_collections_match_only_the_reported_destination_and_runs() {
         0x82, 13, 0xa1, 1, 0x82, 0x83, 7, 5, 3, 0x83, 8, 10, 0x83, 2, 3, 1,
     ];
     let signals = decode_ccs(&payload).unwrap();
-    assert_eq!(signals[0].ranges, [5..=7]);
+    assert_eq!(signals[0].ranges.len(), 1);
+    assert_eq!(signals[0].ranges[0], 5..=7);
     assert_eq!(signals[1].ranges, [10..=11, 15..=15]);
     assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x80]).unwrap().is_empty());
     assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x81, 0x83, 0, 5, 1]).is_err());

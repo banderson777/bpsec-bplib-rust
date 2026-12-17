@@ -20,7 +20,7 @@ from check_cfs_epp import build, drained
 
 def rust_host(ltp):
     """Locate the test-only file application built against the same native workers."""
-    cmd = ["cargo", "test", "--locked", "--no-default-features", "--features", "epp,ltp" if ltp else "epp",
+    cmd = ["cargo", "test", "--locked", "--no-default-features", "--features", "software,epp,ltp" if ltp else "software,epp",
            "--example", "cfs_bpnode_app", "--no-run", "--message-format=json"]
     output = subprocess.check_output(cmd, cwd=Path(__file__).resolve().parents[1], text=True)
     return next(row["executable"] for row in map(json.loads, output.splitlines())

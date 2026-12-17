@@ -2,17 +2,17 @@
 //! and a final BPE1 record. Use private working directories, immutable input,
 //! fresh per-run keys and a trusted hop. ACK1 correlates IDs without a MAC.
 //! The supervisor terminates the source after all acknowledgments have drained.
-#[cfg(feature = "pq")]
-#[path = "support/pq.rs"]
-mod pq;
 use bpsec_bplib_rust::{
     bundle::{Bundle, Ipn},
     connection::StcpConnection,
     experimental_combined,
     host_custody::{Store, MAX_FRAME},
 };
+#[cfg(feature = "pq")]
+use bpsec_crypto::bpk1 as pq;
 use std::{
     fs,
+    io::Write,
     net::TcpListener,
     path::Path,
     thread,
@@ -39,6 +39,61 @@ fn valid_record(data: &[u8], index: usize, count: usize) -> bool {
         && data[36..40] == size.to_be_bytes()
 }
 
+#[cfg(feature = "pq")]
+fn package_frame(session: &[u8; 16], state: &pq::Source) -> Vec<u8> {
+    let control = Bundle {
+        source: Ipn(10, 1),
+        destination: Ipn(50, 1),
+        report_to: Some(Ipn(10, 0)),
+        creation_time_ms: state.timestamp,
+        sequence: u64::MAX,
+        lifetime_ms: 3600000,
+        payload: &state.packet,
+    };
+    let mut frame = session[..8].to_vec();
+    frame.extend(u64::MAX.to_be_bytes());
+    frame.extend(control.encode_with_block_crcs());
+    frame
+}
+
+/// The immutable source commits the control frame first, then consecutive
+/// records. Never reseal committed IDs with a new IV on restart.
+#[cfg(feature = "pq")]
+fn resume_index(
+    db: &Store,
+    session: &[u8; 16],
+    saved: Option<&pq::Source>,
+    count: usize,
+) -> std::io::Result<usize> {
+    use std::io::{Error, ErrorKind};
+    let mut control = true;
+    let mut next = 0;
+    db.visit_receipts(|id, digest| {
+        if control {
+            let state = saved
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing BPK1 source cache"))?;
+            let frame = package_frame(session, state);
+            if id != frame[..16] || digest != bpsec_crypto::sha256(&frame) {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "BPK1 queue package mismatch",
+                ));
+            }
+            control = false;
+        } else {
+            if next >= count || id[..8] != session[..8] || id[8..] != (next as u64).to_be_bytes() {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "invalid BPK1 queue sequence",
+                ));
+            }
+            next += 1;
+        }
+        Ok(())
+    })?;
+    Ok(next)
+}
+
 /// Run a source or sink. Reject malformed transfers without acknowledging
 /// them. Local persistence failures must surface to the supervisor.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -54,14 +109,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if use_pq && !cfg!(feature = "pq") {
         return Err("build with --features pq".into());
     }
-    let mut key = [0u8; 32];
-    let mut bib = Vec::new();
-    if !use_pq {
-        key = fs::read("video.key")?
-            .try_into()
-            .map_err(|_| "invalid key")?;
-        bib = fs::read("../../integrity.key")?;
-    }
+    use bpsec_crypto::{SoftwareCryptoProvider as Software, Usage};
+    #[allow(unused_mut)]
+    let mut handles = if use_pq {
+        None
+    } else {
+        Some((
+            Software::load("video.key", Usage::Confidentiality)?,
+            Software::load("../../integrity.key", Usage::Integrity)?,
+        ))
+    };
     #[cfg(feature = "pq")]
     let session: [u8; 16] = if use_pq {
         fs::read("session")?
@@ -75,13 +132,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sec = Ipn(10, 0);
     if args[1] == "source" {
         #[cfg(feature = "pq")]
-        let saved = if use_pq && Path::new("pq.source").try_exists()? {
-            let bytes = fs::read("pq.source")?;
-            pq::check_source(&session, &bytes)?;
-            Some(bytes)
+        let saved = if use_pq { pq::restore(&session)? } else { None };
+        #[cfg(feature = "pq")]
+        let first = if use_pq {
+            resume_index(&db, &session, saved.as_ref(), count)?
         } else {
-            None
+            0
         };
+        #[cfg(not(feature = "pq"))]
+        let first = 0;
         let peer = args[2].parse()?;
         let out = db.plain_forwarder()?;
         let forwarder = thread::spawn(move || loop {
@@ -100,40 +159,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(feature = "pq")]
         if use_pq {
-            let state = if let Some(bytes) = saved {
-                bytes
-            } else {
-                let (packet, keys) = pq::create(&session)?;
-                let created =
-                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64 - 946684800000;
-                let state = [packet, keys, created.to_be_bytes().to_vec()].concat();
-                publish(".", "pq.source", &state)?;
-                state
+            let state = match saved {
+                Some(state) => state,
+                None => pq::start(
+                    &session,
+                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64 - 946684800000,
+                )?,
             };
-            if state.len() != pq::SIZE + 104 || state[8..24] != session {
-                return Err("wrong source state".into());
-            }
-            let (packet, tail) = state.split_at(pq::SIZE);
-            let (keys, timestamp) = tail.split_at(96);
-            key.copy_from_slice(&keys[..32]);
-            bib = keys[32..].to_vec();
-            let control = Bundle {
-                source: Ipn(10, 1),
-                destination: Ipn(50, 1),
-                report_to: sec,
-                creation_time_ms: u64::from_be_bytes(timestamp.try_into()?),
-                sequence: u64::MAX,
-                lifetime_ms: 3600000,
-                payload: packet,
-            };
-            let mut frame = session[..8].to_vec();
-            frame.extend(u64::MAX.to_be_bytes());
-            frame.extend(control.encode_with_block_crcs());
+            let frame = package_frame(&session, &state);
+            handles = Some(state.keys);
             db.accept(&frame)?;
             forwarder.thread().unpark();
         }
+        let (key, bib) = handles.ok_or("missing session keys")?;
         let mut ready = Vec::with_capacity(16);
-        for i in 0..count {
+        for i in first..count {
             let path = format!("input/{i:08}.adu");
             while !Path::new(&path).exists() {
                 thread::sleep(Duration::from_millis(5));
@@ -149,7 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bundle = Bundle {
                 source: Ipn(10, 1),
                 destination: Ipn(50, 1),
-                report_to: sec,
+                report_to: Some(sec),
                 creation_time_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64
                     - 946684800000,
                 sequence: i as u64,
@@ -182,14 +222,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("receipts")?;
     #[cfg(feature = "pq")]
     if use_pq && Path::new("pq.package").try_exists()? {
-        let keys = pq::open(&session, &fs::read("pq.package")?)?;
-        key.copy_from_slice(&keys[..32]);
-        bib = keys[32..].to_vec();
+        handles = Some(pq::receive(&session, &fs::read("pq.package")?)?);
     }
+    fs::create_dir_all("output")?;
     let listener = TcpListener::bind(&args[2])?;
     fs::write("ready", [])?;
+    // Only the lost-ACK harness requests a reset after the first publication.
+    let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
     for stream in listener.incoming() {
-        let Ok(mut link) = StcpConnection::new(stream?, MAX_FRAME, timeout) else {
+        let stream = stream?;
+        let reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
+        let Ok(mut link) = StcpConnection::new(stream, MAX_FRAME, timeout) else {
             continue;
         };
         let Ok(frame) = link.receive() else {
@@ -210,7 +253,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if b.source != Ipn(10, 1) || b.destination != Ipn(50, 1) || b.sequence != u64::MAX {
                     continue;
                 }
-                let Ok(keys) = pq::open(&session, b.payload) else {
+                let Ok(keys) = pq::receive(&session, b.payload) else {
                     continue;
                 };
                 if Path::new("pq.package").try_exists()? && fs::read("pq.package")? != b.payload {
@@ -218,19 +261,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 db.accept(&frame)?;
                 publish(".", "pq.package", b.payload)?;
-                key.copy_from_slice(&keys[..32]);
-                bib = keys[32..].to_vec();
+                handles = Some(keys);
                 eprintln!("BPK1 installed ML-KEM-768 ML-DSA-65");
                 if let Err(e) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
                     eprintln!("Package ACK lost: {e}");
                 }
                 continue;
             }
-            if bib.is_empty() {
-                continue;
-            }
         }
-        let Ok(plain) = experimental_combined::open(&frame[16..], &bib, &key, sec) else {
+        let Some((key, bib)) = &handles else {
+            continue;
+        };
+        let Ok(plain) = experimental_combined::open(&frame[16..], bib, key, sec) else {
             continue;
         };
         let Ok(bundle) = Bundle::decode(&plain) else {
@@ -275,6 +317,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             publish("output", "complete", data)?;
         }
+        if let Some(probe) = reset_probe {
+            // Bound the test rendezvous and require a real reset. Still exercise
+            // the normal send path below, including its handling of the error.
+            fs::write("reset-ready", [])?;
+            probe.set_read_timeout(Some(timeout))?;
+            match probe.peek(&mut [0]) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                Err(e) => return Err(e.into()),
+                Ok(_) => return Err("expected connection reset before first ACK".into()),
+            }
+            wait_for_reset = false;
+        }
         // The peer can disappear after publication but before receiving the ACK.
         // Leave the durable record intact. On replay, accept checks its digest
         // and publish verifies the existing bytes before we acknowledge again.
@@ -303,20 +357,22 @@ fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         }
     } else {
         let tmp = Path::new(dir).join("partial");
-        if name == "pq.source" {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut secret = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            secret.write_all(bytes)?;
-        } else {
-            fs::write(&tmp, bytes)?;
-        }
-        fs::File::open(&tmp)?.sync_all()?;
-        fs::rename(tmp, path)?;
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        bpsec_bplib_rust::relay_store::publish_new(&tmp, &path)?;
     }
-    fs::File::open(dir)?.sync_all()
+    bpsec_bplib_rust::relay_store::sync_directory(Path::new(dir))
+}
+#[test]
+fn validates_end_record_before_custody() {
+    let mut end = [0; 40];
+    end[..4].copy_from_slice(b"BPE1");
+    end[23] = 1;
+    end[35] = 1;
+    assert!(valid_record(&end, 1, 2));
+    assert!(!valid_record(&end[..39], 1, 2));
+    end[35] = 2;
+    assert!(!valid_record(&end, 1, 2));
 }

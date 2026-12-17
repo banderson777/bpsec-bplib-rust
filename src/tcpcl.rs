@@ -329,6 +329,7 @@ impl DuplexInbox {
 
     /// Send segmented data and commit completed inbound transfers before their
     /// final ACK. The callback consumes the data, so no second delivery is queued.
+    #[allow(clippy::too_many_arguments)] // Preserve the public TCPCL API.
     pub fn send_with_commit(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -384,6 +385,7 @@ impl DuplexInbox {
     }
 
     /// Commit concurrent inbound bundles before acknowledging them during a reply.
+    #[allow(clippy::too_many_arguments)] // Preserve the public TCPCL API.
     pub fn send_reply_with_commit(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -411,6 +413,7 @@ impl DuplexInbox {
 }
 
 /// Writes segment headers and checks acknowledgements in transfer order.
+#[allow(clippy::type_complexity)] // One optional duplex callback and its session state.
 fn send_segments(
     stream: &mut (impl Read + Write),
     transfer_id: u64,

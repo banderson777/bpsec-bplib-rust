@@ -9,20 +9,26 @@ use crate::{bib, bpsec, bundle::Ipn};
 /// The default contexts provide no such result. Refuse that configuration.
 pub enum Profile<'a> {
     /// RFC 9173 §3, scope 7 HMAC-SHA-512. Payload remains visible.
-    Integrity(&'a [u8; 64]),
+    Integrity(&'a bpsec_crypto::KeyHandle),
     /// RFC 9173 §4, scope 7 AES-256-GCM authenticated encryption.
-    Confidentiality(&'a [u8; 32]),
+    Confidentiality(&'a bpsec_crypto::KeyHandle),
 }
 
 impl<'a> Profile<'a> {
     /// Check an endpoint configuration without dropping either requested service.
     pub fn select(
-        aes: Option<&'a [u8; 32]>,
-        mac: Option<&'a [u8; 64]>,
+        aes: Option<&'a bpsec_crypto::KeyHandle>,
+        mac: Option<&'a bpsec_crypto::KeyHandle>,
     ) -> Result<Self, &'static str> {
         match (aes, mac) {
-            (Some(key), None) => Ok(Self::Confidentiality(key)),
-            (None, Some(key)) => Ok(Self::Integrity(key)),
+            (Some(key), None) => {
+                key.require(bpsec_crypto::Usage::Confidentiality)?;
+                Ok(Self::Confidentiality(key))
+            }
+            (None, Some(key)) => {
+                key.require(bpsec_crypto::Usage::Integrity)?;
+                Ok(Self::Integrity(key))
+            }
             (None, None) => Err("missing endpoint security key"),
             (Some(_), Some(_)) => Err("no combined plaintext integrity context configured"),
         }
@@ -33,7 +39,7 @@ impl<'a> Profile<'a> {
         match self {
             Self::Integrity(key) => {
                 check_endpoints(crate::bundle::Bundle::decode(plain)?)?;
-                bib::add_payload_bib_with_scope(plain, *key, Ipn(10, 0), bib::IntegrityScope::FULL)
+                bib::add_payload_bib_with_scope(plain, key, Ipn(10, 0), bib::IntegrityScope::FULL)
             }
             Self::Confidentiality(key) => bpsec::protect(key, plain),
         }
@@ -46,7 +52,7 @@ impl<'a> Profile<'a> {
             Self::Integrity(key) => {
                 let plain = bib::verify_payload_bib_with_scope(
                     wire,
-                    *key,
+                    key,
                     Ipn(10, 0),
                     bib::IntegrityScope::FULL,
                 )?;

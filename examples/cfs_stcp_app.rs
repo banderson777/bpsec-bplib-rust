@@ -60,14 +60,20 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "tcpcl")]
     if let Some(output) = std::env::var_os("RUST_BPSEC_COMBINED_SINK_OUTPUT") {
         let port = std::env::var("RUST_BPSEC_COMBINED_SINK_PORT")?.parse()?;
-        let integrity = bib_exchange::read_key(
+        let integrity = bpsec_crypto::SoftwareCryptoProvider::load(
             std::env::var_os("RUST_BPSEC_BIB_KEY_FILE").ok_or("missing BIB key file")?,
+            bpsec_crypto::Usage::Integrity,
         )?;
-        let encryption = bib_exchange::read_key(
+        let encryption = bpsec_crypto::SoftwareCryptoProvider::load(
             std::env::var_os("RUST_BPSEC_BCB_KEY_FILE").ok_or("missing BCB key file")?,
+            bpsec_crypto::Usage::Confidentiality,
         )?;
         let session = std::env::var_os("RUST_BPSEC_COMBINED_VIDEO_SESSION")
-            .map(bib_exchange::read_key::<16>)
+            .map(|path| -> std::io::Result<[u8; 16]> {
+                std::fs::read(path)?
+                    .try_into()
+                    .map_err(|_| std::io::Error::other("invalid session length"))
+            })
             .transpose()?;
         return receive_delivery(
             port,
@@ -121,7 +127,7 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
 fn receive_delivery(
     port: u16,
     output: &std::path::Path,
-    keys: Option<(&[u8; 64], &[u8; 32])>,
+    keys: Option<(&bpsec_crypto::KeyHandle, &bpsec_crypto::KeyHandle)>,
     session: Option<[u8; 16]>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use bpsec_bplib_rust::{
@@ -222,19 +228,20 @@ fn receive_delivery(
 #[cfg(feature = "tcpcl")]
 fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
     use std::fs::{self, File, OpenOptions};
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
     let mut nonce = [0u8; 16];
-    openssl::rand::rand_bytes(&mut nonce).map_err(io::Error::other)?;
+    bpsec_crypto::random(&mut nonce).map_err(io::Error::other)?;
     let stage = parent.join(format!(".plain-{:032x}.tmp", u128::from_be_bytes(nonce)));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&stage)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&stage)?;
     let result = (|| {
         file.write_all(payload)?;
         file.sync_all()?;
@@ -251,7 +258,7 @@ fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
             }
             Err(e) => return Err(e),
         }
-        File::open(parent)?.sync_all()
+        bpsec_bplib_rust::relay_store::sync_directory(parent)
     })();
     fs::remove_file(stage)?;
     result
@@ -262,7 +269,7 @@ fn publish_plain(output: &std::path::Path, payload: &[u8]) -> io::Result<()> {
 #[cfg(feature = "tcpcl")]
 fn plain_delivery_replays_without_replacing_output() {
     let mut nonce = [0u8; 16];
-    openssl::rand::rand_bytes(&mut nonce).unwrap();
+    bpsec_crypto::random(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!("plain-test-{:032x}", u128::from_be_bytes(nonce)));
     std::fs::create_dir(&dir).unwrap();
     let output = dir.join("payload");
@@ -325,7 +332,7 @@ fn exchange(socket: TcpStream, timeout: Duration) -> io::Result<()> {
     let received = Bundle::decode(&response).map_err(io::Error::other)?;
     if received.destination != Ipn(2, 1)
         || received.source != Ipn(1, 2)
-        || received.report_to != received.source
+        || received.report_to != Some(received.source)
         || received.sequence != 41
         || received.creation_time_ms != expected.creation_time_ms
         || received.lifetime_ms != expected.lifetime_ms

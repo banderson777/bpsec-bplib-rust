@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Verify legacy application ingress and sink publication across Rust TCPCLv4.
 set -euo pipefail
-if [[ $# != 3 ]]; then
-    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE\n' "$0" >&2
+if [[ $# != 3 && ( $# != 4 || $4 != --null-report-to ) ]]; then
+    printf 'Usage: %s LEGACY_CHECKOUT LEGACY_NATIVE_BUILD PORT_BASE [--null-report-to]\n' "$0" >&2
     exit 2
 fi
 legacy=$(realpath -e -- "$1")
@@ -33,7 +33,7 @@ wait "$pid" 2>/dev/null || true
 
 printf 'Rust application payload %s\n' "$(basename "$stage")" >"$stage/rust-payload.ts"
 "$stage/target/debug/examples/legacy_sink_bundle" "$run/node5/session" \
-    "$stage/rust-payload.ts" "$stage/rust-plain.cbor"
+    "$stage/rust-payload.ts" "$stage/rust-plain.cbor" "${@:4}"
 
 export LD_LIBRARY_PATH="$build/integration:$legacy/BSL/build/default/src:$legacy/BSL/testroot/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 "$stage/target/debug/examples/lab_bpsec" protect "$run/node5/video.key" \

@@ -56,6 +56,7 @@ fn listener() -> TcpListener {
 /// Bound operations well below the relay's 30-second contact timeout so a
 /// serialized implementation cannot pass by silently expiring the stalled peer.
 fn bounded(stream: TcpStream) -> TcpStream {
+    stream.set_nonblocking(false).unwrap();
     stream.set_nodelay(true).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     stream.set_write_timeout(Some(WAIT)).unwrap();
@@ -106,11 +107,11 @@ fn subject(source: u64, dest: u64, n: u64) -> (Vec<u8>, CustodyTransfer) {
         creation_time_ms: dtn_now_ms().unwrap(),
         lifetime_ms: 120_000,
         sequence: n,
-        report_to: Ipn(0, 0),
+        report_to: Some(Ipn(0, 0)),
         payload: &data,
     };
     let wire = protect_for_pair(
-        &[42; 32],
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
         &bundle.encode_with_custody_crc32c(ct),
         LunarPair::new((dest - 49) as u8).unwrap(),
     )
@@ -185,8 +186,12 @@ fn receive_from(
     let peer = handshake(&mut stream, false, &local).unwrap();
     assert_eq!(peer.node_id, format!("ipn:{previous}.0"));
     let (_, wire) = receive_bundle(&mut stream, &local, 65536).unwrap();
-    let opened =
-        unprotect_for_pair(&[42; 32], &wire, LunarPair::new((dest - 49) as u8).unwrap()).unwrap();
+    let opened = unprotect_for_pair(
+        &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
+        &wire,
+        LunarPair::new((dest - 49) as u8).unwrap(),
+    )
+    .unwrap();
     let b = Bundle::decode_legacy_lab(&opened).unwrap();
     assert_eq!(
         (b.source, b.destination, b.sequence),
@@ -336,7 +341,7 @@ fn start_node(
     plan: Option<&str>,
 ) -> (SocketAddr, Relay) {
     let mut nonce = [0u8; 16];
-    openssl::rand::rand_bytes(&mut nonce).unwrap();
+    bpsec_crypto::random(&mut nonce).unwrap();
     let dir = std::env::temp_dir().join(format!(
         "bpnode-contacts-{:032x}",
         u128::from_be_bytes(nonce)
@@ -489,54 +494,60 @@ fn four_mocs_and_timed_handover() {
         checkpoint(&relay.directory, base as i64 + 4, 0);
     }
     // An invalid replacement must leave all senders on the last valid plan.
-    fs::write(relay.directory.join("next.conf"), "bad route").unwrap();
-    fs::rename(
-        relay.directory.join("next.conf"),
-        relay.directory.join("routes.conf"),
-    )
-    .unwrap();
-    thread::sleep(Duration::from_millis(1250));
+    replace_plan(&relay, "bad route", "retaining active routing plan:");
     send(50, 16);
     let (old_session, _, old_ct) = delivery_via(&links[0], 70, 10, 50, 16);
     drop(old_session); // Accepted by transport; CCS will return after the handover.
-    let now = dtn_now_ms().unwrap();
-    let close = now + 2200;
-    let reopen = close + 1300;
-    // The contact catalog stays fixed; MOC1 moves to neighbor 71 after a gap.
-    let updated = format!(
-        "{} 0 {close}\n{}\n{}\n{}\n{} {reopen} {}\n",
-        rows[0],
-        rows[1],
-        rows[2],
-        rows[3],
-        row(1, 50),
-        u64::MAX
+
+    // Allow two of the relay's one-second plan scans before each timed change.
+    const PLAN_LEAD_MS: u64 = 2200;
+    // Close the old route first. TCPCL and storage latency must not consume
+    // the interval in which we check the queued subject for early forwarding.
+    let close = dtn_now_ms().unwrap() + PLAN_LEAD_MS;
+    let gap = format!(
+        "{} 0 {close}\n{}\n{}\n{}\n",
+        rows[0], rows[1], rows[2], rows[3]
     );
-    install_plan(&relay, &updated);
-    // Contact windows use DTN wall time. A single relative monotonic sleep
-    // can return on the wrong side of the boundary when those clocks drift.
-    // Require an observed gap and fail if installation missed it altogether.
+    install_plan(&relay, &gap);
     let until = Instant::now() + WAIT;
     while dtn_now_ms().unwrap() < close + 100 {
         assert!(Instant::now() < until, "old window did not close");
         thread::sleep(Duration::from_millis(5));
     }
-    assert!(dtn_now_ms().unwrap() + 100 < reopen, "missed contact gap");
     send(50, 17);
-    let deadline = Instant::now() + WAIT;
-    assert!(
-        dtn_now_ms().unwrap() + 30 < reopen,
-        "gap injection ran late"
+    // Only the earlier offer (16) may have armed a retry. Subject 17 must
+    // already be in the outbox without an offer to either neighbor.
+    checkpoint_with_retries(&relay.directory, 18, 2, 1);
+
+    let assert_idle = |slot: usize| {
+        assert!(
+            matches!(links[slot].accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock),
+            "unexpected contact with neighbor {} during the gap",
+            70 + slot
+        );
+    };
+    assert_idle(0);
+    assert_idle(1);
+
+    // Keep the contact catalog fixed. The relay must install the replacement
+    // while both routes are closed and then dispatch on the DTN clock.
+    let reopen = dtn_now_ms().unwrap() + PLAN_LEAD_MS;
+    install_plan(
+        &relay,
+        &format!("{gap}{} {reopen} {}\n", row(1, 50), u64::MAX),
     );
+    assert!(dtn_now_ms().unwrap() + 100 < reopen, "missed contact gap");
+    let deadline = Instant::now() + WAIT;
     while dtn_now_ms().unwrap() < reopen {
-        assert!(matches!(links[0].accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+        assert_idle(0);
         // Only sample the new socket while comfortably inside the closed interval.
         if dtn_now_ms().unwrap() + 30 < reopen {
-            assert!(matches!(links[1].accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+            assert_idle(1);
         }
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "new window did not open");
         thread::sleep(Duration::from_millis(5));
     }
+    assert_idle(0);
     let mut new_delivery = delivery_via(&links[1], 71, 10, 50, 17);
     // The new route owner cannot release the subject previously offered to 70.
     let wrong = encode_acceptance(Ipn(71, 0), old_ct, dtn_now_ms().unwrap(), 900).unwrap();
@@ -558,27 +569,28 @@ fn four_mocs_and_timed_handover() {
 
 /// Atomically publish a routing plan and wait for this exact revision to reach dispatch.
 fn install_plan(surface: &Relay, text: &str) {
+    use sha2::{Digest, Sha256};
+    let installed = format!(
+        "installed routing plan {:x}",
+        Sha256::digest(text.as_bytes())
+    );
+    replace_plan(surface, text, &installed);
+}
+
+/// Require the relay's response before testing the plan or replacing it again.
+fn replace_plan(surface: &Relay, text: &str, response: &str) {
     fs::write(surface.directory.join("next.conf"), text).unwrap();
     fs::rename(
         surface.directory.join("next.conf"),
         surface.directory.join("routes.conf"),
     )
     .unwrap();
-    // Wait for acknowledgment of this exact replacement before injecting traffic.
-    use sha2::{Digest, Sha256};
-    let installed = format!(
-        "installed routing plan {:x}",
-        Sha256::digest(text.as_bytes())
-    );
     let until = Instant::now() + WAIT;
     while !fs::read_to_string(surface.directory.join("routing.log"))
         .unwrap()
-        .contains(&installed)
+        .contains(response)
     {
-        assert!(
-            Instant::now() < until,
-            "relay failed to install updated plan"
-        );
+        assert!(Instant::now() < until, "relay did not report {response}");
         thread::sleep(Duration::from_millis(10));
     }
 }

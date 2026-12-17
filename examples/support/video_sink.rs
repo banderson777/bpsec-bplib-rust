@@ -1,10 +1,12 @@
 //! Bounded reassembly of authenticated native video application records.
 
+use bpsec_bplib_rust::relay_store::sync_directory;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -40,7 +42,10 @@ impl VideoSink {
         let session_id: String = session.iter().map(|byte| format!("{byte:02x}")).collect();
         name.push(format!(".{session_id}.session"));
         let directory = PathBuf::from(name);
-        match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
+        let builder = &mut std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        match builder.create(&directory) {
             Ok(()) => (),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
             Err(error) => return Err(error),
@@ -51,7 +56,7 @@ impl VideoSink {
         journal.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL;
             BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS records (wire BLOB NOT NULL UNIQUE); COMMIT;")
             .map_err(io::Error::other)?;
-        std::fs::File::open(&directory)?.sync_all()?;
+        sync_directory(&directory)?;
         let mut sink = Self {
             session,
             journal,
@@ -106,8 +111,11 @@ impl VideoSink {
             return Err(invalid("invalid video record or session"));
         }
         let mut fields = record[20..40]
-            .chunks_exact(4)
-            .map(|field| u32::from_be_bytes(field.try_into().expect("four-byte field")));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_be_bytes);
         let [segment, part, count, total, size] = std::array::from_fn(|_| fields.next().unwrap());
         let data = &record[40..];
         if size as usize != data.len()
@@ -169,45 +177,78 @@ impl VideoSink {
             }
             self.total = Some(total);
         }
-        if !self.end_received
-            || self.total != Some(self.segments.len() as u32)
-            || self
+        Ok(self.end_received
+            && self.total == Some(self.segments.len() as u32)
+            && self
                 .segments
                 .values()
-                .any(|segment| segment.parts.len() != segment.count as usize)
-        {
-            return Ok(false);
-        }
-        Ok(true)
+                .all(|segment| segment.parts.len() == segment.count as usize))
     }
 
     /// Sync a complete private file and publish it without replacing an existing video.
-    /// Matching inodes identify a completed publication retried after a lost ACK.
+    /// Matching file identities identify a completed publication retried after a lost ACK.
     fn publish(&self) -> io::Result<()> {
         let staged = self.directory.join("assembled");
-        if let Ok(output) = self.output.metadata() {
-            let existing = staged.metadata()?;
-            if existing.dev() == output.dev() && existing.ino() == output.ino() {
+        if self.output.try_exists()? {
+            if same_file(&staged, &self.output)? {
                 return sync_parent(&self.output);
             }
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&staged)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&staged)?;
         for segment in self.segments.values() {
             for part in segment.parts.values() {
                 file.write_all(part)?;
             }
         }
         file.sync_all()?;
-        std::fs::File::open(&self.directory)?.sync_all()?;
+        sync_directory(&self.directory)?;
         std::fs::hard_link(&staged, &self.output)?;
         sync_parent(&self.output)
     }
+}
+
+#[cfg(unix)]
+fn same_file(staged: &Path, output: &Path) -> io::Result<bool> {
+    let a = staged.metadata()?;
+    let b = output.metadata()?;
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+// A replay must refer to the original hard link, even for byte-identical videos.
+#[cfg(windows)]
+fn same_file(staged: &Path, output: &Path) -> io::Result<bool> {
+    use std::{fs::File, mem, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+
+    fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+        let mut info = mem::MaybeUninit::<FILE_ID_INFO>::uninit();
+        // SAFETY: The live file owns the handle and FileIdInfo writes one FILE_ID_INFO
+        // into the aligned buffer on success.
+        let info = unsafe {
+            if GetFileInformationByHandleEx(
+                file.as_raw_handle() as _,
+                FileIdInfo,
+                info.as_mut_ptr().cast(),
+                mem::size_of::<FILE_ID_INFO>() as u32,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            info.assume_init()
+        };
+        Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+    }
+
+    let a = File::open(staged)?;
+    let b = File::open(output)?;
+    Ok(identity(&a)? == identity(&b)?)
 }
 
 /// Persist a newly created directory entry, including for relative output paths.
@@ -216,7 +257,7 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::File::open(parent)?.sync_all()
+    sync_directory(parent)
 }
 
 #[cfg(test)]
@@ -238,7 +279,7 @@ mod tests {
     #[test]
     fn completes_only_after_missing_parts_arrive() {
         let mut nonce = [0; 8];
-        openssl::rand::rand_bytes(&mut nonce).unwrap();
+        bpsec_crypto::random(&mut nonce).unwrap();
         let path = std::env::temp_dir().join(format!("bp-video-{:x}", u64::from_be_bytes(nonce)));
         let mut sink = VideoSink::open([9; 16], &path).unwrap();
         let last = record(b"BPD1", [0, 1, 2, 1], b"DEF");
@@ -256,6 +297,13 @@ mod tests {
         drop(sink);
         let mut sink = VideoSink::open([9; 16], &path).unwrap();
         assert!(sink.accept(&end).unwrap());
+        // A copy has identical bytes but is not the link published by this session.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"ABCDEF").unwrap();
+        assert_eq!(
+            sink.accept(&end).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         let directory = sink.directory.clone();
         drop(sink);
         std::fs::remove_dir_all(directory).unwrap();
