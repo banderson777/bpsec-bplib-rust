@@ -8,6 +8,9 @@ import unittest
 from admissions import contact, names, read_costs, summarize, trial, wall
 from costs import costs
 from verify import ORDER, check, check_admissions, read
+from writer_audit import aggregate, by_handoff, check_second_contact, failed_starts
+from writer_overlap import Timeline, Trace
+from writer_study import stagger, trials
 
 
 class AuditTests(unittest.TestCase):
@@ -175,6 +178,107 @@ class AdmissionTests(unittest.TestCase):
         pooled["sync_us"] += 1
         data["admissions"].pop()
         self.assertRaises(ValueError, check_admissions, data)
+
+
+class WriterTests(unittest.TestCase):
+    def setUp(self):
+        self.rx = wall["Span"](1, 100, "private", True)
+        self.phases = dict(writer=(1, 35), busy=(1, 25), commit=(1, 40),
+                           sync=(1, 30), checkpoint=(1, 5))
+        self.log = """hold 2 0 80 114 24
+miss 1 946684800000001 105 105 0
+busy 1 946684800000001 108 133 0
+hold 3 0 116 120 0
+miss 1 946684800000001 120 120 0
+sync 1 946684800000001 145 175 0
+hold 1 946684800000001 135 181 8240
+checkpoint 1 946684800000001 182 187 0
+admit 1 946684800000001 100 200 0
+"""
+
+    def test_lock_and_callback_intersections(self):
+        trace = Trace(io.StringIO(self.log))
+        trace.validate({self.rx: self.phases})
+        # Simultaneous peer syncs must count only once.
+        peers = Trace(io.StringIO("sync 1 1 140 160 0\nsync 1 2 150 170 0\n"))
+        holds = Trace(io.StringIO("hold 2 0 140 176 0\n"))
+        data = trace.measure(self.rx, Timeline(peers.syncs, union=True), holds.writers)
+        self.assertEqual(data["peer_sync_us"], 25)
+        self.assertEqual(data["peer_hold_us"], 36)
+        self.assertEqual(data["handoff_prelock_us"], 14)
+        self.assertEqual(data["handoff_busy_us"], 6)
+        self.assertEqual(data["cleanup_busy_us"], 4)
+        self.assertEqual(data["busy_uncovered_us"], 15)
+        self.assertEqual(data["handoff_misses"], 1)
+        self.assertEqual(data["unresolved_misses"], 1)
+        self.assertEqual(data["hold_us"], 46)
+        self.assertEqual(data["frame_bytes"], 8240)
+        rows = list(aggregate("run", ("LUN1", "peer", 2),
+                              [(105, 100, self.phases, data), None]))
+        self.assertEqual(rows[0]["ack_us"], 105)
+        self.assertEqual(rows[1]["handoff_miss_admissions"], 1)
+        self.assertNotIn("946684800000001", str(rows))
+
+    def test_handoff_groups_count_each_matched_ack_once(self):
+        trace = Trace(io.StringIO(self.log))
+        data = trace.measure(self.rx, Timeline([]), Timeline([]))
+        samples = [(105, 100, self.phases, data),
+                   (110, 100, self.phases, dict(data, handoff_misses=3)),
+                   (101, 100, self.phases, dict(data, handoff_misses=0)), None]
+        rows = list(by_handoff("run", samples))
+        self.assertEqual([(r["handoff_miss"], r["samples"], r["ack_us"]) for r in rows],
+                         [(0, 1, 101), (1, 2, 215)])
+        self.assertEqual(list(by_handoff("run", samples[:2])), rows[1:])
+
+    def test_bad_trace(self):
+        for bad in ("", self.log*2, self.log.replace("116 120", "110 120"),
+                    self.log.replace("135 181", "149 181"), self.log.replace("145 175", "145 155"),
+                    self.log.replace("80 114", "114 80"), self.log.replace("hold 3", "hold 4"),
+                    self.log.replace("182 187", "198 203"), self.log.replace("busy 1", "busy 0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Trace(io.StringIO(bad)).validate({self.rx: self.phases})
+
+    def test_inbox_commits_require_matching_owners(self):
+        trace = Trace(io.StringIO(self.log))
+        records = {r["owner"]: r for r in trace.inventory("run", "node", 2)}
+        self.assertEqual(records["handoff"]["writing_locks"], 1)
+        self.assertEqual(records["cleanup"]["writing_locks"], 0)
+        self.assertRaises(ValueError, list, trace.inventory("run", "node", 3))
+
+    def test_failed_starts_use_actual_half_open_windows(self):
+        spans = [wall["Span"](t, 10, "private", False) for t in (99, 100, 199, 200)]
+        spans.append(wall["Span"](201, 10, "private", True))
+        self.assertEqual(failed_starts(spans, [(100, 200)]), (4, 2))
+
+    def test_second_contact_needs_complete_matches_on_each_lane(self):
+        lanes = {(names[n], names[n+10], 2): [(105, 100, self.phases, {})]
+                 for n in range(10, 14)}
+        check_second_contact("run", lanes)
+        lane = lanes[names[12], names[22], 2]
+        lane.append(None)
+        with self.assertRaisesRegex(ValueError, "unmatched.*LUN3"):
+            check_second_contact("run", lanes)
+        lane.clear()
+        with self.assertRaisesRegex(ValueError, "missing.*LUN3"):
+            check_second_contact("run", lanes)
+
+    def test_balanced_second_windows(self):
+        original = [(0, 1200, 1), (12575, 14950, 2), (26325, 28700, 1)]
+        order = list(trials(512, 800))
+        self.assertEqual(len({name for name, _, _ in order}), 8)
+        self.assertEqual([s for _, s, _ in order], [0, 0, 800, 800, 800, 800, 0, 0])
+        for reverse in (False, True):
+            edges = {(n, n+10): original.copy() for n in range(10, 14)}
+            edges[20, 30] = original.copy()
+            stagger(edges, 800, reverse)
+            self.assertEqual(edges[20, 30], original)
+            for n in range(10, 14):
+                first, second, third = edges[n, n+10]
+                offset = (13-n if reverse else n-10) * 800
+                self.assertEqual((first, third), (original[0], original[2]))
+                self.assertEqual(second, (12575+offset, 14950+offset, 2))
+        with self.assertRaises(ValueError):
+            stagger({(n, n+10): original.copy() for n in range(10, 14)}, 4000, False)
 
 
 if __name__ == "__main__":
