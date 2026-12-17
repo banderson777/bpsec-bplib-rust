@@ -320,6 +320,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(probe) = reset_probe {
             // Bound the test rendezvous and require a real reset. Still exercise
             // the normal send path below, including its handling of the error.
+            fs::write("reset-ready", [])?;
             probe.set_read_timeout(Some(timeout))?;
             match probe.peek(&mut [0]) {
                 Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}

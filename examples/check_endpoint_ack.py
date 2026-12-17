@@ -99,8 +99,9 @@ def check(binary, root, port):
         with socket.create_connection(address, timeout=5) as conn:
             conn.sendall(header + frame)
             # sendall only queues bytes. An earlier RST can discard unread data.
-            # The sink waits for this reset before its first data ACK.
-            wait_for(output, proc)
+            # Wait until publication finishes. Windows can expose the output
+            # name while the write-through move still holds the file.
+            wait_for(sink / "reset-ready", proc)
             assert output.read_bytes() == payload
             inode = output.stat().st_ino
             linger = struct.pack("HH" if os.name == "nt" else "ii", 1, 0)
@@ -200,14 +201,15 @@ def check_completion(binary, root, port, pq):
         with endpoint(binary, source, "source", port, pq) as sender:
             wait_for(source / "ready", sender)
             wait_for(sink / "output/complete", receiver)
-            assert (sink / "output/complete").read_bytes() == eof
-            assert (sink / "output/ground-000000.ts").read_bytes() == payload
             deadline = time.monotonic() + 5
             with closing(sqlite3.connect((source / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
                 while db.execute("SELECT count(*), count(frame) FROM records").fetchone() != (2 + int(pq), 0):
                     if time.monotonic() > deadline:
                         raise TimeoutError("source custody failed to drain")
                     time.sleep(0.01)
+            # The final ACK confirms publication has finished on the sink.
+            assert (sink / "output/complete").read_bytes() == eof
+            assert (sink / "output/ground-000000.ts").read_bytes() == payload
             if pq:
                 assert (source / "pq.source").stat().st_mode & 0o077 == 0
                 assert (source / "pq.source").read_bytes()[:4485] == (sink / "pq.package").read_bytes()
