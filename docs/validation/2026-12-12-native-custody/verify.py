@@ -1,4 +1,6 @@
 """Check a downloaded comparison using public aggregates and the fixed lane map."""
+import argparse
+from collections import Counter
 import csv
 import itertools
 from pathlib import Path
@@ -7,7 +9,9 @@ from statistics import mean
 import sys
 
 HERE = Path(__file__).resolve().parent
-NODES = set(runpy.run_path(str(HERE.parents[2]/"examples/constellation/geometry.py"))["NAMES"].values())
+GEOMETRY = runpy.run_path(str(HERE.parents[2]/"examples/constellation/geometry.py"))
+NAMES = GEOMETRY["NAMES"]
+NODES = set(NAMES.values())
 ORDER = ["before_4096_1", "after_4096_1", "after_4096_2", "before_4096_2"]
 FIELDS = ("pending", "retries", "offers", "handoffs", "protected_frames")
 
@@ -15,7 +19,7 @@ FIELDS = ("pending", "retries", "offers", "handoffs", "protected_frames")
 def read(folder):
     """Read only the tables used by this independent check."""
     result = {}
-    for table in ("runs", "conditions", "custody", "nodes", "costs", "lanes"):
+    for table in ("runs", "conditions", "custody", "nodes", "costs", "lanes", "links", "windows"):
         with (folder / (table+".csv")).open(newline="") as f:
             result[table] = list(csv.DictReader(f))
     return result
@@ -28,7 +32,36 @@ def inventory(rows, columns, expected):
         raise ValueError(f"Duplicate, missing or unexpected {columns}")
 
 
-def check(tables):
+def check_contacts(tables, historical):
+    """Reconcile successful starts by directed link, including the MOC return paths."""
+    edges = {(NAMES[a], NAMES[b]) for lane in GEOMETRY["LANES"]
+             for a, b in itertools.pairwise(lane)}
+    edges.update((NAMES[lane[-1]], NAMES[lane[-2]]) for lane in GEOMETRY["LANES"])
+    expected = {(run, a, b) for run in ORDER for a, b in edges}
+    columns = ("run", "sender", "peer")
+    inventory(tables["links"], columns, expected)
+    inside = Counter()
+    for row in tables["windows"]:
+        key = tuple(row[c] for c in columns)
+        count = int(row["acked"])
+        if count < 0:
+            raise ValueError(f"Negative window count at {key}")
+        inside[key] += count
+    if set(inside) != expected:
+        raise ValueError("Missing or unexpected contact windows")
+    for row in tables["links"]:
+        key = tuple(row[c] for c in columns)
+        outside = int(row["outside_window"])
+        if outside < 0 or inside[key] + outside != int(row["acked"]):
+            raise ValueError(f"Inconsistent contact counts at {key}")
+        if outside:
+            message = f"{outside} out-of-window transfer start(s) at {key}"
+            if row["run"].startswith("after_") and not historical:
+                raise ValueError(message)
+            print(f"Warning: {message}", file=sys.stderr)
+
+
+def check(tables, historical=False):
     """Reject incomplete delivery, residual custody, timing gaps and mismatched arms."""
     runs = tables["runs"]
     conditions = tables["conditions"]
@@ -40,6 +73,7 @@ def check(tables):
     a, b, c, d = [r["binary_sha256"] for r in conditions]
     if a != d or b != c or a == b or any(len(h) != 64 for h in (a, b)):
         raise ValueError("Wrong build pairing")
+    check_contacts(tables, historical)
     for row in runs:
         if (row["status"] != "drained" or int(row["verified"]) != 4096
                 or any(int(row[f"moc{i}"]) != 1024 for i in range(1, 5))
@@ -79,6 +113,11 @@ def summarize(tables):
 
 
 if __name__ == "__main__":
-    data = read(Path(sys.argv[1]))
-    check(data)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--historical", action="store_true",
+                        help="report pre-fix candidate contact violations as warnings")
+    args = parser.parse_args()
+    data = read(args.folder)
+    check(data, historical=args.historical)
     summarize(data)

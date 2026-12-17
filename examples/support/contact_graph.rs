@@ -102,7 +102,7 @@ impl Graph {
         bytes: usize,
         deadline: u64,
         first_hop: impl Fn(u64) -> Option<usize>,
-    ) -> Option<usize> {
+    ) -> Option<super::Dispatch> {
         if bytes == 0 || now >= deadline || dest == self.root {
             return None;
         }
@@ -112,15 +112,20 @@ impl Graph {
             departure: now,
             contact: usize::MAX,
         };
-        let mut pending = BinaryHeap::from([Reverse((root, self.root))]);
+        // Carry the chosen first link's last feasible start through later hops.
+        // Keep it out of Label so it cannot change route ranking or tie breaks.
+        let mut pending = BinaryHeap::from([Reverse((root, self.root, u64::MAX))]);
         best.insert(self.root, root);
         let bit_ms = bytes as u128 * 8000;
-        while let Some(Reverse((label, node))) = pending.pop() {
+        while let Some(Reverse((label, node, latest_start))) = pending.pop() {
             if best.get(&node) != Some(&label) {
                 continue;
             }
             if node == dest {
-                return (label.departure == now).then_some(label.contact);
+                return (label.departure == now).then_some(super::Dispatch {
+                    contact: label.contact,
+                    latest_start,
+                });
             }
             for link in self.outgoing.get(&node).into_iter().flatten() {
                 let start = label.arrival.max(link.start);
@@ -155,7 +160,12 @@ impl Graph {
                 };
                 if best.get(&link.to).is_none_or(|prev| candidate < *prev) {
                     best.insert(link.to, candidate);
-                    pending.push(Reverse((candidate, link.to)));
+                    let latest = if node == self.root {
+                        link.end - duration
+                    } else {
+                        latest_start
+                    };
+                    pending.push(Reverse((candidate, link.to, latest)));
                 }
             }
         }

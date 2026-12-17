@@ -39,16 +39,21 @@ def phases(folder):
     """Reassemble interrupted trace lines before counting failures and p95."""
     values = {"egress_ack": [], "queue_select": []}
     failed = Counter()
+    deferred = 0
     with (folder / "host.log").open() as log:
         for line in sql["rust_lines"](log):
             parts = line.split()
             if len(parts) == 4 and parts[0] == "TCPCL_TIME" and parts[1] in values:
                 if parts[2] == "ok":
                     values[parts[1]].append(int(parts[3]))
+                elif parts[1:3] == ["egress_ack", "deferred"]:
+                    # The first write was blocked, so no ACK was expected.
+                    deferred += 1
                 else:
                     failed[parts[1]] += 1
     return dict(ack_p95_ms=prior["percentile"](values["egress_ack"]),
                 acked=len(values["egress_ack"]), ack_errors=failed["egress_ack"],
+                deferred_starts=deferred,
                 queue_select_p95_ms=prior["percentile"](values["queue_select"]))
 
 
