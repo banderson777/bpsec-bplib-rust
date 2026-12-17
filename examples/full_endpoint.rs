@@ -227,8 +227,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("output")?;
     let listener = TcpListener::bind(&args[2])?;
     fs::write("ready", [])?;
+    // Only the lost-ACK harness requests a reset after the first publication.
+    let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
     for stream in listener.incoming() {
-        let Ok(mut link) = StcpConnection::new(stream?, MAX_FRAME, timeout) else {
+        let stream = stream?;
+        let reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
+        let Ok(mut link) = StcpConnection::new(stream, MAX_FRAME, timeout) else {
             continue;
         };
         let Ok(frame) = link.receive() else {
@@ -312,6 +316,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             publish("output", "complete", data)?;
+        }
+        if let Some(probe) = reset_probe {
+            // Bound the test rendezvous and require a real reset. Still exercise
+            // the normal send path below, including its handling of the error.
+            probe.set_read_timeout(Some(timeout))?;
+            match probe.peek(&mut [0]) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                Err(e) => return Err(e.into()),
+                Ok(_) => return Err("expected connection reset before first ACK".into()),
+            }
+            wait_for_reset = false;
         }
         // The peer can disappear after publication but before receiving the ACK.
         // Leave the durable record intact. On replay, accept checks its digest

@@ -1,4 +1,4 @@
-"""Exercise lost ACK replay on Linux with a release build of full_endpoint."""
+"""Exercise lost ACK replay with full_endpoint on Linux and Windows."""
 
 import argparse
 from contextlib import contextmanager, closing
@@ -13,10 +13,13 @@ import time
 
 
 @contextmanager
-def endpoint(binary, directory, role, port, pq=False):
+def endpoint(binary, directory, role, port, pq=False, *, reset_first_ack=False):
     """Run one endpoint and ensure it exits even when an assertion fails."""
     env = os.environ.copy()
     env.pop("BPNODE_DEMO_PQ", None)
+    env.pop("BPNODE_TEST_RESET_FIRST_ACK", None)
+    if reset_first_ack:
+        env["BPNODE_TEST_RESET_FIRST_ACK"] = "1"
     if pq:
         env["BPNODE_DEMO_PQ"] = "1"
     proc = subprocess.Popen(
@@ -80,7 +83,7 @@ def check(binary, root, port):
                 frame = read_exact(conn, size)
 
     address = ("127.0.0.1", port)
-    with endpoint(binary, sink, "sink", port) as proc:
+    with endpoint(binary, sink, "sink", port, reset_first_ack=True) as proc:
         wait_for(sink / "ready", proc)
         # No malformed contact may kill the sink, be acknowledged or reserve
         # an ID that prevents the authenticated transfer below from succeeding.
@@ -92,12 +95,16 @@ def check(binary, root, port):
         with closing(sqlite3.connect((sink / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
             assert db.execute("SELECT count(*) FROM records").fetchone() == (0,)
         assert not list((sink / "output").iterdir())
+        output = sink / "output/ground-000000.ts"
         with socket.create_connection(address, timeout=5) as conn:
             conn.sendall(header + frame)
-            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-        output = sink / "output/ground-000000.ts"
-        wait_for(output, proc)
-        inode = output.stat().st_ino
+            # sendall only queues bytes. An earlier RST can discard unread data.
+            # The sink waits for this reset before its first data ACK.
+            wait_for(output, proc)
+            assert output.read_bytes() == payload
+            inode = output.stat().st_ino
+            linger = struct.pack("HH" if os.name == "nt" else "ii", 1, 0)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
         with socket.create_connection(address, timeout=5) as conn:
             conn.sendall(header + frame)
             ack = read_exact(conn, 24)

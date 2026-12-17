@@ -44,6 +44,9 @@ for mode in "${modes[@]}"; do
     done
     destination_log="$stage/$mode/destination.log"
     source_log="$stage/$mode/source.log"
+    # The parent may poll before the background shell opens its redirections.
+    : >"$destination_log"
+    : >"$source_log"
     if [[ "$mode" == rust-to-reference ]]; then
         timeout --kill-after=2s 24s "${BPSEC_REFERENCE_PYTHON:-python3}" examples/combined_reference_peer.py destination \
             "$stage/shared.key" "$stage/encryption.key" >"$destination_log" 2>&1 &
