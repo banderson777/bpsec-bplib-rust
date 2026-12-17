@@ -124,6 +124,43 @@ The current verifier reconciles each directed link's acknowledged transfers with
 
 In new `nodes.csv` reports, `deferred_starts` counts attempts stopped before the first transfer byte. These attempts are excluded from successful ACK counts, ACK latency and `ack_errors`.
 
+## First-hop admission timing
+
+New replays write `audit/admissions.csv`. Run
+`python3 -B "$study/verify.py" --require-admissions "$work/audit"` to check a
+downloaded comparison. The ordinary verifier also checks this table when present.
+It reconciles aggregate counts and durations with the individual source/contact
+groups and checks that the slowest ACKs fit within their parent group's totals.
+Runs through #24 predate the probe and cannot provide this breakdown.
+
+For each LUN → orbiter hop, the benchmark records thread-local SQLite counter
+deltas across one `admit_tcpcl_wire` call. It checks every snapshot against the
+receiver's commit span, including failures. The directed ACK join uses the wire
+digest and time containment with 1 ms skew tolerance. A retry cannot reuse a
+receiver sample. Only successful, uniquely matched pairs contribute durations.
+Raw times, wire digests and individual records stay in the private run directory.
+Both host archives undergo a two-connection contention, commit and checkpoint test.
+The production SQLite build, busy timeout, FULL synchronization and ACK path are unchanged.
+
+* Select one trial, a source or `pooled`, and either `contact=all` or a numbered
+  contact. Contact membership uses the sender's start in the
+  half-open window. Durations include the entire ACK even if it ends after close.
+* `acked` and `paired` show coverage. `samples` counts the selected pairs, either
+  all or the slowest 5% by **ACK** duration, rounded up within that group.
+  The cohorts overlap. Each `*_us` is a sum. Divide by `samples` for a mean
+  including zero-cost admissions. `*_calls` counts invocations and
+  `*_admissions` counts affected pairs. Percentiles are in milliseconds.
+* `busy` times busy-handler callbacks inside `writer` (write-transaction begin).
+  It includes retry sleeps and scheduling delays. A slow begin alone cannot
+  establish contention. `sync` times WAL file sync calls inside `commit`
+  (committing WAL frames), including header and padded writes. Checkpoints
+  are measured separately. These nested times must not be added to their parents.
+* Compare busy and sync totals for the **same** slow ACKs, especially contact 2.
+  `admission` also includes non-database work. `residual` is ACK time outside
+  admission, including transport, scheduling and trace overhead. Subtracting
+  independent p95 values cannot recover the p95 of a difference. Use disk-backed
+  trials for storage conclusions. A tmpfs replay only tests the measurement path.
+
 ## Additional local regression evidence
 
 See the [test register](../../../TEST-CASES.md), [case timings](cases.csv) and [supervised checks](native.csv). The default release suite passed 182 cases with four delegated. TCPCL with handoff batching passed 84 with two delegated. Those counts overlap. Nine supervised checks passed, including 333 watchdog repetitions, old WAL recovery, cFE and C interoperability. The live HDTN harness was outside these runs.

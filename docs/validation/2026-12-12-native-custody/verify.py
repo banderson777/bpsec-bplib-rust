@@ -14,6 +14,9 @@ NAMES = GEOMETRY["NAMES"]
 NODES = set(NAMES.values())
 ORDER = ["before_4096_1", "after_4096_1", "after_4096_2", "before_4096_2"]
 FIELDS = ("pending", "retries", "offers", "handoffs", "protected_frames")
+SQL_PHASES = ("writer", "busy", "commit", "sync", "checkpoint")
+ADMISSION_TOTALS = ("ack_us", "admission_us", "residual_us") + tuple(
+    f"{phase}_{unit}" for phase in SQL_PHASES for unit in ("calls", "admissions", "us"))
 
 
 def read(folder):
@@ -22,6 +25,10 @@ def read(folder):
     for table in ("runs", "conditions", "custody", "nodes", "costs", "lanes", "links", "windows"):
         with (folder / (table+".csv")).open(newline="") as f:
             result[table] = list(csv.DictReader(f))
+    if (folder / "admissions.csv").exists():
+        for table in ("admissions", "sources"):
+            with (folder / (table+".csv")).open(newline="") as f:
+                result[table] = list(csv.DictReader(f))
     return result
 
 
@@ -61,7 +68,76 @@ def check_contacts(tables, historical):
             print(f"Warning: {message}", file=sys.stderr)
 
 
-def check(tables, historical=False):
+def check_admission_totals(totals):
+    """Rebuild every rollup from the non-overlapping source/contact observations."""
+    rollups = {}
+    for (run, source, peer, contact), row in totals.items():
+        if source == "pooled" or contact == "all":
+            continue
+        values = {field: int(row[field]) for field in ("paired", *ADMISSION_TOTALS)}
+        for key in ((run, source, peer, "all"), (run, "pooled", "all", contact),
+                    (run, "pooled", "all", "all")):
+            rollups.setdefault(key, Counter()).update(values)
+    for key, values in rollups.items():
+        if any(int(totals[key][field]) != value for field, value in values.items()):
+            raise ValueError(f"Inconsistent admission totals at {key}")
+
+
+def check_admissions(tables):
+    """Reconcile the raw join with independently generated ACK and contact counts."""
+    peers = {NAMES[a]: NAMES[b] for a, b, *_ in GEOMETRY["LANES"]}
+    peers["pooled"] = "all"
+    inventory(tables["sources"], ("run", "source"), itertools.product(ORDER, peers))
+    expected = {}
+    for r in tables["sources"]:
+        key = (r["run"], r["source"], peers[r["source"]], "all")
+        expected[key] = int(r["acked"]), int(r["paired"])
+    pooled = Counter()
+    for table, contact, count in (("windows", "contact", "acked"), ("links", None, "outside_window")):
+        for r in tables[table]:
+            if r["sender"] in peers and int(r[count]):
+                key = (r["run"], r["sender"], r["peer"], r[contact] if contact else "outside")
+                expected[key] = int(r[count]), None
+                pooled[r["run"], "pooled", "all", key[-1]] += int(r[count])
+    expected.update({key: (n, None) for key, n in pooled.items()})
+    columns = ("run", "source", "peer", "contact")
+    inventory(tables["admissions"], (*columns, "cohort"),
+              ((*key, cohort) for key in expected for cohort in ("all", "slowest_5pct")))
+    totals = {tuple(r[c] for c in columns): r for r in tables["admissions"] if r["cohort"] == "all"}
+    check_admission_totals(totals)
+    for r in tables["sources"]:
+        summary = totals[r["run"], r["source"], peers[r["source"]], "all"]
+        if float(summary["admission_p95_ms"]) != float(r["commit_p95_ms"]):
+            raise ValueError("Admission p95 disagrees with source trace")
+    for row in tables["admissions"]:
+        key = tuple(row[c] for c in columns)
+        acked, paired = expected[key]
+        n = int(row["paired"])
+        size = n if row["cohort"] == "all" else (n+19)//20
+        if (int(row["acked"]) != acked or not 0 <= n <= acked or int(row["samples"]) != size
+                or n != int(totals[key]["paired"])
+                or (paired is not None and n != paired)):
+            raise ValueError(f"Inconsistent admission coverage at {key}")
+        if any(not 0 <= int(row[k]) <= int(totals[key][k]) for k in ADMISSION_TOTALS):
+            raise ValueError(f"Admission totals out of range at {key}")
+        for phase in SQL_PHASES:
+            calls, affected, us = (int(row[f"{phase}_{unit}"]) for unit in ("calls", "admissions", "us"))
+            if (not 0 <= affected <= min(size, calls) or bool(calls) != bool(affected)
+                    or (not calls and us)):
+                raise ValueError(f"Invalid {phase} counters at {key}")
+        if key[1] == "pooled" and key[3] == "all" and (
+                n < 0.99*acked or not size or
+                any(int(row[k+"_calls"]) <= 0 for k in ("writer", "commit", "sync"))):
+            raise ValueError(f"Missing admission timing at {key}")
+        if (int(row["ack_us"]) != int(row["admission_us"]) + int(row["residual_us"])
+                or sum(int(row[k+"_us"]) for k in ("writer", "commit", "checkpoint")) >
+                int(row["admission_us"]) + size
+                or not 0 <= int(row["busy_us"]) <= int(row["writer_us"])
+                or not 0 <= int(row["sync_us"]) <= int(row["commit_us"])):
+            raise ValueError(f"Inconsistent admission timing at {key}")
+
+
+def check(tables, historical=False, require_admissions=False):
     """Reject incomplete delivery, residual custody, timing gaps and mismatched arms."""
     runs = tables["runs"]
     conditions = tables["conditions"]
@@ -74,6 +150,10 @@ def check(tables, historical=False):
     if a != d or b != c or a == b or any(len(h) != 64 for h in (a, b)):
         raise ValueError("Wrong build pairing")
     check_contacts(tables, historical)
+    if require_admissions and "admissions" not in tables:
+        raise ValueError("Missing admissions.csv")
+    if "admissions" in tables:
+        check_admissions(tables)
     for row in runs:
         if (row["status"] != "drained" or int(row["verified"]) != 4096
                 or any(int(row[f"moc{i}"]) != 1024 for i in range(1, 5))
@@ -115,9 +195,11 @@ def summarize(tables):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--require-admissions", action="store_true",
+                        help="reject artifacts without per-admission timing")
     parser.add_argument("--historical", action="store_true",
                         help="report pre-fix candidate contact violations as warnings")
     args = parser.parse_args()
     data = read(args.folder)
-    check(data, historical=args.historical)
+    check(data, historical=args.historical, require_admissions=args.require_admissions)
     summarize(data)

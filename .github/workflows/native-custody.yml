@@ -7,6 +7,7 @@ on:
       - .github/workflows/native-custody.yml
       - docs/validation/2026-12-12-native-custody/*.sh
       - docs/validation/2026-12-12-native-custody/*.py
+      - docs/validation/2026-12-12-native-custody/test_probe.c
       - docs/validation/2026-12-11-source-ack/trace.py
       - docs/validation/2026-12-12-node-load/summarize.py
       - examples/cfs_bpnode_app.rs
