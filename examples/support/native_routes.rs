@@ -40,6 +40,20 @@ pub struct Routes {
     neighbors: BTreeMap<u64, usize>,
 }
 
+/// The first hop and the last DTN millisecond when this transfer can start.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Dispatch {
+    pub contact: usize,
+    pub latest_start: u64,
+}
+
+impl Dispatch {
+    /// A clock step backwards or another opening for the same peer requires a new search.
+    pub fn permits(&self, checked_at: u64, now: Option<u64>) -> bool {
+        now.is_some_and(|time| (checked_at..=self.latest_start).contains(&time))
+    }
+}
+
 impl Routes {
     /// First appearance assigns the contact ID. A neighbor can occur in several
     /// windows. Ambiguous simultaneous next hops for one destination fail startup.
@@ -193,9 +207,18 @@ impl Routes {
 
     /// Select the active route using DTN-epoch milliseconds; gaps leave work queued.
     pub fn lookup(&self, destination: u64, now: u64) -> Option<usize> {
+        self.dispatch(destination, now).map(|route| route.contact)
+    }
+
+    /// Static windows constrain the start only, with an exclusive upper bound.
+    pub fn dispatch(&self, destination: u64, now: u64) -> Option<Dispatch> {
         let windows = &self.destinations.get(&destination)?.windows;
         let i = windows.partition_point(|w| w.start <= now).checked_sub(1)?;
-        (now < windows[i].end).then_some(windows[i].contact)
+        let window = &windows[i];
+        (now < window.end).then_some(Dispatch {
+            contact: window.contact,
+            latest_start: window.end - 1,
+        })
     }
     /// Graph mode uses the neighbor rows as an explicit first-hop allowlist per
     /// destination. Removing graph links can withdraw all paths without changing admission.
@@ -221,7 +244,7 @@ impl Routes {
         bytes: usize,
         deadline: u64,
         available: impl Fn(usize) -> bool,
-    ) -> Option<usize> {
+    ) -> Option<Dispatch> {
         let permitted = &self.destinations.get(&dest)?.windows;
         self.graph
             .as_ref()?
@@ -377,6 +400,7 @@ mod tests {
             Routes::parse(text)
                 .unwrap()
                 .graph_next(50, 1000, 128, 2000, |id| Some(id) != disabled)
+                .map(|route| route.contact)
         };
         assert_eq!(route(example, None), Some(0));
         assert_eq!(route(example, Some(0)), Some(1));
@@ -401,7 +425,10 @@ mod tests {
     fn graph_waits_for_earliest_feasible_arrival() {
         let text = "cgr 40\nipn:70.0 127.0.0.1:4556 transit 50\nipn:71.0 127.0.0.1:4557 transit 50\nlink 40 70 0 200 8000 0\nlink 70 50 0 200 8000 50\nlink 40 71 10 20 8000 2\nlink 71 50 21 32 8000 1\nlink 71 40 0 200 8000 0";
         let plan = Routes::parse(text).unwrap();
-        let next = |now, size, deadline| plan.graph_next(50, now, size, deadline, |_| true);
+        let next = |now, size, deadline| {
+            plan.graph_next(50, now, size, deadline, |_| true)
+                .map(|route| route.contact)
+        };
         assert_eq!(next(0, 10, 200), None);
         assert_eq!(next(10, 10, 33), Some(1));
         assert_eq!(next(10, 10, 32), None);

@@ -115,10 +115,14 @@ bash "$study/replay.sh" "$work"
 bash "$study/replay.sh" --audit-only "$work"
 python3 -B "$study/test_analysis.py" -v
 python3 -B "$study/verify.py" "$study/control"
-python3 -B "$study/verify.py" "$study/final"
+python3 -B "$study/verify.py" --historical "$study/final"
 ```
 
 For hosted replay select **Native SQLite custody comparison** in public GitHub Actions and run it manually. The [workflow](../../../.github/workflows/native-custody.yml) checks the aggregate regressions before the four trials. Only environment data and summary CSVs are uploaded. The raw-data audit needs an intact local trial directory. The independent CSV checker runs on either archived directory without raw data. The archived evidence remains available after the seven-day Actions artifact retention period.
+
+The current verifier reconciles each directed link's acknowledged transfers with starts in its scheduled windows. New candidate runs fail on any start outside a window. The pinned baseline reports violations as warnings. The archived final comparison predates this check and has one LUN2 start outside contact in B1. Use `--historical` only to read pre-fix evidence. Run #22 had a similar LUN3 → Lunar-EQ-240 start in B2. The timestamps measure entry to the send operation, so they cannot establish the exact wire time. The native sender now checks the selected first hop's remaining serialization capacity at its first TCPCL write. An ACK may arrive after closure.
+
+In new `nodes.csv` reports, `deferred_starts` counts attempts stopped before the first transfer byte. These attempts are excluded from successful ACK counts, ACK latency and `ack_errors`.
 
 ## Additional local regression evidence
 

@@ -457,20 +457,20 @@ fn planned_contact(
     } else {
         image.subject.len()
     };
-    wire_contact(plan, store, frame, now, len)
+    wire_dispatch(plan, store, frame, now, len).map(|route| route.contact)
 }
 
 /// Re-evaluate at the point of dispatch with the actual final BP wire length.
 #[cfg(feature = "tcpcl")]
-fn wire_contact(
+fn wire_dispatch(
     plan: &native_routes::Routes,
     store: &Store,
     frame: &[u8],
     now: u64,
     len: usize,
-) -> Option<usize> {
+) -> Option<native_routes::Dispatch> {
     if plan.graph_root().is_none() {
-        return plan.lookup(wire_destination(frame)?, now);
+        return plan.dispatch(wire_destination(frame)?, now);
     }
     let wire = frame.get(16..)?;
     let b = transit_metadata(wire)
@@ -1304,7 +1304,11 @@ fn trace_tcpcl<T>(
     eprintln!(
         "TCPCL_TIME {} {} {}",
         phase,
-        if result.is_ok() { "ok" } else { "error" },
+        match &result {
+            Ok(_) => "ok",
+            Err(e) if contact_deferred(e) => "deferred",
+            Err(_) => "error",
+        },
         start.elapsed().as_micros()
     );
     result
@@ -1595,6 +1599,60 @@ fn offer_writer_wait(timeout: Duration, remaining: Duration, busy: bool) -> Dura
     (timeout / 10).min(remaining / 2).min(cap)
 }
 
+/// Distinguish an unstarted transfer from a failed send on a live stream.
+#[cfg(feature = "tcpcl")]
+#[derive(Debug)]
+struct ContactClosed;
+
+#[cfg(feature = "tcpcl")]
+impl std::fmt::Display for ContactClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("contact closed before TCPCL transfer")
+    }
+}
+
+#[cfg(feature = "tcpcl")]
+impl std::error::Error for ContactClosed {}
+
+#[cfg(feature = "tcpcl")]
+fn contact_deferred(e: &std::io::Error) -> bool {
+    e.get_ref().is_some_and(|cause| cause.is::<ContactClosed>())
+}
+
+/// Check immediately before handing the first XFER_SEGMENT header to TCPCL's
+/// transport. After any bytes are accepted, finish the frame and its ACK even
+/// if the contact closes. An interrupted first write must check again.
+#[cfg(feature = "tcpcl")]
+struct ContactWriter<'a> {
+    stream: &'a mut dyn bpsec_bplib_rust::tcpcl_tls::Transport,
+    may_start: Option<&'a dyn Fn() -> bool>,
+}
+
+#[cfg(feature = "tcpcl")]
+impl std::io::Write for ContactWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.may_start.is_some_and(|check| !check()) {
+            return Err(std::io::Error::other(ContactClosed));
+        }
+        let n = self.stream.write(bytes)?;
+        if n != 0 {
+            self.may_start = None;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+#[cfg(feature = "tcpcl")]
+impl std::io::Read for ContactWriter<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.read(bytes)
+    }
+}
+
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 #[cfg(feature = "tcpcl")]
 #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
@@ -1764,7 +1822,7 @@ fn send_connected_frame(
         let bundle = image.subject.as_ref();
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
         if let Some(plan) = native_routes::active() {
-            if wire_contact(&plan, store, frame, now, wire.len())
+            if wire_dispatch(&plan, store, frame, now, wire.len()).map(|route| route.contact)
                 != Some(contact.trailing_zeros() as usize)
                 || !contact_open(contact)
             {
@@ -1819,37 +1877,51 @@ fn send_connected_frame(
                 }
                 other => other?,
             };
-            // A durable commit can straddle a contact boundary even if lock
-            // acquisition was fast. Never send on an obsolete route. Keep
-            // the durable retry if the link closed during the commit.
-            if let Some(plan) = native_routes::active() {
-                let send_at =
-                    dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-                if !contact_open(contact)
-                    || wire_contact(&plan, store, frame, send_at, wire.len())
-                        != Some(contact.trailing_zeros() as usize)
-                {
-                    break;
-                }
-            }
             if rolling.is_some() {
                 offer.claim = claims.pop();
             }
             offer.trace("offer");
             outstanding.borrow_mut().push(offer);
         }
+        // A commit, route search or trace can straddle a boundary. Validate
+        // the final wire after arming, then check its bound at the first write.
+        let plan = native_routes::active();
+        let checked_at =
+            dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+        let dispatch = plan
+            .as_ref()
+            .and_then(|routes| wire_dispatch(routes, store, frame, checked_at, wire.len()));
+        let may_start = || {
+            let same_plan = match (&plan, native_routes::active()) {
+                (Some(old), Some(current)) => std::sync::Arc::ptr_eq(old, &current),
+                (None, None) => true,
+                _ => false,
+            };
+            same_plan
+                && contact_open(contact)
+                && (plan.is_none()
+                    || dispatch.as_ref().is_some_and(|route| {
+                        route.contact == contact.trailing_zeros() as usize
+                            && route.permits(checked_at, dtn_now_ms())
+                    }))
+        };
+        let mut writer = ContactWriter {
+            stream: session.stream(),
+            may_start: Some(&may_start),
+        };
         id += 1;
-        trace_tcpcl("egress_ack", || {
-            duplex.send_with_commit(
-                &mut session.stream(),
-                &local,
-                &peer,
-                id,
-                65536,
-                wire,
-                &mut commit,
-            )
-        })?;
+        let sent = trace_tcpcl("egress_ack", || {
+            duplex.send_with_commit(&mut writer, &local, &peer, id, 65536, wire, &mut commit)
+        });
+        if sent.as_ref().is_err_and(contact_deferred) {
+            // No byte left this node. Keep the durable retry, but do not
+            // wait for a CCS for this offer while draining the prior prefix.
+            if custody.is_some() {
+                outstanding.borrow_mut().pop();
+            }
+            break;
+        }
+        sent?;
         count_transfer(&EGRESS_TOTALS, wire.len());
         if custody.is_none() {
             store.release_local(frame)?;
@@ -6300,7 +6372,8 @@ mod tests {
                     Some(chosen)
                 );
                 assert_eq!(
-                    wire_contact(&graph, &store, &frame, 1000, encoded.len()),
+                    wire_dispatch(&graph, &store, &frame, 1000, encoded.len())
+                        .map(|route| route.contact),
                     Some(chosen)
                 );
             }
@@ -6824,6 +6897,142 @@ mod tests {
             .oldest_matching(|frame| uses_alternate(frame, 30))
             .unwrap()
             .is_none());
+    }
+
+    /// Reproduce the LUN3 race without sleeps. Search while the link is open,
+    /// then advance the clock before TCPCL writes its first header.
+    #[test]
+    fn contact_start_rechecks_lun3_before_first_segment() {
+        use bpsec_bplib_rust::tcpcl::{DuplexInbox, SessionInit};
+        use std::io::Cursor;
+        let plan = native_routes::Routes::parse(
+            "cgr 12\nipn:22.0 127.0.0.1:4556 send 50\n\
+             link 12 22 100 110 8000 0\nlink 12 22 120 150 8000 0\n\
+             link 22 50 100 500 8000 0",
+        )
+        .unwrap();
+        let wire = b"data";
+        let route = plan.graph_next(50, 105, wire.len(), 500, |_| true).unwrap();
+        assert_eq!(route.latest_start, 106);
+        assert!(route.permits(105, Some(106)));
+        let peer = SessionInit {
+            keepalive_seconds: 0,
+            segment_mru: 4096,
+            transfer_mru: 4096,
+            node_id: "ipn:22.0".into(),
+        };
+        let mut duplex = DuplexInbox::with_budget(Budget::node().unwrap());
+        // Insufficient capacity, exact close, a later opening, rollback and lost clock.
+        for now in [Some(107), Some(110), Some(120), Some(104), None] {
+            let mut sink = Cursor::new(Vec::new());
+            let mut writer = ContactWriter {
+                stream: &mut sink,
+                may_start: Some(&|| route.permits(105, now)),
+            };
+            let error = duplex
+                .send_with_commit(&mut writer, &peer, &peer, 1, 4096, wire, &mut |_| Ok(()))
+                .unwrap_err();
+            assert!(contact_deferred(&error));
+            assert!(sink.into_inner().is_empty());
+        }
+    }
+
+    /// A close after the first header must not truncate subsequent segments or ACKs.
+    #[test]
+    fn contact_start_allows_an_in_flight_transfer_to_finish() {
+        use bpsec_bplib_rust::tcpcl::{receive_bundle, DuplexInbox, SessionInit};
+        use std::net::{TcpListener, TcpStream};
+        let plan = native_routes::Routes::parse("ipn:22.0 127.0.0.1:4556 send 50 100 110").unwrap();
+        let route = plan.dispatch(50, 105).unwrap();
+        assert!(!route.permits(105, Some(110)));
+        let clock = std::cell::Cell::new(109);
+        let peer = SessionInit {
+            keepalive_seconds: 0,
+            segment_mru: 4096,
+            transfer_mru: 4096,
+            node_id: "ipn:22.0".into(),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut remote, _) = listener.accept().unwrap();
+        for stream in [&socket, &remote] {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+        }
+        thread::scope(|scope| {
+            let receiver = scope.spawn(|| receive_bundle(&mut remote, &peer, 4096).unwrap());
+            let mut writer = ContactWriter {
+                stream: &mut socket,
+                may_start: Some(&|| route.permits(105, Some(clock.replace(110)))),
+            };
+            DuplexInbox::with_budget(Budget::node().unwrap())
+                .send_with_commit(&mut writer, &peer, &peer, 1, 2, b"data", &mut |_| Ok(()))
+                .unwrap();
+            assert_eq!(clock.get(), 110);
+            assert_eq!(receiver.join().unwrap(), (1, b"data".to_vec()));
+        });
+    }
+
+    /// Close the operator gate during negotiation. The armed offer must stay
+    /// retryable without sending a header or waiting for a nonexistent CCS.
+    #[test]
+    fn contact_start_deferral_preserves_custody() {
+        use bpsec_bplib_rust::{
+            custody::CustodyTransfer,
+            tcpcl::{handshake, SessionInit},
+        };
+        use std::io::Read;
+        use std::net::TcpListener;
+        // Isolate the process-wide cFE contact mask from parallel tests.
+        if std::env::var_os("BPNODE_CONTACT_TEST_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::contact_start_deferral_preserves_custody"])
+                .env("BPNODE_CONTACT_TEST_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let store = Store::open(":memory:".as_ref()).unwrap();
+        let wire = Bundle {
+            source: Ipn(12, 1),
+            destination: Ipn(52, 1),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 1,
+            lifetime_ms: 60_000,
+            payload: b"LUN3",
+        }
+        .encode_with_custody_crc32c(CustodyTransfer {
+            admin: Ipn(12, 0),
+            sequence_id: 7,
+            sequence_number: 9,
+        });
+        let frame = incoming_frame(&wire);
+        store.accept(&frame).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            RustBpNode_SetContacts(0);
+            let peer = SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 4096,
+                transfer_mru: 4096,
+                node_id: "ipn:22.0".into(),
+            };
+            handshake(&mut stream, false, &peer).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
+        send_tcpcl_frame(&store, &frame, address, "ipn:12.0", "ipn:22.0", None).unwrap();
+        receiver.join().unwrap();
+        let due = store.next_retry_after(0).unwrap().unwrap();
+        assert!(store.oldest_eligible(due - 1, |_| true).unwrap().is_none());
+        assert_eq!(store.oldest_eligible(due, |_| true).unwrap(), Some(frame));
     }
 
     /// Check both edges of a scheduled contact with an exclusive closing instant.
