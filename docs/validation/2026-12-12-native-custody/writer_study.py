@@ -1,0 +1,88 @@
+"""Replay the native custody study with synchronized and shifted second contacts."""
+import argparse
+from hashlib import sha256
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def stagger(edges, gap, reverse):
+    """Move only the four second lunar contacts, keeping durations and OWLT."""
+    for i in range(4):
+        slots = edges[10+i, 20+i]
+        start, end, delay = slots[1]
+        if (start, end) != (12575, 14950):
+            raise ValueError("Expected the fixed scale-600 contact plan")
+        offset = gap * (3-i if reverse else i)
+        if offset < 0 or end+offset > slots[2][0]:
+            raise ValueError("Invalid stagger or overlap with contact 3")
+        slots[1] = (start+offset, end+offset, delay)
+
+
+def trials(count, gap):
+    # Reverse build order for the other schedule. Mirror the entire block
+    # and reverse the delayed lanes to balance build and source positions.
+    block = [("before", 0), ("after", 0), ("after", gap), ("before", gap)]
+    for repeat, order in enumerate((block, reversed(block)), 1):
+        for arm, step in order:
+            yield f"{arm}_{count}_{step}_{repeat}", step, repeat == 2
+
+
+def driver(work):
+    """Adapt the existing fixed-phase supervisor in a separate scratch file."""
+    code = (work/"session.py").read_text()
+    for old, new in [
+        ("scale=600 if total==4096 else 1500", "scale=600"),
+        ("    return policies,edges", """    from writer_study import stagger
+    stagger(edges, int(label.split('_')[2]), label.endswith('_2'))
+    return policies,edges"""),
+        ("source=(src/'scenario.py').read_text()", """source=(src/'scenario.py').read_text()
+marker = '            if len(upstream)>1:'
+assert source.count(marker) == 1
+source = source.replace(marker, '            if 20 <= n <= 23: env["BP_WRITER_TRACE"]="1"\\n' + marker)"""),
+    ]:
+        if code.count(old) != 1:
+            raise ValueError(old)
+        code = code.replace(old, new)
+    return code
+
+
+def run(work, count, gap):
+    if "writer_probe=1" not in (work/"environment.txt").read_text().splitlines():
+        raise ValueError("Build with replay.sh --writers --build-only first")
+    for arm in ("before", "after"):
+        if sha256((work/(arm+"-host")).read_bytes()).hexdigest() != (work/(arm+".sha256")).read_text().strip():
+            raise ValueError("Host fingerprint changed")
+    script = work/"writer_session.py"
+    script.write_text(driver(work))
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent))
+    env.pop("BP_WRITER_TRACE", None)
+    for label, _, _ in trials(count, gap):
+        print("Starting", label, flush=True)
+        with (work/(label+".log")).open("x") as log:
+            subprocess.run([sys.executable, "-B", str(script), label+":32"], env=env,
+                           stdout=log, stderr=subprocess.STDOUT, check=True, timeout=540)
+        print((work/(label+".log")).read_text().splitlines()[-1], flush=True)
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Enable Python assertions")
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--count", type=int, default=4096, help="total bundles per trial")
+    parser.add_argument("--gap-ms", type=int, default=800)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--audit-only", action="store_true")
+    mode.add_argument("--run-only", action="store_true")
+    args = parser.parse_args()
+    if args.count <= 0 or args.count % 4 or not 0 < args.gap_ms <= 3791:
+        parser.error("use a positive multiple of four and a gap of 1–3791 ms")
+    work = args.work.resolve()
+    if not args.audit_only:
+        run(work, args.count, args.gap_ms)
+    if not args.run_only:
+        from writer_audit import audit
+        audit(work, args.count, args.gap_ms)

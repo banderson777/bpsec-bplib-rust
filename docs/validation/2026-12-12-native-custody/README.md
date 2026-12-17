@@ -161,6 +161,79 @@ The production SQLite build, busy timeout, FULL synchronization and ACK path are
   independent p95 values cannot recover the p95 of a difference. Use disk-backed
   trials for storage conclusions. A tmpfs replay only tests the measurement path.
 
+## Writer ownership and staggered source openings
+
+The optional experiment below builds both revisions once and uses those same
+two binaries for eight disk-backed trials. Start from a private, empty directory
+on Linux with the locked dependencies available. The normal hosted comparison
+keeps its original probes, schedule and artifact format.
+
+```sh
+study=docs/validation/2026-12-12-native-custody
+work=$(mktemp -d "$HOME/writer-study.XXXXXXXX")
+bash "$study/replay.sh" --writers --build-only "$work"
+python3 -B "$study/writer_study.py" "$work" --count 512 --gap-ms 800
+python3 -B "$study/writer_study.py" "$work" --count 512 --gap-ms 800 --audit-only
+```
+
+The default is 4,096 bundles per trial. The smaller WSL workload above retains
+the 600× time scale, 8 KiB payloads, 32-bundle session limit and 72-hour plan.
+Use enough traffic to exercise contact 2 on all four lanes. A missing lane or
+an unmatched successful second-contact ACK fails the audit. Use a fresh
+directory for a new run.
+
+Only the second LUN → orbiter windows move. In the synchronized runs all open
+at 12.575 s. An 800 ms step delays the four openings by 0, 800, 1,600 and
+2,400 ms, then reverses the assignments in the other block. Each close moves
+by the same amount as its opening. This is a synthetic contact plan for
+diagnosis. All other windows, propagation delays, rates and payloads stay
+fixed. The first block runs baseline then candidate with synchronized openings,
+then candidate and baseline with staggered openings. The second block reverses that order. Inspect each
+pair and sample count before interpreting pooled results. Staggering can
+change which transfers fit and how much downstream traffic is active.
+
+### Reading the private audit
+
+The scratch SQLite build records monotonic intervals from successful WAL
+writer acquisition until immediately before unlock on each orbiter inbox.
+The receiving worker tags admissions. The handoff worker tags retirement
+of copied rows and replay-history cleanup separately. The outbox has a
+different WAL and cannot own the inbox lock. Unclassified work, including
+startup, stays under `other`. No writer timeout, transaction, synchronization
+setting or ACK ordering changes. Tracing itself has overhead.
+
+Only share the aggregate CSVs under `writer-audit/`. Keep raw logs, keys,
+database files, timestamps, per-admission identifiers and wire digests private.
+
+* `trials.csv` gives delivery, coverage, failed attempt and contact counts.
+  `outside` includes successful and failed transfer starts on all links.
+  An out-of-window candidate start fails the audit.
+  `contact2_failed` counts failed source ACKs starting in the second window.
+  `arm_errors` counts unsuccessful source custody offer setup calls.
+  `failed-acks.csv` identifies affected links when an attempt fails. A later
+  successful retry can drain custody. Failed attempts do not enter timing means.
+* `writers.csv` counts lock intervals per orbiter and owner. The audit reconciles
+  intervals emitting WAL frames against successful inbox commits in this workload.
+  Frame bytes count data sent through the WAL frame writer, excluding the WAL header.
+* `overlap.csv` groups matched ACKs by trial, source and contact. `contact2.csv`
+  pools both repetitions per build and step and ranks their combined slowest 5%.
+  Divide `*_us` by `samples` to get mean microseconds per matched ACK.
+* `handoff.csv` splits matched second-contact ACKs within each trial by
+  whether admission missed the inbox lock while handoff held it. Each ACK
+  appears once, even after repeated misses. Empty groups are omitted.
+* `handoff_misses` counts failed WAL write lock attempts sampled while a
+  handoff held that same inbox lock. A release before the sample can leave a
+  miss unresolved. `handoff_busy_us` is the intersection of busy callbacks
+  with that owner's lock intervals. `busy_uncovered_us` includes backoff after
+  release and gaps in observation. `handoff_prelock_us` covers overlap before
+  the admission's first acquisition, including time outside callbacks.
+* `peer_hold_us` measures how much of the admission's inbox writer interval
+  coincided with any inbox writer on another orbiter. Divide by `hold_us`.
+  `peer_sync_us` intersects admission WAL syncs with the union of concurrent
+  admission syncs on other orbiters on this host. Divide by `sync_us` for
+  the share. Temporal overlap alone cannot establish device contention.
+  These intersecting durations are already included in the outer timings.
+
 ## Additional local regression evidence
 
 See the [test register](../../../TEST-CASES.md), [case timings](cases.csv) and [supervised checks](native.csv). The default release suite passed 182 cases with four delegated. TCPCL with handoff batching passed 84 with two delegated. Those counts overlap. Nine supervised checks passed, including 333 watchdog repetitions, old WAL recovery, cFE and C interoperability. The live HDTN harness was outside these runs.

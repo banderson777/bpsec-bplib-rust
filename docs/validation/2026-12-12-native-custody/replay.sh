@@ -5,6 +5,12 @@ cd "$(git rev-parse --show-toplevel)"
 umask 077
 audit_only=false
 build_only=false
+writers=false
+if [[ ${1:-} == --writers ]]; then
+    shift
+    [[ ${1:-} == --build-only ]] || { echo 'Use --writers --build-only then writer_study.py'; exit 1; }
+    writers=true
+fi
 if [[ ${1:-} == --build-only ]]; then shift; build_only=true; fi
 if [[ ${1:-} == --audit-only ]]; then
     shift
@@ -44,10 +50,12 @@ sed -n '/^rep=docs/,/^for label in before after; do/{ /^for label in before afte
 source "$d/setup-pair.sh"
 cat "$wall/link_probe.py" >> "$d/trace.py"
 python3 "$study/probe.py" "$d"
+if $writers; then python3 "$study/owner_probe.py" "$d"; fi
 {
     echo "baseline=$baseline"
     echo "candidate=$(git rev-parse HEAD)"
     echo "admission_probe=1"
+    if $writers; then echo "writer_probe=1"; fi
     echo "runner_image=${ImageVersion:-local}"
     echo "online_cpus=$(nproc)"
     df -T -k "$d" | tail -1 | awk '{print "trial_fs=" $2, "available_KiB=" $5}'

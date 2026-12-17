@@ -66,13 +66,13 @@ def summarize(run, source, peer, window, samples):
         yield row
 
 
-def trial(root):
+def first_hops(root):
+    """Share the directed join and exact admission identity with the writer study."""
     slots = defaultdict(list)
     for line in (root / "LUN1/routes").read_text().splitlines():
         if line.startswith("link "):
             _, a, b, start, end, _, _ = line.split()
             slots[int(a), int(b)].append((int(start)*1000, int(end)*1000))
-    groups = defaultdict(list)
     for src in range(10, 14):
         dst, = [b for a, b in slots if a == src]
         sender, peer = names[src], names[dst]
@@ -84,6 +84,12 @@ def trial(root):
         matches = wall["match"](acks, commits)
         if len(set(acks)) != len(acks):
             raise ValueError("Duplicate ACK span")
+        yield sender, peer, windows, acks, costs, matches
+
+
+def trial(root):
+    groups = defaultdict(list)
+    for sender, peer, windows, acks, costs, matches in first_hops(root):
         for ack in acks:
             if not ack.ok:
                 continue
