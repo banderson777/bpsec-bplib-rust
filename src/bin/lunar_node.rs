@@ -127,8 +127,11 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
                 continue;
             }
             #[cfg(feature = "pause")]
-            let result =
-                store.forward_controlled(r.addr, timeout, Some(policy.clone().for_downstream(r.peer)));
+            let result = store.forward_controlled(
+                r.addr,
+                timeout,
+                Some(policy.clone().for_downstream(r.peer)),
+            );
             #[cfg(not(feature = "pause"))]
             let result = store
                 .forward_one(r.addr, timeout)
