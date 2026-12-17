@@ -5,8 +5,9 @@ import runpy
 from tempfile import TemporaryDirectory
 import unittest
 
+from admissions import contact, names, read_costs, summarize, trial, wall
 from costs import costs
-from verify import check, read
+from verify import ORDER, check, check_admissions, read
 
 
 class AuditTests(unittest.TestCase):
@@ -77,11 +78,103 @@ class AuditTests(unittest.TestCase):
         self.data["costs"][0]["success"] = "0"
         self.assertRaises(ValueError, check, self.data)
 
+    def test_archived_evidence(self):
+        with self.assertRaisesRegex(ValueError, "Missing admissions"):
+            check(self.data, require_admissions=True)
+
     def test_interrupted_trace(self):
         """An embedded atomic SQLite log line must not split the worker record."""
         stream = io.StringIO("TX_COST arm ipn:41.0 true 30 SQL_TIME commit 7 0 rust-bpnode.db-wal\n"
                              "2 4 1 7 0 0\n")
         self.assertEqual(list(costs(stream)), [("arm", "ipn:41.0", True, (30, 2, 4, 1, 7, 0, 0))])
+
+
+class AdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.commit = wall["Span"](1000, 90, "wire", True)
+        self.line = ("ADMIT_COST ipn:10.0 wire 946684800001000 90 true "
+                     "2 20 1 60 0 0 1 12 2 45\n")
+
+    def test_worker_trace(self):
+        line = self.line.replace("60", "6SQL_TIME writer 2 0 rust-bpnode.db\n0")
+        phases = read_costs(io.StringIO(line), 10, [self.commit])[self.commit]
+        self.assertEqual(phases["busy"], (1, 12))
+        self.assertEqual(phases["sync"], (2, 45))
+        self.assertEqual(phases["commit"], (1, 60))
+
+    def test_bad_or_missing_trace(self):
+        for text in ("", self.line*2, self.line.replace("10.0", "11.0"),
+                     self.line.replace("true", "false"), self.line.replace("12", "21"),
+                     self.line.replace("45", "61"), self.line.replace("45", "-1"),
+                     self.line.replace(" 0 0 ", " 0 1 "), self.line.replace("60", "80")):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                read_costs(io.StringIO(text), 10, [self.commit])
+
+    def test_retry_and_failed_admission(self):
+        span = wall["Span"]
+        failed = span(1000, 90, "wire", False)
+        retry = span(6000, 50, "wire", True)
+        acks = [span(s, 200, "wire", True) for s in (950, 980, 5950)]
+        self.assertEqual(wall["match"](acks, [failed, retry]), {acks[2]: retry})
+        self.assertEqual(wall["match"](acks, [self.commit, retry]),
+                         {acks[0]: self.commit, acks[2]: retry})
+        self.assertFalse(wall["match"](acks[:1], [self.commit, span(1020, 80, "wire", True)]))
+
+    def test_half_open_contacts(self):
+        slots = [(10, 20), (20, 30)]
+        self.assertEqual([contact(slots, t) for t in (9, 10, 20, 30)], ["outside", 1, 2, "outside"])
+
+    def test_tail_uses_ack_order(self):
+        phases = read_costs(io.StringIO(self.line), 10, [self.commit])[self.commit]
+        slow = dict(phases, sync=(1, 3))
+        samples = [(100, 90, phases)]*19 + [None, (500, 85, slow)]
+        all_rows, tail = summarize("run", "source", "peer", 2, samples)
+        self.assertEqual((all_rows["acked"], all_rows["paired"]), (21, 20))
+        self.assertEqual((tail["samples"], tail["sync_us"], tail["residual_us"]), (1, 3, 415))
+        self.assertEqual(all_rows["sync_us"], 19*45+3)
+        self.assertNotIn("wire", str(all_rows))
+
+    def test_first_hop_audit(self):
+        """Use the same digest on every lane to exercise the directed join."""
+        data = dict(admissions=[], sources=[], windows=[], links=[])
+        with TemporaryDirectory() as tmp:
+            for run in ORDER:
+                root = Path(tmp)/run
+                routes = []
+                for src in range(10, 14):
+                    dst = src+10
+                    sender, peer = names[src], names[dst]
+                    routes.append(f"link {src} {dst} 0 1 1000 0\n")
+                    for node in (sender, peer):
+                        (root/node).mkdir(parents=True)
+                    (root/sender/"host.log").write_text(
+                        f"ACK_SPAN ack ipn:{dst}.0 wire 946684800000990 120 10 true\n")
+                    (root/peer/"host.log").write_text(
+                        f"ACK_SPAN commit ipn:{src}.0 wire 946684800001000 90 10 true\n"
+                        + self.line.replace("ipn:10", f"ipn:{src}"))
+                    data["windows"].append(dict(run=run, sender=sender, peer=peer, contact=1, acked=1))
+                    data["sources"].append(dict(run=run, source=sender, acked=1, paired=1,
+                                                commit_p95_ms=0.09))
+                data["sources"].append(dict(run=run, source="pooled", acked=4, paired=4,
+                                            commit_p95_ms=0.09))
+                (root/"LUN1/routes").write_text("".join(routes))
+                data["admissions"].extend(trial(root))
+        check_admissions(data)
+        tail = next(r for r in data["admissions"] if r["cohort"] == "slowest_5pct")
+        for field, value in (("checkpoint_us", -1), ("sync_admissions", 2), ("sync_us", 46)):
+            with self.subTest(field=field):
+                original = tail[field]
+                tail[field] = value
+                self.assertRaises(ValueError, check_admissions, data)
+                tail[field] = original
+        pooled = next(r for r in data["admissions"] if r["source"] == "pooled"
+                      and r["contact"] == 1 and r["cohort"] == "all")
+        pooled["sync_us"] -= 1
+        with self.assertRaisesRegex(ValueError, "Inconsistent admission totals"):
+            check_admissions(data)
+        pooled["sync_us"] += 1
+        data["admissions"].pop()
+        self.assertRaises(ValueError, check_admissions, data)
 
 
 if __name__ == "__main__":

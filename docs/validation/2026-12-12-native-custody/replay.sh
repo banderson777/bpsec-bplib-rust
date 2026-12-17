@@ -16,12 +16,18 @@ d=${1:-$(mktemp -d "$HOME/bpnode-native.XXXXXXXX")}
 base=docs/validation/2026-12-12-node-load
 wall=docs/validation/2026-12-12-wallops
 labels=(before_4096_1 after_4096_1 after_4096_2 before_4096_2)
+study=docs/validation/2026-12-12-native-custody
 # Allow a complete independent re-audit without rebuilding or restarting nodes.
 audit() {
     python3 docs/validation/2026-12-12-sqlite/analyze.py "$d" "$d/audit" "${labels[@]}"
     python3 "$wall/analyze.py" "$d"
-    python3 docs/validation/2026-12-12-native-custody/costs.py "$d"
-    python3 docs/validation/2026-12-12-native-custody/verify.py "$d/audit"
+    python3 "$study/costs.py" "$d"
+    if ! $audit_only || grep -qx 'admission_probe=1' "$d/environment.txt"; then
+        python3 "$study/admissions.py" "$d"
+        python3 "$study/verify.py" --require-admissions "$d/audit"
+    else
+        python3 "$study/verify.py" "$d/audit"
+    fi
 }
 if $audit_only; then
     for trial in "${labels[@]}"; do test -s "$d/$trial/result.json"; done
@@ -32,7 +38,6 @@ fi
 mkdir -p "$d"
 test -z "$(ls -A "$d")" || { echo 'Use an empty private directory'; exit 1; }
 echo "Private run directory $d"
-study=docs/validation/2026-12-12-native-custody
 baseline=30d2de1001f73e6049d78aca64f575a98fdf145e
 # Reuse the same supervisor, compiler flags and probe definitions for both arms.
 sed -n '/^rep=docs/,/^for label in before after; do/{ /^for label in before after; do/!p; }' "$base/replay.sh" > "$d/setup-pair.sh"
@@ -42,6 +47,7 @@ python3 "$study/probe.py" "$d"
 {
     echo "baseline=$baseline"
     echo "candidate=$(git rev-parse HEAD)"
+    echo "admission_probe=1"
     echo "runner_image=${ImageVersion:-local}"
     echo "online_cpus=$(nproc)"
     df -T -k "$d" | tail -1 | awk '{print "trial_fs=" $2, "available_KiB=" $5}'
@@ -64,6 +70,12 @@ for label in before after; do
     git archive "$ref" | tar -x -C "$d/$label"
     source "$d/build.sh"
     test -x "$d/$label-host"
+    # Exercise both a busy writer and a FULL commit in the exact host archive.
+    mapfile -t libs < <(find "$d/$label/target/release/build" -name libsqlite3.a)
+    test "${#libs[@]}" = 1
+    cc -Wall -Wextra -Werror -I"$d/sql/sqlite3" "$study/test_probe.c" "${libs[0]}" \
+        -lm -ldl -pthread -o "$d/test-probe"
+    "$d/test-probe" "$d/$label-probe.db"
     sha256sum "$d/$label-host" | cut -d' ' -f1 > "$d/$label.sha256"
 done
 ! cmp -s "$d/before.sha256" "$d/after.sha256" || exit 1
