@@ -11,7 +11,7 @@ from costs import costs
 from verify import ORDER, check, check_admissions, read
 from writer_audit import aggregate, by_handoff, by_overlap, check_second_contact, check_source_acks, failed_starts
 from writer_overlap import Timeline, Trace
-from writer_study import stagger, trials
+from writer_study import separate_trace, stagger, trials
 
 
 class AuditTests(unittest.TestCase):
@@ -21,6 +21,16 @@ class AuditTests(unittest.TestCase):
         """Validate the unmodified reference before testing each failure."""
         self.data = read(Path(__file__).resolve().parent / "control")
         check(self.data)
+
+    def test_libtest_progress_uses_separate_stream(self):
+        # libtest emits progress to stdout after 60 s. It must never splice
+        # "test ... has been running" into a partially formatted ADMIT_COST.
+        scenario = Path(__file__).resolve().parents[3]/"examples/constellation/scenario.py"
+        code = separate_trace(scenario.read_text())
+        compile(code, str(scenario), "exec")
+        self.assertIn("stdout=None,stderr=logs[n]", code)
+        with self.assertRaisesRegex(ValueError, "log wiring"):
+            separate_trace(code)
 
     def test_large_subject_ack_identity(self):
         # A failed attempt may be re-offered. A second successful ACK for

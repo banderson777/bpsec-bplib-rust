@@ -37,6 +37,14 @@ def trials(count, gap, payload_bytes=8192):
             yield f"{arm}_{count}_{step}{suffix}_{repeat}", step, repeat == 2
 
 
+def separate_trace(source):
+    """Keep libtest progress on the supervisor's stdout, away from stderr probes."""
+    combined = "stdout=logs[n],stderr=subprocess.STDOUT"
+    if source.count(combined) != 1:
+        raise ValueError("Unexpected host log wiring")
+    return source.replace(combined, "stdout=None,stderr=logs[n]")
+
+
 def driver(work, payload_bytes=8192):
     """Adapt the existing fixed-phase supervisor in a separate scratch file."""
     code = (work/"session.py").read_text()
@@ -46,7 +54,8 @@ def driver(work, payload_bytes=8192):
         ("    return policies,edges", """    from writer_study import stagger
     stagger(edges, int(label.split('_')[2]), label.endswith('_2'))
     return policies,edges"""),
-        ("source=(src/'scenario.py').read_text()", """source=(src/'scenario.py').read_text()
+        ("source=(src/'scenario.py').read_text()", """from writer_study import separate_trace
+source=separate_trace((src/'scenario.py').read_text())
 marker = '            if len(upstream)>1:'
 assert source.count(marker) == 1
 source = source.replace(marker, '            if 20 <= n <= 23: env["BP_WRITER_TRACE"]="1"\\n' + marker)"""),

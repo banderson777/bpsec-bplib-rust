@@ -5567,6 +5567,112 @@ mod tests {
         }
     }
 
+    /// Delay the first transfer ACK until the second half of a fixed session.
+    /// Finish the pending CCS without arming or exposing the next large subject.
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn large_source_drains_ccs_before_next_session() {
+        use bpsec_bplib_rust::{
+            custody::{encode_acceptance, CustodyTransfer},
+            tcpcl::{handshake, receive_bundle_with_commit, send_bundle, SessionInit},
+        };
+        use std::net::{TcpListener, TcpStream};
+        if std::env::var_os("BPNODE_LARGE_BATCH_CHILD").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::large_source_drains_ccs_before_next_session",
+                ])
+                .env("BPNODE_LARGE_BATCH_CHILD", "1")
+                .env("RUST_BPNODE_MEMORY_BYTES", "8388608")
+                .env_remove("RUST_BPNODE_RELAY_NODE")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        }
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let now = dtn_now_ms().unwrap();
+        let transfer = |n| CustodyTransfer {
+            admin: Ipn(42, 0),
+            sequence_id: 7,
+            sequence_number: n,
+        };
+        let payload = vec![23; 262144];
+        for n in 1..=2 {
+            let bundle = Bundle {
+                source: Ipn(42, 1),
+                destination: Ipn(43, 1),
+                report_to: Some(Ipn(0, 0)),
+                creation_time_ms: now,
+                sequence: n,
+                lifetime_ms: 60000,
+                payload: &payload,
+            };
+            store
+                .accept(&incoming_frame(
+                    &bundle.encode_with_custody_crc32c(transfer(n)),
+                ))
+                .unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            for n in 1..=2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let local = SessionInit {
+                    keepalive_seconds: 0,
+                    segment_mru: 65536,
+                    transfer_mru: 524288,
+                    node_id: "ipn:43.0".into(),
+                };
+                let peer = handshake(&mut socket, false, &local).unwrap();
+                let (_, wire) = receive_bundle_with_commit(&mut socket, &local, 524288, |_| {
+                    if n == 1 {
+                        thread::sleep(Duration::from_millis(1600));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(
+                    bpsec_bplib_rust::bpsec::custody_transfer(&wire).unwrap(),
+                    Some(transfer(n))
+                );
+                let accept = encode_acceptance(Ipn(43, 0), transfer(n), now, n).unwrap();
+                send_bundle(&mut socket, &peer, 1, 64, &accept).unwrap();
+            }
+        });
+        for remaining in [1, 0] {
+            let mut ids = std::collections::VecDeque::from(store.pending_sequences(0, 2).unwrap());
+            let first = store.reserved_send(ids.pop_front()).unwrap().unwrap();
+            send_connected_frame(
+                &store,
+                first,
+                TcpStream::connect(address).unwrap(),
+                Duration::from_secs(3),
+                "ipn:42.0",
+                "ipn:43.0",
+                None,
+                32,
+                None,
+                PRIMARY_CONTACT,
+                Some(&mut ids),
+                None,
+            )
+            .unwrap();
+            assert_eq!(store.pending_sequences(0, 2).unwrap().len(), remaining);
+            assert_eq!(store.next_retry_after(now).unwrap(), None);
+        }
+        peer.join().unwrap();
+    }
+
     /// A C-style peer can ACK three offers before sending any CCS. Release
     /// only the accepted subject when a refusal and disconnect interrupt the batch.
     #[test]
