@@ -44,13 +44,13 @@ def failed_starts(spans, slots):
     return len(failed), sum(contact(slots, s.start) == "outside" for s in failed)
 
 
-def verify_trial(root, count, slots):
+def verify_trial(root, count, slots, payload_bytes):
     data = json.loads((root/"result.json").read_text())
     assert data["bundles"] == count and data["outstanding"] == 0
     assert data["scale"] == 600 and data["horizon_hours"] == 72
-    assert data["payload_bytes"] == 8192 and data["session_bundles"] == 32
+    assert data["payload_bytes"] == payload_bytes and data["session_bundles"] == 32
     assert data["db_max_pages"] == 32768 and data["replay_seconds"] == 604800
-    prior["prior"]["check_payloads"](root, data, count//4)
+    prior["prior"]["check_payloads"](root, data, count//4, payload_bytes)
     assert len(data["nodes"]) == 20 and {n["node"] for n in data["nodes"]} == set(names.values())
     failures = []
     failed_outside = 0
@@ -154,6 +154,19 @@ def by_handoff(run, samples):
             yield dict(**row, handoff_miss=int(conflict))
 
 
+def by_overlap(run, samples):
+    """Separate peer sync overlap from handoff misses on the same second-contact ACKs."""
+    groups = defaultdict(list)
+    for sample in samples:
+        if sample:
+            measures = sample[3]
+            key = (int(measures["handoff_misses"] > 0), int(measures["peer_sync_us"] > 0))
+            groups[key].append(sample)
+    for (miss, sync), group in sorted(groups.items()):
+        row = next(aggregate(run, ("pooled", "all", 2), group))
+        yield dict(**row, handoff_miss=miss, peer_sync_overlap=sync)
+
+
 def check_second_contact(label, grouped):
     """A trial-wide match rate can conceal missing admissions in a short window."""
     for n in range(10, 14):
@@ -164,12 +177,12 @@ def check_second_contact(label, grouped):
             raise ValueError(f"{label}: unmatched second-contact ACK for {names[n]}")
 
 
-def audit(work, count, gap):
+def audit(work, count, gap, payload_bytes=8192):
     totals, timing, failures, inventory = [], [], [], []
-    handoff = []
+    handoff, intersections = [], []
     combined = defaultdict(list)
     plan = None
-    for label, step, reverse in trials(count, gap):
+    for label, step, reverse in trials(count, gap, payload_bytes):
         root = work/label
         phase = json.loads((root/"phase.json").read_text())
         assert abs(phase["phase_error_ms"]) <= 10
@@ -177,7 +190,7 @@ def audit(work, count, gap):
         if plan is not None and actual != plan:
             raise ValueError("Trials differ beyond the requested stagger")
         plan = actual
-        trial, errors = verify_trial(root, count, slots)
+        trial, errors = verify_trial(root, count, slots, payload_bytes)
         failures.extend(errors)
         grouped, second_errors = groups(root, inventory)
         for key, samples in grouped.items():
@@ -188,19 +201,22 @@ def audit(work, count, gap):
         check_second_contact(label, grouped)
         combined[label.split("_")[0], step].extend(second)
         handoff.extend(by_handoff(label, second))
+        intersections.extend(by_overlap(label, second))
         assert second_errors <= trial["source_errors"]
-        totals.append(dict(**trial, gap_ms=step, reversed_sources=reverse and bool(step),
+        totals.append(dict(**trial, payload_bytes=payload_bytes,
+                           gap_ms=step, reversed_sources=reverse and bool(step),
                            contact2_acked=len(second), contact2_paired=sum(bool(s) for s in second),
                            contact2_failed=second_errors))
         print(totals[-1])
         for error in errors:
             print("Warning: failed transfer attempts", error)
-    dest = work/"writer-audit"
+    dest = work/("writer-audit" if payload_bytes == 8192 else f"writer-audit-{payload_bytes}")
     dest.mkdir(exist_ok=True)
     prior["table"](dest/"trials.csv", totals)
     prior["table"](dest/"writers.csv", inventory)
     prior["table"](dest/"overlap.csv", timing)
     prior["table"](dest/"handoff.csv", handoff)
+    prior["table"](dest/"intersections.csv", intersections)
     prior["table"](dest/"contact2.csv", [
         dict(**row, gap_ms=step) for (arm, step), samples in combined.items()
         for row in aggregate(arm, ("pooled", "all", 2), samples)])

@@ -1,6 +1,11 @@
 name: Native SQLite custody comparison
 on:
   workflow_dispatch:
+    inputs:
+      writer_study:
+        description: Run 4096-bundle writer trials with 8 KiB and then 16 KiB payloads
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
@@ -9,6 +14,7 @@ on:
       - docs/validation/2026-12-12-native-custody/*.py
       - docs/validation/2026-12-12-native-custody/test_probe.c
       - docs/validation/2026-12-11-source-ack/trace.py
+      - docs/validation/2026-12-11-memory/verify.py
       - docs/validation/2026-12-12-node-load/summarize.py
       - examples/cfs_bpnode_app.rs
       - examples/support/contact_graph.rs
@@ -37,9 +43,10 @@ jobs:
           cargo test --locked --release --example cfs_bpnode_app contact_start
           python3 -B docs/validation/2026-12-12-native-custody/test_analysis.py
       - name: Compare baseline and candidate in ABBA order
+        if: ${{ !inputs.writer_study }}
         run: bash docs/validation/2026-12-12-native-custody/replay.sh "$RUNNER_TEMP/custody"
       - name: Save sanitized audit tables only
-        if: success() || failure()
+        if: ${{ !inputs.writer_study && (success() || failure()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: custody-audit
@@ -48,6 +55,34 @@ jobs:
           path: |
             ${{ runner.temp }}/custody/audit/*.csv
             ${{ runner.temp }}/custody/environment.txt
+      - name: Build both writer probes on ext4
+        if: inputs.writer_study
+        run: |
+          test "$(findmnt -no FSTYPE -T "$RUNNER_TEMP")" = ext4
+          bash docs/validation/2026-12-12-native-custody/replay.sh --writers --build-only "$RUNNER_TEMP/writers"
+      - name: Compare synchronized and staggered contacts with 8 KiB payloads
+        if: inputs.writer_study
+        run: |
+          python3 -B docs/validation/2026-12-12-native-custody/writer_study.py "$RUNNER_TEMP/writers" \
+            --count 4096 --gap-ms 800 --payload-bytes 8192
+      - name: Repeat on the same runner and binaries with 16 KiB payloads
+        if: inputs.writer_study
+        run: |
+          python3 -B docs/validation/2026-12-12-native-custody/writer_study.py "$RUNNER_TEMP/writers" \
+            --count 4096 --gap-ms 800 --payload-bytes 16384
+      - name: Save aggregate writer timings and build fingerprints
+        if: inputs.writer_study && (success() || failure())
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: writer-audit
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/writers/writer-audit/*.csv
+            ${{ runner.temp }}/writers/writer-audit-16384/*.csv
+            ${{ runner.temp }}/writers/environment.txt
+            ${{ runner.temp }}/writers/before.sha256
+            ${{ runner.temp }}/writers/after.sha256
   regression:
     if: github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
     runs-on: ubuntu-24.04
