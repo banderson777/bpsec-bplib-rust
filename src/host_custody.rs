@@ -438,6 +438,22 @@ impl Store {
             .query_map(params![after,limit], |r| r.get(0))?.collect()
     }
 
+    /// Page immutable frame identities for expiry without fetching payload overflow
+    /// pages. SQLite can reuse the highest sequence after replay history is pruned.
+    pub fn pending_identities(
+        &self,
+        after: i64,
+        limit: u32,
+    ) -> rusqlite::Result<Vec<(i64, [u8; 32])>> {
+        self.0
+            .prepare_cached(
+                "SELECT sequence,digest FROM records WHERE sequence>? AND frame IS NOT NULL
+                 ORDER BY sequence LIMIT ?",
+            )?
+            .query_map(params![after, limit], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
     /// Read a single still-live subject; a concurrent acceptance may have cleared it.
     pub fn pending_frame(&self, sequence: i64) -> rusqlite::Result<Option<Vec<u8>>> {
         self.0

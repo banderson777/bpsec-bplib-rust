@@ -9,7 +9,7 @@ import unittest
 from admissions import contact, names, prior, read_costs, summarize, trial, wall
 from costs import costs
 from verify import ORDER, check, check_admissions, read
-from writer_audit import aggregate, by_handoff, by_overlap, check_second_contact, failed_starts
+from writer_audit import aggregate, by_handoff, by_overlap, check_second_contact, check_source_acks, failed_starts
 from writer_overlap import Timeline, Trace
 from writer_study import stagger, trials
 
@@ -21,6 +21,21 @@ class AuditTests(unittest.TestCase):
         """Validate the unmodified reference before testing each failure."""
         self.data = read(Path(__file__).resolve().parent / "control")
         check(self.data)
+
+    def test_large_subject_ack_identity(self):
+        # A failed attempt may be re-offered. A second successful ACK for
+        # the same frame must fail even if another frame is missing.
+        def event(kind, n):
+            return f"TCPCL_CUSTODY {kind} {n:032x} 10"
+        lines = [event("offer", 1), event("offer", 1), event("acked", 1),
+                 event("accepted", 1), event("accepted", 2), event("acked", 2)]
+        self.assertEqual(check_source_acks(lines, 2), 2)
+        with self.assertRaisesRegex(ValueError, "1 repeated"):
+            check_source_acks(lines + [event("acked", 1)], 2)
+        with self.assertRaisesRegex(ValueError, "1 repeated"):
+            check_source_acks(lines[:-1] + [event("acked", 1)], 2)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            check_source_acks(lines[:-1] + [event("acked", 3)], 2)
 
     def test_wrong_moc(self):
         """A correct aggregate cannot excuse two misallocated deliveries."""

@@ -1,5 +1,5 @@
 """Audit private writer trials and export aggregate timings only."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 import json
 import sqlite3
@@ -44,6 +44,23 @@ def failed_starts(spans, slots):
     return len(failed), sum(contact(slots, s.start) == "outside" for s in failed)
 
 
+def check_source_acks(lines, expected):
+    """Join protected source ACKs to durable dispositions by local subject ID."""
+    events = {"acked": Counter(), "accepted": Counter()}
+    for line in lines:
+        if not line.startswith("TCPCL_CUSTODY "):
+            continue
+        _, event, subject, _ = line.split()
+        if event in events:
+            events[event][subject] += 1
+    acks, accepted = events["acked"], events["accepted"]
+    repeated = sum(acks.values()) - len(acks)
+    if repeated or len(acks) != expected or acks != accepted:
+        raise ValueError(f"Source custody mismatch: {len(acks)} unique ACKs, "
+                         f"{repeated} repeated, {len(accepted)} accepted, {expected} expected")
+    return len(acks)
+
+
 def verify_trial(root, count, slots, payload_bytes):
     data = json.loads((root/"result.json").read_text())
     assert data["bundles"] == count and data["outstanding"] == 0
@@ -86,8 +103,16 @@ def verify_trial(root, count, slots, payload_bytes):
     if root.name.startswith("after") and outside:
         raise ValueError("Candidate transfer outside contact")
     pooled, = [r for r in sources if r["source"] == "pooled"]
+    if payload_bytes in EXTREMES:
+        distinct = 0
+        for node in range(10, 14):
+            with (root/names[node]/"host.log").open() as log:
+                distinct += check_source_acks(wall["sql"]["rust_lines"](log), count//4)
+        if distinct != pooled["acked"] or distinct != pooled["paired"]:
+            raise ValueError("ACK spans and distinct custody subjects disagree")
     assert pooled["failed_ack"] == sum(f["failed_acks"] for f in failures if f["sender"].startswith("LUN"))
     return dict(run=root.name, delivered=count, stores=40, elapsed_s=data["elapsed_s"],
+                **({"unique_source_acks": distinct} if payload_bytes in EXTREMES else {}),
                 outside=outside, acked=pooled["acked"], paired=pooled["paired"],
                 source_errors=pooled["failed_ack"], ack_errors=sum(f["failed_acks"] for f in failures),
                 arm_errors=pooled["arm_errors"]), failures
