@@ -2,6 +2,10 @@ name: Native SQLite custody comparison
 on:
   workflow_dispatch:
     inputs:
+      extreme_study:
+        description: Run candidate-only edge payloads on isolated ext4 runners
+        type: boolean
+        default: false
       writer_study:
         description: Run 4096-bundle writer trials with 8 KiB and then 16 KiB payloads
         type: boolean
@@ -25,8 +29,44 @@ on:
 permissions:
   contents: read
 jobs:
+  extreme:
+    if: inputs.extreme_study && github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        size: [1, 32768, 65536, 131072, 262144]
+    env:
+      EXTREME_SIZE: ${{ matrix.size }}
+      STUDY: docs/validation/2026-12-12-native-custody
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check ext4 and prepare native host
+        run: |
+          test "$(findmnt -no FSTYPE -T "$RUNNER_TEMP")" = ext4
+          cargo fetch --locked
+          python3 -B "$STUDY/test_analysis.py"
+          bash "$STUDY/replay.sh" --writers --build-only "$RUNNER_TEMP/writers"
+      - name: Verify synchronized and staggered deliveries
+        run: |
+          python3 -B "$STUDY/writer_study.py" "$RUNNER_TEMP/writers" --count 4096 --gap-ms 800 --payload-bytes "$EXTREME_SIZE"
+      - name: Save aggregate timings
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: edge-${{ matrix.size }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/writers/writer-audit-*/*.csv
+            ${{ runner.temp }}/writers/environment.txt
+            ${{ runner.temp }}/writers/after.sha256
   compare:
-    if: github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
+    if: inputs.extreme_study != true && github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -84,7 +124,7 @@ jobs:
             ${{ runner.temp }}/writers/before.sha256
             ${{ runner.temp }}/writers/after.sha256
   regression:
-    if: github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
+    if: inputs.extreme_study != true && github.repository == 'banderson777/bpsec-bplib-rust' && !github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     # The official Debian trixie Rust image includes OpenSSL 3.5 for BPK1.

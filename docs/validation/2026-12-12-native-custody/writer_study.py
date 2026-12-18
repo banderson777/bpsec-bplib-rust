@@ -7,6 +7,9 @@ import subprocess
 import sys
 
 
+EXTREMES = (1, 32768, 65536, 131072, 262144)
+
+
 def stagger(edges, gap, reverse):
     """Move only the four second lunar contacts, keeping durations and OWLT."""
     for i in range(4):
@@ -21,6 +24,10 @@ def stagger(edges, gap, reverse):
 
 
 def trials(count, gap, payload_bytes=8192):
+    if payload_bytes in EXTREMES:
+        for step in (0, gap):
+            yield f"after_{count}_{step}_{payload_bytes}_1", step, False
+        return
     # Reverse build order for the other schedule. Mirror the entire block
     # and reverse the delayed lanes to balance build and source positions.
     block = [("before", 0), ("after", 0), ("after", gap), ("before", gap)]
@@ -47,6 +54,10 @@ source = source.replace(marker, '            if 20 <= n <= 23: env["BP_WRITER_TR
         if code.count(old) != 1:
             raise ValueError(old)
         code = code.replace(old, new)
+    if payload_bytes in EXTREMES:
+        old = "memory_bytes=131072 if total==128 else 393216,db_max_pages=32768"
+        assert code.count(old)==1
+        code = code.replace(old, "memory_bytes=8388608,db_max_pages=262144")
     return code
 
 
@@ -60,12 +71,26 @@ def run(work, count, gap, payload_bytes):
     script.write_text(driver(work, payload_bytes))
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent))
     env.pop("BP_WRITER_TRACE", None)
+    failed = []
     for label, _, _ in trials(count, gap, payload_bytes):
         print("Starting", label, flush=True)
         with (work/(label+".log")).open("x") as log:
-            subprocess.run([sys.executable, "-B", str(script), label+":32"], env=env,
-                           stdout=log, stderr=subprocess.STDOUT, check=True, timeout=540)
+            result = subprocess.run([sys.executable, "-B", str(script), label+":32"], env=env,
+                                    stdout=log, stderr=subprocess.STDOUT, timeout=540)
+        if result.returncode and payload_bytes in EXTREMES:
+            # Complete both edge conditions even if one misses the horizon.
+            # Restrict diagnostics to aggregate progress and exception class.
+            lines = (work/(label+".log")).read_text(errors="replace").splitlines()
+            kind = lines[-1].split(":", 1)[0] if lines else ""
+            received = [len(list((work/label/f"MOC{i}"/"received").glob("*.bin")))
+                        for i in range(1, 5)]
+            print(label, kind if kind.isidentifier() else "error", received, flush=True)
+            failed.append(label)
+            continue
+        result.check_returncode()
         print((work/(label+".log")).read_text().splitlines()[-1], flush=True)
+    if failed:
+        raise RuntimeError(f"Unsuccessful trials: {failed}")
 
 
 if __name__ == "__main__":
@@ -75,7 +100,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path)
     parser.add_argument("--count", type=int, default=4096, help="total bundles per trial")
-    parser.add_argument("--payload-bytes", type=int, choices=(8192, 16384), default=8192)
+    parser.add_argument("--payload-bytes", type=int, choices=(8192, 16384, *EXTREMES), default=8192)
     parser.add_argument("--gap-ms", type=int, default=800)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--audit-only", action="store_true")

@@ -6,7 +6,7 @@ import sqlite3
 
 from admissions import contact, first_hops, names, prior, summarize, wall
 from writer_overlap import Timeline, Trace
-from writer_study import trials
+from writer_study import trials, EXTREMES
 
 
 def verify_plan(root, epoch, gap, reverse):
@@ -49,14 +49,14 @@ def verify_trial(root, count, slots, payload_bytes):
     assert data["bundles"] == count and data["outstanding"] == 0
     assert data["scale"] == 600 and data["horizon_hours"] == 72
     assert data["payload_bytes"] == payload_bytes and data["session_bundles"] == 32
-    assert data["db_max_pages"] == 32768 and data["replay_seconds"] == 604800
+    assert data["db_max_pages"] == (262144 if payload_bytes in EXTREMES else 32768) and data["replay_seconds"] == 604800
     prior["prior"]["check_payloads"](root, data, count//4, payload_bytes)
     assert len(data["nodes"]) == 20 and {n["node"] for n in data["nodes"]} == set(names.values())
     failures = []
     failed_outside = 0
     for n in data["nodes"]:
         assert not n["rejected"] and not n["memory_current_bytes"]
-        assert 0 < n["memory_peak_bytes"] <= data["memory_bytes"] == (131072 if count == 128 else 393216)
+        assert 0 < n["memory_peak_bytes"] <= data["memory_bytes"] == (8388608 if payload_bytes in EXTREMES else 131072 if count == 128 else 393216)
         # A send can hit a deadline and later drain. Keep failed attempts
         # visible, including downstream failures absent from the LUN join.
         folder = root/n["node"]

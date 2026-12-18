@@ -19,7 +19,7 @@ def table(path, rows):
 
 def check_payloads(root, result, count, payload_bytes=8192):
     """Recreate the input independently and require exactly the right MOC files."""
-    assert payload_bytes in (8192, 16384)
+    assert payload_bytes in (1, 8192, 16384, 32768, 65536, 131072, 262144)
     manifest = {(r["source"], r["seq"]): r for r in result["deliveries"]}
     assert len(manifest) == len(result["deliveries"]) == 4 * count
     for i in range(4):
@@ -31,6 +31,8 @@ def check_payloads(root, result, count, payload_bytes=8192):
             block = bytes((src + k + j) % 256 for j in range(16, 272))
             body = (block * (payload_bytes // len(block)))[:payload_bytes-16]
             expected = src.to_bytes(8, "big") + k.to_bytes(8, "big") + body
+            if payload_bytes == 1:
+                expected = bytes([(src + k) % 256])
             item = manifest[src, k]
             assert data == expected and item["dest"] == src + 40
             assert hashlib.sha256(data).hexdigest() == item["sha256"]

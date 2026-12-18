@@ -56,6 +56,11 @@ if $writers; then python3 "$study/owner_probe.py" "$d"; fi
     echo "candidate=$(git rev-parse HEAD)"
     echo "admission_probe=1"
     if $writers; then echo "writer_probe=1"; fi
+    if [[ -n ${EXTREME_SIZE:-} ]]; then
+        echo "payload_bytes=$EXTREME_SIZE"
+        echo "memory_bytes=8388608"
+        echo "db_max_pages=262144"
+    fi
     echo "runner_image=${ImageVersion:-local}"
     echo "online_cpus=$(nproc)"
     df -T -k "$d" | tail -1 | awk '{print "trial_fs=" $2, "available_KiB=" $5}'
@@ -76,6 +81,9 @@ for label in before after; do
     fi
     # Include each revision's workspace members and transitive path dependencies.
     git archive "$ref" | tar -x -C "$d/$label"
+    if [[ $label == after && ${EXTREME_SIZE:-} == 1 ]]; then
+        python3 -B "$study/one_byte.py" "$d/$label"
+    fi
     source "$d/build.sh"
     test -x "$d/$label-host"
     # Exercise both a busy writer and a FULL commit in the exact host archive.
