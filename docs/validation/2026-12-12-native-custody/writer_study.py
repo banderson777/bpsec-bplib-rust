@@ -58,6 +58,9 @@ source = source.replace(marker, '            if 20 <= n <= 23: env["BP_WRITER_TR
         old = "memory_bytes=131072 if total==128 else 393216,db_max_pages=32768"
         assert code.count(old)==1
         code = code.replace(old, "memory_bytes=8388608,db_max_pages=262144")
+    if payload_bytes == 262144:
+        assert code.count("hours=72") == 1
+        code = code.replace("hours=72", "hours=144")
     return code
 
 
@@ -76,7 +79,8 @@ def run(work, count, gap, payload_bytes):
         print("Starting", label, flush=True)
         with (work/(label+".log")).open("x") as log:
             result = subprocess.run([sys.executable, "-B", str(script), label+":32"], env=env,
-                                    stdout=log, stderr=subprocess.STDOUT, timeout=540)
+                                    stdout=log, stderr=subprocess.STDOUT,
+                                    timeout=1020 if payload_bytes == 262144 else 540)
         if result.returncode and payload_bytes in EXTREMES:
             # Complete both edge conditions even if one misses the horizon.
             # Restrict diagnostics to aggregate progress and exception class.

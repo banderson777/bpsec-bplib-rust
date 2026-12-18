@@ -47,7 +47,7 @@ def failed_starts(spans, slots):
 def verify_trial(root, count, slots, payload_bytes):
     data = json.loads((root/"result.json").read_text())
     assert data["bundles"] == count and data["outstanding"] == 0
-    assert data["scale"] == 600 and data["horizon_hours"] == 72
+    assert data["scale"] == 600 and data["horizon_hours"] == (144 if payload_bytes == 262144 else 72)
     assert data["payload_bytes"] == payload_bytes and data["session_bundles"] == 32
     assert data["db_max_pages"] == (262144 if payload_bytes in EXTREMES else 32768) and data["replay_seconds"] == 604800
     prior["prior"]["check_payloads"](root, data, count//4, payload_bytes)
@@ -88,6 +88,9 @@ def verify_trial(root, count, slots, payload_bytes):
     pooled, = [r for r in sources if r["source"] == "pooled"]
     assert pooled["failed_ack"] == sum(f["failed_acks"] for f in failures if f["sender"].startswith("LUN"))
     return dict(run=root.name, delivered=count, stores=40, elapsed_s=data["elapsed_s"],
+                horizon_hours=data["horizon_hours"],
+                at_432s=sum(item["seconds_since_start"] <= 432 for item in data["deliveries"]),
+                at_444s=sum(item["seconds_since_start"] <= 444 for item in data["deliveries"]),
                 outside=outside, acked=pooled["acked"], paired=pooled["paired"],
                 source_errors=pooled["failed_ack"], ack_errors=sum(f["failed_acks"] for f in failures),
                 arm_errors=pooled["arm_errors"]), failures

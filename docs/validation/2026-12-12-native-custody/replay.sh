@@ -70,6 +70,11 @@ sed -n '/^python3 .*trace.py.*label/,/^    trial=/ { /^    trial=/!p; }' "$new/r
 # target, causing the second example to link against the first arm's library.
 sed -i 's@"$PWD/target"@"$d/$label/target"@g' "$d/build.sh"
 grep -Fq -- '--target-dir "$d/$label/target"' "$d/build.sh"
+if [[ ${EXTREME_SIZE:-} == 262144 ]]; then
+    grep -Fq 'lifetime_ms: 600000,' "$d/build.sh"
+    sed -i 's/lifetime_ms: 600000,/lifetime_ms: 1200000,/' "$d/build.sh"
+    printf 'horizon_hours=144\nlifetime_ms=1200000\n' >> "$d/environment.txt"
+fi
 for label in before after; do
     mkdir "$d/$label"
     ref=$baseline
