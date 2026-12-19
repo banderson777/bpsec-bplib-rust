@@ -533,7 +533,7 @@ fn expire_unrouted(
     let full = ids.len() == PAGE as usize;
     for (seq, digest) in ids {
         scan.cursor = seq;
-        if scan.current(seq, &digest, now) {
+        if digest.is_some_and(|d| scan.current(seq, &d, now)) {
             continue;
         }
         let Some(frame) = store
@@ -549,7 +549,9 @@ fn expire_unrouted(
         else {
             continue;
         };
-        scan.remember(seq, &frame, &bundle);
+        if digest.is_some() {
+            scan.remember(seq, &frame, &bundle);
+        }
         if (plan.graph_root().is_some() || plan.lookup(bundle.destination.0, now).is_none())
             && !matches!(lifetime(store, &frame, &bundle, now)?, Lifetime::Current)
         {
@@ -6770,6 +6772,85 @@ mod tests {
         assert!(receivers[1..].iter().all(|rx| rx.try_recv().is_err()));
     }
 
+    /// A damaged digest must not strand the rest of an expiry page or prevent
+    /// the same worker from moving an unrelated committed inbox handoff.
+    #[test]
+    fn malformed_digest_allows_expiry_and_handoff_progress() {
+        let mut suffix = [0; 8];
+        bpsec_crypto::random(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!("expiry-{}.db", u64::from_be_bytes(suffix)));
+        let output = Store::open(&path).unwrap();
+        let input = Store::open(":memory:".as_ref()).unwrap();
+        let plan =
+            native_routes::Routes::parse("cgr 40\nipn:70.0 127.0.0.1:4570 transit 50").unwrap();
+        let make = |sequence, lifetime_ms, payload: &[u8]| {
+            incoming_frame(
+                &Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: None,
+                    creation_time_ms: 100,
+                    sequence,
+                    lifetime_ms,
+                    payload,
+                }
+                .encode_with_crc32c(),
+            )
+        };
+        let large = make(2, 10, &vec![42; 262144]);
+        for seq in 1..=33 {
+            if seq == 2 {
+                output.accept(&large).unwrap();
+            } else {
+                output.accept(&make(seq, 1, b"expired")).unwrap();
+            }
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE records SET digest=zeroblob(31) WHERE sequence=2",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        let handoff = make(34, 1000, b"handoff");
+        input.accept(&handoff).unwrap();
+        input.stage_transit_handoff(&handoff).unwrap();
+
+        let mut scan = ExpiryScan::default();
+        assert!(expire_unrouted(&output, &plan, 110, None, &mut scan).unwrap());
+        assert_eq!(scan.cursor, 32);
+        assert!(scan.deadlines.is_empty());
+        assert_eq!(output.pending_sequences(0, 40).unwrap(), [2, 33]);
+        assert!(flush_native_handoffs(&input, &output).unwrap());
+        assert!(!expire_unrouted(&output, &plan, 110, None, &mut scan).unwrap());
+        assert_eq!(scan.cursor, 0);
+        assert_eq!(output.pending_sequences(0, 40).unwrap(), [2, 34]);
+
+        // An expiry fallback must never repair or bypass the custody predicate.
+        output
+            .release_custody_digest(
+                large[..16].try_into().unwrap(),
+                &bpsec_crypto::sha256(&large),
+            )
+            .unwrap();
+        assert!(output.is_pending(&large).unwrap());
+        assert!(output.accept(&large).is_err());
+        assert!(!expire_unrouted(&output, &plan, 111, None, &mut scan).unwrap());
+        assert!(!output.is_pending(&large).unwrap());
+        assert!(output.is_pending(&handoff).unwrap());
+        let digest: Vec<u8> = db
+            .query_row("SELECT digest FROM records WHERE sequence=2", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(digest, [0; 31]);
+        drop(db);
+        drop(output);
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// Only an unchanged, clocked subject may skip the next payload read.
     #[cfg(feature = "tcpcl")]
     #[test]
@@ -6792,6 +6873,7 @@ mod tests {
         let mut scan = ExpiryScan::default();
         expire_unrouted(&store, &plan, 101, None, &mut scan).unwrap();
         let (seq, digest) = store.pending_identities(0, 1).unwrap()[0];
+        let digest = digest.unwrap();
         assert!(scan.current(seq, &digest, 110));
         assert!(!scan.current(seq, &[0; 32], 110));
         assert!(!scan.current(seq, &digest, 111));

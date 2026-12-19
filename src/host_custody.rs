@@ -440,14 +440,18 @@ impl Store {
 
     /// Page immutable frame identities for expiry without fetching payload overflow
     /// pages. SQLite can reuse the highest sequence after replay history is pruned.
+    /// A malformed digest yields no cache hint. Keep its sequence in the page
+    /// so the worker can inspect the frame and advance normally.
     pub fn pending_identities(
         &self,
         after: i64,
         limit: u32,
-    ) -> rusqlite::Result<Vec<(i64, [u8; 32])>> {
+    ) -> rusqlite::Result<Vec<(i64, Option<[u8; 32]>)>> {
         self.0
             .prepare_cached(
-                "SELECT sequence,digest FROM records WHERE sequence>? AND frame IS NOT NULL
+                "SELECT sequence, CASE WHEN typeof(digest)='blob' AND length(digest)=32
+                                       THEN digest END
+                 FROM records WHERE sequence>? AND frame IS NOT NULL
                  ORDER BY sequence LIMIT ?",
             )?
             .query_map(params![after, limit], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -1437,5 +1441,41 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_digest_is_a_local_cache_miss() {
+        let store = Store::open(":memory:".as_ref()).unwrap();
+        for n in 1..=6 {
+            store.accept(&[n; 17]).unwrap();
+        }
+        store
+            .0
+            .execute_batch(
+                "UPDATE records SET digest=zeroblob(0) WHERE sequence=2;
+                 UPDATE records SET digest=zeroblob(31) WHERE sequence=3;
+                 UPDATE records SET digest=zeroblob(33) WHERE sequence=4;
+                 UPDATE records SET digest='12345678901234567890123456789012' WHERE sequence=5;",
+            )
+            .unwrap();
+        assert_eq!(
+            store.pending_identities(0, 6).unwrap(),
+            [
+                (1, Some(bpsec_crypto::sha256(&[1; 17]))),
+                (2, None),
+                (3, None),
+                (4, None),
+                (5, None),
+                (6, Some(bpsec_crypto::sha256(&[6; 17]))),
+            ]
+        );
+        // Actual database errors must still reach the caller.
+        store.0.execute_batch("DROP TABLE records").unwrap();
+        assert!(store.pending_identities(0, 6).is_err());
     }
 }
