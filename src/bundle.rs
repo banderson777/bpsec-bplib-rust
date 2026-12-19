@@ -629,13 +629,13 @@ fn block_crc32c(header: &[u8]) -> u32 {
 #[target_feature(enable = "sse4.2")]
 unsafe fn block_crc32c_sse42(header: &[u8]) -> u32 {
     use std::arch::x86_64::{_mm_crc32_u32, _mm_crc32_u64, _mm_crc32_u8};
-    let mut words = header.chunks_exact(8);
+    let (words, tail) = header.as_chunks::<8>();
     let mut crc = u64::from(u32::MAX);
-    for word in &mut words {
-        crc = _mm_crc32_u64(crc, u64::from_le_bytes(word.try_into().unwrap()));
+    for &word in words {
+        crc = _mm_crc32_u64(crc, u64::from_le_bytes(word));
     }
     let mut crc = crc as u32;
-    for &byte in words.remainder() {
+    for &byte in tail {
         crc = _mm_crc32_u8(crc, byte);
     }
     !_mm_crc32_u32(crc, 0)
