@@ -483,6 +483,40 @@ fn wire_dispatch(
     })
 }
 
+/// Direct-mapped hints only for large frames with absolute BP timestamps.
+/// A collision or a restart just requires revalidating the frame. Clockless
+/// frames depend on the receipt baseline and must always take the full path.
+#[derive(Default)]
+struct ExpiryScan {
+    cursor: i64,
+    deadlines: Vec<([u8; 32], u64)>,
+}
+
+impl ExpiryScan {
+    const SLOTS: usize = 1024;
+
+    fn current(&self, seq: i64, digest: &[u8; 32], now: u64) -> bool {
+        self.deadlines
+            .get(seq as usize % Self::SLOTS)
+            .is_some_and(|(known, until)| *until != 0 && now <= *until && known == digest)
+    }
+
+    fn remember(&mut self, seq: i64, frame: &[u8], bundle: &Bundle<'_>) {
+        if frame.len() < 65536 || bundle.creation_time_ms == 0 {
+            return;
+        }
+        if self.deadlines.is_empty() {
+            self.deadlines.resize(Self::SLOTS, ([0; 32], 0));
+        }
+        // Hash the actual read, since a row could change between the page
+        // snapshot and reserved_frame. The hint never authorizes a send.
+        self.deadlines[seq as usize % Self::SLOTS] = (
+            bpsec_crypto::sha256(frame),
+            bundle.creation_time_ms.saturating_add(bundle.lifetime_ms),
+        );
+    }
+}
+
 /// Inspect a bounded page at each maintenance cycle. The cursor advances across
 /// unexpired frames and wraps after the last page. Limit memory to one wire image.
 fn expire_unrouted(
@@ -490,15 +524,18 @@ fn expire_unrouted(
     plan: &native_routes::Routes,
     now: u64,
     reporter: Option<u64>,
-    cursor: &mut i64,
+    scan: &mut ExpiryScan,
 ) -> std::io::Result<bool> {
     const PAGE: u32 = 32;
     let ids = store
-        .pending_sequences(*cursor, PAGE)
+        .pending_identities(scan.cursor, PAGE)
         .map_err(std::io::Error::other)?;
     let full = ids.len() == PAGE as usize;
-    for seq in ids {
-        *cursor = seq;
+    for (seq, digest) in ids {
+        scan.cursor = seq;
+        if digest.is_some_and(|d| scan.current(seq, &d, now)) {
+            continue;
+        }
         let Some(frame) = store
             .reserved_frame(Some(seq))
             .map_err(std::io::Error::other)?
@@ -512,6 +549,9 @@ fn expire_unrouted(
         else {
             continue;
         };
+        if digest.is_some() {
+            scan.remember(seq, &frame, &bundle);
+        }
         if (plan.graph_root().is_some() || plan.lookup(bundle.destination.0, now).is_none())
             && !matches!(lifetime(store, &frame, &bundle, now)?, Lifetime::Current)
         {
@@ -523,7 +563,7 @@ fn expire_unrouted(
         }
     }
     if !full {
-        *cursor = 0;
+        scan.cursor = 0;
     }
     Ok(full)
 }
@@ -1599,6 +1639,14 @@ fn offer_writer_wait(timeout: Duration, remaining: Duration, busy: bool) -> Dura
     (timeout / 10).min(remaining / 2).min(cap)
 }
 
+/// Fixed sessions share a single deadline. Leave at least half the budget
+/// for a large transfer and its custody signal, even after a fast prefix.
+/// Finish the prefix before arming more work on a fresh session.
+#[cfg(feature = "tcpcl")]
+fn defer_batch_member(len: usize, remaining: Duration, timeout: Duration) -> bool {
+    len >= 65536 && remaining <= timeout / 2
+}
+
 /// Distinguish an unstarted transfer from a failed send on a live stream.
 #[cfg(feature = "tcpcl")]
 #[derive(Debug)]
@@ -1804,6 +1852,16 @@ fn send_connected_frame(
             .as_deref()
             .or_else(|| first.as_ref().map(AsRef::as_ref))
             .expect("scheduled frame");
+        if rolling.is_none()
+            && !offered.is_empty()
+            && defer_batch_member(
+                frame.len(),
+                end.saturating_duration_since(Instant::now()),
+                timeout,
+            )
+        {
+            break;
+        }
         let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
         let image = egress_image(store, frame, now, relay_node)?;
         // A keyless custodian recognizes exact replay bytes. A fresh BCB
@@ -1932,6 +1990,7 @@ fn send_connected_frame(
                 .iter()
                 .position(|subject| frame.starts_with(&subject.id))
             {
+                subjects[index].trace("acked");
                 subjects[index].acknowledged = true;
                 if subjects[index].accepted {
                     subjects.swap_remove(index);
@@ -2784,7 +2843,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             let path = std::env::var_os("RUST_BPNODE_ROUTING_TABLE").map(std::path::PathBuf::from);
             let mut last = String::new();
             let mut checked = Instant::now();
-            let mut expiry_cursor = 0;
+            let mut expiry_cursor = ExpiryScan::default();
             let mut next_expiry = Instant::now();
             let mut next_cleanup = Instant::now();
             let mut seen = 0;
@@ -5510,6 +5569,112 @@ mod tests {
         }
     }
 
+    /// Delay the first transfer ACK until the second half of a fixed session.
+    /// Finish the pending CCS without arming or exposing the next large subject.
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn large_source_drains_ccs_before_next_session() {
+        use bpsec_bplib_rust::{
+            custody::{encode_acceptance, CustodyTransfer},
+            tcpcl::{handshake, receive_bundle_with_commit, send_bundle, SessionInit},
+        };
+        use std::net::{TcpListener, TcpStream};
+        if std::env::var_os("BPNODE_LARGE_BATCH_CHILD").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::large_source_drains_ccs_before_next_session",
+                ])
+                .env("BPNODE_LARGE_BATCH_CHILD", "1")
+                .env("RUST_BPNODE_MEMORY_BYTES", "8388608")
+                .env_remove("RUST_BPNODE_RELAY_NODE")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        }
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let now = dtn_now_ms().unwrap();
+        let transfer = |n| CustodyTransfer {
+            admin: Ipn(42, 0),
+            sequence_id: 7,
+            sequence_number: n,
+        };
+        let payload = vec![23; 262144];
+        for n in 1..=2 {
+            let bundle = Bundle {
+                source: Ipn(42, 1),
+                destination: Ipn(43, 1),
+                report_to: Some(Ipn(0, 0)),
+                creation_time_ms: now,
+                sequence: n,
+                lifetime_ms: 60000,
+                payload: &payload,
+            };
+            store
+                .accept(&incoming_frame(
+                    &bundle.encode_with_custody_crc32c(transfer(n)),
+                ))
+                .unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            for n in 1..=2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let local = SessionInit {
+                    keepalive_seconds: 0,
+                    segment_mru: 65536,
+                    transfer_mru: 524288,
+                    node_id: "ipn:43.0".into(),
+                };
+                let peer = handshake(&mut socket, false, &local).unwrap();
+                let (_, wire) = receive_bundle_with_commit(&mut socket, &local, 524288, |_| {
+                    if n == 1 {
+                        thread::sleep(Duration::from_millis(1600));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(
+                    bpsec_bplib_rust::bpsec::custody_transfer(&wire).unwrap(),
+                    Some(transfer(n))
+                );
+                let accept = encode_acceptance(Ipn(43, 0), transfer(n), now, n).unwrap();
+                send_bundle(&mut socket, &peer, 1, 64, &accept).unwrap();
+            }
+        });
+        for remaining in [1, 0] {
+            let mut ids = std::collections::VecDeque::from(store.pending_sequences(0, 2).unwrap());
+            let first = store.reserved_send(ids.pop_front()).unwrap().unwrap();
+            send_connected_frame(
+                &store,
+                first,
+                TcpStream::connect(address).unwrap(),
+                Duration::from_secs(3),
+                "ipn:42.0",
+                "ipn:43.0",
+                None,
+                32,
+                None,
+                PRIMARY_CONTACT,
+                Some(&mut ids),
+                None,
+            )
+            .unwrap();
+            assert_eq!(store.pending_sequences(0, 2).unwrap().len(), remaining);
+            assert_eq!(store.next_retry_after(now).unwrap(), None);
+        }
+        peer.join().unwrap();
+    }
+
     /// A C-style peer can ACK three offers before sending any CCS. Release
     /// only the accepted subject when a refusal and disconnect interrupt the batch.
     #[test]
@@ -6404,7 +6569,7 @@ mod tests {
         for seq in 0..42 {
             store.accept(&make(seq, 5000)).unwrap();
         }
-        let mut cursor = 0;
+        let mut cursor = ExpiryScan::default();
         for batch in 0..12 {
             for n in 0..16 {
                 let frame = make(42 + batch * 16 + n, 5);
@@ -6607,6 +6772,134 @@ mod tests {
         assert!(receivers[1..].iter().all(|rx| rx.try_recv().is_err()));
     }
 
+    /// A damaged digest must not strand the rest of an expiry page or prevent
+    /// the same worker from moving an unrelated committed inbox handoff.
+    #[test]
+    fn malformed_digest_allows_expiry_and_handoff_progress() {
+        let mut suffix = [0; 8];
+        bpsec_crypto::random(&mut suffix).unwrap();
+        let path = std::env::temp_dir().join(format!("expiry-{}.db", u64::from_be_bytes(suffix)));
+        let output = Store::open(&path).unwrap();
+        let input = Store::open(":memory:".as_ref()).unwrap();
+        let plan =
+            native_routes::Routes::parse("cgr 40\nipn:70.0 127.0.0.1:4570 transit 50").unwrap();
+        let make = |sequence, lifetime_ms, payload: &[u8]| {
+            incoming_frame(
+                &Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: None,
+                    creation_time_ms: 100,
+                    sequence,
+                    lifetime_ms,
+                    payload,
+                }
+                .encode_with_crc32c(),
+            )
+        };
+        let large = make(2, 10, &vec![42; 262144]);
+        for seq in 1..=33 {
+            if seq == 2 {
+                output.accept(&large).unwrap();
+            } else {
+                output.accept(&make(seq, 1, b"expired")).unwrap();
+            }
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE records SET digest=zeroblob(31) WHERE sequence=2",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        let handoff = make(34, 1000, b"handoff");
+        input.accept(&handoff).unwrap();
+        input.stage_transit_handoff(&handoff).unwrap();
+
+        let mut scan = ExpiryScan::default();
+        assert!(expire_unrouted(&output, &plan, 110, None, &mut scan).unwrap());
+        assert_eq!(scan.cursor, 32);
+        assert!(scan.deadlines.is_empty());
+        assert_eq!(output.pending_sequences(0, 40).unwrap(), [2, 33]);
+        assert!(flush_native_handoffs(&input, &output).unwrap());
+        assert!(!expire_unrouted(&output, &plan, 110, None, &mut scan).unwrap());
+        assert_eq!(scan.cursor, 0);
+        assert_eq!(output.pending_sequences(0, 40).unwrap(), [2, 34]);
+
+        // An expiry fallback must never repair or bypass the custody predicate.
+        output
+            .release_custody_digest(
+                large[..16].try_into().unwrap(),
+                &bpsec_crypto::sha256(&large),
+            )
+            .unwrap();
+        assert!(output.is_pending(&large).unwrap());
+        assert!(output.accept(&large).is_err());
+        assert!(!expire_unrouted(&output, &plan, 111, None, &mut scan).unwrap());
+        assert!(!output.is_pending(&large).unwrap());
+        assert!(output.is_pending(&handoff).unwrap());
+        let digest: Vec<u8> = db
+            .query_row("SELECT digest FROM records WHERE sequence=2", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(digest, [0; 31]);
+        drop(db);
+        drop(output);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Only an unchanged, clocked subject may skip the next payload read.
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn large_expiry_hints_follow_digest_and_inclusive_lifetime() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let plan =
+            native_routes::Routes::parse("cgr 40\nipn:70.0 127.0.0.1:4570 transit 50").unwrap();
+        let payload = vec![42; 262144];
+        let mut bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: None,
+            creation_time_ms: 100,
+            sequence: 1,
+            lifetime_ms: 10,
+            payload: &payload,
+        };
+        let frame = incoming_frame(&bundle.encode_with_crc32c());
+        store.accept(&frame).unwrap();
+        let mut scan = ExpiryScan::default();
+        expire_unrouted(&store, &plan, 101, None, &mut scan).unwrap();
+        let (seq, digest) = store.pending_identities(0, 1).unwrap()[0];
+        let digest = digest.unwrap();
+        assert!(scan.current(seq, &digest, 110));
+        assert!(!scan.current(seq, &[0; 32], 110));
+        assert!(!scan.current(seq, &digest, 111));
+        expire_unrouted(&store, &plan, 110, None, &mut scan).unwrap();
+        assert!(store.is_pending(&frame).unwrap());
+        expire_unrouted(&store, &plan, 111, None, &mut scan).unwrap();
+        assert!(!store.is_pending(&frame).unwrap());
+        bundle.creation_time_ms = 0;
+        let mut fresh = ExpiryScan::default();
+        fresh.remember(seq, &frame, &bundle);
+        assert!(!fresh.current(seq, &digest, 1));
+    }
+
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn large_fixed_batch_drains_before_deadline() {
+        let timeout = Duration::from_secs(3);
+        assert!(defer_batch_member(262144, timeout / 2, timeout));
+        assert!(!defer_batch_member(
+            262144,
+            timeout / 2 + Duration::from_millis(1),
+            timeout
+        ));
+        assert!(!defer_batch_member(8192, timeout / 2, timeout));
+    }
+
     /// An expired subject cannot wait indefinitely for an unavailable route.
     #[test]
     fn expiry_continues_in_a_routing_gap() {
@@ -6624,9 +6917,10 @@ mod tests {
             payload: b"gap",
         };
         admit(&store, &bundle).unwrap();
-        expire_unrouted(&store, &plan, 1010, None, &mut 0).unwrap();
+        let mut scan = ExpiryScan::default();
+        expire_unrouted(&store, &plan, 1010, None, &mut scan).unwrap();
         assert!(store.oldest().unwrap().is_some());
-        expire_unrouted(&store, &plan, 1011, None, &mut 0).unwrap();
+        expire_unrouted(&store, &plan, 1011, None, &mut scan).unwrap();
         assert!(store.oldest().unwrap().is_none());
     }
 

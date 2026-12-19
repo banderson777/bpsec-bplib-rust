@@ -113,7 +113,7 @@ impl Crc {
             }
             Self::Crc32c => {
                 out.push(0x44);
-                let value = crc32c(out[start..].iter().copied().chain([0; 4]));
+                let value = block_crc32c(&out[start..]);
                 out.extend(value.to_be_bytes());
             }
         }
@@ -132,7 +132,7 @@ impl Crc {
             Self::Crc32c => {
                 expect(wire, &[0x44])?;
                 let header = &block[..block.len() - wire.len()];
-                let value = crc32c(header.iter().copied().chain([0; 4]));
+                let value = block_crc32c(header);
                 expect(wire, &value.to_be_bytes()).map_err(|_| "invalid block CRC-32C")
             }
         }
@@ -615,6 +615,32 @@ fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
     !crc
 }
 
+/// Include the zeroed four-byte checksum field on both encode and verify.
+fn block_crc32c(header: &[u8]) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    if header.len() >= 64 && std::is_x86_feature_detected!("sse4.2") {
+        // SAFETY: the runtime feature check covers all CRC instructions.
+        return unsafe { block_crc32c_sse42(header) };
+    }
+    crc32c(header.iter().copied().chain([0; 4]))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+unsafe fn block_crc32c_sse42(header: &[u8]) -> u32 {
+    use std::arch::x86_64::{_mm_crc32_u32, _mm_crc32_u64, _mm_crc32_u8};
+    let (words, tail) = header.as_chunks::<8>();
+    let mut crc = u64::from(u32::MAX);
+    for &word in words {
+        crc = _mm_crc32_u64(crc, u64::from_le_bytes(word));
+    }
+    let mut crc = crc as u32;
+    for &byte in tail {
+        crc = _mm_crc32_u8(crc, byte);
+    }
+    !_mm_crc32_u32(crc, 0)
+}
+
 /// Computes the reflected Castagnoli CRC-32C used by BPv7.
 fn crc32c(bytes: impl IntoIterator<Item = u8>) -> u32 {
     let mut crc = u32::MAX;
@@ -803,6 +829,19 @@ mod crc_tests {
             let wire = subject.encode_legacy_data(0x74064).unwrap();
             let protected = crate::bpsec::protect(&key, &wire).unwrap();
             assert_eq!(crate::bpsec::unprotect(&key, &protected).unwrap(), wire);
+        }
+    }
+
+    /// Exercise both sides of the dispatch threshold and every word tail.
+    #[test]
+    fn large_block_crc_matches_portable_path_for_unaligned_tails() {
+        let data: Vec<u8> = (0..=255).cycle().take(262_160).collect();
+        for n in [0, 1, 63, 64, 65].into_iter().chain(262_144..=262_151) {
+            let bytes = &data[1..=n];
+            assert_eq!(
+                block_crc32c(bytes),
+                crc32c(bytes.iter().copied().chain([0; 4]))
+            );
         }
     }
 

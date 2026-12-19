@@ -80,6 +80,8 @@ def resources(pid,folder):
 
 def expected(node,seq,size):
     """Independent oracle for the Rust source's application payload."""
+    if size == 1:
+        return bytes([(node+seq)&255])
     return node.to_bytes(8,'big')+seq.to_bytes(8,'big')+bytes((node+seq+i)%256 for i in range(16,size))
 
 

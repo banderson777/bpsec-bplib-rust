@@ -182,6 +182,33 @@ Use enough traffic to exercise contact 2 on all four lanes. A missing lane or
 an unmatched successful second-contact ACK fails the audit. Use a fresh
 directory for a new run.
 
+### Hosted writer study
+
+In **Native SQLite custody comparison**, select **Run workflow** and enable
+`writer_study`. This opt-in job checks that the runner's temporary directory
+is on ext4, builds the two instrumented binaries once and runs eight trials
+with 8 KiB application payloads followed by eight with 16 KiB. Each trial
+uses 4,096 bundles, 1,024 per source. The second series doubles payload size
+while keeping the session and memory limits unchanged. The audit independently
+reconstructs every payload and checks its destination and SHA-256 digest.
+
+For the same workload locally, use a fresh build as above and run both
+commands in order against that directory.
+
+```sh
+python3 -B "$study/writer_study.py" "$work" --count 4096 --gap-ms 800 --payload-bytes 8192
+python3 -B "$study/writer_study.py" "$work" --count 4096 --gap-ms 800 --payload-bytes 16384
+```
+
+The `writer-audit` artifact separates results into `writer-audit/` and
+`writer-audit-16384/` alongside environment metadata and host binary hashes.
+Each `trials.csv` identifies its payload size in bytes. To verify a series again,
+pass its original arguments with `--audit-only` in the private build directory.
+Compare opening schedules within each size first. The fixed order across
+sizes leaves possible time and disk effects in any size comparison.
+
+### Contact schedule
+
 Only the second LUN → orbiter windows move. In the synchronized runs all open
 at 12.575 s. An 800 ms step delays the four openings by 0, 800, 1,600 and
 2,400 ms, then reverses the assignments in the other block. Each close moves
@@ -202,7 +229,7 @@ different WAL and cannot own the inbox lock. Unclassified work, including
 startup, stays under `other`. No writer timeout, transaction, synchronization
 setting or ACK ordering changes. Tracing itself has overhead.
 
-Only share the aggregate CSVs under `writer-audit/`. Keep raw logs, keys,
+Only share aggregate CSVs, build fingerprints and environment metadata. Keep raw logs, keys,
 database files, timestamps, per-admission identifiers and wire digests private.
 
 * `trials.csv` gives delivery, coverage, failed attempt and contact counts.
@@ -221,6 +248,11 @@ database files, timestamps, per-admission identifiers and wire digests private.
 * `handoff.csv` splits matched second-contact ACKs within each trial by
   whether admission missed the inbox lock while handoff held it. Each ACK
   appears once, even after repeated misses. Empty groups are omitted.
+* `intersections.csv` further splits these groups by whether any WAL sync
+  overlapped another orbiter's admission sync. Compare `sync_us / sync_calls`
+  within the `handoff_miss=0` rows, then compare busy time and handoff lock
+  coverage between the two schedules. Longer syncs have more opportunity to
+  overlap. The group means alone cannot identify a storage bottleneck.
 * `handoff_misses` counts failed WAL write lock attempts sampled while a
   handoff held that same inbox lock. A release before the sample can leave a
   miss unresolved. `handoff_busy_us` is the intersection of busy callbacks

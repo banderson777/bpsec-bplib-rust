@@ -1,16 +1,17 @@
 """Exercise audit failures with mutated copies of the SQLite-only control tables."""
+from hashlib import sha256
 import io
 from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
 import unittest
 
-from admissions import contact, names, read_costs, summarize, trial, wall
+from admissions import contact, names, prior, read_costs, summarize, trial, wall
 from costs import costs
 from verify import ORDER, check, check_admissions, read
-from writer_audit import aggregate, by_handoff, check_second_contact, failed_starts
+from writer_audit import aggregate, by_handoff, by_overlap, check_second_contact, check_source_acks, failed_starts
 from writer_overlap import Timeline, Trace
-from writer_study import stagger, trials
+from writer_study import separate_trace, stagger, trials
 
 
 class AuditTests(unittest.TestCase):
@@ -20,6 +21,31 @@ class AuditTests(unittest.TestCase):
         """Validate the unmodified reference before testing each failure."""
         self.data = read(Path(__file__).resolve().parent / "control")
         check(self.data)
+
+    def test_libtest_progress_uses_separate_stream(self):
+        # libtest emits progress to stdout after 60 s. It must never splice
+        # "test ... has been running" into a partially formatted ADMIT_COST.
+        scenario = Path(__file__).resolve().parents[3]/"examples/constellation/scenario.py"
+        code = separate_trace(scenario.read_text())
+        compile(code, str(scenario), "exec")
+        self.assertIn("stdout=None,stderr=logs[n]", code)
+        with self.assertRaisesRegex(ValueError, "log wiring"):
+            separate_trace(code)
+
+    def test_large_subject_ack_identity(self):
+        # A failed attempt may be re-offered. A second successful ACK for
+        # the same frame must fail even if another frame is missing.
+        def event(kind, n):
+            return f"TCPCL_CUSTODY {kind} {n:032x} 10"
+        lines = [event("offer", 1), event("offer", 1), event("acked", 1),
+                 event("accepted", 1), event("accepted", 2), event("acked", 2)]
+        self.assertEqual(check_source_acks(lines, 2), 2)
+        with self.assertRaisesRegex(ValueError, "1 repeated"):
+            check_source_acks(lines + [event("acked", 1)], 2)
+        with self.assertRaisesRegex(ValueError, "1 repeated"):
+            check_source_acks(lines[:-1] + [event("acked", 1)], 2)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            check_source_acks(lines[:-1] + [event("acked", 3)], 2)
 
     def test_wrong_moc(self):
         """A correct aggregate cannot excuse two misallocated deliveries."""
@@ -237,6 +263,43 @@ admit 1 946684800000001 100 200 0
                     self.log.replace("182 187", "198 203"), self.log.replace("busy 1", "busy 0")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 Trace(io.StringIO(bad)).validate({self.rx: self.phases})
+
+    def test_handoff_and_peer_sync_are_independent_groups(self):
+        trace = Trace(io.StringIO(self.log))
+        data = trace.measure(self.rx, Timeline([]), Timeline([]))
+        samples = [(110, 100, self.phases, dict(data, handoff_misses=m,
+                                                peer_sync_us=s, peer_hold_us=s))
+                   for m in (0, 2) for s in (0, 7)]
+        rows = list(by_overlap("run", samples + [samples[0], None]))
+        self.assertEqual([(r["handoff_miss"], r["peer_sync_overlap"], r["samples"]) for r in rows],
+                         [(0, 0, 2), (0, 1, 1), (1, 0, 1), (1, 1, 1)])
+        self.assertEqual(sum(r["ack_us"] for r in rows), 550)
+
+    def test_payload_sizes_have_disjoint_artifacts_and_exact_contents(self):
+        labels = {label for size in (8192, 16384) for label, _, _ in trials(4096, 800, size)}
+        self.assertEqual(len(labels), 16)
+        self.assertIn("after_4096_800_2", labels)
+        self.assertIn("after_4096_800_16384_2", labels)
+        check = prior["prior"]["check_payloads"]
+        with TemporaryDirectory() as path:
+            root = Path(path)
+            for size in (8192, 16384):
+                manifest = []
+                for src in range(10, 14):
+                    folder = root/f"MOC{src-9}"/"received"
+                    folder.mkdir(parents=True, exist_ok=True)
+                    payload = src.to_bytes(8, "big") + bytes(8)
+                    payload += bytes((src+i) % 256 for i in range(16, size))
+                    target = folder/f"{src}-0.bin"
+                    target.write_bytes(payload)
+                    manifest.append(dict(source=src, seq=0, dest=src+40,
+                                         sha256=sha256(payload).hexdigest()))
+                result = dict(deliveries=manifest)
+                check(root, result, 1, size)
+                # A matching manifest alone cannot excuse truncated application data.
+                target.write_bytes(payload[:-1])
+                manifest[-1]["sha256"] = sha256(payload[:-1]).hexdigest()
+                self.assertRaises(AssertionError, check, root, result, 1, size)
 
     def test_inbox_commits_require_matching_owners(self):
         trace = Trace(io.StringIO(self.log))
