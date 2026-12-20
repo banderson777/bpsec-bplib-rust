@@ -82,6 +82,9 @@ pub struct Bundle<'a> {
     pub payload: &'a [u8],
 }
 
+#[cfg(feature = "gpu")]
+pub mod batch;
+
 /// BPv7 CRC types understood by the lab codecs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -303,6 +306,14 @@ impl<'a> Bundle<'a> {
         self.append_primary(&mut out, primary_crc, flags);
         out.extend(extension);
         let payload_start = out.len();
+        self.append_payload_body(&mut out, payload_crc);
+        payload_crc.append(&mut out, payload_start);
+        out.push(0xff);
+        out
+    }
+
+    /// Share exactly the same payload block prefix with the optional batch encoder.
+    fn append_payload_body(&self, out: &mut Vec<u8>, payload_crc: Crc) {
         out.extend([
             0x85 + u8::from(payload_crc != Crc::None),
             1,
@@ -310,11 +321,8 @@ impl<'a> Bundle<'a> {
             0,
             payload_crc as u8,
         ]);
-        encode_uint(&mut out, 0x40, self.payload.len() as u64);
+        encode_uint(out, 0x40, self.payload.len() as u64);
         out.extend(self.payload);
-        payload_crc.append(&mut out, payload_start);
-        out.push(0xff);
-        out
     }
 
     /// Appends the deterministic primary block representation.

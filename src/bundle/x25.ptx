@@ -1,0 +1,51 @@
+// Each thread returns the uncomplemented X-25 remainder of a 64-byte
+// tile, starting from zero. Offsets are in bytes. All loads are aligned.
+.version 7.0
+.target sm_52
+.address_size 64
+
+.visible .entry x25_tiles(
+    .param .u64 input, .param .u64 lut,
+    .param .u64 output, .param .u32 count)
+{
+    .reg .pred %p;
+    .reg .b32 %tid_index, %n, %crc, %word, %byte, %i, %j, %v;
+    .reg .b64 %src, %table, %dst, %offset, %addr;
+    mov.u32 %tid_index, %ctaid.x;
+    mov.u32 %n, %ntid.x;
+    mov.u32 %i, %tid.x;
+    mad.lo.u32 %tid_index, %tid_index, %n, %i;
+    ld.param.u32 %n, [count];
+    setp.ge.u32 %p, %tid_index, %n;
+    @%p ret;
+    ld.param.u64 %src, [input];
+    ld.param.u64 %table, [lut];
+    ld.param.u64 %dst, [output];
+    mul.wide.u32 %offset, %tid_index, 64;
+    add.u64 %src, %src, %offset;
+    mov.u32 %crc, 0;
+    mov.u32 %i, 16;
+words:
+    ld.global.u32 %word, [%src];
+    mov.u32 %j, 4;
+bytes:
+    xor.b32 %byte, %crc, %word;
+    and.b32 %byte, %byte, 255;
+    mul.wide.u32 %offset, %byte, 2;
+    add.u64 %addr, %table, %offset;
+    ld.global.u16 %v, [%addr];
+    shr.u32 %crc, %crc, 8;
+    xor.b32 %crc, %crc, %v;
+    shr.u32 %word, %word, 8;
+    sub.u32 %j, %j, 1;
+    setp.ne.u32 %p, %j, 0;
+    @%p bra bytes;
+    add.u64 %src, %src, 4;
+    sub.u32 %i, %i, 1;
+    setp.ne.u32 %p, %i, 0;
+    @%p bra words;
+    mul.wide.u32 %offset, %tid_index, 2;
+    add.u64 %addr, %dst, %offset;
+    st.global.u16 [%addr], %crc;
+    ret;
+}

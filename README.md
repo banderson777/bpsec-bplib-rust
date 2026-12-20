@@ -1,5 +1,7 @@
 # BPSec and BPLib integration in Rust
 
+[Optional CUDA batch encoder, lunar queue command and benchmarks](docs/gpu-x25.md)
+
 [AlmaLinux mixed custody restart and regression checks](docs/alma10-restart-2026-12-20.md)
 
 [Mixed C and Rust protected LTP tests](docs/ltp-interop.md) · [Lunar LTP timers, segmentation and outage tests](docs/ltp-lunar.md) and [native Rust protected LTP custody](docs/ltp-custody.md)

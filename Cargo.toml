@@ -5,6 +5,8 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
+# Optional CUDA batch encoder. CPU-only builds have no driver dependency.
+gpu = ["dep:cudarc"]
 pq = ["software", "bpsec-crypto/pq"]
 # Preserve existing builds. Minimal deployments omit experimental Pause v2.
 software = ["bpsec-crypto/software"]
@@ -32,6 +34,7 @@ required-features = ["software", "stcp"]
 crate-type = ["staticlib"]
 
 [dependencies]
+cudarc = { version = "=0.19.10", optional = true, default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000", "nvrtc"] }
 bpsec-crypto = { path = "crypto" }
 libc = { version = "0.2", optional = true }
 openssl = { version = "0.10.82", optional = true }
@@ -150,3 +153,7 @@ required-features = ["software", "stcp", "tcpcl", "ltp", "epp"]
 [[example]]
 name = "lunar_ltp_peer"
 required-features = ["ltp", "epp"]
+
+[[example]]
+name = "batch_x25"
+required-features = ["gpu"]
