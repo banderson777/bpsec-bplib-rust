@@ -29,8 +29,18 @@ fn measure(handle: &KeyHandle, bytes: &[u8], iterations: u32) -> (f64, f64) {
 fn main() -> Result<(), &'static str> {
     let cpu = Software::generate(Usage::Confidentiality)?;
     let gpu = Software::enable_cuda_gcm(Software::generate(Usage::Confidentiality)?, 0)?;
-    if std::env::args().nth(1).as_deref() == Some("--batch") {
-        return batch_cost(&cpu, &gpu);
+    let arg = std::env::args().nth(1);
+    if matches!(arg.as_deref(), Some("--batch" | "--segment-sweep")) {
+        let header = "trial,backend,records_per_group,groups,seal_us_per_record,open_us_per_record";
+        if arg.as_deref() == Some("--batch") {
+            println!("{header}");
+            return batch_cost(&cpu, &gpu, 4096);
+        }
+        println!("segment_bytes,{header}");
+        for kib in [16, 64, 256, 1024] {
+            batch_cost(&cpu, &gpu, kib * 1024)?;
+        }
+        return Ok(());
     }
     println!("bytes,trial,backend,iterations,seal_us,open_us");
     for (size, iterations) in [(96, 1000), (4136, 1000), (65536, 128), (1048576, 16)] {
@@ -57,12 +67,18 @@ fn main() -> Result<(), &'static str> {
 }
 
 /// Separate provider cost from STCP and custody. Each synthetic record
-/// carries two independent targets and each trial accounts for 256 records.
-fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle) -> Result<(), &'static str> {
+/// carries two independent targets. Rotate the order between trials.
+fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle, segment: usize) -> Result<(), &'static str> {
     use bpsec_crypto::CudaCiphertext;
-    let payload = [0xa5; 4136];
+    let payload = vec![0xa5; segment + 40];
+    let sweep = segment != 4096;
+    let records = if sweep {
+        (8 * 1024 * 1024 / segment).max(32)
+    } else {
+        256
+    };
     let bib = [0x5a; 96];
-    let mut cases = [
+    let mut cases = vec![
         ("cpu", 1usize),
         ("scalar", 1),
         ("batch", 1),
@@ -70,11 +86,13 @@ fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle) -> Result<(), &'static str> {
         ("batch", 8),
         ("batch", 16),
     ];
-    println!("trial,backend,records_per_group,groups,seal_us_per_record,open_us_per_record");
-    for trial in 1..=6 {
-        for (arm, size) in cases {
+    if sweep {
+        cases.retain(|&(arm, size)| arm != "scalar" && size != 8);
+    }
+    for trial in 1..=if sweep { 8 } else { 6 } {
+        for &(arm, size) in &cases {
             let key = if arm == "cpu" { cpu } else { gpu };
-            let groups = 256 / size;
+            let groups = records / size;
             let input = (0..size)
                 .flat_map(|_| [(&AAD[..], &payload[..]), (&AAD[..], &bib[..])])
                 .collect::<Vec<_>>();
@@ -112,12 +130,12 @@ fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle) -> Result<(), &'static str> {
             for _ in 0..groups {
                 black_box(seal()?);
             }
-            let tx = start.elapsed().as_secs_f64() * 1e6 / 256.0;
+            let tx = start.elapsed().as_secs_f64() * 1e6 / records as f64;
             let start = Instant::now();
             for _ in 0..groups {
                 black_box(open()?);
             }
-            let rx = start.elapsed().as_secs_f64() * 1e6 / 256.0;
+            let rx = start.elapsed().as_secs_f64() * 1e6 / records as f64;
             let calls = 2 * (groups + 1) as u64;
             let n = if arm == "cpu" { 0 } else { 2 * size as u64 };
             assert_eq!(Software::cuda_gcm_targets(gpu)? - targets, calls * n);
@@ -125,6 +143,9 @@ fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle) -> Result<(), &'static str> {
                 Software::cuda_gcm_launches(gpu)? - before,
                 if arm == "batch" { calls } else { calls * n }
             );
+            if sweep {
+                print!("{segment},");
+            }
             println!("{trial},{arm},{size},{groups},{tx:.3},{rx:.3}");
         }
         cases.rotate_left(1);

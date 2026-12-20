@@ -157,3 +157,79 @@ At 16 records per group, the GPU cost per record fell from 275.13 to
 faster for this workload on the Core i7-12700 and RTX 3070 Ti. Real
 receive groups varied with queue depth. The five-node report measures
 end-to-end throughput separately.
+
+## Larger mission segments
+
+[Five-node sweep](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-gpu-segments.md) · [Provider CSV](gpu-gcm-segments-cost.csv)
+
+The pre-provisioned `full_endpoint` example accepts two optional
+settings. Configure both endpoints with the same values.
+
+- `BPNODE_SEGMENT_BYTES` defaults to 4096. Supported values are 4096,
+  16384, 65536, 262144 and 1048576. The declared data length and actual
+  record length must match this configuration, with the same 40-byte
+  header and fixed 40-byte EOF. A windowed STCP frame has at most 4096
+  additional bytes above the segment. The override is unavailable in PQ mode.
+- `BPNODE_GCM_BATCH_SIZE` requires `BPNODE_GCM_BATCH=1`. Its default is
+  16 bundles. Limits 1, 2, 4, 8 and 16 divide the existing source
+  transaction and final-hop window. One bundle still has two separate
+  GCM targets. The source divides each ready group into launches without
+  changing the transaction. The sink checks every subgroup before admitting
+  any frame from the group to custody. No extra delay fills short groups.
+  A later subgroup failure discards all results from that group.
+
+Both endpoints print the active size and cap (zero when unbatched).
+On a repeated authenticated sequence zero, the GPU sink records
+`CUDA_GCM replay=0` after the durable digest check. The sender can
+miss an ACK even when the sink's socket write succeeds. The comparison
+allows one such replay during the scheduled gap and still requires a
+unique archive, matching receipts and exactly two additional receive
+targets. A preliminary outage test showed why socket write errors alone
+were insufficient to account for this case.
+
+### Isolated provider measurements
+
+```bash
+cargo run --locked --release --no-default-features --features gpu-gcm \
+  --example gcm_cost -- --segment-sweep >gpu-gcm-segments-cost.csv
+cargo test --locked --release --no-default-features --features stcp,gpu-gcm \
+  --example full_endpoint
+```
+
+The provider benchmark above uses the same synthetic integrity target,
+AAD, IV handling, warm-up and counter checks as `--batch`. The payload
+target is the segment plus 40 bytes. Eight trials rotate four cases,
+with 512, 128, 32 and 32 records per case at the four respective sizes.
+The table gives median microseconds per record, including both targets.
+CPU runs two ordinary provider calls per record. The GPU runs full
+groups, unlike a receiving endpoint with variable queue depth.
+
+Each cell gives seal / open in µs per record on the Core i7-12700
+and RTX 3070 Ti under Ubuntu WSL2 (20 December 2026).
+
+| Segment KiB | CPU | GPU 1 | GPU 4 | GPU 16 |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 4.85 / 3.72 | 145.51 / 145.15 | 49.52 / 47.96 | 35.31 / 34.01 |
+| 64 | 11.98 / 10.87 | 196.31 / 192.89 | 128.71 / 125.28 | 102.31 / 103.37 |
+| 256 | 40.88 / 39.01 | 565.86 / 549.66 | 406.62 / 403.26 | 373.23 / 373.86 |
+| 1024 | 166.78 / 158.13 | 1693.80 / 1666.39 | 1524.55 / 1510.57 | 1615.81 / 1666.23 |
+
+The CPU was faster in both directions at every size. For 1 MiB segments
+the lowest GPU medians were with four records per launch. Even there,
+the GPU path took 9.1 times the CPU seal time and 9.6 times the CPU
+open time. These are synchronous provider costs including host work.
+Five-node delivery also overlaps forwarding, persistence and endpoint
+work, so its throughput ratios differ substantially.
+
+### Regression checks for the sweep
+
+Both endpoint tests passed, including exact lengths, truncated records,
+mismatched declarations and fixed-size EOF across all five supported
+sizes. The comparison also checked rejection of unsupported segment
+sizes, an invalid batch divisor and a cap without batching. The CPU and
+GPU lost-ACK drivers both passed with the original 4 KiB input.
+The release workspace passed 168 tests with defaults and 175 with
+`gpu,gpu-gcm`. The four CUDA hardware tests passed separately.
+The HDTN custody and historical SQLite migration driver tests remained
+ignored. Clippy passed with warnings denied for both the minimal
+endpoint build and feature-enabled workspace.

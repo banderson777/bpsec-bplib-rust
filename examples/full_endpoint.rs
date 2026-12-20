@@ -1,4 +1,4 @@
-//! Single-writer STCP lab endpoint for a fixed transfer of 4 KiB segments
+//! Single-writer STCP lab endpoint for a fixed transfer of equal-sized segments
 //! and a final BPE1 record. Use private working directories, immutable input,
 //! fresh per-run keys and a trusted hop. ACK1 correlates IDs without a MAC.
 //! The supervisor terminates the source after all acknowledgments have drained.
@@ -20,7 +20,7 @@ use std::{
 };
 /// Check the authenticated record layout before indexing or persisting it.
 /// This fixture uses one part per segment. Count includes the EOF record.
-fn valid_record(data: &[u8], index: usize, count: usize) -> bool {
+fn valid_record(data: &[u8], index: usize, count: usize, segment_bytes: u32) -> bool {
     if index >= count || count - 1 > u32::MAX as usize {
         return false;
     }
@@ -28,7 +28,7 @@ fn valid_record(data: &[u8], index: usize, count: usize) -> bool {
     let (kind, parts, size) = if index + 1 == count {
         (b"BPE1", 0u32, 0u32)
     } else {
-        (b"BPD1", 1u32, 4096u32)
+        (b"BPD1", 1u32, segment_bytes)
     };
     data.len() == 40 + size as usize
         && data.starts_with(kind)
@@ -128,6 +128,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(v) if v == "1" && cuda => true,
         _ => return Err("BPNODE_GCM_BATCH=1 requires BPNODE_CUDA_GCM=1".into()),
     };
+    let segment_bytes = match std::env::var_os("BPNODE_SEGMENT_BYTES") {
+        None => 4096u32,
+        Some(value) if !use_pq => match value.to_str().and_then(|v| v.parse::<u32>().ok()) {
+            Some(n @ (4096 | 16384 | 65536 | 262144 | 1048576)) => n,
+            _ => return Err("invalid BPNODE_SEGMENT_BYTES".into()),
+        },
+        _ => return Err("segment override requires pre-provisioned keys".into()),
+    };
+    let frame_limit = segment_bytes as usize + 4096;
+    let batch_size = match std::env::var_os("BPNODE_GCM_BATCH_SIZE") {
+        None => 16usize,
+        Some(value) if batched => match value.to_str().and_then(|v| v.parse::<usize>().ok()) {
+            Some(n @ (1 | 2 | 4 | 8 | 16)) => n,
+            _ => return Err("invalid BPNODE_GCM_BATCH_SIZE".into()),
+        },
+        _ => return Err("batch limit requires BPNODE_GCM_BATCH=1".into()),
+    };
+    eprintln!(
+        "MISSION segment_bytes={segment_bytes} batch_size={}",
+        if batched { batch_size } else { 0 }
+    );
     #[allow(unused_mut)]
     let mut handles = if use_pq {
         None
@@ -204,7 +225,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 thread::sleep(Duration::from_millis(5));
             }
             let data = fs::read(path)?;
-            if !valid_record(&data, i, count) {
+            if !valid_record(&data, i, count, segment_bytes) {
                 return Err("invalid input record".into());
             }
             #[cfg(feature = "pq")]
@@ -237,11 +258,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 #[cfg(feature = "gpu-gcm")]
                 if batched {
-                    let wires = ready.iter().map(|frame| &frame[16..]).collect::<Vec<_>>();
-                    let sealed = experimental_combined::seal_cuda_batch(&wires, &bib, &key, sec)?;
-                    for (frame, wire) in ready.iter_mut().zip(sealed) {
-                        frame.truncate(16);
-                        frame.extend(wire);
+                    // Keep durable transaction grouping independent of the GPU limit.
+                    for chunk in ready.chunks_mut(batch_size) {
+                        let wires = chunk.iter().map(|frame| &frame[16..]).collect::<Vec<_>>();
+                        let sealed =
+                            experimental_combined::seal_cuda_batch(&wires, &bib, &key, sec)?;
+                        for (frame, wire) in chunk.iter_mut().zip(sealed) {
+                            frame.truncate(16);
+                            frame.extend(wire);
+                        }
                     }
                 }
                 db.accept_batch(&ready)?;
@@ -268,12 +293,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write("ready", [])?;
     // Only the lost-ACK harness requests a reset after the first publication.
     let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
+    let mut first_seen = false;
     for stream in listener.incoming() {
         let stream = stream?;
         let mut reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
-        let Ok(mut link) =
-            StcpConnection::new(stream, if window { 8192 } else { MAX_FRAME }, timeout)
-        else {
+        let Ok(mut link) = StcpConnection::new(
+            stream,
+            if window { frame_limit } else { MAX_FRAME },
+            timeout,
+        ) else {
             continue;
         };
         let Ok(frame) = link.receive() else {
@@ -315,7 +343,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut group = vec![(link, frame)];
         // Drain only connections already queued. Never wait to fill a group.
-        // This fixture carries one 4 KiB record (or EOF) per STCP frame.
+        // This fixture carries one data record (or EOF) per STCP frame.
         if window && !wait_for_reset {
             listener.set_nonblocking(true)?;
             while group.len() < 16 {
@@ -324,7 +352,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) => return Err(e.into()),
                 };
-                let Ok(mut next) = StcpConnection::new(stream, 8192, timeout) else {
+                let Ok(mut next) = StcpConnection::new(stream, frame_limit, timeout) else {
                     break;
                 };
                 let Ok(data) = next.receive() else { break };
@@ -337,13 +365,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(feature = "gpu-gcm")]
         let mut decrypted = if batched {
-            let wires = group
-                .iter()
-                .map(|(_, frame)| &frame[16..])
-                .collect::<Vec<_>>();
-            let Ok(plain) = experimental_combined::open_cuda_batch(&wires, bib, key, sec) else {
+            // Validate every subgroup before any member is admitted to custody.
+            let mut plain = Vec::with_capacity(group.len());
+            let opened = group.chunks(batch_size).try_for_each(|chunk| {
+                let wires = chunk
+                    .iter()
+                    .map(|(_, frame)| &frame[16..])
+                    .collect::<Vec<_>>();
+                experimental_combined::open_cuda_batch(&wires, bib, key, sec)
+                    .map(|part| plain.extend(part))
+            });
+            if opened.is_err() {
                 continue;
-            };
+            }
             Some(plain.into_iter())
         } else {
             None
@@ -370,7 +404,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Bind it to the verified session and sequence before database admission.
             if bundle.source != Ipn(10, 1)
                 || bundle.destination != Ipn(50, 1)
-                || !valid_record(data, i, count)
+                || !valid_record(data, i, count, segment_bytes)
                 || frame[..8] != data[4..12]
                 || frame[8..16] != bundle.sequence.to_be_bytes()
             {
@@ -386,13 +420,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Err(e.into());
             }
+            // A relay can exit after the sink writes its first ACK but before recording it.
+            if cuda && i == 0 && std::mem::replace(&mut first_seen, true) {
+                eprintln!("CUDA_GCM replay=0");
+            }
             if i + 1 < count {
                 publish("receipts", &format!("{i:06}-00000.adu"), data)?;
                 publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
             } else {
                 for j in 0..i {
                     let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
-                    if !valid_record(&receipt, j, count)
+                    if !valid_record(&receipt, j, count, segment_bytes)
                         || receipt[4..20] != data[4..20]
                         || fs::read(format!("output/ground-{j:06}.ts"))? != receipt[40..]
                     {
@@ -461,8 +499,29 @@ fn validates_end_record_before_custody() {
     end[..4].copy_from_slice(b"BPE1");
     end[23] = 1;
     end[35] = 1;
-    assert!(valid_record(&end, 1, 2));
-    assert!(!valid_record(&end[..39], 1, 2));
+    assert!(valid_record(&end, 1, 2, 4096));
+    assert!(!valid_record(&end[..39], 1, 2, 4096));
     end[35] = 2;
-    assert!(!valid_record(&end, 1, 2));
+    assert!(!valid_record(&end, 1, 2, 4096));
+}
+
+#[test]
+fn validates_configured_segment_before_custody() {
+    for size in [4096u32, 16384, 65536, 262144, 1048576] {
+        let mut record = vec![0u8; 40 + size as usize];
+        record[..4].copy_from_slice(b"BPD1");
+        record[31] = 1;
+        record[35] = 1;
+        record[36..40].copy_from_slice(&size.to_be_bytes());
+        assert!(valid_record(&record, 0, 2, size));
+        assert!(!valid_record(&record, 0, 2, size * 2));
+        assert!(!valid_record(&record[..record.len() - 1], 0, 2, size));
+        record[39] = 1;
+        assert!(!valid_record(&record, 0, 2, size));
+        let mut eof = [0u8; 40];
+        eof[..4].copy_from_slice(b"BPE1");
+        eof[23] = 1;
+        eof[35] = 1;
+        assert!(valid_record(&eof, 1, 2, size));
+    }
 }
