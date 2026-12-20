@@ -6,6 +6,8 @@ pub mod bpk1;
 pub mod pkcs11;
 #[cfg(feature = "software")]
 mod software;
+#[cfg(feature = "gpu-gcm")]
+pub use software::CudaCiphertext;
 #[cfg(feature = "software")]
 pub use software::SoftwareCryptoProvider;
 

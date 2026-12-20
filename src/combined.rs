@@ -43,7 +43,16 @@ pub fn seal(
     integrity_key.check_pair(encryption_key)?;
     let signed =
         add_payload_bib_with_scope(wire, integrity_key, security_source, IntegrityScope::FULL)?;
-    let (primary, mut rest, _) = split_primary(&signed)?;
+    let (primary, payload, bib) = split_signed(&signed)?;
+    let data = encryption_key.encrypt(&PAYLOAD_OP.aad(&primary[1..]), payload)?;
+    let mac = encryption_key.encrypt(&BIB_OP.aad(&primary[1..]), bib)?;
+    assemble(primary, security_source, data, mac)
+}
+
+type SignedParts<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+fn split_signed(signed: &[u8]) -> Result<SignedParts<'_>, &'static str> {
+    let (primary, mut rest, _) = split_primary(signed)?;
     expect(&mut rest, BIB)?;
     let bib = bytes(&mut rest)?;
     let mut header = rest;
@@ -52,10 +61,17 @@ pub fn seal(
     Crc::decode(&mut header, has_crc)?;
     let payload = bytes(&mut header)?;
 
-    let (payload, payload_bcb, first) =
-        PAYLOAD_OP.encrypt(&primary[1..], security_source, encryption_key, payload)?;
-    let (bib, bib_bcb, second) =
-        BIB_OP.encrypt(&primary[1..], security_source, encryption_key, bib)?;
+    Ok((primary, payload, bib))
+}
+
+fn assemble(
+    primary: &[u8],
+    security_source: Ipn,
+    data: Sealed,
+    mac: Sealed,
+) -> Result<Vec<u8>, &'static str> {
+    let (payload, payload_bcb, first) = PAYLOAD_OP.encode(security_source, data);
+    let (bib, bib_bcb, second) = BIB_OP.encode(security_source, mac);
     if first == second {
         return Err("combined BCB IV collision");
     }
@@ -92,6 +108,36 @@ pub fn open_for_delivery(
     expected_source: Ipn,
 ) -> Result<(Vec<u8>, Option<u64>), &'static str> {
     integrity_key.check_pair(encryption_key)?;
+    let item = prepare_open(wire, expected_source)?;
+    let decrypt = |t: &Encrypted<'_>| {
+        encryption_key
+            .decrypt(&t.aad, t.iv, t.data, t.tag)
+            .map_err(|_| "combined BCB authentication failed")
+    };
+    let bib = decrypt(&item.bib)?;
+    let payload = decrypt(&item.payload)?;
+    Ok((
+        item.verify(integrity_key, expected_source, &bib, &payload)?,
+        item.age,
+    ))
+}
+
+struct Encrypted<'a> {
+    aad: Vec<u8>,
+    iv: &'a [u8],
+    tag: &'a [u8],
+    data: &'a [u8],
+}
+
+struct Prepared<'a> {
+    primary: &'a [u8],
+    bib_header: &'a [u8],
+    bib: Encrypted<'a>,
+    payload: Encrypted<'a>,
+    age: Option<u64>,
+}
+
+fn prepare_open(wire: &[u8], expected_source: Ipn) -> Result<Prepared<'_>, &'static str> {
     let (primary, mut rest, _) = split_primary(wire)?;
     let (security, previous) = read_security_prefix(&mut rest, expected_source)?;
     let bib_header = security.bib_header;
@@ -114,28 +160,139 @@ pub fn open_for_delivery(
         return Err("trailing bytes after combined BPSec bundle");
     }
 
-    let bib = bib_op.decrypt(&primary[1..], encryption_key, bib_iv, bib_tag, bib)?;
-    let payload = payload_op.decrypt(
-        &primary[1..],
-        encryption_key,
-        payload_iv,
-        payload_tag,
-        payload,
-    )?;
-    let mut signed = primary.to_vec();
-    signed.extend(bib_header);
-    encode_uint(&mut signed, 0x40, bib.len() as u64);
-    signed.extend(bib);
-    append_payload(&mut signed, &payload, Crc::None);
-    verify_payload_bib_header(
-        &signed,
-        integrity_key,
-        expected_source,
-        IntegrityScope::FULL,
+    Ok(Prepared {
+        primary,
         bib_header,
-        crate::bib::ShaVariant::Sha512,
-    )
-    .map(|plain| (plain, age))
+        age,
+        bib: Encrypted {
+            aad: bib_op.aad(&primary[1..]),
+            iv: bib_iv,
+            tag: bib_tag,
+            data: bib,
+        },
+        payload: Encrypted {
+            aad: payload_op.aad(&primary[1..]),
+            iv: payload_iv,
+            tag: payload_tag,
+            data: payload,
+        },
+    })
+}
+
+impl Prepared<'_> {
+    fn verify(
+        &self,
+        integrity_key: &KeyHandle,
+        expected_source: Ipn,
+        bib: &[u8],
+        payload: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
+        let primary = self.primary;
+        let bib_header = self.bib_header;
+        let mut signed = primary.to_vec();
+        signed.extend(bib_header);
+        encode_uint(&mut signed, 0x40, bib.len() as u64);
+        signed.extend(bib);
+        append_payload(&mut signed, payload, Crc::None);
+        verify_payload_bib_header(
+            &signed,
+            integrity_key,
+            expected_source,
+            IntegrityScope::FULL,
+            bib_header,
+            crate::bib::ShaVariant::Sha512,
+        )
+    }
+}
+
+#[cfg(feature = "gpu-gcm")]
+fn check_group(wires: &[&[u8]]) -> Result<(), &'static str> {
+    if wires.is_empty()
+        || wires.len() > 16
+        || wires.iter().any(|w| w.len() > LIMIT)
+        || wires.iter().map(|w| w.len()).sum::<usize>() > 32 * 1024 * 1024
+    {
+        return Err("invalid combined CUDA group");
+    }
+    Ok(())
+}
+
+/// Protect 1–16 independent bundles in order with one selected CUDA handle.
+/// The group is bounded to 32 MiB and every BCB receives its own IV.
+#[cfg(feature = "gpu-gcm")]
+pub fn seal_cuda_batch(
+    wires: &[&[u8]],
+    integrity_key: &KeyHandle,
+    encryption_key: &KeyHandle,
+    source: Ipn,
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    integrity_key.check_pair(encryption_key)?;
+    check_group(wires)?;
+    let signed = wires
+        .iter()
+        .map(|w| add_payload_bib_with_scope(w, integrity_key, source, IntegrityScope::FULL))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut targets = Vec::with_capacity(2 * wires.len());
+    let mut headers = Vec::with_capacity(wires.len());
+    for wire in &signed {
+        let (primary, payload, bib) = split_signed(wire)?;
+        headers.push(primary);
+        targets.push((PAYLOAD_OP.aad(&primary[1..]), payload));
+        targets.push((BIB_OP.aad(&primary[1..]), bib));
+    }
+    let inputs = targets
+        .iter()
+        .map(|(aad, data)| (aad.as_slice(), *data))
+        .collect::<Vec<_>>();
+    let mut sealed =
+        bpsec_crypto::SoftwareCryptoProvider::seal_cuda_batch(encryption_key, &inputs)?.into_iter();
+    headers
+        .into_iter()
+        .map(|primary| {
+            assemble(
+                primary,
+                source,
+                sealed.next().ok_or("missing encrypted payload")?,
+                sealed.next().ok_or("missing encrypted BIB")?,
+            )
+        })
+        .collect()
+}
+
+/// Authenticate every BCB before CUDA decryption, then verify every restored
+/// BIB. A rejected group yields no bundles. Input order is preserved.
+#[cfg(feature = "gpu-gcm")]
+pub fn open_cuda_batch(
+    wires: &[&[u8]],
+    integrity_key: &KeyHandle,
+    encryption_key: &KeyHandle,
+    source: Ipn,
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    integrity_key.check_pair(encryption_key)?;
+    check_group(wires)?;
+    let items = wires
+        .iter()
+        .map(|w| prepare_open(w, source))
+        .collect::<Result<Vec<_>, _>>()?;
+    let inputs = items
+        .iter()
+        .flat_map(|item| [&item.bib, &item.payload])
+        .map(|t| bpsec_crypto::CudaCiphertext {
+            aad: &t.aad,
+            iv: t.iv,
+            tag: t.tag,
+            data: t.data,
+        })
+        .collect::<Vec<_>>();
+    let plain = bpsec_crypto::SoftwareCryptoProvider::open_cuda_batch(encryption_key, &inputs)?;
+    if plain.len() != items.len() * 2 {
+        return Err("missing CUDA plaintext");
+    }
+    items
+        .iter()
+        .zip(plain.chunks_exact(2))
+        .map(|(item, pair)| item.verify(integrity_key, source, &pair[0], &pair[1]))
+        .collect()
 }
 
 /// Consume the CRC-protected Previous Node inserted before the BIB by HDTN.
@@ -292,19 +449,13 @@ impl Operation<'_> {
         aad
     }
 
-    /// Encrypts the target data and returns the encoded BCB carrying the tag.
-    fn encrypt(
-        &self,
-        primary: &[u8],
-        source: Ipn,
-        key: &KeyHandle,
-        plaintext: &[u8],
-    ) -> Result<EncryptedTarget, &'static str> {
+    /// Encode one independently authenticated target.
+    fn encode(&self, source: Ipn, sealed: Sealed) -> EncryptedTarget {
         let Sealed {
             iv,
             tag,
             ciphertext,
-        } = key.encrypt(&self.aad(primary), plaintext)?;
+        } = sealed;
         let mut asb = vec![0x81, self.target[2], 2, 1, 0x82, 2, 0x82];
         encode_uint(&mut asb, 0, source.0);
         encode_uint(&mut asb, 0, source.1);
@@ -315,7 +466,7 @@ impl Operation<'_> {
         let mut bcb = self.bcb.to_vec();
         encode_uint(&mut bcb, 0x40, asb.len() as u64);
         bcb.extend(asb);
-        Ok((ciphertext, bcb, iv))
+        (ciphertext, bcb, iv)
     }
 
     /// Reads the fixed single-target AES-256-GCM ASB and validates its source.
@@ -326,19 +477,6 @@ impl Operation<'_> {
     ) -> Result<(&'a [u8], &'a [u8]), &'static str> {
         expect(wire, self.bcb)?;
         crate::bpsec::decode_bcb(bytes(wire)?, self.target[2], source)
-    }
-
-    /// Releases decrypted bytes only when the GCM tag verifies.
-    fn decrypt(
-        &self,
-        primary: &[u8],
-        key: &KeyHandle,
-        iv: &[u8],
-        tag: &[u8],
-        ciphertext: &[u8],
-    ) -> Result<Vec<u8>, &'static str> {
-        key.decrypt(&self.aad(primary), iv, ciphertext, tag)
-            .map_err(|_| "combined BCB authentication failed")
     }
 }
 

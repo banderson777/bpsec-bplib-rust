@@ -793,6 +793,51 @@ impl Store {
         result.map(|()| !accepted.is_empty())
     }
 
+    /// Opt-in final hop for a single ordered lab stream. At most 16 STCP
+    /// connections may await an ACK. Keep only links, IDs and digests after
+    /// each send. A failed ACK leaves that row and its suffix pending.
+    pub fn forward_plain_window(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
+        let pending = || self.pending_sequences(0, 16).map_err(io::Error::other);
+        let mut rows = pending()?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        if rows.len() < 16 {
+            // A single bounded coalescing interval, even for a lone EOF.
+            std::thread::sleep(Duration::from_millis(4));
+            rows = pending()?;
+        }
+        let mut links = Vec::with_capacity(rows.len());
+        let sent = (|| -> io::Result<()> {
+            for seq in rows {
+                let Some(frame) = self.reserved_send(Some(seq)).map_err(io::Error::other)? else {
+                    continue;
+                };
+                let key: [u8; ID_BYTES] = id(&frame)?.try_into().unwrap();
+                let tcp = TcpStream::connect_timeout(&peer, timeout)?;
+                let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
+                link.send(&frame)?;
+                links.push((link, key, bpsec_crypto::sha256(&frame)));
+            }
+            Ok(())
+        })();
+        let mut accepted = Vec::with_capacity(links.len());
+        let confirmed = (|| -> io::Result<()> {
+            for (mut link, key, digest) in links {
+                if link.receive_bounded(20)?.strip_prefix(ACK) != Some(key.as_slice()) {
+                    return Err(invalid("incorrect custody ACK"));
+                }
+                accepted.push((key, digest));
+            }
+            Ok(())
+        })();
+        if !accepted.is_empty() {
+            let _writer = self.writer()?;
+            self.release_custody_batch(&accepted)?;
+        }
+        confirmed.and(sent).map(|()| !accepted.is_empty())
+    }
+
     /// Share one durable ACK check across builds. The optional observer runs
     /// only after release, so a missing control message cannot undo custody.
     fn forward_after_ack(

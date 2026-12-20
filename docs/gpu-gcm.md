@@ -1,5 +1,8 @@
 # Experimental CUDA AES-256-GCM for Rust endpoints
 
+> [Batched AES-GCM](gpu-gcm-batch.md) now groups independent targets for one launch.
+> The single-target measurements below preserve the original baseline.
+
 **Use only for lab measurements with software keys on a trusted GPU.**
 The `gpu-gcm` feature adds a CUDA implementation of the AES counter
 transform used for both encryption and decryption. The software provider
@@ -42,8 +45,9 @@ fn load_lab_key() -> Result<KeyHandle, &'static str> {
 }
 ```
 
-`Software::cuda_gcm_launches(&key)` counts successful nonempty counter
-transforms including output transfer, buffer cleanup and synchronization.
+`Software::cuda_gcm_launches(&key)` counts successful kernel launches
+including output transfer, buffer cleanup and synchronization.
+Use `Software::cuda_gcm_targets(&key)` to count nonempty targets across launches.
 A valid empty message only needs the host tag computation. A driver failure
 returns an error and disables the failed engine. There is no CPU retry.
 The default software and device providers keep their existing behavior.

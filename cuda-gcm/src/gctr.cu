@@ -47,12 +47,19 @@ DEVICE u32 load(const u8 *p) {
     return u32(p[0]) | u32(p[1]) << 8 | u32(p[2]) << 16 | u32(p[3]) << 24;
 }
 
-extern "C" __attribute__((global)) void gctr(const u8 *key_iv, u8 *data, u32 size) {
+extern "C" __attribute__((global)) void gctr(const u8 *params, u8 *data, u32 count) {
     __attribute__((shared)) u32 keys[60];
     const u32 thread = __nvvm_read_ptx_sreg_tid_x();
-    const u32 index = __nvvm_read_ptx_sreg_ctaid_x() * __nvvm_read_ptx_sreg_ntid_x() + thread;
+    // Each nonempty target owns a contiguous run of 2 KiB tiles. Selection
+    // uses only public lengths. Empty targets have no descriptor.
+    const u32 tile = __nvvm_read_ptx_sreg_ctaid_x();
+    const u8 *desc = params + 32;
+    for (u32 i = 1; i < count && load(desc+24+20) <= tile; ++i) desc += 24;
+    data += load(desc+12);
+    const u32 size = load(desc+16);
+    const u32 index = (tile - load(desc+20)) * __nvvm_read_ptx_sreg_ntid_x() + thread;
     if (thread == 0) {
-        for (int i = 0; i < 8; ++i) keys[i] = load(key_iv + 4*i);
+        for (int i = 0; i < 8; ++i) keys[i] = load(params + 4*i);
         u32 rc = 1;
         #pragma clang loop unroll(disable)
         for (int i = 8; i < 60; ++i) {
@@ -68,7 +75,7 @@ extern "C" __attribute__((global)) void gctr(const u8 *key_iv, u8 *data, u32 siz
     __syncthreads();
     if (16 * index < size) {
         // Counter 1 masks the tag on the host. Payload counters start at 2.
-        u32 state[4] = {load(key_iv+32), load(key_iv+36), load(key_iv+40),
+        u32 state[4] = {load(desc), load(desc+4), load(desc+8),
                         __builtin_bswap32(index+2)};
         #pragma unroll
         for (int j = 0; j < 4; ++j) state[j] ^= keys[j];

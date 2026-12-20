@@ -15,6 +15,15 @@ impl Secret {
     }
 }
 
+/// One authenticated CUDA input with independent associated data and tag.
+#[cfg(feature = "gpu-gcm")]
+pub struct CudaCiphertext<'a> {
+    pub aad: &'a [u8],
+    pub iv: &'a [u8],
+    pub data: &'a [u8],
+    pub tag: &'a [u8],
+}
+
 /// Lab only. Raw bytes exist in this process and are wiped on release.
 /// Provisioning files are owned by the operator, never deleted here.
 pub struct SoftwareCryptoProvider;
@@ -69,6 +78,32 @@ impl SoftwareCryptoProvider {
             .map_err(|_| "CUDA GCM lock failed")?
             .launches())
     }
+    #[cfg(feature = "gpu-gcm")]
+    fn cuda_secret(handle: &KeyHandle) -> Result<&Secret> {
+        handle.require(Usage::Confidentiality)?;
+        match &handle.backend {
+            Backend::Software(k) if k.1.is_some() => Ok(k),
+            _ => Err("not a CUDA GCM handle"),
+        }
+    }
+    /// Count successfully transformed nonempty targets, distinct from launches.
+    #[cfg(feature = "gpu-gcm")]
+    pub fn cuda_gcm_targets(handle: &KeyHandle) -> Result<u64> {
+        Ok(Self::cuda_secret(handle)?.engine()?.targets())
+    }
+    /// Encrypt up to 32 (AAD, plaintext) pairs under one selected software key.
+    #[cfg(feature = "gpu-gcm")]
+    pub fn seal_cuda_batch(handle: &KeyHandle, inputs: &[(&[u8], &[u8])]) -> Result<Vec<Sealed>> {
+        Self::cuda_secret(handle)?.seal_batch(inputs)
+    }
+    /// Authenticate all targets before launching any decryption.
+    #[cfg(feature = "gpu-gcm")]
+    pub fn open_cuda_batch(
+        handle: &KeyHandle,
+        inputs: &[CudaCiphertext<'_>],
+    ) -> Result<Vec<Vec<u8>>> {
+        Self::cuda_secret(handle)?.open_batch(inputs)
+    }
     pub fn generate(usage: Usage) -> Result<KeyHandle> {
         let mut bytes = Zeroizing::new(vec![0; Self::size(usage)]);
         Self::random(&mut bytes)?;
@@ -111,26 +146,81 @@ impl SoftwareCryptoProvider {
 }
 
 impl Secret {
-    pub(crate) fn encrypt(&self, aad: &[u8], plain: &[u8]) -> Result<Sealed> {
-        let mut iv = [0; 12];
-        SoftwareCryptoProvider::random(&mut iv)?;
-        #[cfg(feature = "gpu-gcm")]
-        if let Some(engine) = &self.1 {
-            let key = self
-                .0
-                .as_slice()
-                .try_into()
-                .map_err(|_| "invalid AES key")?;
-            let (ciphertext, tag) = engine
-                .lock()
-                .map_err(|_| "CUDA GCM lock failed")?
-                .seal(key, &iv, aad, plain)?;
-            return Ok(Sealed {
-                iv,
+    #[cfg(feature = "gpu-gcm")]
+    fn engine(&self) -> Result<std::sync::MutexGuard<'_, bpsec_cuda_gcm::Engine>> {
+        self.1
+            .as_ref()
+            .ok_or("not a CUDA GCM handle")?
+            .lock()
+            .map_err(|_| "CUDA GCM lock failed")
+    }
+
+    #[cfg(feature = "gpu-gcm")]
+    fn seal_batch(&self, inputs: &[(&[u8], &[u8])]) -> Result<Vec<Sealed>> {
+        if inputs.is_empty() || inputs.len() > bpsec_cuda_gcm::MAX_TARGETS {
+            return Err("invalid GCM target count");
+        }
+        let key = self
+            .0
+            .as_slice()
+            .try_into()
+            .map_err(|_| "invalid AES key")?;
+        let mut items = Vec::with_capacity(inputs.len());
+        for &(aad, data) in inputs {
+            let mut iv = [0; 12];
+            SoftwareCryptoProvider::random(&mut iv)?;
+            items.push(bpsec_cuda_gcm::Target { iv, aad, data });
+        }
+        Ok(self
+            .engine()?
+            .seal_batch(key, &items)?
+            .into_iter()
+            .zip(items)
+            .map(|((ciphertext, tag), t)| Sealed {
+                iv: t.iv,
                 ciphertext,
                 tag,
+            })
+            .collect())
+    }
+
+    #[cfg(feature = "gpu-gcm")]
+    fn open_batch(&self, inputs: &[CudaCiphertext<'_>]) -> Result<Vec<Vec<u8>>> {
+        if inputs.is_empty() || inputs.len() > bpsec_cuda_gcm::MAX_TARGETS {
+            return Err("invalid GCM target count");
+        }
+        let key = self
+            .0
+            .as_slice()
+            .try_into()
+            .map_err(|_| "invalid AES key")?;
+        let mut items = Vec::with_capacity(inputs.len());
+        let mut tags = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let iv = input
+                .iv
+                .try_into()
+                .map_err(|_| "unsupported CUDA GCM IV length")?;
+            tags.push(input.tag.try_into().map_err(|_| "invalid tag")?);
+            items.push(bpsec_cuda_gcm::Target {
+                iv,
+                aad: input.aad,
+                data: input.data,
             });
         }
+        self.engine()?.open_batch(key, &items, &tags)
+    }
+
+    pub(crate) fn encrypt(&self, aad: &[u8], plain: &[u8]) -> Result<Sealed> {
+        #[cfg(feature = "gpu-gcm")]
+        if self.1.is_some() {
+            return self
+                .seal_batch(&[(aad, plain)])?
+                .pop()
+                .ok_or("missing CUDA result");
+        }
+        let mut iv = [0; 12];
+        SoftwareCryptoProvider::random(&mut iv)?;
         self.platform_encrypt(aad, plain, iv)
     }
 
@@ -142,19 +232,16 @@ impl Secret {
         tag: &[u8; 16],
     ) -> Result<Vec<u8>> {
         #[cfg(feature = "gpu-gcm")]
-        if let Some(engine) = &self.1 {
-            let key = self
-                .0
-                .as_slice()
-                .try_into()
-                .map_err(|_| "invalid AES key")?;
-            let nonce = iv
-                .try_into()
-                .map_err(|_| "unsupported CUDA GCM IV length")?;
-            return engine
-                .lock()
-                .map_err(|_| "CUDA GCM lock failed")?
-                .open(key, nonce, aad, ct, tag);
+        if self.1.is_some() {
+            return self
+                .open_batch(&[CudaCiphertext {
+                    aad,
+                    iv,
+                    data: ct,
+                    tag,
+                }])?
+                .pop()
+                .ok_or("missing CUDA result");
         }
         self.platform_decrypt(aad, iv, ct, tag)
     }

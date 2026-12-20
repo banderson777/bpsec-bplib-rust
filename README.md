@@ -1,6 +1,6 @@
 # BPSec and BPLib integration in Rust
 
-[Experimental CUDA AES-256-GCM for endpoint encryption and decryption](docs/gpu-gcm.md)
+[Batched GPU protection and five-node measurements](docs/gpu-gcm-batch.md) · [Experimental CUDA AES-256-GCM for endpoint encryption and decryption](docs/gpu-gcm.md)
 
 [Optional CUDA encoding, receive validation, lunar queue command and benchmarks](docs/gpu-x25.md)
 

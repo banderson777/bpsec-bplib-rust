@@ -118,6 +118,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("BPNODE_CUDA_GCM=1 requires gpu-gcm and pre-provisioned keys".into());
     }
+    let window = match std::env::var_os("BPNODE_STCP_WINDOW") {
+        None => false,
+        Some(v) if v == "16" && !use_pq => true,
+        _ => return Err("BPNODE_STCP_WINDOW=16 requires provisioned keys".into()),
+    };
+    let batched = match std::env::var_os("BPNODE_GCM_BATCH") {
+        None => false,
+        Some(v) if v == "1" && cuda => true,
+        _ => return Err("BPNODE_GCM_BATCH=1 requires BPNODE_CUDA_GCM=1".into()),
+    };
     #[allow(unused_mut)]
     let mut handles = if use_pq {
         None
@@ -213,18 +223,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut frame = data[4..12].to_vec();
             frame.extend_from_slice(&(i as u64).to_be_bytes());
-            frame.extend(experimental_combined::seal(
-                &bundle.encode_with_primary_crc(),
-                &bib,
-                &key,
-                sec,
-            )?);
+            let wire = bundle.encode_with_primary_crc();
+            if batched {
+                frame.extend(wire);
+            } else {
+                frame.extend(experimental_combined::seal(&wire, &bib, &key, sec)?);
+            }
             ready.push(frame);
             // Never wait for a held segment with unsent input in memory.
             if ready.len() == 16
                 || i + 1 == count
                 || !Path::new(&format!("input/{:08}.adu", i + 1)).try_exists()?
             {
+                #[cfg(feature = "gpu-gcm")]
+                if batched {
+                    let wires = ready.iter().map(|frame| &frame[16..]).collect::<Vec<_>>();
+                    let sealed = experimental_combined::seal_cuda_batch(&wires, &bib, &key, sec)?;
+                    for (frame, wire) in ready.iter_mut().zip(sealed) {
+                        frame.truncate(16);
+                        frame.extend(wire);
+                    }
+                }
                 db.accept_batch(&ready)?;
                 ready.clear();
                 forwarder.thread().unpark();
@@ -232,7 +251,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(feature = "gpu-gcm")]
         if cuda {
-            eprintln!("CUDA_GCM tx={}", Software::cuda_gcm_launches(&key)?);
+            eprintln!("CUDA_GCM tx={}", Software::cuda_gcm_targets(&key)?);
+            eprintln!("CUDA_LAUNCHES tx={}", Software::cuda_gcm_launches(&key)?);
         }
         loop {
             thread::park();
@@ -250,8 +270,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
     for stream in listener.incoming() {
         let stream = stream?;
-        let reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
-        let Ok(mut link) = StcpConnection::new(stream, MAX_FRAME, timeout) else {
+        let mut reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
+        let Ok(mut link) =
+            StcpConnection::new(stream, if window { 8192 } else { MAX_FRAME }, timeout)
+        else {
             continue;
         };
         let Ok(frame) = link.receive() else {
@@ -291,79 +313,124 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some((key, bib)) = &handles else {
             continue;
         };
-        let Ok(plain) = experimental_combined::open(&frame[16..], bib, key, sec) else {
-            continue;
-        };
-        let Ok(bundle) = Bundle::decode(&plain) else {
-            continue;
-        };
-        let Ok(i) = usize::try_from(bundle.sequence) else {
-            continue;
-        };
-        let data = bundle.payload;
-        // The outer host ID is not covered by the bundle authentication.
-        // Bind it to the verified session and sequence before database admission.
-        if bundle.source != Ipn(10, 1)
-            || bundle.destination != Ipn(50, 1)
-            || !valid_record(data, i, count)
-            || frame[..8] != data[4..12]
-            || frame[8..16] != bundle.sequence.to_be_bytes()
-        {
-            continue;
+        let mut group = vec![(link, frame)];
+        // Drain only connections already queued. Never wait to fill a group.
+        // This fixture carries one 4 KiB record (or EOF) per STCP frame.
+        if window && !wait_for_reset {
+            listener.set_nonblocking(true)?;
+            while group.len() < 16 {
+                let stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e.into()),
+                };
+                let Ok(mut next) = StcpConnection::new(stream, 8192, timeout) else {
+                    break;
+                };
+                let Ok(data) = next.receive() else { break };
+                if data.len() <= 16 {
+                    break;
+                }
+                group.push((next, data));
+            }
+            listener.set_nonblocking(false)?;
         }
-        #[cfg(feature = "pq")]
-        if use_pq && data[4..20] != session {
-            continue;
-        }
-        if let Err(e) = db.accept(&frame) {
-            if e.kind() == std::io::ErrorKind::InvalidData {
+        #[cfg(feature = "gpu-gcm")]
+        let mut decrypted = if batched {
+            let wires = group
+                .iter()
+                .map(|(_, frame)| &frame[16..])
+                .collect::<Vec<_>>();
+            let Ok(plain) = experimental_combined::open_cuda_batch(&wires, bib, key, sec) else {
                 continue;
-            }
-            return Err(e.into());
-        }
-        if i + 1 < count {
-            publish("receipts", &format!("{i:06}-00000.adu"), data)?;
-            publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
+            };
+            Some(plain.into_iter())
         } else {
-            for j in 0..i {
-                let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
-                if !valid_record(&receipt, j, count)
-                    || receipt[4..20] != data[4..20]
-                    || fs::read(format!("output/ground-{j:06}.ts"))? != receipt[40..]
-                {
-                    return Err("receipt or published output mismatch".into());
+            None
+        };
+        #[cfg(not(feature = "gpu-gcm"))]
+        let mut decrypted: Option<std::vec::IntoIter<Vec<u8>>> = None;
+        for (mut link, frame) in group {
+            let plain = if let Some(values) = &mut decrypted {
+                values.next().ok_or("missing GPU result")?
+            } else {
+                let Ok(plain) = experimental_combined::open(&frame[16..], bib, key, sec) else {
+                    break;
+                };
+                plain
+            };
+            let Ok(bundle) = Bundle::decode(&plain) else {
+                break;
+            };
+            let Ok(i) = usize::try_from(bundle.sequence) else {
+                break;
+            };
+            let data = bundle.payload;
+            // The outer host ID is not covered by the bundle authentication.
+            // Bind it to the verified session and sequence before database admission.
+            if bundle.source != Ipn(10, 1)
+                || bundle.destination != Ipn(50, 1)
+                || !valid_record(data, i, count)
+                || frame[..8] != data[4..12]
+                || frame[8..16] != bundle.sequence.to_be_bytes()
+            {
+                break;
+            }
+            #[cfg(feature = "pq")]
+            if use_pq && data[4..20] != session {
+                break;
+            }
+            if let Err(e) = db.accept(&frame) {
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    break;
                 }
+                return Err(e.into());
             }
-            #[cfg(feature = "gpu-gcm")]
-            if cuda {
-                eprintln!("CUDA_GCM rx={}", Software::cuda_gcm_launches(key)?);
-            }
-            publish("output", "complete", data)?;
-        }
-        if let Some(probe) = reset_probe {
-            // Bound the test rendezvous and require a real reset. Still exercise
-            // the normal send path below, including its handling of the error.
-            fs::write("reset-ready", [])?;
-            probe.set_read_timeout(Some(timeout))?;
-            match probe.peek(&mut [0]) {
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
-                Err(e) => return Err(e.into()),
-                Ok(_) => return Err("expected connection reset before first ACK".into()),
-            }
-            wait_for_reset = false;
-        }
-        // The peer can disappear after publication but before receiving the ACK.
-        // Leave the durable record intact. On replay, accept checks its digest
-        // and publish verifies the existing bytes before we acknowledge again.
-        if let Err(error) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
-            use std::io::ErrorKind::*;
-            match error.kind() {
-                BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected | TimedOut
-                | WouldBlock => {
-                    eprintln!("Custody ACK lost for sequence {i}: {error}");
-                    continue;
+            if i + 1 < count {
+                publish("receipts", &format!("{i:06}-00000.adu"), data)?;
+                publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
+            } else {
+                for j in 0..i {
+                    let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
+                    if !valid_record(&receipt, j, count)
+                        || receipt[4..20] != data[4..20]
+                        || fs::read(format!("output/ground-{j:06}.ts"))? != receipt[40..]
+                    {
+                        return Err("receipt or published output mismatch".into());
+                    }
                 }
-                _ => return Err(error.into()),
+                #[cfg(feature = "gpu-gcm")]
+                if cuda {
+                    eprintln!("CUDA_GCM rx={}", Software::cuda_gcm_targets(key)?);
+                    eprintln!("CUDA_LAUNCHES rx={}", Software::cuda_gcm_launches(key)?);
+                }
+                publish("output", "complete", data)?;
+            }
+            if let Some(probe) = reset_probe.take() {
+                // Bound the test rendezvous and require a real reset. Still exercise
+                // the normal send path below, including its handling of the error.
+                fs::write("reset-ready", [])?;
+                probe.set_read_timeout(Some(timeout))?;
+                match probe.peek(&mut [0]) {
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    Err(e) => return Err(e.into()),
+                    Ok(_) => return Err("expected connection reset before first ACK".into()),
+                }
+                wait_for_reset = false;
+            }
+            // The peer can disappear after publication but before receiving the ACK.
+            // Leave the durable record intact. On replay, accept checks its digest
+            // and publish verifies the existing bytes before we acknowledge again.
+            if let Err(error) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
+                use std::io::ErrorKind::*;
+                match error.kind() {
+                    BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected | TimedOut
+                    | WouldBlock => {
+                        eprintln!("Custody ACK lost for sequence {i}: {error}");
+                        continue;
+                    }
+                    _ => return Err(error.into()),
+                }
             }
         }
     }

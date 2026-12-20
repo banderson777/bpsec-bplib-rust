@@ -973,3 +973,63 @@ fn plain_group_retires_only_matching_prefix_and_resumes_in_order() {
     drop(out);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// All connections can be outstanding together. A bad second reply must not
+/// retire that row or any later ID, even if the third peer processed it.
+#[cfg(feature = "stcp")]
+#[test]
+fn window_retires_only_confirmed_prefix_and_replays_suffix() {
+    let root = std::env::temp_dir().join(format!(
+        "window-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("queue.db");
+    let frames: Vec<_> = (1..=17).map(|i| vec![i; 64]).collect();
+    let timeout = Duration::from_secs(5);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let store = Store::open(&path).unwrap();
+    store.accept_batch(&frames).unwrap();
+    let receive = |expected: &[Vec<u8>]| {
+        let mut links = Vec::new();
+        for frame in expected {
+            let mut link =
+                StcpConnection::new(listener.accept().unwrap().0, MAX_FRAME, timeout).unwrap();
+            assert_eq!(&link.receive().unwrap(), frame);
+            links.push(link);
+        }
+        links
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut links = receive(&frames[..16]);
+            let ack = [&b"ACK1"[..], &frames[0][..16]].concat();
+            links[0].send(&ack).unwrap();
+            links[2]
+                .send(&[&b"ACK1"[..], &frames[2][..16]].concat())
+                .unwrap();
+            links[1].send(&ack).unwrap();
+        });
+        assert!(store.forward_plain_window(peer, timeout).is_err());
+    });
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.pending_sequences(0, 32).unwrap().len(), 16);
+    assert_eq!(store.oldest().unwrap().unwrap(), frames[1]);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for (mut link, frame) in receive(&frames[1..]).into_iter().zip(&frames[1..]) {
+                link.send(&[&b"ACK1"[..], &frame[..16]].concat()).unwrap();
+            }
+        });
+        assert!(store.forward_plain_window(peer, timeout).unwrap());
+    });
+    assert!(!store.forward_plain_window(peer, timeout).unwrap());
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}

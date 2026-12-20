@@ -19,7 +19,19 @@ use zeroize::{Zeroize, Zeroizing};
 type Result<T> = std::result::Result<T, &'static str>;
 const MAX: usize = 32 * 1024 * 1024;
 
+pub const MAX_TARGETS: usize = 32;
+const DESC_BYTES: usize = 24;
+const PARAM_BYTES: usize = 32 + MAX_TARGETS * DESC_BYTES;
+const TILE: u32 = 16 * 128;
+
+pub struct Target<'a> {
+    pub iv: [u8; 12],
+    pub aad: &'a [u8],
+    pub data: &'a [u8],
+}
+
 pub struct Engine {
+    targets: u64,
     stream: Arc<CudaStream>,
     kernel: CudaFunction,
     params: CudaSlice<u8>,
@@ -47,7 +59,8 @@ impl Engine {
         ))))?;
         Ok(Self {
             kernel: module.load_function("gctr")?,
-            params: stream.alloc_zeros(44)?,
+            targets: 0,
+            params: stream.alloc_zeros(PARAM_BYTES)?,
             buffer: stream.alloc_zeros(8192)?,
             stream,
             launches: 0,
@@ -59,55 +72,103 @@ impl Engine {
         self.launches
     }
 
-    /// The caller supplies a fresh, unique 96-bit IV for each encryption.
-    pub fn seal(
-        &mut self,
-        key: &[u8; 32],
-        iv: &[u8; 12],
-        aad: &[u8],
-        plain: &[u8],
-    ) -> Result<(Vec<u8>, [u8; 16])> {
-        self.validate(aad, plain)?;
-        let ct = self.transform(key, iv, plain)?;
-        let tag = authenticate(key, iv, aad, &ct);
-        Ok((ct, tag))
+    pub fn targets(&self) -> u64 {
+        self.targets
     }
 
-    pub fn open(
+    /// The caller supplies fresh IVs. Repeated IVs within a group fail
+    /// before upload. Plaintext never leaves the provider on a failed open.
+    pub fn seal_batch(
         &mut self,
         key: &[u8; 32],
-        iv: &[u8; 12],
-        aad: &[u8],
-        ct: &[u8],
-        tag: &[u8; 16],
-    ) -> Result<Vec<u8>> {
-        self.validate(aad, ct)?;
-        if !bool::from(authenticate(key, iv, aad, ct).ct_eq(tag)) {
+        targets: &[Target<'_>],
+    ) -> Result<Vec<(Vec<u8>, [u8; 16])>> {
+        let total = self.validate(targets)?;
+        let outputs = self.transform(key, targets, total)?;
+        Ok(outputs
+            .into_iter()
+            .zip(targets)
+            .map(|(ct, t)| {
+                let tag = authenticate(key, &t.iv, t.aad, &ct);
+                (ct, tag)
+            })
+            .collect())
+    }
+
+    pub fn open_batch(
+        &mut self,
+        key: &[u8; 32],
+        targets: &[Target<'_>],
+        tags: &[[u8; 16]],
+    ) -> Result<Vec<Vec<u8>>> {
+        let total = self.validate(targets)?;
+        if targets.len() != tags.len() {
+            return Err("wrong GCM tag count");
+        }
+        let mut valid = subtle::Choice::from(1);
+        for (t, tag) in targets.iter().zip(tags) {
+            valid &= authenticate(key, &t.iv, t.aad, t.data).ct_eq(tag);
+        }
+        if !bool::from(valid) {
             return Err("GCM verification failed");
         }
-        self.transform(key, iv, ct)
+        self.transform(key, targets, total)
     }
 
-    fn validate(&self, aad: &[u8], input: &[u8]) -> Result<()> {
+    fn validate(&self, targets: &[Target<'_>]) -> Result<usize> {
         if self.failed {
             return Err("CUDA GCM engine unavailable");
         }
-        // Also bounds all byte offsets, bit lengths and the 32-bit counter.
-        if input.len() > MAX || aad.len() > MAX {
-            return Err("CUDA GCM input too large");
+        if targets.is_empty() || targets.len() > MAX_TARGETS {
+            return Err("invalid GCM target count");
         }
-        Ok(())
+        let (mut total, mut aad) = (0, 0);
+        for (i, t) in targets.iter().enumerate() {
+            if t.data.len() > MAX - total || t.aad.len() > MAX - aad {
+                return Err("CUDA GCM input too large");
+            }
+            if targets[..i].iter().any(|prev| prev.iv == t.iv) {
+                return Err("repeated GCM IV");
+            }
+            total += t.data.len();
+            aad += t.aad.len();
+        }
+        Ok(total)
     }
 
-    fn transform(&mut self, key: &[u8; 32], iv: &[u8; 12], input: &[u8]) -> Result<Vec<u8>> {
-        if input.is_empty() {
-            return Ok(Vec::new());
+    fn transform(
+        &mut self,
+        key: &[u8; 32],
+        targets: &[Target<'_>],
+        total: usize,
+    ) -> Result<Vec<Vec<u8>>> {
+        if total == 0 {
+            return Ok(vec![Vec::new(); targets.len()]);
         }
-        let mut params = Zeroizing::new([0u8; 44]);
+        let mut params = Zeroizing::new([0u8; PARAM_BYTES]);
         params[..32].copy_from_slice(key);
-        params[32..].copy_from_slice(iv);
-        let mut output = Zeroizing::new(vec![0u8; input.len()]);
-        let result = self.run(&params[..], input, &mut output);
+        let mut input = Zeroizing::new(Vec::with_capacity(total));
+        let mut tiles = 0u32;
+        let mut count = 0u32;
+        for t in targets.iter().filter(|t| !t.data.is_empty()) {
+            let start = 32 + count as usize * DESC_BYTES;
+            let desc = &mut params[start..start + DESC_BYTES];
+            desc[..12].copy_from_slice(&t.iv);
+            desc[12..16].copy_from_slice(&(input.len() as u32).to_le_bytes());
+            desc[16..20].copy_from_slice(&(t.data.len() as u32).to_le_bytes());
+            desc[20..].copy_from_slice(&tiles.to_le_bytes());
+            input.extend_from_slice(t.data);
+            tiles += (t.data.len() as u32).div_ceil(TILE);
+            count += 1;
+        }
+        let mut output = Zeroizing::new(vec![0u8; total]);
+        let result = self.run(
+            &params[..32 + count as usize * DESC_BYTES],
+            &input,
+            &mut output,
+            tiles,
+            count,
+        );
         // Attempt every cleanup even after a failed transfer or kernel. Never
         // return output on an error. Retire the context for this handle.
         let wipe_key = self.stream.memset_zeros(&mut self.params);
@@ -118,7 +179,16 @@ impl Engine {
             return Err("CUDA GCM operation failed");
         }
         self.launches += 1;
-        Ok(std::mem::take(&mut *output))
+        self.targets += u64::from(count);
+        let mut rest = output.as_slice();
+        Ok(targets
+            .iter()
+            .map(|t| {
+                let (data, tail) = rest.split_at(t.data.len());
+                rest = tail;
+                data.to_vec()
+            })
+            .collect())
     }
 
     fn run(
@@ -126,27 +196,31 @@ impl Engine {
         params: &[u8],
         input: &[u8],
         output: &mut [u8],
+        tiles: u32,
+        count: u32,
     ) -> std::result::Result<(), DriverError> {
         if self.buffer.len() < input.len() {
             self.buffer = self.stream.alloc_zeros(input.len())?;
         }
         self.stream.memcpy_htod(params, &mut self.params)?;
         self.stream.memcpy_htod(input, &mut self.buffer)?;
-        let size = input.len() as u32;
+
         let config = LaunchConfig {
-            grid_dim: (size.div_ceil(16 * 128), 1, 1),
+            grid_dim: (tiles, 1, 1),
             block_dim: (128, 1, 1),
             shared_mem_bytes: 0,
         };
-        // SAFETY: gctr reads 44 parameter bytes and XORs disjoint 16-byte
-        // ranges clipped at size. The launch has at least 60 threads per
+        // SAFETY: count is 1..=32. Every tile selects a populated descriptor
+        // whose offset and length were computed from the same packed input.
+        // The 32 MiB cap bounds all 32-bit offsets. Target-local 16-byte
+        // ranges are disjoint and clipped at the descriptor length. The launch has at least 60 threads per
         // block for key cleanup. All copies and cleanup share one stream.
         unsafe {
             self.stream
                 .launch_builder(&self.kernel)
                 .arg(&self.params)
                 .arg(&mut self.buffer)
-                .arg(&size)
+                .arg(&count)
                 .launch(config)?;
         }
         self.stream

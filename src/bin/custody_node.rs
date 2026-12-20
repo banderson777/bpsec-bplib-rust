@@ -14,9 +14,14 @@ use std::{
 /// Forward ordinary custody traffic with bounded idle and connection retry
 /// delays. Minimal builds never wait for a second message after the ACK.
 #[cfg(not(feature = "pause"))]
-fn forward_plain(out: Store, peer: SocketAddr, timeout: Duration) {
+fn forward_plain(out: Store, peer: SocketAddr, timeout: Duration, window: bool) {
+    let forward = if window {
+        Store::forward_plain_window
+    } else {
+        Store::forward_plain_batch
+    };
     loop {
-        match out.forward_plain_batch(peer, timeout) {
+        match forward(&out, peer, timeout) {
             Ok(true) => (),
             Ok(false) => thread::park_timeout(Duration::from_millis(100)),
             Err(err) => {
@@ -62,6 +67,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else {
                 Some(next.parse()?)
             };
+            #[cfg(not(feature = "pause"))]
+            let window = match env::var_os("BPNODE_STCP_WINDOW") {
+                None => false,
+                Some(v) if v == "16" => true,
+                _ => return Err("invalid BPNODE_STCP_WINDOW".into()),
+            };
             let store = Store::open(Path::new(db))?;
             let listener = TcpListener::bind(listen)?;
             #[cfg(not(feature = "pause"))]
@@ -73,7 +84,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let out = store.plain_forwarder()?;
                 #[cfg(not(feature = "pause"))]
                 {
-                    forwarder = Some(thread::spawn(move || forward_plain(out, peer, timeout)));
+                    forwarder = Some(thread::spawn(move || {
+                        forward_plain(out, peer, timeout, window)
+                    }));
                 }
                 #[cfg(feature = "pause")]
                 {

@@ -87,3 +87,96 @@ fn gcm_matches_openssl_and_rejects_before_launch() {
         b"secret"
     );
 }
+
+/// Cover descriptor selection at both sides of a tile and across empty targets.
+/// A failed group must not launch even for the valid prefix.
+#[test]
+#[ignore = "requires a trusted CUDA device"]
+fn mixed_batch_matches_cpu_and_rejects_whole_group() {
+    use bpsec_crypto::CudaCiphertext;
+    let cpu = Software::lab_vector();
+    let gpu = Software::enable_cuda_gcm(Software::lab_vector(), 0).unwrap();
+    let lengths = [
+        0,
+        1,
+        15,
+        16,
+        17,
+        2047,
+        2048,
+        2049,
+        0,
+        4136,
+        8193,
+        65537,
+        1 << 20,
+        31,
+        3,
+        0,
+    ];
+    let messages: Vec<_> = lengths
+        .iter()
+        .cycle()
+        .take(32)
+        .enumerate()
+        .map(|(i, &n)| (vec![i as u8; i + 1], vec![(37 * i) as u8; n]))
+        .collect();
+    let input: Vec<_> = messages
+        .iter()
+        .map(|(a, d)| (a.as_slice(), d.as_slice()))
+        .collect();
+    assert!(Software::seal_cuda_batch(&gpu, &[]).is_err());
+    assert!(Software::seal_cuda_batch(&cpu, &input).is_err());
+    assert!(Software::seal_cuda_batch(&gpu, &[input[1]; 33]).is_err());
+    let large = vec![0; 1024 * 1024 + 1];
+    let overflow = [(&[][..], large.as_slice()); 32];
+    assert!(Software::seal_cuda_batch(&gpu, &overflow).is_err());
+    let sealed = Software::seal_cuda_batch(&gpu, &input).unwrap();
+    assert_eq!(sealed.len(), 32);
+    assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 1);
+    assert_eq!(Software::cuda_gcm_targets(&gpu).unwrap(), 26);
+    for ((aad, plain), s) in input.iter().zip(&sealed) {
+        assert_eq!(
+            cpu.decrypt(aad, &s.iv, &s.ciphertext, &s.tag).unwrap(),
+            *plain
+        );
+    }
+    let from_cpu: Vec<_> = input
+        .iter()
+        .map(|(a, d)| cpu.encrypt(a, d).unwrap())
+        .collect();
+    let mut received: Vec<_> = from_cpu
+        .iter()
+        .zip(&input)
+        .map(|(s, (aad, _))| CudaCiphertext {
+            aad,
+            iv: &s.iv,
+            data: &s.ciphertext,
+            tag: &s.tag,
+        })
+        .collect();
+    for i in [0, 15, 18, 31] {
+        received[i].tag = &from_cpu[(i + 1) % 32].tag;
+        assert!(Software::open_cuda_batch(&gpu, &received).is_err());
+        received[i].tag = &from_cpu[i].tag;
+    }
+    received[7].iv = &from_cpu[6].iv;
+    assert_eq!(
+        Software::open_cuda_batch(&gpu, &received).unwrap_err(),
+        "repeated GCM IV"
+    );
+    received[7].iv = &from_cpu[7].iv;
+    assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 1);
+    let recovered = Software::open_cuda_batch(&gpu, &received).unwrap();
+    assert_eq!(recovered.len(), 32);
+    for (row, (_, plain)) in recovered.iter().zip(&messages) {
+        assert_eq!(row, plain);
+    }
+    assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 2);
+    assert_eq!(Software::cuda_gcm_targets(&gpu).unwrap(), 52);
+    assert_eq!(
+        Software::open_cuda_batch(&gpu, &received[..1]).unwrap(),
+        vec![Vec::<u8>::new()]
+    );
+    assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 2);
+}
