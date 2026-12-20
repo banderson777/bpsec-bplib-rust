@@ -85,6 +85,43 @@ pub struct Bundle<'a> {
 #[cfg(feature = "gpu")]
 pub mod batch;
 
+/// Kept private until the payload checksum and final delimiter are checked.
+struct ParsedBundle<'a> {
+    bundle: Bundle<'a>,
+    x25: Option<(&'a [u8], u16)>,
+    trailer: &'a [u8],
+}
+
+impl<'a> ParsedBundle<'a> {
+    fn verify(self, checksum: impl FnOnce(&[u8]) -> u16) -> Result<Bundle<'a>, &'static str> {
+        if let Some((header, received)) = self.x25 {
+            if checksum(header) != received {
+                return Err("invalid payload CRC-16");
+            }
+        }
+        if self.trailer != [0xff] {
+            return Err("invalid bundle terminator or trailing bytes");
+        }
+        Ok(self.bundle)
+    }
+}
+
+/// Read exactly the CRC-16 byte string. The checksum covers the header
+/// through the byte-string marker, followed by two zero octets.
+fn read_x25<'a>(block: &'a [u8], wire: &mut &[u8]) -> Result<(&'a [u8], u16), &'static str> {
+    expect(wire, &[0x42])?;
+    let header = &block[..block.len() - wire.len()];
+    let (crc, rest) = wire
+        .split_first_chunk::<2>()
+        .ok_or("invalid block CRC-16")?;
+    *wire = rest;
+    Ok((header, u16::from_be_bytes(*crc)))
+}
+
+fn block_crc16(header: &[u8]) -> u16 {
+    crc16(header.iter().copied().chain([0; 2]))
+}
+
 /// BPv7 CRC types understood by the lab codecs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -127,10 +164,11 @@ impl Crc {
         match self {
             Self::None => Ok(()),
             Self::X25 => {
-                expect(wire, &[0x42])?;
-                let header = &block[..block.len() - wire.len()];
-                let value = crc16(header.iter().copied().chain([0; 2]));
-                expect(wire, &value.to_be_bytes()).map_err(|_| "invalid block CRC-16")
+                let (header, received) = read_x25(block, wire)?;
+                if block_crc16(header) != received {
+                    return Err("invalid block CRC-16");
+                }
+                Ok(())
             }
             Self::Crc32c => {
                 expect(wire, &[0x44])?;
@@ -406,11 +444,20 @@ impl<'a> Bundle<'a> {
 
     /// Parses the common primary fields and the selected canonical block profile.
     fn decode_profile(
-        mut wire: &'a [u8],
+        wire: &'a [u8],
         profile: DecodeProfile,
         custody: &mut Option<crate::custody::CustodyTransfer>,
         local: bool,
     ) -> Result<Self, &'static str> {
+        Self::parse_profile(wire, profile, custody, local)?.verify(block_crc16)
+    }
+
+    fn parse_profile(
+        mut wire: &'a [u8],
+        profile: DecodeProfile,
+        custody: &mut Option<crate::custody::CustodyTransfer>,
+        local: bool,
+    ) -> Result<ParsedBundle<'a>, &'static str> {
         let legacy = profile != DecodeProfile::TwoBlock;
         let admin = profile == DecodeProfile::LegacyAdministrative;
         expect(&mut wire, &[0x9f])?;
@@ -492,22 +539,27 @@ impl<'a> Bundle<'a> {
         let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
             .map_err(|_| "payload length does not fit this platform")?;
         let (payload, mut trailer) = wire.split_at_checked(length).ok_or("truncated payload")?;
-        payload_crc.check_with_legacy_error(
-            payload_block,
-            &mut trailer,
-            "invalid payload CRC-16",
-        )?;
-        if trailer != [0xff] {
-            return Err("invalid bundle terminator or trailing bytes");
-        }
-        Ok(Self {
-            destination,
-            source,
-            report_to,
-            creation_time_ms,
-            sequence,
-            lifetime_ms,
-            payload,
+        let x25 = if payload_crc == Crc::X25 {
+            Some(read_x25(payload_block, &mut trailer).map_err(|e| match e {
+                "invalid block CRC-16" => "invalid payload CRC-16",
+                _ => e,
+            })?)
+        } else {
+            payload_crc.check(payload_block, &mut trailer)?;
+            None
+        };
+        Ok(ParsedBundle {
+            x25,
+            trailer,
+            bundle: Self {
+                destination,
+                source,
+                report_to,
+                creation_time_ms,
+                sequence,
+                lifetime_ms,
+                payload,
+            },
         })
     }
 }

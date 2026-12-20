@@ -5,7 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
-# Optional CUDA batch encoder. CPU-only builds have no driver dependency.
+# Optional CUDA encoding and receive validation. CPU-only builds have no driver dependency.
 gpu = ["dep:cudarc"]
 pq = ["software", "bpsec-crypto/pq"]
 # Preserve existing builds. Minimal deployments omit experimental Pause v2.
