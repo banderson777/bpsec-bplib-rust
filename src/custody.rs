@@ -335,7 +335,7 @@ pub fn decode_ccs_for(
             } else {
                 (decode_uint(&mut wire, 0)?, None)
             };
-            if sequence_id == 0 && !destination.is_some_and(|d| d.0 != 0) {
+            if sequence_id == 0 && destination.is_none_or(|d| d.0 == 0) {
                 return Err("zero BSID requires a destination EID");
             }
             let first = decode_uint(&mut wire, 0)?;
