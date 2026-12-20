@@ -243,10 +243,10 @@ fi
 
 if [[ "$mode" == rust-relay-storage-fail ]]; then
     for ((attempt = 0; attempt < 300; attempt++)); do
-        grep -Fq 'relay store could not persist sequence 0:' "$stage/rust-relay.log" && break
+        grep -Fq 'relay store could not check retry sequence 0 (NotADirectory)' "$stage/rust-relay.log" && break
         sleep 0.05
     done
-    grep -F 'relay store could not persist sequence 0:' "$stage/rust-relay.log"
+    grep -F 'relay store could not check retry sequence 0 (NotADirectory)' "$stage/rust-relay.log"
     test -z "$(find "$stage/relay-store-offline" -type f -print -quit)"
     test ! -e "$stage/run/node5/output/complete"
     if compgen -G "$stage/run/node5/output/ground-*.ts" >/dev/null; then

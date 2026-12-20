@@ -416,7 +416,13 @@ fn run_contacts(
             sequence_number: next_index,
             admin: NODE,
         };
-        let (record, accepted) = if let Some(found) = store.find_retry(&wire, candidate)? {
+        let (record, accepted) = if let Some(found) =
+            store.find_retry(&wire, candidate).map_err(|error| {
+                format!(
+                    "relay store could not check retry sequence {next_index} ({:?}): {error}",
+                    error.kind()
+                )
+            })? {
             found
         } else {
             let record = store.accept(&wire, candidate).map_err(|error| {

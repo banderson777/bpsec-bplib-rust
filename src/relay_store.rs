@@ -187,7 +187,8 @@ impl RelayStore {
             let (original, rewritten) =
                 replace_custody(wire, record.downstream).map_err(invalid_data)?;
             if original != record.upstream
-                || !matches_custody_retry(&record.wire, &rewritten).map_err(invalid_data)?
+                || !matches_custody_retry(&record.wire, &rewritten, accepted)
+                    .map_err(invalid_data)?
             {
                 return Err(invalid_data("conflicting relay custody retransmission"));
             }

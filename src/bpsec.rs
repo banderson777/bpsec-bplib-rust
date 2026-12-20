@@ -475,18 +475,30 @@ pub fn replace_custody(
     Ok((previous, out))
 }
 
-/// Compare retry bytes while allowing Bundle Age increases on timestamped bundles.
-pub(crate) fn matches_custody_retry(original: &[u8], retry: &[u8]) -> Result<bool, &'static str> {
+/// Match an upstream retry without modifying the durable wire or receipt time.
+/// Pending clockless bundles depend on their original age for expiration. Only
+/// after downstream acceptance may an advancing age replay the previous CCS.
+/// The retry is never admitted again. All other bytes must match exactly.
+pub(crate) fn matches_custody_retry(
+    original: &[u8],
+    retry: &[u8],
+    accepted: bool,
+) -> Result<bool, &'static str> {
     if original == retry {
         return Ok(true);
     }
-    let Some((original, original_age)) = normalize_retry_age(original)? else {
+    if !accepted && parse_relay(original)?.subject.creation_time_ms == 0 {
+        return Ok(false);
+    }
+    let (Some(first), Some(later)) = (transit_age(original)?, transit_age(retry)?) else {
         return Ok(false);
     };
-    let Some((retry, retry_age)) = normalize_retry_age(retry)? else {
+    if later.value <= first.value {
         return Ok(false);
-    };
-    Ok(retry_age >= original_age && retry == original)
+    }
+    let mut restored = retry.to_vec();
+    later.restore(&mut restored, 0, first.value);
+    Ok(restored == original)
 }
 
 /// Authenticate a lab BCB and fingerprint the original data and forwarding metadata.
@@ -1362,11 +1374,31 @@ mod tests {
             };
             if creation_time_ms == 0 {
                 assert!(store.find_retry(&retry, candidate).is_err());
+                let signal = crate::custody::CustodySignal {
+                    destination: None,
+                    sequence_id: downstream.sequence_id,
+                    accepted: true,
+                    ranges: std::iter::once(3..=3).collect(),
+                };
+                assert!(store.acknowledge(&record, &[signal]).unwrap());
+                let reopened = crate::relay_store::RelayStore::open(&path).unwrap();
+                let (restored, accepted) = reopened.find_retry(&retry, candidate).unwrap().unwrap();
+                assert!(accepted);
+                assert_eq!(restored, record);
+                assert!(reopened.pending().unwrap().is_empty());
+                assert!(!matches_custody_retry(&retry, &wire, true).unwrap());
+                let expired = update_forwarding_blocks(&wire, 60_000).unwrap();
+                assert!(reopened.find_retry(&expired, candidate).is_err());
+                let mut different = retry.clone();
+                let last = different.len() - 2;
+                different[last] ^= 1;
+                assert!(reopened.find_retry(&different, candidate).is_err());
+                assert_eq!(reopened.accepted().unwrap(), vec![record]);
             } else {
                 let (recovered, accepted) = store.find_retry(&retry, candidate).unwrap().unwrap();
                 assert!(!accepted);
                 assert_eq!(recovered, record);
-                assert!(!matches_custody_retry(&retry, &wire).unwrap());
+                assert!(!matches_custody_retry(&retry, &wire, false).unwrap());
             }
         }
         std::fs::remove_dir_all(path).unwrap();

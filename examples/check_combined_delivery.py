@@ -33,12 +33,12 @@ def plaintext(payload, explicit_ipn=False, allocator=0):
 def seal_c(library, wire, enc, integ, allocator=0):
     """Protect fixture bytes using the same C bridge that native BPNode loads."""
     bridge = ctypes.CDLL(str(library))
-    bridge.BPLib_BSL_SecurityInitForAllocator.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+    bridge.BPLib_BSL_SecurityInitProfile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_bool]
     bridge.BPLib_BSL_SecurityTransform.argtypes = [
         ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
         ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
     ]
-    if bridge.BPLib_BSL_SecurityInitForAllocator(enc, integ, allocator):
+    if bridge.BPLib_BSL_SecurityInitProfile(enc, integ, allocator, True):
         raise RuntimeError("could not initialize the fixture sender")
     try:
         output = ctypes.create_string_buffer(17000)

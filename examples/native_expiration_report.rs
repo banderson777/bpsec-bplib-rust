@@ -29,6 +29,8 @@ const UPSTREAM: CustodyTransfer = CustodyTransfer {
     sequence_number: 0,
 };
 
+const UNSUPPORTED: &[u8] = &[0x86, 0x18, 0xc0, 3, 4, 1, 0x41, 0xf6, 0x42, 0x55, 0xe3];
+
 /// Builds the protected expired fixture with the selected report destination.
 fn fixture_wire(
     identity: DeletionSubject,
@@ -53,9 +55,7 @@ fn fixture_wire(
             Some(&[0x86, 10, 3, 0, 1, 0x43, 0x82, 1, 1, 0x42, 0xed, 0x20])
         }
         // CRC-16 block 3, private block type 192 with delete-on-unsupported set.
-        DeletionReason::BlockUnsupported => {
-            Some(&[0x86, 0x18, 0xc0, 3, 4, 1, 0x41, 0xf6, 0x42, 0x55, 0xe3])
-        }
+        DeletionReason::BlockUnsupported => Some(UNSUPPORTED),
         _ => None,
     };
     if let Some(extension) = extension {
@@ -198,7 +198,14 @@ fn verify_reception(
     unsupported: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut corrupt = unsupported.to_vec();
-    let last_crc_byte = corrupt.len() - 2;
+    // RFC 9173 ciphertext has no payload CRC. Target the unsupported
+    // extension's own CRC, leaving the encrypted target untouched.
+    let last_crc_byte = corrupt
+        .windows(UNSUPPORTED.len())
+        .position(|window| window == UNSUPPORTED)
+        .ok_or("missing unsupported extension")?
+        + UNSUPPORTED.len()
+        - 1;
     corrupt[last_crc_byte] ^= 1;
     send_bundle(source, relay, 1, 4096, &corrupt)?;
     send_bundle(source, relay, 2, 4096, unsupported)?;
