@@ -61,6 +61,10 @@ name = "cfs_stcp_peer"
 required-features = ["stcp"]
 
 [[example]]
+name = "x25_node"
+required-features = ["stcp"]
+
+[[example]]
 name = "stcp_chain"
 required-features = ["stcp"]
 

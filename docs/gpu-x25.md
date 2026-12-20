@@ -48,3 +48,20 @@ The timer includes wire construction, data transfers, kernel execution, synchron
 * Ubuntu ran the real CUDA path with exact byte and decode comparisons. The release all-target run with gpu, ltp and epp passed 254 tests, with five external-driver cases skipped by Cargo. The CPU-only default and minimal gpu library configurations passed 52 and 15 tests. Strict Clippy passed. Hiding the GPU selected the CPU on every benchmark row.
 * AlmaLinux 10.3, FIPS enabled and SELinux enforcing, ran without an NVIDIA device. The benchmark passed via CPU fallback and --require-gpu correctly returned an unavailable-driver error. The feature matrix passed all 15 configurations including gpu and gpu,stcp. The release workspace passed 259 tests and three doctests. Strict Clippy and the documentation build with warnings denied also passed. Five external drivers were exercised separately in the [preceding qualification](alma10-restart-2026-12-20.md).
 * Tile combination tests cover every tail length. Mixed-size tests compare wire order, empty inputs, CBOR boundary lengths and buffer reuse. The lunar queue integration test checks both frame IDs and payloads, rejects sequence overflow and verifies rollback on a later conflict. The driver tests also revealed a compiler-specific lint on a test iterator. The final test uses fixed-size chunks. An equivalent zero-BSID predicate now passes the Ubuntu strict lint as well.
+
+## Five-node transfer measurements on Ubuntu WSL
+
+The [five-node report](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-x25.md)
+compares C, the default Rust build and Rust with `gpu`. Use the integration
+driver to launch [x25_node](../examples/x25_node.rs). It supplies connected
+STCP descriptors, waits for a full warmup batch and measures from the start
+of source encoding through validation at the fifth node. The GPU build
+requires successful CUDA execution on every source batch.
+
+Across six runs per condition on 20 December 2026, the GPU reduced total
+CPU seconds per GiB by 14-16% during continuous forwarding. Median throughput
+rose from 272.3 to 395.4 MiB/s with 64 KiB bundles and from 329.0 to 336.6
+MiB/s with 4 MiB bundles. At 1 MiB, throughput rose 8.9% while p95 latency
+rose 20.7%. Device work covers the source payload CRC. Each relay and the
+sink still decode and check the bundle on the CPU. The experiment uses
+CRC-protected BPv7 over loopback and excludes encrypted mission traffic.
