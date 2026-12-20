@@ -40,11 +40,17 @@ tag placements and lost custody responses. Run `examples/check_mixed_epp.py`
 with the matching C mission build. The ignored `mixed_file_node` case
 is the file application launched by this supervisor.
 
+## Optional AOS tests
+
+The [fixed-frame AOS matrix](docs/aos-packet-service.md) includes both native
+codec tests, paired C and Rust frame checks and six live mixed transfers.
+It records the link assumptions, frame counts and outstanding provider work.
+
 ## Optional EPP tests
 
 See [packet profiles and test instructions](docs/epp.md) for direct BP,
 LTP over EPP, the native Rust/C echo, peer isolation and limits.
-The 13 feature selections include EPP alone, EPP with LTP, and all features.
+The 15 feature selections include EPP alone, EPP with LTP, AOS alone and AOS with LTP.
 The [LunaNet v5 matrix](docs/lunanet-v5.md) separates host evidence from
 space-link and provider tests still needed.
 

@@ -87,20 +87,33 @@ def run_case(args, mode, root):
         """Bound startup and delivery and detect early core exits."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and all(c.poll() is None for c in children):
+            if proxy and proxy.error:
+                raise proxy.error
             if predicate():
                 return
             time.sleep(.1)
         raise RuntimeError(f"{mode} timeout or core exit in {root}")
 
     proxy = None
-    if args.disrupt:
+    frames = None
+    if args.aos_library:
+        from aos_link import Link
+        frames = Link(args.aos_library, args.aos_peer, args.frame_bytes,
+                      1 if args.ltp else 4, mode == "source", args.scid, args.vcid)
+    if args.disrupt or frames:
         from ltp_first_hop import FirstHop
         # C sends to fixed ports. Move only the adjacent Rust listener,
         # then route both halves of that one contact through the adapter.
-        if mode == "source":
-            proxy = FirstHop([addr(112), addr(2)], args.ltp == "epp", 1.3, (0, args.base + 12))
-        else:
-            proxy = FirstHop([addr(15), addr(105)], args.ltp == "epp", 1.3, (args.base + 5, 0))
+        source = mode == "source"
+        endpoints = [addr(112), addr(2)] if source else [addr(15), addr(105)]
+        ports = (0, args.base + 12) if source else (args.base + 5, 0)
+        try:
+            proxy = FirstHop(endpoints, args.ltp == "epp", 1.3 if args.disrupt else 0,
+                             ports, frames=frames, direct=not args.ltp, disrupt=args.disrupt)
+        except Exception:
+            if frames:
+                frames.close()
+            raise
 
     def restart_file_endpoint():
         """Stop only our test child after delivery. Reopen its original WAL
@@ -189,12 +202,13 @@ def run_case(args, mode, root):
                     env.update(BPNODE_DEMO_LTP="1", BPNODE_LTP_MAX_SEGMENT_BYTES="256")
             if proxy and i in rust:
                 env.update(RUST_BPNODE_LISTEN=addr(112 if i == 1 else 105),
-                           RUST_BPNODE_PEER=proxy.address(0 if i == 1 else 1),
-                           RUST_BPNODE_LTP_ONE_WAY_LIGHT_TIME_MS="1300",
+                           RUST_BPNODE_PEER=proxy.address(0 if i == 1 else 1))
+            if args.disrupt and i in rust:
+                env.update(RUST_BPNODE_LTP_ONE_WAY_LIGHT_TIME_MS="1300",
                            RUST_BPNODE_LTP_PROCESSING_MARGIN_MS="500",
                            RUST_BPNODE_LTP_MAX_RETRIES="1",
                            RUST_BPNODE_CUSTODY_RETRY_MS="18000")
-            if proxy and i == (2 if mode == "source" else 4):
+            if args.disrupt and i == (2 if mode == "source" else 4):
                 contact = 0 if i == 2 else 1
                 env[f"BPNODE_LTP_ONE_WAY_LIGHT_TIME_MS_{contact}"] = "1300"
                 env[f"BPNODE_LTP_PROCESSING_MARGIN_MS_{contact}"] = "500"
@@ -217,7 +231,7 @@ def run_case(args, mode, root):
             wait(lambda: (("RUST_BPNODE: command pipe ready" in text(i) and
                            (i != 5 or "EPP test subscriber ready" in text(i))) if i in rust else
                           f"DEMO node={i} recovered " in text(i)))
-        if proxy:
+        if args.disrupt:
             wait(retained, 45)
         wait(lambda: finished() and all(empty(i) for i in nodes), args.timeout)
         if mode == "sink":
@@ -262,6 +276,11 @@ def run_case(args, mode, root):
                 c.wait()
         if proxy:
             proxy.close()
+    if frames:
+        if not all(frames.packets) or frames.lost != int(args.disrupt):
+            raise RuntimeError("missing AOS direction or requested frame loss")
+        print(f"AOS EPI {1 if args.ltp else 4}, forward/return packets {frames.packets}, "
+              f"frames generated {frames.frames}, frames lost {frames.lost}")
     if files and any(children[5-i].returncode != 0 for i in rust):
         raise RuntimeError("Rust file endpoint failed or did not shut down cleanly")
     if not all(empty(i) for i in nodes):
@@ -281,6 +300,11 @@ def main():
     parser.add_argument("--timeout", type=int, default=70)
     parser.add_argument("--case", choices=("endpoints", "relay", "source", "sink", "all"), default="all")
     parser.add_argument("--evidence", type=Path, help="fresh private directory containing keys and logs")
+    parser.add_argument("--aos-library", type=Path, help="path to the C AOS adapter shared library")
+    parser.add_argument("--aos-peer", type=Path, help="path to the Rust aos_peer test binary")
+    parser.add_argument("--frame-bytes", type=int, default=96, help="total fixed AOS frame size")
+    parser.add_argument("--scid", type=int, default=42, help="laboratory spacecraft ID")
+    parser.add_argument("--vcid", type=int, default=3, help="laboratory virtual channel")
     parser.add_argument("--restart", action="store_true",
                         help="With --disrupt, crash and restart the Rust file endpoint before recovery")
     parser.add_argument("--disrupt", action="store_true",
@@ -290,11 +314,20 @@ def main():
     args = parser.parse_args()
     # Restrict the generated key files even when the invoking shell uses 022.
     os.umask(0o077)
+    if bool(args.aos_library) != bool(args.aos_peer):
+        parser.error("provide both AOS adapters")
+    if args.aos_library:
+        if args.ltp == "udp" or args.case not in ("source", "sink"):
+            parser.error("AOS needs direct EPP or --ltp epp with a single Rust endpoint")
+        if not (16 <= args.frame_bytes <= 2054 and 0 <= args.scid <= 255 and 0 <= args.vcid <= 62):
+            parser.error("invalid AOS profile")
+        if args.disrupt and args.frame_bytes > 128:
+            parser.error("use 16..128 bytes so a data segment spans at least three frames")
     if args.restart and not args.disrupt:
         parser.error("--restart requires --disrupt")
     if args.disrupt and (not args.ltp or args.case not in ("source", "sink") or args.drop_ccs):
         parser.error("--disrupt requires --ltp and a single Rust endpoint without --drop-ccs")
-    if args.disrupt and args.base > 65423:
+    if (args.disrupt or args.aos_library) and args.base > 65423:
         parser.error("leave 112 ports above the disrupted case base")
     if args.drop_ccs and args.case not in ("relay", "source"):
         parser.error("--drop-ccs requires a C sink")

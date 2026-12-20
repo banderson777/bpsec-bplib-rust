@@ -39,9 +39,10 @@ The C wire functions are `BP_EppHeader` and `BP_EppOffset` in
 `integration/bplib_epp_cla.h`. The Rust equivalents are `epp::header`,
 `epp::encapsulate` and `epp::decapsulate` in `src/epp.rs`.
 A flight interface must submit and receive whole packets on the managed
-channel, including reconstruction across frames. The Linux implementation
-models this boundary with one packet per IPv4 UDP datagram. It implements
-neither AOS/USLP framing nor a raw BP UDP convergence layer. A connected
+channel, including reconstruction across frames. The default Linux channel
+models this boundary with one packet per IPv4 UDP datagram. The separate
+[optional AOS adapters](aos-packet-service.md) frame and reassemble each
+packet on a mixed hop. USLP and raw UDPCL are separate services. A connected
 socket filters direct EPP traffic by address and port. Addresses and LTP
 engine IDs provide no cryptographic authentication. Use isolated lab links.
 
@@ -114,7 +115,7 @@ in place of the previous count and deadline. The harness also requires
 the drop to appear in the relay log. Run the following from the Rust project root.
 
 ```bash
-cargo test --locked --no-default-features --features epp --lib --example cfs_bpnode_app
+cargo test --locked --no-default-features --features software,epp --lib --example cfs_bpnode_app
 core="$work/native/install/cpu1/core-cpu1"
 flags="$work/native/cfs/native/default/apps/bpnode/CMakeFiles/bpnode.dir/flags.make"
 BP_TEST_EPP=1 BP_TEST_EPP_RELAY="$work/cla/epp_test_peer" \

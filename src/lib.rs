@@ -2,6 +2,8 @@
 
 pub use bpsec_crypto as crypto;
 
+#[cfg(feature = "aos")]
+pub mod aos;
 pub mod bib;
 pub mod bpsec;
 pub mod bundle;

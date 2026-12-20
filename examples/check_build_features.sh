@@ -3,7 +3,7 @@
 # transport/Pause combinations plus LTP and EPP separately, together and with default features.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for mode in default stcp,tcpcl stcp stcp,pause tcpcl tcpcl,pause none pause ltp stcp,tcpcl,pause,ltp epp epp,ltp stcp,tcpcl,pause,ltp,epp; do
+for mode in default stcp,tcpcl stcp stcp,pause tcpcl tcpcl,pause none pause ltp stcp,tcpcl,pause,ltp epp epp,ltp stcp,tcpcl,pause,ltp,epp aos aos,ltp; do
     echo "Testing features: $mode"
     flags=()
     selected=$mode
@@ -16,7 +16,9 @@ for mode in default stcp,tcpcl stcp stcp,pause tcpcl tcpcl,pause none pause ltp 
     cargo build --locked --lib --target-dir target "${flags[@]}"
     deps=target/debug/libbpsec_bplib_rust.d
     test -s "$deps"
-    for module in pause stcp tcpcl tcpcl_tls ltp epp; do
+    # AOS uses the EPP packet codec but must never be pulled in by EPP alone.
+    if [[ ,$selected, == *,aos,* ]]; then selected+=,epp; fi
+    for module in pause stcp tcpcl tcpcl_tls ltp epp aos; do
         feature=${module%_tls}
         compiled=0
         expected=0

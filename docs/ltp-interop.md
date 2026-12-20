@@ -18,6 +18,9 @@ routing, authentication of LTP control traffic, physical space links and
 flight qualification. Simulated propagation applies only to the explicitly
 disrupted mixed contact.
 
+For a separate test with AOS framing on the mixed hop, see the
+[paired C and Rust frame adapters](aos-packet-service.md).
+
 ## Policy and implementation
 
 * The source encrypts application payloads with AES-256-GCM. Only endpoints

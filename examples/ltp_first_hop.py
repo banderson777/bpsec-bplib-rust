@@ -25,7 +25,7 @@ class FirstHop:
     messages. Each direction learns the ephemeral sender from its session.
     """
 
-    def __init__(self, links, encapsulated, delay, ports=(0, 0)):
+    def __init__(self, links, encapsulated, delay, ports=(0, 0), *, frames=None, direct=False, disrupt=True):
         """Bind to fixed ports for C mission peers or ephemeral ports for Rust."""
         self.targets = [("127.0.0.1", int(links[i].split(":")[1])) for i in (1, 0)]
         self.sockets = []
@@ -33,6 +33,9 @@ class FirstHop:
             sock = socket.socket(type=socket.SOCK_DGRAM)
             sock.bind(("127.0.0.1", port))
             self.sockets.append(sock)
+        self.frames = frames
+        self.direct = direct
+        self.disrupt = disrupt
         self.encapsulated = encapsulated
         self.delay = delay
         self.stop = threading.Event()
@@ -56,6 +59,8 @@ class FirstHop:
         self.thread.join()
         for sock in self.sockets:
             sock.close()
+        if self.frames:
+            self.frames.close()
         if self.error:
             raise self.error
 
@@ -72,10 +77,20 @@ class FirstHop:
                 for sock in select.select(self.sockets, [], [], 0.005)[0]:
                     i = self.sockets.index(sock)
                     packet, peer = sock.recvfrom(65535)
+                    if self.direct:
+                        # Connected EPP sockets require the reciprocal proxy
+                        # port. Ignore unrelated traffic on the lab ports.
+                        if peer == self.targets[1-i]:
+                            data = self.frames.transfer(packet, i)
+                            self.sockets[1-i].sendto(data, self.targets[i])
+                        continue
                     offset = (1 << (packet[0] & 3)) if self.encapsulated else 0
                     key = (i, session(packet[offset:]))
                     kind = packet[offset]
                     target = self.targets[i]
+                    # Reports and cancel acknowledgments travel opposite
+                    # the engine which originated this LTP session.
+                    direction = 1 - i if peer == target else i
                     if peer == target:
                         if not i and kind == 8:
                             self.reports[key] = self.reports.get(key, 0) + 1
@@ -83,8 +98,10 @@ class FirstHop:
                     else:
                         origins[key] = peer
                         if not i:
-                            if kind == 0 and not self.lost:
+                            if self.disrupt and kind == 0 and not self.lost:
                                 self.lost = True
+                                if self.frames:
+                                    self.frames.transfer(packet, direction, lose=True)
                                 continue
                             if kind == 1:
                                 self.repaired = True
@@ -92,7 +109,7 @@ class FirstHop:
                                 self.acked.add(key)
                             if any(bytes([b]) * 64 in packet for b in (1, 2, 3)):
                                 raise AssertionError("plaintext payload in first-hop LTP traffic")
-                        elif kind == 3 and not self.clean.is_set():
+                        elif self.disrupt and kind == 3 and not self.clean.is_set():
                             # The fixture's single-segment CCS carries one 64-byte
                             # BIB result. Change the MAC itself, preserving the
                             # original payload, BP syntax and all link headers.
@@ -102,6 +119,8 @@ class FirstHop:
                                 raise ValueError("truncated BIB result")
                             packet = packet[:pos] + bytes([packet[pos] ^ 1]) + packet[pos + 1:]
                             self.damaged += 1
+                    if self.frames:
+                        packet = self.frames.transfer(packet, direction)
                     heapq.heappush(queue, (time.monotonic() + self.delay, i, packet, target))
         except Exception as exc:
             self.error = exc

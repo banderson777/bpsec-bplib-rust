@@ -17,6 +17,8 @@ ltp = ["native-node"]
 # Direct BP encapsulation. Combine with ltp for EPI 1 carriage.
 epp = ["native-node"]
 tcpcl = ["native-node", "dep:x509-parser", "dep:openssl"]
+# Independent CCSDS AOS packet-service adapter, requiring the EPP codec.
+aos = ["epp"]
 pause = []
 # Group ready inbox rows in the native worker only after deployment testing.
 handoff-batching = []
@@ -146,6 +148,10 @@ required-features = ["pq"]
 [[example]]
 name = "mixed_cla_peer"
 required-features = ["software", "stcp", "tcpcl", "ltp", "epp"]
+
+[[example]]
+name = "aos_peer"
+required-features = ["aos"]
 
 [[example]]
 name = "lunar_ltp_peer"

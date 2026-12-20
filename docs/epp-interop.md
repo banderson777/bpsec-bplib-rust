@@ -117,7 +117,7 @@ python3 examples/check_mixed_epp.py "$BPSEC_WORKSPACE" "$NATIVE" --case relay --
 python3 examples/check_mixed_epp.py "$BPSEC_WORKSPACE" "$NATIVE" --case relay --drop-ccs
 python3 examples/check_cfs_epp.py "$NATIVE/install/cpu1/core-cpu1" \
   "$NATIVE/cfs/native/default/apps/bpnode/CMakeFiles/bpnode.dir/flags.make"
-cargo test --locked --no-default-features --features epp --lib --example cfs_bpnode_app
+cargo test --locked --no-default-features --features software,epp --lib --example cfs_bpnode_app
 ```
 
 For the C suite configure the integration test targets explicitly.
