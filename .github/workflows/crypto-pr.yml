@@ -25,7 +25,7 @@ jobs:
       - name: Prepare Rust and OpenSSL
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 libssl-dev openssl pkg-config
+          apt-get install -y --no-install-recommends python3 libssl-dev openssl pkg-config clang
           pkg-config --atleast-version=3.5 openssl
           rustup component add clippy
       - name: Check provider configurations, API, Clippy and host exchanges

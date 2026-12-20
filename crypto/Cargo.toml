@@ -5,10 +5,12 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
+gpu-gcm = ["software", "dep:bpsec-cuda-gcm"]
 pq = ["software", "dep:bpsec-kem"]
 software = ["dep:openssl", "dep:ring", "dep:zeroize", "dep:subtle"]
 
 [dependencies]
+bpsec-cuda-gcm = { path = "../cuda-gcm", optional = true }
 bpsec-kem = { path = "../bpsec-kem", optional = true }
 getrandom = "0.2"
 sha2 = "0.10"

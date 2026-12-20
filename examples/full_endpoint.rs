@@ -110,12 +110,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("build with --features pq".into());
     }
     use bpsec_crypto::{SoftwareCryptoProvider as Software, Usage};
+    let cuda = std::env::var_os("BPNODE_CUDA_GCM").is_some();
+    if cuda
+        && (std::env::var("BPNODE_CUDA_GCM").as_deref() != Ok("1")
+            || !cfg!(feature = "gpu-gcm")
+            || use_pq)
+    {
+        return Err("BPNODE_CUDA_GCM=1 requires gpu-gcm and pre-provisioned keys".into());
+    }
     #[allow(unused_mut)]
     let mut handles = if use_pq {
         None
     } else {
+        let key = Software::load("video.key", Usage::Confidentiality)?;
+        #[cfg(feature = "gpu-gcm")]
+        let key = if cuda {
+            Software::enable_cuda_gcm(key, 0)?
+        } else {
+            key
+        };
         Some((
-            Software::load("video.key", Usage::Confidentiality)?,
+            key,
             Software::load("../../integrity.key", Usage::Integrity)?,
         ))
     };
@@ -214,6 +229,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ready.clear();
                 forwarder.thread().unpark();
             }
+        }
+        #[cfg(feature = "gpu-gcm")]
+        if cuda {
+            eprintln!("CUDA_GCM tx={}", Software::cuda_gcm_launches(&key)?);
         }
         loop {
             thread::park();
@@ -314,6 +333,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return Err("receipt or published output mismatch".into());
                 }
+            }
+            #[cfg(feature = "gpu-gcm")]
+            if cuda {
+                eprintln!("CUDA_GCM rx={}", Software::cuda_gcm_launches(key)?);
             }
             publish("output", "complete", data)?;
         }

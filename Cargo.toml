@@ -7,6 +7,8 @@ license = "Apache-2.0"
 [features]
 # Optional CUDA encoding and receive validation. CPU-only builds have no driver dependency.
 gpu = ["dep:cudarc"]
+# Separate opt-in for software AES-256-GCM handles. Requires Clang with NVPTX.
+gpu-gcm = ["software", "bpsec-crypto/gpu-gcm"]
 pq = ["software", "bpsec-crypto/pq"]
 # Preserve existing builds. Minimal deployments omit experimental Pause v2.
 software = ["bpsec-crypto/software"]
@@ -124,7 +126,7 @@ socket2 = "0.5.7"
 
 [workspace]
 members = ["crypto"]
-exclude = ["bpsec-kem"]
+exclude = ["bpsec-kem", "cuda-gcm"]
 
 [[example]]
 name = "lab_bpsec"
@@ -161,3 +163,7 @@ required-features = ["ltp", "epp"]
 [[example]]
 name = "batch_x25"
 required-features = ["gpu"]
+
+[[example]]
+name = "gcm_cost"
+required-features = ["gpu-gcm"]

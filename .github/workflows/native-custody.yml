@@ -141,7 +141,7 @@ jobs:
       - name: Record toolchain and prepare test drivers
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 libssl-dev openssl pkg-config
+          apt-get install -y --no-install-recommends python3 libssl-dev openssl pkg-config clang
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           rustc -Vv
           openssl version

@@ -1,0 +1,13 @@
+[package]
+name = "bpsec-cuda-gcm"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+aes = { version = "0.8.4", features = ["zeroize"] }
+ghash = { version = "0.5.1", features = ["zeroize"] }
+subtle = "2.6"
+zeroize = "1.9"
+cudarc = { version = "=0.19.10", default-features = false, features = ["std", "driver", "dynamic-loading", "cuda-12000", "nvrtc"] }

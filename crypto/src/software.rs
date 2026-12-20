@@ -5,7 +5,10 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
-pub(super) struct Secret(Zeroizing<Vec<u8>>);
+pub(super) struct Secret(
+    Zeroizing<Vec<u8>>,
+    #[cfg(feature = "gpu-gcm")] Option<std::sync::Mutex<bpsec_cuda_gcm::Engine>>,
+);
 impl Secret {
     pub(super) fn distinct(&self, other: &Self) -> bool {
         !bool::from(self.0.as_slice().ct_eq(other.0.as_slice()))
@@ -19,7 +22,11 @@ impl SoftwareCryptoProvider {
     pub(super) fn handle(bytes: Zeroizing<Vec<u8>>, usage: Usage) -> KeyHandle {
         KeyHandle {
             usage,
-            backend: Backend::Software(Secret(bytes)),
+            backend: Backend::Software(Secret(
+                bytes,
+                #[cfg(feature = "gpu-gcm")]
+                None,
+            )),
         }
     }
     fn size(usage: Usage) -> usize {
@@ -38,6 +45,29 @@ impl SoftwareCryptoProvider {
             return Err("invalid key file length");
         }
         Ok(Self::handle(bytes, usage))
+    }
+    /// Select a trusted CUDA device for a software confidentiality handle.
+    /// No raw key leaves the provider API. Device handles cannot opt in.
+    #[cfg(feature = "gpu-gcm")]
+    pub fn enable_cuda_gcm(mut handle: KeyHandle, ordinal: usize) -> Result<KeyHandle> {
+        handle.require(Usage::Confidentiality)?;
+        let Backend::Software(secret) = &mut handle.backend else {
+            return Err("CUDA GCM requires a software key");
+        };
+        secret.1 = Some(std::sync::Mutex::new(bpsec_cuda_gcm::Engine::new(ordinal)?));
+        Ok(handle)
+    }
+
+    /// Number of completed CUDA counter transforms for this handle.
+    #[cfg(feature = "gpu-gcm")]
+    pub fn cuda_gcm_launches(handle: &KeyHandle) -> Result<u64> {
+        let Backend::Software(Secret(_, Some(engine))) = &handle.backend else {
+            return Err("not a CUDA GCM handle");
+        };
+        Ok(engine
+            .lock()
+            .map_err(|_| "CUDA GCM lock failed")?
+            .launches())
     }
     pub fn generate(usage: Usage) -> Result<KeyHandle> {
         let mut bytes = Zeroizing::new(vec![0; Self::size(usage)]);
@@ -80,6 +110,56 @@ impl SoftwareCryptoProvider {
     }
 }
 
+impl Secret {
+    pub(crate) fn encrypt(&self, aad: &[u8], plain: &[u8]) -> Result<Sealed> {
+        let mut iv = [0; 12];
+        SoftwareCryptoProvider::random(&mut iv)?;
+        #[cfg(feature = "gpu-gcm")]
+        if let Some(engine) = &self.1 {
+            let key = self
+                .0
+                .as_slice()
+                .try_into()
+                .map_err(|_| "invalid AES key")?;
+            let (ciphertext, tag) = engine
+                .lock()
+                .map_err(|_| "CUDA GCM lock failed")?
+                .seal(key, &iv, aad, plain)?;
+            return Ok(Sealed {
+                iv,
+                ciphertext,
+                tag,
+            });
+        }
+        self.platform_encrypt(aad, plain, iv)
+    }
+
+    pub(crate) fn decrypt(
+        &self,
+        aad: &[u8],
+        iv: &[u8],
+        ct: &[u8],
+        tag: &[u8; 16],
+    ) -> Result<Vec<u8>> {
+        #[cfg(feature = "gpu-gcm")]
+        if let Some(engine) = &self.1 {
+            let key = self
+                .0
+                .as_slice()
+                .try_into()
+                .map_err(|_| "invalid AES key")?;
+            let nonce = iv
+                .try_into()
+                .map_err(|_| "unsupported CUDA GCM IV length")?;
+            return engine
+                .lock()
+                .map_err(|_| "CUDA GCM lock failed")?
+                .open(key, nonce, aad, ct, tag);
+        }
+        self.platform_decrypt(aad, iv, ct, tag)
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -90,9 +170,12 @@ mod platform {
                 .map(aead::LessSafeKey::new)
                 .map_err(|_| "AES initialization failed")
         }
-        pub(crate) fn encrypt(&self, aad: &[u8], plain: &[u8]) -> Result<Sealed> {
-            let mut iv = [0; 12];
-            SoftwareCryptoProvider::random(&mut iv)?;
+        pub(super) fn platform_encrypt(
+            &self,
+            aad: &[u8],
+            plain: &[u8],
+            iv: [u8; 12],
+        ) -> Result<Sealed> {
             let mut ciphertext = plain.to_vec();
             let tag = self
                 .aes()?
@@ -108,7 +191,7 @@ mod platform {
                 tag: tag.as_ref().try_into().map_err(|_| "invalid tag")?,
             })
         }
-        pub(crate) fn decrypt(
+        pub(super) fn platform_decrypt(
             &self,
             aad: &[u8],
             iv: &[u8],
@@ -155,9 +238,12 @@ mod platform {
         symm::{decrypt_aead, encrypt_aead, Cipher},
     };
     impl Secret {
-        pub(crate) fn encrypt(&self, aad: &[u8], plain: &[u8]) -> Result<Sealed> {
-            let mut iv = [0; 12];
-            SoftwareCryptoProvider::random(&mut iv)?;
+        pub(super) fn platform_encrypt(
+            &self,
+            aad: &[u8],
+            plain: &[u8],
+            iv: [u8; 12],
+        ) -> Result<Sealed> {
             let mut tag = [0; 16];
             let ciphertext = encrypt_aead(
                 Cipher::aes_256_gcm(),
@@ -174,7 +260,7 @@ mod platform {
                 tag,
             })
         }
-        pub(crate) fn decrypt(
+        pub(super) fn platform_decrypt(
             &self,
             aad: &[u8],
             iv: &[u8],

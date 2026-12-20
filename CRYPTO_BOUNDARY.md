@@ -53,6 +53,14 @@ fn protect_for_lab(wire: &[u8]) -> Result<Vec<u8>, &'static str> {
 
 Use `Software::generate(usage)` for an ephemeral handle. File loading and generation use zeroizing buffers, including on failed reads. Dropping the handle wipes the owned software key buffer. This provides API isolation within one process. It cannot guarantee erasure of library internals, kernel buffers, dumps or provisioning files. The lab operator must protect and retire those files. Named public test keys are unsuitable for operational traffic.
 
+### Optional CUDA software keys
+
+The separate [gpu-gcm backend](docs/gpu-gcm.md) requires both a Cargo feature
+and an explicitly selected software confidentiality handle. CUDA receives
+the key and the target bytes. The host authenticates ciphertext before
+launching receive-side AES. This experimental path requires a trusted GPU,
+12-byte IVs and 16-byte tags. Ordinary handles retain their platform backend.
+
 ### Device integration
 
 Build with `--no-default-features` to omit the software key provider and lab examples that require it. Confirm the deployed dependency graph with `cargo tree -e features`. Another dependent crate can enable features in a shared build. The unkeyed custody digest remains available.

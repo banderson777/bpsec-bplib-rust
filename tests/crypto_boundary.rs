@@ -188,3 +188,15 @@ fn endpoint_selection_requires_an_authorized_handle_for_the_selected_role() {
     assert!(Profile::select(Some(&bcb), None).is_err());
     assert!(driver.0.lock().unwrap().calls.is_empty());
 }
+
+/// The optional CUDA software backend cannot convert a device handle or
+/// an integrity-only capability, even when the caller explicitly opts in.
+#[cfg(feature = "gpu-gcm")]
+#[test]
+fn cuda_rejects_device_and_integrity_handles_before_initialization() {
+    use bpsec_crypto::SoftwareCryptoProvider as Software;
+    let session = FlightCryptoProvider::new(MockCryptoProvider::default());
+    let token = session.bind(2, Confidentiality).unwrap();
+    assert!(Software::enable_cuda_gcm(token, 0).is_err());
+    assert!(Software::enable_cuda_gcm(Software::relay_vectors().0, 0).is_err());
+}

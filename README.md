@@ -1,5 +1,7 @@
 # BPSec and BPLib integration in Rust
 
+[Experimental CUDA AES-256-GCM for endpoint encryption and decryption](docs/gpu-gcm.md)
+
 [Optional CUDA encoding, receive validation, lunar queue command and benchmarks](docs/gpu-x25.md)
 
 [AlmaLinux mixed custody restart and regression checks](docs/alma10-restart-2026-12-20.md)
