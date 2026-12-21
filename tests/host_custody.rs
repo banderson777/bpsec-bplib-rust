@@ -1085,3 +1085,79 @@ fn ready_window_commits_before_ack_and_rolls_back_conflicts() {
         }
     }
 }
+
+/// Keep 16 unacknowledged connections at most. Refill after eight ACKs
+/// and retain the complete suffix after a mismatch beyond the first window.
+#[cfg(feature = "stcp")]
+#[test]
+fn ready_window_refills_before_tail_ack_and_replays_after_mismatch() {
+    use std::collections::VecDeque;
+    let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let frames: Vec<_> = (1..=40).map(|i| vec![i; 64]).collect();
+    store.accept_batch(&frames).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let timeout = Duration::from_secs(5);
+    listener.set_nonblocking(true).unwrap();
+    let receive = |index: usize| {
+        let until = std::time::Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    socket.set_nonblocking(false).unwrap();
+                    let mut link = StcpConnection::new(socket, MAX_FRAME, timeout).unwrap();
+                    assert_eq!(link.receive().unwrap(), frames[index]);
+                    break link;
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < until =>
+                {
+                    thread::sleep(Duration::from_millis(1))
+                }
+                Err(e) => panic!("missing frame {index}: {e}"),
+            }
+        }
+    };
+    let ack = |mut link: StcpConnection, index: usize| {
+        link.send(&[&b"ACK1"[..], &frames[index][..16]].concat())
+            .unwrap();
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut waiting: VecDeque<_> = (0..16).map(receive).collect();
+            for base in [0, 8, 16] {
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                for i in base..base + 8 {
+                    ack(waiting.pop_front().unwrap(), i);
+                }
+                waiting.extend((base + 16..base + 24).map(receive));
+            }
+            ack(waiting.pop_front().unwrap(), 24);
+            // The later valid ACK cannot cover the missing one.
+            ack(waiting.remove(1).unwrap(), 26);
+            ack(waiting.pop_front().unwrap(), 24);
+        });
+        assert_eq!(
+            store
+                .forward_ready_window(peer, timeout)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    });
+    assert_eq!(store.pending_sequences(0, 64).unwrap().len(), 15);
+    assert_eq!(store.oldest().unwrap().unwrap(), frames[25]);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for index in 25..40 {
+                ack(receive(index), index);
+            }
+        });
+        assert!(store.forward_ready_window(peer, timeout).unwrap());
+    });
+    assert!(store.oldest().unwrap().is_none());
+}

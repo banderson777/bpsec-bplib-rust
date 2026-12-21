@@ -139,9 +139,27 @@ def check_group_rejection(binary, sink, port, header, frame):
                 assert db.execute("SELECT count(*) FROM records").fetchone() == (0,)
             assert not list((sink / "output").iterdir())
             assert not list((sink / "receipts").iterdir())
-        with socket.create_connection(address, timeout=5) as conn:
+        # Stop the writer before admission. Read-ahead must never acknowledge
+        # uncommitted data. The next short contact can still be discarded.
+        with closing(sqlite3.connect(sink / "store.db")) as lock, \
+                socket.create_connection(address, timeout=5) as conn:
+            lock.execute("BEGIN IMMEDIATE")
             conn.sendall(header + frame)
+            conn.settimeout(0.2)
+            try:
+                conn.recv(1)
+                raise AssertionError("early ACK or lost connection while admission blocked")
+            except socket.timeout:
+                pass
+            with socket.create_connection(address, timeout=3) as short:
+                short.sendall(struct.pack("!I", 8) + frame[:8])
+                assert short.recv(1) == b""
+            assert not list((sink / "output").iterdir())
+            assert lock.execute("SELECT count(*) FROM records").fetchone() == (0,)
+            lock.rollback()
+            conn.settimeout(5)
             assert read_exact(conn, 24) == struct.pack("!I", 20) + b"ACK1" + frame[:16]
+    print("PASS read-ahead while admission blocked, ACK only after commit")
     print("PASS invalid group rejected without committing, publishing or acknowledging its valid prefix")
 
 

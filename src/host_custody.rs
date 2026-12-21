@@ -15,6 +15,23 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(feature = "stcp")]
 const ACK: &[u8] = b"ACK1";
 
+#[cfg(feature = "stcp")]
+struct PendingAck {
+    link: StcpConnection,
+    key: [u8; ID_BYTES],
+    digest: [u8; 32],
+}
+
+#[cfg(feature = "stcp")]
+impl PendingAck {
+    fn confirm(mut self) -> io::Result<([u8; ID_BYTES], [u8; 32])> {
+        if self.link.receive_bounded(20)?.strip_prefix(ACK) != Some(self.key.as_slice()) {
+            return Err(invalid("incorrect custody ACK"));
+        }
+        Ok((self.key, self.digest))
+    }
+}
+
 /// Classify malformed frames separately from local database or transport failures.
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -800,8 +817,9 @@ impl Store {
         self.forward_window(peer, timeout, true)
     }
 
-    /// Send only the already queued prefix, without a window-fill delay.
-    /// For a trusted, single-peer lab pipeline with plain ACK1 responses.
+    /// Drain up to 64 queued IDs without waiting for new work. At most
+    /// 16 connections await plain ACK1 replies. For a trusted, single-peer
+    /// lab pipeline only. Each validated prefix retires in order.
     pub fn forward_ready_window(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
         self.forward_window(peer, timeout, false)
     }
@@ -812,45 +830,94 @@ impl Store {
         timeout: Duration,
         coalesce: bool,
     ) -> io::Result<bool> {
-        let pending = || self.pending_sequences(0, 16).map_err(io::Error::other);
+        // Snapshot only sequence numbers. Refill eight slots at a time
+        // while draining a backlog, but bound work per visit to four windows.
+        let limit = if coalesce { 16 } else { 64 };
+        let pending = || self.pending_sequences(0, limit).map_err(io::Error::other);
         let mut rows = pending()?;
         if rows.is_empty() {
             return Ok(false);
         }
         if coalesce && rows.len() < 16 {
-            // A single bounded coalescing interval, even for a lone EOF.
             std::thread::sleep(Duration::from_millis(4));
             rows = pending()?;
         }
-        let mut links = Vec::with_capacity(rows.len());
-        let sent = (|| -> io::Result<()> {
-            for seq in rows {
-                let Some(frame) = self.reserved_send(Some(seq)).map_err(io::Error::other)? else {
-                    continue;
-                };
-                let key: [u8; ID_BYTES] = id(&frame)?.try_into().unwrap();
-                let tcp = TcpStream::connect_timeout(&peer, timeout)?;
-                let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
-                link.send(&frame)?;
-                links.push((link, key, bpsec_crypto::sha256(&frame)));
+        let mut batches = rows.chunks(if coalesce { 1 } else { 8 }).peekable();
+        let mut links = std::collections::VecDeque::with_capacity(16);
+        let mut accepted = Vec::with_capacity(16);
+        let mut sent = Ok(());
+        let mut confirmed = Ok(());
+        let mut progressed = false;
+        loop {
+            // Stop refilling on a send error, but drain prior ACKs.
+            while sent.is_ok()
+                && batches
+                    .peek()
+                    .is_some_and(|batch| links.len() + batch.len() <= 16)
+            {
+                sent = self.send_burst(batches.next().unwrap(), peer, timeout, &mut links);
             }
-            Ok(())
-        })();
-        let mut accepted = Vec::with_capacity(links.len());
-        let confirmed = (|| -> io::Result<()> {
-            for (mut link, key, digest) in links {
-                if link.receive_bounded(20)?.strip_prefix(ACK) != Some(key.as_slice()) {
-                    return Err(invalid("incorrect custody ACK"));
+            let Some(next) = links.pop_front() else {
+                break;
+            };
+            match next.confirm() {
+                Ok(pair) => accepted.push(pair),
+                Err(e) => {
+                    // Never retire any part of an unconfirmed suffix.
+                    confirmed = Err(e);
+                    break;
                 }
-                accepted.push((key, digest));
             }
-            Ok(())
-        })();
+            if accepted.len() == 16 {
+                let _writer = self.writer()?;
+                self.release_custody_batch(&accepted)?;
+                accepted.clear();
+                progressed = true;
+            }
+        }
         if !accepted.is_empty() {
             let _writer = self.writer()?;
             self.release_custody_batch(&accepted)?;
+            progressed = true;
         }
-        confirmed.and(sent).map(|()| !accepted.is_empty())
+        confirmed.and(sent).map(|()| progressed)
+    }
+
+    /// Queue connections before sending bodies so a ready receiver can
+    /// group records without a fill timer. Hold only one frame at a time.
+    fn send_burst(
+        &self,
+        sequences: &[i64],
+        peer: SocketAddr,
+        timeout: Duration,
+        links: &mut std::collections::VecDeque<PendingAck>,
+    ) -> io::Result<()> {
+        let mut sockets = Vec::new();
+        if sequences.len() > 1 {
+            sockets.reserve_exact(sequences.len());
+            for _ in sequences {
+                sockets.push(TcpStream::connect_timeout(&peer, timeout)?);
+            }
+        }
+        let mut sockets = sockets.into_iter();
+        for &seq in sequences {
+            let Some(frame) = self.reserved_send(Some(seq)).map_err(io::Error::other)? else {
+                continue;
+            };
+            let key = id(&frame)?.try_into().unwrap();
+            let tcp = match sockets.next() {
+                Some(tcp) => tcp,
+                None => TcpStream::connect_timeout(&peer, timeout)?,
+            };
+            let mut link = StcpConnection::new(tcp, MAX_FRAME, timeout)?;
+            link.send(&frame)?;
+            links.push_back(PendingAck {
+                link,
+                key,
+                digest: bpsec_crypto::sha256(&frame),
+            });
+        }
+        Ok(())
     }
 
     /// Share one durable ACK check across builds. The optional observer runs

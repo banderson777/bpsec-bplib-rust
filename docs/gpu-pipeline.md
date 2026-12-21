@@ -11,6 +11,9 @@ segment. At 16 KiB the sink spent 2.67 s publishing data in a 3.59 s
 transfer and just 45 ms opening protected bundles. This is why the
 next optimization targets host operations shared by CPU and GPU.
 
+See [interrupted-contact recovery](gpu-recovery.md) for the subsequent
+rolling window, sink read-ahead and increased file staging concurrency.
+
 ## Stage measurements
 
 These are six diagnostic GPU transfers on Ubuntu WSL, one per cell

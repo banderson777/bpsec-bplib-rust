@@ -13,8 +13,9 @@ use bpsec_crypto::bpk1 as pq;
 use std::{
     fs,
     io::Write,
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     path::Path,
+    sync::{mpsc, Arc},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -318,103 +319,85 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Only the lost-ACK harness requests a reset after the first publication.
     let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
     let mut first_seen = false;
-    for stream in listener.incoming() {
-        let stream = stream?;
-        let mut reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
-        let Ok(mut link) = StcpConnection::new(
-            stream,
-            if window { frame_limit } else { MAX_FRAME },
-            timeout,
-        ) else {
-            continue;
-        };
-        let Ok(frame) = link.receive() else {
-            continue;
-        };
-        if frame.len() < 16 {
-            continue;
+    // With a single ordered peer, open one more group while the main
+    // thread commits and publishes the previous one. The rendezvous
+    // channel has no backlog. Keep PQ negotiation and the reset test
+    // on the synchronous path until pre-provisioned data can flow.
+    #[allow(unused_mut)]
+    let mut handles = handles.map(Arc::new);
+    let config = ReceiveConfig {
+        frame_limit: if window { frame_limit } else { MAX_FRAME },
+        timeout,
+        batched,
+        batch_size,
+        sec,
+    };
+    let mut reader = None;
+    loop {
+        if pipeline && !wait_for_reset && reader.is_none() {
+            reader = Some(config.start(
+                listener.try_clone()?,
+                handles.clone().ok_or("missing keys")?,
+            )?);
         }
-        #[cfg(feature = "pq")]
-        if use_pq {
-            if frame[..8] != session[..8] {
-                continue;
-            }
-            if frame[8..16] == u64::MAX.to_be_bytes() {
-                let Ok(b) = Bundle::decode(&frame[16..]) else {
-                    continue;
-                };
-                if b.source != Ipn(10, 1) || b.destination != Ipn(50, 1) || b.sequence != u64::MAX {
-                    continue;
-                }
-                let Ok(keys) = pq::receive(&session, b.payload) else {
-                    continue;
-                };
-                if Path::new("pq.package").try_exists()? && fs::read("pq.package")? != b.payload {
-                    continue;
-                }
-                db.accept(&frame)?;
-                publish(".", "pq.package", b.payload)?;
-                handles = Some(keys);
-                eprintln!("BPK1 installed ML-KEM-768 ML-DSA-65");
-                if let Err(e) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
-                    eprintln!("Package ACK lost: {e}");
-                }
-                continue;
-            }
-        }
-        let Some((key, bib)) = &handles else {
-            continue;
-        };
-        let mut group = vec![(link, frame)];
-        // Drain only connections already queued. Never wait to fill a group.
-        // This fixture carries one data record (or EOF) per STCP frame.
-        if window && !wait_for_reset {
-            listener.set_nonblocking(true)?;
-            while group.len() < 16 {
-                let stream = match listener.accept() {
-                    Ok((stream, _)) => stream,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(e) => return Err(e.into()),
-                };
-                let Ok(mut next) = StcpConnection::new(stream, frame_limit, timeout) else {
-                    break;
-                };
-                let Ok(data) = next.receive() else { break };
-                if data.len() <= 16 {
-                    break;
-                }
-                group.push((next, data));
-            }
-            listener.set_nonblocking(false)?;
-        }
-        #[cfg(feature = "gpu-gcm")]
-        let decrypted = if batched {
-            // Validate every subgroup before any member is admitted to custody.
-            let mut plain = Vec::with_capacity(group.len());
-            let opened = group.chunks(batch_size).try_for_each(|chunk| {
-                let wires = chunk
-                    .iter()
-                    .map(|(_, frame)| &frame[16..])
-                    .collect::<Vec<_>>();
-                experimental_combined::open_cuda_batch(&wires, bib, key, sec)
-                    .map(|part| plain.extend(part))
-            });
-            if opened.is_err() {
-                continue;
-            }
-            Some(plain)
+        let mut reset_probe = None;
+        let Opened {
+            links,
+            frames,
+            plaintext,
+        } = if let Some(rx) = &reader {
+            rx.recv().map_err(|_| "sink reader stopped")??
         } else {
-            None
+            let (stream, _) = listener.accept()?;
+            reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
+            #[allow(unused_mut)]
+            let Some((mut link, frame)) = config.first(stream) else {
+                continue;
+            };
+            #[cfg(feature = "pq")]
+            if use_pq {
+                if frame[..8] != session[..8] {
+                    continue;
+                }
+                if frame[8..16] == u64::MAX.to_be_bytes() {
+                    let Ok(b) = Bundle::decode(&frame[16..]) else {
+                        continue;
+                    };
+                    if b.source != Ipn(10, 1)
+                        || b.destination != Ipn(50, 1)
+                        || b.sequence != u64::MAX
+                    {
+                        continue;
+                    }
+                    let Ok(keys) = pq::receive(&session, b.payload) else {
+                        continue;
+                    };
+                    if Path::new("pq.package").try_exists()? && fs::read("pq.package")? != b.payload
+                    {
+                        continue;
+                    }
+                    db.accept(&frame)?;
+                    publish(".", "pq.package", b.payload)?;
+                    handles = Some(Arc::new(keys));
+                    eprintln!("BPK1 installed ML-KEM-768 ML-DSA-65");
+                    if let Err(e) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
+                        eprintln!("Package ACK lost: {e}");
+                    }
+                    continue;
+                }
+            }
+            let Some(keys) = handles.as_deref() else {
+                continue;
+            };
+            let Some(opened) =
+                config.open(&listener, link, frame, keys, window && !wait_for_reset)?
+            else {
+                continue;
+            };
+            opened
         };
-        #[cfg(not(feature = "gpu-gcm"))]
-        let decrypted: Option<Vec<Vec<u8>>> = None;
-        let (links, frames): (Vec<_>, Vec<_>) = group.into_iter().unzip();
-        let plaintext = decrypted.unwrap_or_else(|| {
-            frames
-                .iter()
-                .map_while(|frame| experimental_combined::open(&frame[16..], bib, key, sec).ok())
-                .collect()
-        });
+        #[cfg(feature = "gpu-gcm")]
+        let key = &handles.as_deref().ok_or("missing keys")?.0;
         // Bind the outer ID to the authenticated payload and bundle
         // sequence before opening a database transaction.
         let records: Vec<_> = frames
@@ -522,7 +505,138 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    Ok(())
+}
+
+type Keys = (bpsec_crypto::KeyHandle, bpsec_crypto::KeyHandle);
+
+struct Opened {
+    links: Vec<StcpConnection>,
+    frames: Vec<Vec<u8>>,
+    plaintext: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Copy)]
+struct ReceiveConfig {
+    frame_limit: usize,
+    timeout: Duration,
+    batched: bool,
+    batch_size: usize,
+    sec: Ipn,
+}
+
+impl ReceiveConfig {
+    fn first(self, stream: TcpStream) -> Option<(StcpConnection, Vec<u8>)> {
+        let mut link = StcpConnection::new(stream, self.frame_limit, self.timeout).ok()?;
+        let frame = link.receive().ok()?;
+        (frame.len() >= 16).then_some((link, frame))
+    }
+
+    fn start(
+        self,
+        listener: TcpListener,
+        keys: Arc<Keys>,
+    ) -> std::io::Result<mpsc::Receiver<std::io::Result<Opened>>> {
+        let (tx, rx) = mpsc::sync_channel(0);
+        thread::Builder::new()
+            .name("sink-open".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    let result = stream.and_then(|s| {
+                        let Some((link, frame)) = self.first(s) else {
+                            return Ok(None);
+                        };
+                        self.open(&listener, link, frame, &keys, true)
+                    });
+                    match result {
+                        Ok(None) => continue,
+                        Ok(Some(group)) => {
+                            if tx.send(Ok(group)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    }
+                }
+            })?;
+        Ok(rx)
+    }
+
+    fn open(
+        self,
+        listener: &TcpListener,
+        link: StcpConnection,
+        frame: Vec<u8>,
+        (key, bib): &Keys,
+        window: bool,
+    ) -> std::io::Result<Option<Opened>> {
+        let Self {
+            frame_limit,
+            timeout,
+            batched,
+            batch_size,
+            sec,
+        } = self;
+        #[cfg(not(feature = "gpu-gcm"))]
+        let _ = (batched, batch_size);
+        let mut group = vec![(link, frame)];
+        // Drain only connections already queued. Never wait to fill a group.
+        // This fixture carries one data record (or EOF) per STCP frame.
+        if window {
+            listener.set_nonblocking(true)?;
+            while group.len() < 16 {
+                let stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e),
+                };
+                let Ok(mut next) = StcpConnection::new(stream, frame_limit, timeout) else {
+                    break;
+                };
+                let Ok(data) = next.receive() else { break };
+                if data.len() <= 16 {
+                    break;
+                }
+                group.push((next, data));
+            }
+            listener.set_nonblocking(false)?;
+        }
+        #[cfg(feature = "gpu-gcm")]
+        let decrypted = if batched {
+            // Validate every subgroup before any member is admitted to custody.
+            let mut plain = Vec::with_capacity(group.len());
+            let opened = group.chunks(batch_size).try_for_each(|chunk| {
+                let wires = chunk
+                    .iter()
+                    .map(|(_, frame)| &frame[16..])
+                    .collect::<Vec<_>>();
+                experimental_combined::open_cuda_batch(&wires, bib, key, sec)
+                    .map(|part| plain.extend(part))
+            });
+            if opened.is_err() {
+                return Ok(None);
+            }
+            Some(plain)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "gpu-gcm"))]
+        let decrypted: Option<Vec<Vec<u8>>> = None;
+        let (links, frames): (Vec<_>, Vec<_>) = group.into_iter().unzip();
+        let plaintext = decrypted.unwrap_or_else(|| {
+            frames
+                .iter()
+                .map_while(|frame| experimental_combined::open(&frame[16..], bib, key, sec).ok())
+                .collect()
+        });
+        Ok(Some(Opened {
+            links,
+            frames,
+            plaintext,
+        }))
+    }
 }
 
 /// Stage synced files concurrently, then publish in arrival order. The
@@ -558,7 +672,7 @@ fn publish_group(root: &Path, records: &[(usize, &[u8])], count: usize) -> std::
     if !files.is_empty() {
         thread::scope(|scope| -> std::io::Result<()> {
             let mut workers = Vec::new();
-            for chunk in files.chunks(files.len().div_ceil(4)) {
+            for chunk in files.chunks(files.len().div_ceil(8)) {
                 workers.push(thread::Builder::new().spawn_scoped(
                     scope,
                     move || -> std::io::Result<()> {
