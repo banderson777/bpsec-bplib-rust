@@ -2,6 +2,9 @@
 
 21 December 2026 UTC · [Provider trials](gpu-gcm-optimized-cost.csv) · [CUDA event medians](gpu-gcm-optimized-events.csv) · [Five-node comparison](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-gpu-optimized.md)
 
+See the [optional two-stream implementation and comparison](gpu-gcm-streams.md)
+for the follow-up. The results below used one stream.
+
 The optimized provider reduced median wall time for sealing by 27–46%
 and opening by 25–45% across the twelve GPU configurations. The CPU
 provider remained faster in both directions at every tested size.

@@ -128,6 +128,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(v) if v == "1" && cuda => true,
         _ => return Err("BPNODE_GCM_BATCH=1 requires BPNODE_CUDA_GCM=1".into()),
     };
+    let streams = match std::env::var_os("BPNODE_GCM_STREAMS") {
+        None => 1,
+        Some(v) if v == "2" && batched => 2,
+        _ => return Err("BPNODE_GCM_STREAMS=2 requires BPNODE_GCM_BATCH=1".into()),
+    };
+    if streams == 2 {
+        eprintln!("CUDA_STREAMS=2");
+    }
     let segment_bytes = match std::env::var_os("BPNODE_SEGMENT_BYTES") {
         None => 4096u32,
         Some(value) if !use_pq => match value.to_str().and_then(|v| v.parse::<u32>().ok()) {
@@ -156,7 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let key = Software::load("video.key", Usage::Confidentiality)?;
         #[cfg(feature = "gpu-gcm")]
         let key = if cuda {
-            Software::enable_cuda_gcm(key, 0)?
+            Software::enable_cuda_gcm_streams(key, 0, streams)?
         } else {
             key
         };
@@ -278,6 +286,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if cuda {
             eprintln!("CUDA_GCM tx={}", Software::cuda_gcm_targets(&key)?);
             eprintln!("CUDA_LAUNCHES tx={}", Software::cuda_gcm_launches(&key)?);
+            if streams == 2 {
+                eprintln!("CUDA_SPLITS tx={}", Software::cuda_gcm_splits(&key)?);
+            }
         }
         loop {
             thread::park();
@@ -441,6 +452,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if cuda {
                     eprintln!("CUDA_GCM rx={}", Software::cuda_gcm_targets(key)?);
                     eprintln!("CUDA_LAUNCHES rx={}", Software::cuda_gcm_launches(key)?);
+                    if streams == 2 {
+                        eprintln!("CUDA_SPLITS rx={}", Software::cuda_gcm_splits(key)?);
+                    }
                 }
                 publish("output", "complete", data)?;
             }

@@ -180,3 +180,60 @@ fn mixed_batch_matches_cpu_and_rejects_whole_group() {
     );
     assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 2);
 }
+
+#[test]
+#[ignore = "requires a trusted CUDA device"]
+fn two_streams_interoperate_with_openssl_and_reject_tampering() {
+    use bpsec_crypto::CudaCiphertext;
+    for n in [0, 3] {
+        assert!(Software::enable_cuda_gcm_streams(Software::lab_vector(), 0, n).is_err());
+    }
+    let gpu = Software::enable_cuda_gcm_streams(Software::lab_vector(), 0, 2).unwrap();
+    let cpu = Software::lab_vector();
+    let bytes = vec![0x72; Software::CUDA_GCM_STREAM_MIN + 33];
+    // An odd prefix makes the midpoint land inside a target whose origin
+    // differs from the global byte alignment. Also cover a later target.
+    let inputs: &[(&[u8], &[u8])] = &[
+        (b"prefix", b"abc"),
+        (b"empty", b""),
+        (b"body", &bytes),
+        (b"tail", b"last"),
+    ];
+    let sealed = Software::seal_cuda_batch(&gpu, inputs).unwrap();
+    for ((aad, data), item) in inputs.iter().zip(&sealed) {
+        assert!(
+            cpu.decrypt(aad, &item.iv, &item.ciphertext, &item.tag)
+                .unwrap()
+                == *data
+        );
+    }
+    let source: Vec<_> = inputs
+        .iter()
+        .map(|(aad, data)| cpu.encrypt(aad, data).unwrap())
+        .collect();
+    let mut incoming: Vec<_> = source
+        .iter()
+        .zip(inputs)
+        .map(|(item, (aad, _))| CudaCiphertext {
+            aad,
+            iv: &item.iv,
+            data: &item.ciphertext,
+            tag: &item.tag,
+        })
+        .collect();
+    let mut bad = source[3].tag;
+    bad[15] ^= 1;
+    incoming[3].tag = &bad;
+    assert!(Software::open_cuda_batch(&gpu, &incoming).is_err());
+    assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 2);
+    incoming[3].tag = &source[3].tag;
+    let opened = Software::open_cuda_batch(&gpu, &incoming).unwrap();
+    assert_eq!(opened.len(), inputs.len());
+    assert!(opened
+        .iter()
+        .zip(inputs)
+        .all(|(data, (_, expected))| data == expected));
+    assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 4);
+    assert_eq!(Software::cuda_gcm_splits(&gpu).unwrap(), 2);
+    assert_eq!(Software::cuda_gcm_targets(&gpu).unwrap(), 6);
+}

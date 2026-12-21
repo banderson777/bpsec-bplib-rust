@@ -23,6 +23,7 @@ pub const MAX_TARGETS: usize = 32;
 const DESC_BYTES: usize = 24;
 const KEY_BYTES: usize = 60 * 4;
 const PARAM_BYTES: usize = KEY_BYTES + MAX_TARGETS * DESC_BYTES;
+pub const STREAM_MIN: usize = 1024 * 1024;
 const TILE: u32 = 16 * 128;
 
 pub struct Target<'a> {
@@ -33,10 +34,9 @@ pub struct Target<'a> {
 
 pub struct Engine {
     targets: u64,
-    stream: Arc<CudaStream>,
+    lanes: Vec<Lane>,
     kernel: CudaFunction,
-    host: PinnedHostSlice<u8>,
-    buffer: CudaSlice<u8>,
+    splits: u64,
     launches: u64,
     failed: bool,
 }
@@ -44,27 +44,35 @@ pub struct Engine {
 impl Engine {
     /// Use only with a trusted system CUDA driver, GPU and driver search path.
     pub fn new(ordinal: usize) -> Result<Self> {
+        Self::with_streams(ordinal, 1)
+    }
+
+    pub fn with_streams(ordinal: usize, streams: usize) -> Result<Self> {
+        if !(1..=2).contains(&streams) {
+            return Err("expected one or two CUDA streams");
+        }
         // SAFETY: loading the administrator-provided CUDA driver only.
         if !unsafe { sys::is_culib_present() } {
             return Err("CUDA driver unavailable");
         }
-        Self::initialize(ordinal).map_err(|_| "CUDA GCM initialization failed")
+        Self::initialize(ordinal, streams).map_err(|_| "CUDA GCM initialization failed")
     }
 
-    fn initialize(ordinal: usize) -> std::result::Result<Self, DriverError> {
+    fn initialize(ordinal: usize, streams: usize) -> std::result::Result<Self, DriverError> {
         let context = CudaContext::new(ordinal)?;
-        let stream = context.new_stream()?;
+
         let module = context.load_module(Ptx::from_src(include_str!(concat!(
             env!("OUT_DIR"),
             "/gctr.ptx"
         ))))?;
-        let (host, buffer) = allocate(&stream, PARAM_BYTES + 8192)?;
+        let lanes = (0..streams)
+            .map(|_| Lane::new(&context))
+            .collect::<std::result::Result<_, _>>()?;
         Ok(Self {
             kernel: module.load_function("gctr")?,
             targets: 0,
-            host,
-            buffer,
-            stream,
+            lanes,
+            splits: 0,
             launches: 0,
             failed: false,
         })
@@ -72,6 +80,10 @@ impl Engine {
 
     pub fn launches(&self) -> u64 {
         self.launches
+    }
+
+    pub fn splits(&self) -> u64 {
+        self.splits
     }
 
     pub fn targets(&self) -> u64 {
@@ -147,97 +159,249 @@ impl Engine {
         if total == 0 {
             return Ok(vec![Vec::new(); targets.len()]);
         }
-        let used = PARAM_BYTES + total;
-        if used > self.buffer.len() {
-            let (host, buffer) =
-                allocate(&self.stream, used).map_err(|_| "CUDA GCM staging allocation failed")?;
-            self.host = host;
-            self.buffer = buffer;
+        let cut = if self.lanes.len() == 2 && total >= STREAM_MIN {
+            split_at_block(targets, total)
+        } else {
+            total
+        };
+        let active = if cut < total { 2 } else { 1 };
+        let ranges = [0..cut, cut..total];
+        let lanes = &mut self.lanes[..active];
+        // Finish every allocation before exposing key material or queuing DMA.
+        for (lane, range) in lanes.iter_mut().zip(&ranges) {
+            let used = PARAM_BYTES + range.len();
+            if used > lane.buffer.len() {
+                (lane.host, lane.buffer) = allocate(&lane.stream, used)
+                    .map_err(|_| "CUDA GCM staging allocation failed")?;
+            }
         }
+        let mut schedule = zeroize::Zeroizing::new([0; KEY_BYTES]);
+        expand_key(key, &mut schedule[..]);
+        let mut work = Vec::with_capacity(active);
+        for (lane, range) in lanes.iter_mut().zip(ranges) {
+            work.push(lane.pack(&schedule, targets, range)?);
+        }
+
+        // Enqueue independent streams before any host wait. In each stream
+        // upload -> GCTR -> download -> wipe is ordered by CUDA.
+        let result = work
+            .iter_mut()
+            .try_for_each(|w| w.start(&self.kernel))
+            .and_then(|()| work.iter_mut().try_for_each(Work::download));
+        let mut failed = result.is_err();
+        for w in &mut work {
+            failed |= w.wipe().is_err();
+        }
+        for w in &mut work {
+            failed |= w.join().is_err();
+        }
+        if failed {
+            self.failed = true;
+            return Err("CUDA GCM operation failed");
+        }
+        self.launches += active as u64;
+        self.splits += (active - 1) as u64;
+        self.targets += targets.iter().filter(|t| !t.data.is_empty()).count() as u64;
+
+        // Reassemble the original target sequence before tag generation or
+        // publication. Only a target spanning the cut needs two copies.
+        let mut pos = 0;
+        let mut outputs = Vec::with_capacity(targets.len());
+        for t in targets {
+            let end = pos + t.data.len();
+            let mut output = Vec::with_capacity(t.data.len());
+            if pos < cut {
+                output.extend_from_slice(&work[0].data()[pos..end.min(cut)]);
+            }
+            if end > cut {
+                output.extend_from_slice(&work[1].data()[pos.saturating_sub(cut)..end - cut]);
+            }
+            outputs.push(output);
+            pos = end;
+        }
+        Ok(outputs)
+    }
+}
+
+/// Round down relative to the target's own counter origin, even if
+/// preceding targets have partial final blocks or are empty.
+fn split_at_block(targets: &[Target<'_>], total: usize) -> usize {
+    let mid = total / 2;
+    let mut start = 0;
+    for t in targets {
+        if start + t.data.len() > mid {
+            return start + (mid - start) / 16 * 16;
+        }
+        start += t.data.len();
+    }
+    unreachable!("validated nonempty batch")
+}
+
+struct Lane {
+    stream: Arc<CudaStream>,
+    host: PinnedHostSlice<u8>,
+    buffer: CudaSlice<u8>,
+    #[cfg(test)]
+    events: Vec<cudarc::driver::CudaEvent>,
+}
+
+impl Lane {
+    fn new(context: &Arc<CudaContext>) -> std::result::Result<Self, DriverError> {
+        let stream = context.new_stream()?;
+        let (host, buffer) = allocate(&stream, PARAM_BYTES + 8192)?;
+        Ok(Self {
+            stream,
+            host,
+            buffer,
+            #[cfg(test)]
+            events: Vec::new(),
+        })
+    }
+
+    fn pack<'a>(
+        &'a mut self,
+        schedule: &[u8; KEY_BYTES],
+        targets: &[Target<'_>],
+        range: std::ops::Range<usize>,
+    ) -> Result<Work<'a>> {
         let memory = self
             .host
             .as_mut_slice()
             .map_err(|_| "CUDA GCM host staging failed")?;
-        let batch = Staging(&mut memory[..used]);
-        let (params, input) = batch.0.split_at_mut(PARAM_BYTES);
-        expand_key(key, &mut params[..KEY_BYTES]);
-        let (mut tiles, mut count, mut offset) = (0u32, 0u32, 0usize);
-        for t in targets.iter().filter(|t| !t.data.is_empty()) {
-            let start = KEY_BYTES + count as usize * DESC_BYTES;
-            let desc = &mut params[start..start + DESC_BYTES];
+        let mut work = Work {
+            stream: &self.stream,
+            buffer: &mut self.buffer,
+            bytes: &mut memory[..PARAM_BYTES + range.len()],
+            tiles: 0,
+            count: 0,
+            first_block: 0,
+            pending: false,
+            #[cfg(test)]
+            events: &self.events,
+        };
+        let (params, input) = work.bytes.split_at_mut(PARAM_BYTES);
+        params[..KEY_BYTES].copy_from_slice(schedule);
+        let mut pos = 0;
+        for t in targets {
+            let start = pos;
+            pos += t.data.len();
+            let lo = start.max(range.start);
+            let hi = pos.min(range.end);
+            if lo >= hi {
+                continue;
+            }
+            if work.count == 0 {
+                debug_assert_eq!((lo - start) % 16, 0);
+                work.first_block = ((lo - start) / 16) as u32;
+            }
+            let offset = lo - range.start;
+            let length = hi - lo;
+            let base = KEY_BYTES + work.count as usize * DESC_BYTES;
+            let desc = &mut params[base..base + DESC_BYTES];
             desc[..12].copy_from_slice(&t.iv);
             desc[12..16].copy_from_slice(&(offset as u32).to_le_bytes());
-            desc[16..20].copy_from_slice(&(t.data.len() as u32).to_le_bytes());
-            desc[20..].copy_from_slice(&tiles.to_le_bytes());
-            input[offset..offset + t.data.len()].copy_from_slice(t.data);
-            offset += t.data.len();
-            tiles += (t.data.len() as u32).div_ceil(TILE);
-            count += 1;
+            desc[16..20].copy_from_slice(&(length as u32).to_le_bytes());
+            desc[20..].copy_from_slice(&work.tiles.to_le_bytes());
+            input[offset..offset + length].copy_from_slice(&t.data[lo - start..hi - start]);
+            work.tiles += (length as u32).div_ceil(TILE);
+            work.count += 1;
         }
-        let result = Self::run(
-            &self.stream,
-            &self.kernel,
-            &mut self.buffer,
-            batch.0,
-            tiles,
-            count,
-        );
-        // Every upload, transform, download and wipe uses this stream. Wipe
-        // the entire active prefix, even if a previous submission failed.
-        let wipe = self.stream.memset_zeros(&mut self.buffer.slice_mut(..used));
-        let sync = self.stream.synchronize();
-        if result.and(wipe).and(sync).is_err() {
-            self.failed = true;
-            return Err("CUDA GCM operation failed");
+        Ok(work)
+    }
+}
+
+/// Exclusive borrow of one lane until DMA has finished and staging is wiped.
+struct Work<'a> {
+    stream: &'a Arc<CudaStream>,
+    buffer: &'a mut CudaSlice<u8>,
+    bytes: &'a mut [u8],
+    tiles: u32,
+    count: u32,
+    first_block: u32,
+    pending: bool,
+    #[cfg(test)]
+    events: &'a [cudarc::driver::CudaEvent],
+}
+
+impl Work<'_> {
+    #[cfg(test)]
+    fn stamp(&self, i: usize) -> std::result::Result<(), DriverError> {
+        if let Some(event) = self.events.get(i) {
+            event.record(self.stream)?;
         }
-        self.launches += 1;
-        self.targets += u64::from(count);
-        let mut rest = &batch.0[PARAM_BYTES..];
-        Ok(targets
-            .iter()
-            .map(|t| {
-                let (data, tail) = rest.split_at(t.data.len());
-                rest = tail;
-                data.to_vec()
-            })
-            .collect())
+        Ok(())
     }
 
-    fn run(
-        stream: &Arc<CudaStream>,
-        kernel: &CudaFunction,
-        buffer: &mut CudaSlice<u8>,
-        batch: &mut [u8],
-        tiles: u32,
-        count: u32,
-    ) -> std::result::Result<(), DriverError> {
-        stream.memcpy_htod(&*batch, buffer)?;
+    fn data(&self) -> &[u8] {
+        debug_assert!(!self.pending);
+        &self.bytes[PARAM_BYTES..]
+    }
+
+    fn start(&mut self, kernel: &CudaFunction) -> std::result::Result<(), DriverError> {
+        self.pending = true;
+        #[cfg(test)]
+        self.stamp(0)?;
+        self.stream.memcpy_htod(&*self.bytes, self.buffer)?;
+        #[cfg(test)]
+        self.stamp(1)?;
         let config = LaunchConfig {
-            grid_dim: (tiles, 1, 1),
+            grid_dim: (self.tiles, 1, 1),
             block_dim: (128, 1, 1),
             shared_mem_bytes: 0,
         };
-        // SAFETY: the fixed header contains 60 little-endian round key
-        // words followed by up to 32 packed descriptors. Offsets refer to
-        // the data following that header. Each populated descriptor maps
-        // disjoint clipped 16-byte blocks. All offsets fit in u32. The caller
-        // keeps both buffers alive and synchronizes before any host access.
+        // SAFETY: each lane has a separate allocation, a 60-word key and
+        // 1..=32 descriptors with lane-local offsets and clipped block ranges.
+        // Only the first descriptor can continue a previous target. The
+        // 32 MiB limit bounds both counter and offset arithmetic. Work holds
+        // the buffers exclusively through synchronization on every path.
         unsafe {
-            stream
+            self.stream
                 .launch_builder(kernel)
-                .arg(&mut *buffer)
-                .arg(&count)
+                .arg(&mut *self.buffer)
+                .arg(&self.count)
+                .arg(&self.first_block)
                 .launch(config)?;
         }
-        stream.memcpy_dtoh(
-            &buffer.slice(PARAM_BYTES..batch.len()),
-            &mut batch[PARAM_BYTES..],
+        #[cfg(test)]
+        self.stamp(2)?;
+        Ok(())
+    }
+
+    fn download(&mut self) -> std::result::Result<(), DriverError> {
+        #[cfg(test)]
+        self.stamp(3)?;
+        self.stream.memcpy_dtoh(
+            &self.buffer.slice(PARAM_BYTES..self.bytes.len()),
+            &mut self.bytes[PARAM_BYTES..],
         )?;
+        #[cfg(test)]
+        self.stamp(4)?;
+        Ok(())
+    }
+
+    fn wipe(&mut self) -> std::result::Result<(), DriverError> {
+        self.stream
+            .memset_zeros(&mut self.buffer.slice_mut(..self.bytes.len()))
+    }
+
+    fn join(&mut self) -> std::result::Result<(), DriverError> {
+        self.stream.synchronize()?;
+        self.pending = false;
         Ok(())
     }
 }
 
-/// One cacheable page-locked workspace per handle. Write-combining would
+impl Drop for Work<'_> {
+    fn drop(&mut self) {
+        if self.pending {
+            let _ = self.wipe();
+            let _ = self.join();
+        }
+        self.bytes.zeroize();
+    }
+}
+
+/// One cacheable page-locked workspace per stream. Write-combining would
 /// penalize CPU reads when splitting the returned targets.
 fn allocate(
     stream: &Arc<CudaStream>,
@@ -249,14 +413,6 @@ fn allocate(
     // SAFETY: the fresh allocation has len writable bytes and no outstanding work.
     unsafe { ptr.write_bytes(0, len) };
     Ok((host, stream.alloc_zeros(len)?))
-}
-
-struct Staging<'a>(&'a mut [u8]);
-
-impl Drop for Staging<'_> {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
 }
 
 /// Expand the AES-256 schedule once per batch into the wiped staging area.
@@ -337,10 +493,12 @@ mod tests {
     }
 
     fn assert_clean(engine: &Engine) {
-        assert!(engine.host.as_slice().unwrap().iter().all(|&v| v == 0));
-        let data = engine.stream.clone_dtoh(&engine.buffer).unwrap();
-        engine.stream.synchronize().unwrap();
-        assert!(data.iter().all(|&v| v == 0));
+        for engine in &engine.lanes {
+            assert!(engine.host.as_slice().unwrap().iter().all(|&v| v == 0));
+            let data = engine.stream.clone_dtoh(&engine.buffer).unwrap();
+            engine.stream.synchronize().unwrap();
+            assert!(data.iter().all(|&v| v == 0));
+        }
     }
 
     #[test]
@@ -356,7 +514,7 @@ mod tests {
             })
             .collect();
         let sealed = engine.seal_batch(&[42; 32], &targets).unwrap();
-        assert_eq!(engine.host.len(), MAX + PARAM_BYTES);
+        assert_eq!(engine.lanes[0].host.len(), MAX + PARAM_BYTES);
         assert_clean(&engine);
         let encrypted: Vec<_> = targets
             .iter()
@@ -376,7 +534,7 @@ mod tests {
         let plain = engine.open_batch(&[42; 32], &encrypted, &tags).unwrap();
         assert!(plain.iter().all(|d| *d == input));
         assert_clean(&engine);
-        let before = engine.host.as_ptr().unwrap();
+        let before = engine.lanes[0].host.as_ptr().unwrap();
         let small = [Target {
             data: &[0; 17],
             iv: [99; 12],
@@ -389,9 +547,119 @@ mod tests {
         counter[15] = 2;
         Aes256::new(&key.into()).encrypt_block(&mut counter);
         assert_eq!(result[0].0[..16], counter[..]);
-        assert_eq!(engine.host.as_ptr().unwrap(), before);
+        assert_eq!(engine.lanes[0].host.as_ptr().unwrap(), before);
         assert_eq!(engine.launches(), 3);
         assert_eq!(engine.targets(), 65);
         assert_clean(&engine);
+    }
+
+    #[test]
+    #[ignore = "requires a trusted CUDA device"]
+    fn split_targets_match_single_stream_and_clear_staging() {
+        let mut one = Engine::new(0).unwrap();
+        let mut two = Engine::with_streams(0, 2).unwrap();
+        let key = [19; 32];
+        for (i, lengths) in [
+            vec![0, 0],
+            vec![STREAM_MIN - 1],
+            vec![STREAM_MIN],
+            vec![13, 0, STREAM_MIN + 33, 19, 0],
+            vec![STREAM_MIN / 2, 0, STREAM_MIN / 2],
+            vec![MAX / MAX_TARGETS; MAX_TARGETS],
+            vec![17],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let data: Vec<_> = lengths
+                .iter()
+                .enumerate()
+                .map(|(k, n)| vec![k as u8; *n])
+                .collect();
+            let targets: Vec<_> = data
+                .iter()
+                .enumerate()
+                .map(|(k, bytes)| Target {
+                    iv: [(i * 32 + k) as u8; 12],
+                    aad: b"stream",
+                    data: bytes,
+                })
+                .collect();
+            let before = two.launches();
+            let sealed = two.seal_batch(&key, &targets).unwrap();
+            assert!(sealed == one.seal_batch(&key, &targets).unwrap());
+            let len: usize = lengths.iter().sum();
+            let launches = u64::from(len != 0) + u64::from(len >= STREAM_MIN);
+            assert_eq!(two.launches() - before, launches);
+            assert_clean(&two);
+            let encrypted: Vec<_> = targets
+                .iter()
+                .zip(&sealed)
+                .map(|(t, (ct, _))| Target {
+                    iv: t.iv,
+                    aad: t.aad,
+                    data: ct,
+                })
+                .collect();
+            let mut tags: Vec<_> = sealed.iter().map(|(_, t)| *t).collect();
+            tags.last_mut().unwrap()[0] ^= 1;
+            assert!(two.open_batch(&key, &encrypted, &tags).is_err());
+            assert_eq!(two.launches() - before, launches);
+            tags.last_mut().unwrap()[0] ^= 1;
+            assert!(two.open_batch(&key, &encrypted, &tags).unwrap() == data);
+            assert_eq!(two.launches() - before, 2 * launches);
+            assert_eq!(two.targets(), one.targets() * 2);
+            assert_clean(&two);
+        }
+        assert_eq!(two.splits(), 8);
+    }
+
+    /// CUDA event intervals relative to a common stream dependency. Diagnostic
+    /// only. Do not use this test to measure uninstrumented wall throughput.
+    #[test]
+    #[ignore = "requires a trusted CUDA device"]
+    fn profile_stream_overlap() {
+        use sys::CUevent_flags::CU_EVENT_DEFAULT;
+        let mut engine = Engine::with_streams(0, 2).unwrap();
+        for lane in &mut engine.lanes {
+            lane.events = (0..5)
+                .map(|_| {
+                    lane.stream
+                        .context()
+                        .new_event(Some(CU_EVENT_DEFAULT))
+                        .unwrap()
+                })
+                .collect();
+        }
+        let mut iv = 0u32;
+        for kib in [1024, 2048, 4096, 16384] {
+            let bytes = vec![42u8; kib * 1024];
+            for trial in 0..=32 {
+                iv += 1;
+                let mut nonce = [0; 12];
+                nonce[..4].copy_from_slice(&iv.to_be_bytes());
+                let target = Target {
+                    iv: nonce,
+                    aad: b"timing",
+                    data: &bytes,
+                };
+                let origin = engine.lanes[0]
+                    .stream
+                    .record_event(Some(CU_EVENT_DEFAULT))
+                    .unwrap();
+                engine.lanes[1].stream.wait(&origin).unwrap();
+                engine.seal_batch(&[3; 32], &[target]).unwrap();
+                if trial == 0 {
+                    continue;
+                }
+                let mut times = Vec::new();
+                for lane in &engine.lanes {
+                    for event in &lane.events {
+                        times.push(format!("{:.3}", origin.elapsed_ms(event).unwrap() * 1000.0));
+                    }
+                }
+                println!("STREAM,{kib},{trial},{}", times.join(","));
+            }
+        }
     }
 }

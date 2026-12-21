@@ -58,12 +58,25 @@ impl SoftwareCryptoProvider {
     /// Select a trusted CUDA device for a software confidentiality handle.
     /// No raw key leaves the provider API. Device handles cannot opt in.
     #[cfg(feature = "gpu-gcm")]
-    pub fn enable_cuda_gcm(mut handle: KeyHandle, ordinal: usize) -> Result<KeyHandle> {
+    pub fn enable_cuda_gcm(handle: KeyHandle, ordinal: usize) -> Result<KeyHandle> {
+        Self::enable_cuda_gcm_streams(handle, ordinal, 1)
+    }
+
+    /// Select one or two CUDA streams. Two streams overlap independent
+    /// GCTR ranges within large calls. The provider API stays synchronous.
+    #[cfg(feature = "gpu-gcm")]
+    pub fn enable_cuda_gcm_streams(
+        mut handle: KeyHandle,
+        ordinal: usize,
+        streams: usize,
+    ) -> Result<KeyHandle> {
         handle.require(Usage::Confidentiality)?;
         let Backend::Software(secret) = &mut handle.backend else {
             return Err("CUDA GCM requires a software key");
         };
-        secret.1 = Some(std::sync::Mutex::new(bpsec_cuda_gcm::Engine::new(ordinal)?));
+        secret.1 = Some(std::sync::Mutex::new(bpsec_cuda_gcm::Engine::with_streams(
+            ordinal, streams,
+        )?));
         Ok(handle)
     }
 
@@ -86,6 +99,16 @@ impl SoftwareCryptoProvider {
             _ => Err("not a CUDA GCM handle"),
         }
     }
+    /// Minimum combined data length for a dual-stream launch.
+    #[cfg(feature = "gpu-gcm")]
+    pub const CUDA_GCM_STREAM_MIN: usize = bpsec_cuda_gcm::STREAM_MIN;
+
+    /// Completed groups split over two streams, each adding one launch.
+    #[cfg(feature = "gpu-gcm")]
+    pub fn cuda_gcm_splits(handle: &KeyHandle) -> Result<u64> {
+        Ok(Self::cuda_secret(handle)?.engine()?.splits())
+    }
+
     /// Count successfully transformed nonempty targets, distinct from launches.
     #[cfg(feature = "gpu-gcm")]
     pub fn cuda_gcm_targets(handle: &KeyHandle) -> Result<u64> {

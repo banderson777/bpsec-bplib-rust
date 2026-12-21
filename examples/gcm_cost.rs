@@ -28,17 +28,22 @@ fn measure(handle: &KeyHandle, bytes: &[u8], iterations: u32) -> (f64, f64) {
 
 fn main() -> Result<(), &'static str> {
     let cpu = Software::generate(Usage::Confidentiality)?;
-    let gpu = Software::enable_cuda_gcm(Software::generate(Usage::Confidentiality)?, 0)?;
     let arg = std::env::args().nth(1);
-    if matches!(arg.as_deref(), Some("--batch" | "--segment-sweep")) {
+    let dual = arg.as_deref() == Some("--stream-sweep");
+    let gpu = Software::enable_cuda_gcm_streams(
+        Software::generate(Usage::Confidentiality)?,
+        0,
+        if dual { 2 } else { 1 },
+    )?;
+    if dual || matches!(arg.as_deref(), Some("--batch" | "--segment-sweep")) {
         let header = "trial,backend,records_per_group,groups,seal_us_per_record,open_us_per_record";
         if arg.as_deref() == Some("--batch") {
             println!("{header}");
-            return batch_cost(&cpu, &gpu, 4096);
+            return batch_cost(&cpu, &gpu, 4096, false);
         }
         println!("segment_bytes,{header}");
         for kib in [16, 64, 256, 1024] {
-            batch_cost(&cpu, &gpu, kib * 1024)?;
+            batch_cost(&cpu, &gpu, kib * 1024, dual)?;
         }
         return Ok(());
     }
@@ -68,7 +73,12 @@ fn main() -> Result<(), &'static str> {
 
 /// Separate provider cost from STCP and custody. Each synthetic record
 /// carries two independent targets. Rotate the order between trials.
-fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle, segment: usize) -> Result<(), &'static str> {
+fn batch_cost(
+    cpu: &KeyHandle,
+    gpu: &KeyHandle,
+    segment: usize,
+    dual: bool,
+) -> Result<(), &'static str> {
     use bpsec_crypto::CudaCiphertext;
     let payload = vec![0xa5; segment + 40];
     let sweep = segment != 4096;
@@ -104,6 +114,7 @@ fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle, segment: usize) -> Result<(), &'
                 }
             };
             let before = Software::cuda_gcm_launches(gpu)?;
+            let splits = Software::cuda_gcm_splits(gpu)?;
             let targets = Software::cuda_gcm_targets(gpu)?;
             let warm = seal()?;
             let encrypted = warm
@@ -138,10 +149,23 @@ fn batch_cost(cpu: &KeyHandle, gpu: &KeyHandle, segment: usize) -> Result<(), &'
             let rx = start.elapsed().as_secs_f64() * 1e6 / records as f64;
             let calls = 2 * (groups + 1) as u64;
             let n = if arm == "cpu" { 0 } else { 2 * size as u64 };
+            let extra = if dual
+                && arm == "batch"
+                && size * (payload.len() + bib.len()) >= Software::CUDA_GCM_STREAM_MIN
+            {
+                calls
+            } else {
+                0
+            };
+            assert_eq!(Software::cuda_gcm_splits(gpu)? - splits, extra);
             assert_eq!(Software::cuda_gcm_targets(gpu)? - targets, calls * n);
             assert_eq!(
                 Software::cuda_gcm_launches(gpu)? - before,
-                if arm == "batch" { calls } else { calls * n }
+                if arm == "batch" {
+                    calls + extra
+                } else {
+                    calls * n
+                }
             );
             if sweep {
                 print!("{segment},");
