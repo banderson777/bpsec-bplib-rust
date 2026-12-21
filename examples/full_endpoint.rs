@@ -123,6 +123,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(v) if v == "16" && !use_pq => true,
         _ => return Err("BPNODE_STCP_WINDOW=16 requires provisioned keys".into()),
     };
+    let pipeline = match std::env::var_os("BPNODE_STCP_PIPELINE") {
+        None => false,
+        Some(v) if v == "1" && window => true,
+        _ => return Err("pipeline requires BPNODE_STCP_WINDOW=16".into()),
+    };
+    if pipeline {
+        eprintln!("STCP_PIPELINE=16");
+    }
     let batched = match std::env::var_os("BPNODE_GCM_BATCH") {
         None => false,
         Some(v) if v == "1" && cuda => true,
@@ -197,8 +205,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let first = 0;
         let peer = args[2].parse()?;
         let out = db.plain_forwarder()?;
+        let forward = if pipeline {
+            Store::forward_ready_window
+        } else {
+            Store::forward_plain_batch
+        };
         let forwarder = thread::spawn(move || loop {
-            match out.forward_plain_batch(peer, timeout) {
+            match forward(&out, peer, timeout) {
                 Ok(true) => continue,
                 Ok(false) => thread::park_timeout(Duration::from_millis(100)),
                 Err(e) => {
@@ -375,7 +388,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             listener.set_nonblocking(false)?;
         }
         #[cfg(feature = "gpu-gcm")]
-        let mut decrypted = if batched {
+        let decrypted = if batched {
             // Validate every subgroup before any member is admitted to custody.
             let mut plain = Vec::with_capacity(group.len());
             let opened = group.chunks(batch_size).try_for_each(|chunk| {
@@ -389,55 +402,78 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if opened.is_err() {
                 continue;
             }
-            Some(plain.into_iter())
+            Some(plain)
         } else {
             None
         };
         #[cfg(not(feature = "gpu-gcm"))]
-        let mut decrypted: Option<std::vec::IntoIter<Vec<u8>>> = None;
-        for (mut link, frame) in group {
-            let plain = if let Some(values) = &mut decrypted {
-                values.next().ok_or("missing GPU result")?
-            } else {
-                let Ok(plain) = experimental_combined::open(&frame[16..], bib, key, sec) else {
-                    break;
-                };
-                plain
-            };
-            let Ok(bundle) = Bundle::decode(&plain) else {
-                break;
-            };
-            let Ok(i) = usize::try_from(bundle.sequence) else {
-                break;
-            };
-            let data = bundle.payload;
-            // The outer host ID is not covered by the bundle authentication.
-            // Bind it to the verified session and sequence before database admission.
-            if bundle.source != Ipn(10, 1)
-                || bundle.destination != Ipn(50, 1)
-                || !valid_record(data, i, count, segment_bytes)
-                || frame[..8] != data[4..12]
-                || frame[8..16] != bundle.sequence.to_be_bytes()
+        let decrypted: Option<Vec<Vec<u8>>> = None;
+        let (links, frames): (Vec<_>, Vec<_>) = group.into_iter().unzip();
+        let plaintext = decrypted.unwrap_or_else(|| {
+            frames
+                .iter()
+                .map_while(|frame| experimental_combined::open(&frame[16..], bib, key, sec).ok())
+                .collect()
+        });
+        // Bind the outer ID to the authenticated payload and bundle
+        // sequence before opening a database transaction.
+        let records: Vec<_> = frames
+            .iter()
+            .zip(&plaintext)
+            .map_while(|(frame, plain)| {
+                let bundle = Bundle::decode(plain).ok()?;
+                let i = usize::try_from(bundle.sequence).ok()?;
+                let data = bundle.payload;
+                if bundle.source != Ipn(10, 1)
+                    || bundle.destination != Ipn(50, 1)
+                    || !valid_record(data, i, count, segment_bytes)
+                    || frame[..8] != data[4..12]
+                    || frame[8..16] != bundle.sequence.to_be_bytes()
+                {
+                    return None;
+                }
+                #[cfg(feature = "pq")]
+                if use_pq && data[4..20] != session {
+                    return None;
+                }
+                Some((i, data))
+            })
+            .collect();
+        if pipeline {
+            if records.len() != frames.len()
+                || records
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, (i, _))| *i + 1 == count && slot + 1 != records.len())
             {
-                break;
+                continue;
             }
-            #[cfg(feature = "pq")]
-            if use_pq && data[4..20] != session {
-                break;
-            }
-            if let Err(e) = db.accept(&frame) {
+            if let Err(e) = db.accept_batch(&frames) {
                 if e.kind() == std::io::ErrorKind::InvalidData {
-                    break;
+                    continue;
                 }
                 return Err(e.into());
+            }
+            publish_group(Path::new("."), &records, count)?;
+        }
+        for ((mut link, frame), (i, data)) in links.into_iter().zip(frames).zip(records) {
+            if !pipeline {
+                if let Err(e) = db.accept(&frame) {
+                    if e.kind() == std::io::ErrorKind::InvalidData {
+                        break;
+                    }
+                    return Err(e.into());
+                }
             }
             // A relay can exit after the sink writes its first ACK but before recording it.
             if cuda && i == 0 && std::mem::replace(&mut first_seen, true) {
                 eprintln!("CUDA_GCM replay=0");
             }
             if i + 1 < count {
-                publish("receipts", &format!("{i:06}-00000.adu"), data)?;
-                publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
+                if !pipeline {
+                    publish("receipts", &format!("{i:06}-00000.adu"), data)?;
+                    publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
+                }
             } else {
                 for j in 0..i {
                     let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
@@ -489,6 +525,83 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Stage synced files concurrently, then publish in arrival order. The
+/// private single-writer store owns both directories. No ACK can precede
+/// either directory barrier. EOF is checked and published separately.
+fn publish_group(root: &Path, records: &[(usize, &[u8])], count: usize) -> std::io::Result<()> {
+    let mut files = Vec::with_capacity(2 * records.len());
+    for (slot, &(i, data)) in records.iter().enumerate() {
+        if i + 1 == count {
+            continue;
+        }
+        if let Some((_, prior)) = records[..slot].iter().find(|(j, _)| *j == i) {
+            if *prior != data {
+                return Err(std::io::Error::other("conflicting record"));
+            }
+            continue;
+        }
+        for (dir, name, bytes) in [
+            ("receipts", format!("{i:06}-00000.adu"), data),
+            ("output", format!("ground-{i:06}.ts"), &data[40..]),
+        ] {
+            let dir = root.join(dir);
+            let path = dir.join(name);
+            if path.try_exists()? {
+                if fs::read(&path)? != bytes {
+                    return Err(std::io::Error::other("conflicting published file"));
+                }
+            } else {
+                files.push((dir.join(format!("partial-{slot}")), path, bytes));
+            }
+        }
+    }
+    if !files.is_empty() {
+        thread::scope(|scope| -> std::io::Result<()> {
+            let mut workers = Vec::new();
+            for chunk in files.chunks(files.len().div_ceil(4)) {
+                workers.push(thread::Builder::new().spawn_scoped(
+                    scope,
+                    move || -> std::io::Result<()> {
+                        for (tmp, _, bytes) in chunk {
+                            stage_file(tmp, bytes)?;
+                        }
+                        Ok(())
+                    },
+                )?);
+            }
+            for worker in workers {
+                worker
+                    .join()
+                    .map_err(|_| std::io::Error::other("publication worker failed"))??;
+            }
+            Ok(())
+        })?;
+        for (tmp, path, _) in &files {
+            bpsec_bplib_rust::relay_store::publish_new(tmp, path)?;
+        }
+    }
+    // Include replayed files: a crash can occur after link but before sync.
+    if records.iter().any(|(i, _)| i + 1 < count) {
+        for dir in ["receipts", "output"] {
+            bpsec_bplib_rust::relay_store::sync_directory(&root.join(dir))?;
+        }
+    }
+    Ok(())
+}
+
+/// A crash between link and unlink can leave a temporary name pointing
+/// to published data. Always unlink that name before creating a new inode.
+fn stage_file(tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    match fs::remove_file(tmp) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let mut file = fs::File::create_new(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 /// Publish only complete, synced files. The supervisor provides a private
 /// directory per node and a single writer. Identical replays preserve inodes.
 fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
@@ -499,10 +612,7 @@ fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         }
     } else {
         let tmp = Path::new(dir).join("partial");
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
+        stage_file(&tmp, bytes)?;
         bpsec_bplib_rust::relay_store::publish_new(&tmp, &path)?;
     }
     bpsec_bplib_rust::relay_store::sync_directory(Path::new(dir))
@@ -538,4 +648,42 @@ fn validates_configured_segment_before_custody() {
         eof[35] = 1;
         assert!(valid_record(&eof, 1, 2, size));
     }
+}
+
+#[test]
+fn publication_replays_and_stale_staging_links_preserve_files() {
+    let root = std::env::temp_dir().join(format!(
+        "publication-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    for name in ["receipts", "output"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let a = [7; 56];
+    let b = [8; 56];
+    let records: &[(usize, &[u8])] = &[(0, &a), (1, &b), (2, &[0; 40])];
+    publish_group(&root, &records[..1], 3).unwrap();
+    let first = root.join("output/ground-000000.ts");
+    let link = root.join("output/partial-0");
+    // Simulate a crash after linking a complete file but before unlinking
+    // the temporary name. A different sequence will reuse this slot.
+    fs::hard_link(&first, &link).unwrap();
+    publish_group(&root, &records[1..], 3).unwrap();
+    assert_eq!(fs::read(&first).unwrap(), a[40..]);
+    assert!(!root.join("output/complete").exists());
+    fs::remove_file(root.join("output/ground-000001.ts")).unwrap();
+    publish_group(&root, records, 3).unwrap();
+    assert_eq!(
+        fs::read(root.join("output/ground-000001.ts")).unwrap(),
+        b[40..]
+    );
+    assert_eq!(fs::read(root.join("receipts/000001-00000.adu")).unwrap(), b);
+    assert!(publish_group(&root, &[(0, &b)], 3).is_err());
+    assert_eq!(fs::read(&first).unwrap(), a[40..]);
+    fs::remove_dir_all(root).unwrap();
 }

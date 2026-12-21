@@ -82,6 +82,11 @@ def check(binary, root, port):
                 size, = struct.unpack("!I", header)
                 frame = read_exact(conn, size)
 
+    if os.environ.get("BPNODE_STCP_PIPELINE") == "1":
+        group_sink = root / "runtime/group-sink"
+        group_sink.mkdir()
+        (group_sink / "video.key").write_bytes(key)
+        check_group_rejection(binary, group_sink, port + 4, header, frame)
     address = ("127.0.0.1", port)
     with endpoint(binary, sink, "sink", port, reset_first_ack=True) as proc:
         wait_for(sink / "ready", proc)
@@ -116,6 +121,28 @@ def check(binary, root, port):
         proc.terminate()
         proc.wait(timeout=5)
         assert "Custody ACK lost for sequence 0" in proc.stderr.read()
+
+
+def check_group_rejection(binary, sink, port, header, frame):
+    """A bad second record must leave even the valid first record uncommitted."""
+    address = ("127.0.0.1", port)
+    with endpoint(binary, sink, "sink", port) as proc:
+        wait_for(sink / "ready", proc)
+        for candidate in (frame[:-1] + bytes([frame[-1] ^ 1]), bytes([frame[0] ^ 1]) + frame[1:]):
+            # Queue the second connection before releasing the first frame.
+            with socket.create_connection(address, timeout=5) as first, \
+                    socket.create_connection(address, timeout=5) as second:
+                second.sendall(header + candidate)
+                first.sendall(header + frame)
+                assert first.recv(1) == second.recv(1) == b""
+            with closing(sqlite3.connect((sink / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
+                assert db.execute("SELECT count(*) FROM records").fetchone() == (0,)
+            assert not list((sink / "output").iterdir())
+            assert not list((sink / "receipts").iterdir())
+        with socket.create_connection(address, timeout=5) as conn:
+            conn.sendall(header + frame)
+            assert read_exact(conn, 24) == struct.pack("!I", 20) + b"ACK1" + frame[:16]
+    print("PASS invalid group rejected without committing, publishing or acknowledging its valid prefix")
 
 
 def check_cache_rejection(binary, source, port):

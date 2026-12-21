@@ -797,12 +797,27 @@ impl Store {
     /// connections may await an ACK. Keep only links, IDs and digests after
     /// each send. A failed ACK leaves that row and its suffix pending.
     pub fn forward_plain_window(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
+        self.forward_window(peer, timeout, true)
+    }
+
+    /// Send only the already queued prefix, without a window-fill delay.
+    /// For a trusted, single-peer lab pipeline with plain ACK1 responses.
+    pub fn forward_ready_window(&self, peer: SocketAddr, timeout: Duration) -> io::Result<bool> {
+        self.forward_window(peer, timeout, false)
+    }
+
+    fn forward_window(
+        &self,
+        peer: SocketAddr,
+        timeout: Duration,
+        coalesce: bool,
+    ) -> io::Result<bool> {
         let pending = || self.pending_sequences(0, 16).map_err(io::Error::other);
         let mut rows = pending()?;
         if rows.is_empty() {
             return Ok(false);
         }
-        if rows.len() < 16 {
+        if coalesce && rows.len() < 16 {
             // A single bounded coalescing interval, even for a lone EOF.
             std::thread::sleep(Duration::from_millis(4));
             rows = pending()?;
@@ -1432,6 +1447,60 @@ impl Store {
     ) -> io::Result<()> {
         self.receive_and_acknowledge(stream, timeout, observe)
             .map(|_| ())
+    }
+
+    /// Drain already queued connections from a blocking, single-reader
+    /// lab listener. One FULL commit precedes every ACK in the group.
+    /// No socket I/O occurs under the writer lock. On error the sender
+    /// retains every unconfirmed ID for replay.
+    pub fn receive_plain_window(
+        &self,
+        listener: &std::net::TcpListener,
+        first: TcpStream,
+        timeout: Duration,
+        committed: impl FnOnce(),
+    ) -> io::Result<()> {
+        let mut frames = Vec::with_capacity(16);
+        let mut links = Vec::with_capacity(16);
+        let mut leases = Vec::with_capacity(16);
+        let mut bytes = 0;
+        let mut stream = first;
+        loop {
+            let mut link = StcpConnection::new(stream, MAX_FRAME, timeout)?;
+            let (frame, lease) = link.receive_reserved()?;
+            let key: [u8; ID_BYTES] = id(&frame)?.try_into().unwrap();
+            bytes += frame.len();
+            links.push((link, key));
+            frames.push(frame);
+            leases.push(lease);
+            // Bound the live group below two maximum frames. With a
+            // configured node budget, never wait for a second reservation.
+            if frames.len() == 16
+                || bytes >= MAX_FRAME
+                || std::env::var_os("RUST_BPNODE_MEMORY_BYTES").is_some()
+            {
+                break;
+            }
+            listener.set_nonblocking(true)?;
+            let next = listener.accept();
+            listener.set_nonblocking(false)?;
+            stream = match next {
+                Ok((s, _)) => s,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            };
+        }
+        self.accept_batch(&frames)?;
+        drop(frames);
+        drop(leases);
+        committed();
+        for (mut link, key) in links {
+            let mut reply = [0; 4 + ID_BYTES];
+            reply[..4].copy_from_slice(ACK);
+            reply[4..].copy_from_slice(&key);
+            link.send(&reply)?;
+        }
+        Ok(())
     }
 
     /// Commit a complete host frame before sending its custody ACK.

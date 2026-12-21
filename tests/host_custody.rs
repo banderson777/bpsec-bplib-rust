@@ -1033,3 +1033,55 @@ fn window_retires_only_confirmed_prefix_and_replays_suffix() {
     drop(store);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A conflicting final member must roll back the complete receive window
+/// without waking the forwarder or confirming even the valid prefix.
+#[cfg(feature = "stcp")]
+#[test]
+fn ready_window_commits_before_ack_and_rolls_back_conflicts() {
+    if std::env::var_os("RUST_BPNODE_MEMORY_BYTES").is_some() {
+        return; // This profile deliberately admits one frame at a time.
+    }
+    let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let timeout = Duration::from_secs(3);
+    let send = |frame: &[u8]| {
+        let stream = std::net::TcpStream::connect(peer).unwrap();
+        let mut link = StcpConnection::new(stream, MAX_FRAME, timeout).unwrap();
+        link.send(frame).unwrap();
+        link
+    };
+    let a = [1; 64];
+    let b = [2; 64];
+    let mut conflict = a;
+    conflict[33] ^= 1;
+    let mut first = send(&a);
+    let mut second = send(&conflict);
+    let error = store
+        .receive_plain_window(&listener, listener.accept().unwrap().0, timeout, || {
+            panic!("woke worker on rollback")
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(first.receive().is_err() && second.receive().is_err());
+    assert!(store.oldest().unwrap().is_none());
+    for _ in 0..2 {
+        let mut first = send(&a);
+        let mut second = send(&b);
+        let mut woke = false;
+        store
+            .receive_plain_window(&listener, listener.accept().unwrap().0, timeout, || {
+                assert_eq!(store.pending_sequences(0, 16).unwrap().len(), 2);
+                woke = true;
+            })
+            .unwrap();
+        assert!(woke);
+        for (link, bytes) in [(&mut first, a), (&mut second, b)] {
+            assert_eq!(
+                link.receive().unwrap(),
+                [&b"ACK1"[..], &bytes[..16]].concat()
+            );
+        }
+    }
+}

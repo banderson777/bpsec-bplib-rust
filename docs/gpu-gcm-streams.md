@@ -9,6 +9,9 @@ seal and 904 to 853 µs on open. CPU-only processing was still faster.
 Keep the GPU path experimental. A faster isolated transform does not
 establish an advantage for a custody mission.
 
+See the [host pipeline measurements](gpu-pipeline.md) for the subsequent
+custody and publication changes.
+
 ## Configuration
 
 The compile-time feature remains `gpu-gcm`. The ordinary software

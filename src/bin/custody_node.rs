@@ -14,8 +14,10 @@ use std::{
 /// Forward ordinary custody traffic with bounded idle and connection retry
 /// delays. Minimal builds never wait for a second message after the ACK.
 #[cfg(not(feature = "pause"))]
-fn forward_plain(out: Store, peer: SocketAddr, timeout: Duration, window: bool) {
-    let forward = if window {
+fn forward_plain(out: Store, peer: SocketAddr, timeout: Duration, window: bool, pipeline: bool) {
+    let forward = if pipeline {
+        Store::forward_ready_window
+    } else if window {
         Store::forward_plain_window
     } else {
         Store::forward_plain_batch
@@ -73,6 +75,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Some(v) if v == "16" => true,
                 _ => return Err("invalid BPNODE_STCP_WINDOW".into()),
             };
+            #[cfg(not(feature = "pause"))]
+            let pipeline = match env::var_os("BPNODE_STCP_PIPELINE") {
+                None => false,
+                Some(v) if v == "1" && window => true,
+                _ => return Err("pipeline requires BPNODE_STCP_WINDOW=16".into()),
+            };
+            #[cfg(feature = "pause")]
+            if env::var_os("BPNODE_STCP_PIPELINE").is_some() {
+                return Err("pipeline is unavailable with PAUSE".into());
+            }
+            #[cfg(not(feature = "pause"))]
+            if pipeline {
+                eprintln!("STCP_PIPELINE=16");
+            }
             let store = Store::open(Path::new(db))?;
             let listener = TcpListener::bind(listen)?;
             #[cfg(not(feature = "pause"))]
@@ -85,7 +101,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 #[cfg(not(feature = "pause"))]
                 {
                     forwarder = Some(thread::spawn(move || {
-                        forward_plain(out, peer, timeout, window)
+                        forward_plain(out, peer, timeout, window, pipeline)
                     }));
                 }
                 #[cfg(feature = "pause")]
@@ -138,14 +154,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                 match stream {
                     Ok(stream) => {
                         #[cfg(not(feature = "pause"))]
-                        let result = store.receive_observed(stream, timeout, |_, committed| {
-                            // Wake on commit even if sending the upstream ACK later fails.
-                            // The token survives a race with park_timeout. Only idle
-                            // polling consumes it, never the failed-contact backoff.
-                            if let (true, Some(worker)) = (committed, &forwarder) {
+                        let wake = || {
+                            if let Some(worker) = &forwarder {
                                 worker.thread().unpark();
                             }
-                        });
+                        };
+                        // Wake on durable admission even if the ACK is lost.
+                        #[cfg(not(feature = "pause"))]
+                        let result = if pipeline {
+                            store.receive_plain_window(&listener, stream, timeout, wake)
+                        } else {
+                            store.receive_observed(stream, timeout, |_, committed| {
+                                if committed {
+                                    wake();
+                                }
+                            })
+                        };
                         #[cfg(feature = "pause")]
                         let result = {
                             if window.elapsed() >= Duration::from_secs(1) {
