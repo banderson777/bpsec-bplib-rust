@@ -72,9 +72,10 @@ The default software and device providers keep their existing behavior.
   [RFC 9173 section 4](https://www.rfc-editor.org/rfc/rfc9173.html#section-4).
 * The private `bpsec-cuda-gcm` dependency isolates the driver calls. The
   `bpsec-crypto` crate retains `forbid(unsafe_code)`. The CUDA driver and
-  device now see **key material and plaintext**. Shared round keys are
-  cleared after use. The host attempts to clear device input and parameter
-  buffers and synchronizes before reporting success. This cannot guarantee
+  device see **key material and plaintext**. The
+  [optimized backend](gpu-gcm-optimized.md) wipes the active staging
+  area and submits a device wipe covering the expanded keys, descriptors
+  and data. It synchronizes before reporting success. This cannot guarantee
   erasure of registers, caches, driver copies or state after faults or
   termination. Do not enable this on an untrusted or shared accelerator.
   Token handles and integrity keys cannot select this backend.

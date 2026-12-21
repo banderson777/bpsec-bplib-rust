@@ -9,6 +9,10 @@ authenticated data, per-target IV and 16-byte tag remain unchanged.
 The GPU and driver see keys and plaintext. This implementation has no
 independent cryptographic review, FIPS validation or flight qualification.
 
+See the [optimized CUDA backend and new measurements](gpu-gcm-optimized.md)
+for the current staging design and kernel. The timing tables here preserve
+the earlier baseline.
+
 ## Selection
 
 Use the system NVIDIA driver and Clang with NVPTX support. On Ubuntu WSL
@@ -77,7 +81,7 @@ bundle remains possible.
    original ID and ciphertext. ACK1 still assumes trusted peers.
 6. The [sink](../examples/full_endpoint.rs) accepts the first frame, then
    drains already queued connections up to 16. It has no batch-fill timer.
-   The windowed lab receiver bounds each frame to 8 KiB. Accepted sockets
+   The windowed receiver allows 4 KiB above the configured segment size. Accepted sockets
    retain the normal I/O deadline, so a slow sender can hold up a group.
    Each durable record and publication still precedes its individual ACK.
    A rejected group can cause extra retries. Persistent malformed input

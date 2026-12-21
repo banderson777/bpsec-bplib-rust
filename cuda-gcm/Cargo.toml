@@ -6,7 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-aes = { version = "0.8.4", features = ["zeroize"] }
+aes = { version = "0.8.4", features = ["zeroize", "hazmat"] }
 ghash = { version = "0.5.1", features = ["zeroize"] }
 subtle = "2.6"
 zeroize = "1.9"
