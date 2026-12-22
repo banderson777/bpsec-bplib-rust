@@ -87,6 +87,10 @@ def check(binary, root, port):
         group_sink.mkdir()
         (group_sink / "video.key").write_bytes(key)
         check_group_rejection(binary, group_sink, port + 4, header, frame)
+        recovery = root / "runtime/recovery-sink"
+        recovery.mkdir()
+        (recovery / "video.key").write_bytes(key)
+        check_publication_failure(binary, recovery, port + 4, header, frame, record)
     address = ("127.0.0.1", port)
     with endpoint(binary, sink, "sink", port, reset_first_ack=True) as proc:
         wait_for(sink / "ready", proc)
@@ -121,6 +125,42 @@ def check(binary, root, port):
         proc.terminate()
         proc.wait(timeout=5)
         assert "Custody ACK lost for sequence 0" in proc.stderr.read()
+
+
+def check_publication_failure(binary, sink, port, header, frame, record):
+    """Fail after archive commit, then retry the same frame across a real sink restart."""
+    address = ("127.0.0.1", port)
+    output = sink / "output/ground-000000.ts"
+    receipt = sink / "receipts/000000-00000.adu"
+    obstruction = sink / "output/partial-0"
+    obstruction.mkdir(parents=True)
+    with endpoint(binary, sink, "sink", port) as proc:
+        wait_for(sink / "ready", proc)
+        with socket.create_connection(address, timeout=5) as conn:
+            conn.sendall(header + frame)
+            try:
+                assert conn.recv(1) == b"", "premature ACK after failed staging"
+            except ConnectionResetError:
+                pass
+        assert proc.wait(timeout=5) != 0
+    with closing(sqlite3.connect((sink / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT frame FROM records").fetchall() == [(frame,)]
+    assert not receipt.exists() and not output.exists()
+    assert not (sink / "output/complete").exists()
+    obstruction.rmdir()
+    (sink / "ready").unlink()
+    with endpoint(binary, sink, "sink", port) as proc:
+        wait_for(sink / "ready", proc)
+        for _ in range(2):
+            with socket.create_connection(address, timeout=5) as conn:
+                conn.sendall(header + frame)
+                assert read_exact(conn, 24) == struct.pack("!I", 20) + b"ACK1" + frame[:16]
+            assert receipt.read_bytes() == record
+            assert output.read_bytes() == record[40:]
+            assert not (sink / "output/complete").exists()
+    with closing(sqlite3.connect((sink / "store.db").as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT frame FROM records").fetchall() == [(frame,)]
+    print("PASS no ACK after staging failure, restart and exact replay from one committed frame")
 
 
 def check_group_rejection(binary, sink, port, header, frame):

@@ -14,7 +14,7 @@ use std::{
     fs,
     io::Write,
     net::{TcpListener, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{mpsc, Arc},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -341,7 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Only the lost-ACK harness requests a reset after the first publication.
     let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
     let mut first_seen = false;
-    // One reader, one admission worker and one ordered publisher.
+    // Receive, commit, stage files, then publish and acknowledge in order.
     // Rendezvous channels bound each stage to a single group.
     // PQ negotiation and the first controlled reset stay synchronous.
     #[allow(unused_mut)]
@@ -353,24 +353,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         batch_size,
         sec,
     };
-    let mut reader = None;
-    let mut pool = SyncPool::default();
+    let mut stager = None;
     loop {
-        if pipeline && !wait_for_reset && reader.is_none() {
+        if pipeline && !wait_for_reset && stager.is_none() {
             let rx = config.start(
                 listener.try_clone()?,
                 handles.clone().ok_or("missing keys")?,
             )?;
-            reader = Some(start_admission(
+            let committed = start_admission(
                 rx,
                 archive.take().ok_or("missing archive")?,
                 count,
                 segment_bytes,
-            )?);
+            )?;
+            stager = Some(Stager::start(committed, count, segment_bytes)?);
         }
         let mut reset_probe = None;
-        let opened = if let Some(rx) = &reader {
-            rx.recv().map_err(|_| "sink reader stopped")??
+        let (opened, staged) = if let Some(worker) = &stager {
+            let (group, files) = worker.rx.recv().map_err(|_| "sink staging stopped")??;
+            (group, Some((files, &worker.linked)))
         } else {
             let (stream, _) = listener.accept()?;
             reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
@@ -418,7 +419,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             else {
                 continue;
             };
-            opened
+            (opened, None)
         };
         #[cfg(feature = "gpu-gcm")]
         let key = &handles.as_deref().ok_or("missing keys")?.0;
@@ -435,13 +436,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             segment_bytes,
             expected_session,
         );
-        if pipeline {
-            if records.len() != opened.frames.len()
-                || (reader.is_none() && !opened.admit(&db, &records, count)?)
-            {
+        if let Some((files, linked)) = staged {
+            if records.len() != opened.frames.len() {
+                return Err("inconsistent staged records".into());
+            }
+            files.link()?;
+            // The next group can now reuse temporary names. Its final
+            // links still wait for this publisher to finish every ACK.
+            linked.send(())?;
+            sync_publication(Path::new("."), &records, count)?;
+        } else if pipeline {
+            if !opened.admit(&db, &records, count)? {
                 continue;
             }
-            publish_group(Path::new("."), &records, count, &mut pool)?;
+            publish_group(Path::new("."), &records, count, &mut SyncPool::default())?;
         }
         for ((mut link, frame), (i, data)) in
             opened.links.into_iter().zip(opened.frames).zip(records)
@@ -734,24 +742,44 @@ impl ReceiveConfig {
     }
 }
 
-/// Each thread owns only fully written temporary files. One group is
-/// drained before the next one can reuse its temporary names.
+// Thread CPU excludes time sleeping for storage. A slow but cheap disk
+// wait should not by itself trigger a reduction in concurrency.
+#[cfg(target_os = "linux")]
+fn sync_cpu() -> Option<Duration> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts is writable, and its contents are used only on success.
+    (unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0)
+        .then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sync_cpu() -> Option<Duration> {
+    None
+}
+
 struct SyncWorker {
     send: mpsc::SyncSender<fs::File>,
-    done: mpsc::Receiver<std::io::Result<()>>,
+    done: mpsc::Receiver<std::io::Result<Option<Duration>>>,
 }
 
 impl SyncWorker {
     fn start() -> std::io::Result<Self> {
-        let (send, jobs) = mpsc::sync_channel::<fs::File>(4);
-        let (results, done) = mpsc::sync_channel(4);
+        // At least four workers for a full group of 32, so every
+        // completion fits even if none have been collected yet.
+        let (send, jobs) = mpsc::sync_channel::<fs::File>(8);
+        let (results, done) = mpsc::sync_channel(8);
         thread::Builder::new()
             .name("sink-sync".into())
             .spawn(move || {
                 for file in jobs {
+                    let start = sync_cpu();
                     let result = file.sync_all();
                     drop(file);
-                    if results.send(result).is_err() {
+                    let cost = start.and_then(|a| sync_cpu()?.checked_sub(a));
+                    if results.send(result.map(|()| cost)).is_err() {
                         break;
                     }
                 }
@@ -760,50 +788,156 @@ impl SyncWorker {
     }
 }
 
-#[derive(Default)]
-struct SyncPool(Vec<SyncWorker>);
+struct SyncPool {
+    workers: Vec<SyncWorker>,
+    limit: usize,
+    samples: u32,
+    cost: Duration,
+}
+
+impl Default for SyncPool {
+    fn default() -> Self {
+        Self {
+            workers: Vec::new(),
+            samples: 0,
+            cost: Duration::ZERO,
+            limit: if sync_cpu().is_some() { 16 } else { 8 },
+        }
+    }
+}
 
 impl SyncPool {
-    fn stage(
-        &mut self,
-        files: &[(std::path::PathBuf, std::path::PathBuf, &[u8])],
-    ) -> std::io::Result<()> {
-        // Two files per record, 16 records at most. Four slots in each
-        // direction suffice even if all completions precede the first wait.
+    fn account(&mut self, count: u32, total: Option<Duration>) {
+        // About 100 us per small file on the test host. Require at
+        // least two full groups of evidence before each reduction.
+        if self.limit == 4 {
+            return;
+        }
+        if let Some(cpu) = total {
+            self.cost = self.cost.saturating_add(cpu);
+            self.samples += count;
+            if self.samples < 64 {
+                return;
+            }
+            let budget = Duration::from_micros(if self.limit == 16 { 250 } else { 500 });
+            let expensive = self.cost > budget * self.samples;
+            self.samples = 0;
+            self.cost = Duration::ZERO;
+            if !expensive {
+                return;
+            }
+        } else if self.limit <= 8 {
+            return;
+        }
+        self.limit /= 2;
+        eprintln!("SINK_SYNC_LIMIT={}", self.limit);
+    }
+
+    fn stage(&mut self, files: &[(PathBuf, PathBuf, &[u8])]) -> std::io::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
         if files.len() > 32 {
             return Err(std::io::Error::other("oversized publication group"));
         }
-        while self.0.len() < files.len().min(8) {
-            self.0.push(SyncWorker::start()?);
+        // Large writes have fewer opportunities for parallelism and
+        // already overlap expensive writes on the staging thread.
+        let large = files
+            .iter()
+            .any(|(_, _, data)| data.len() > 256 * 1024 + 40);
+        let cap = if large { self.limit.min(8) } else { self.limit };
+        let width = files.len().min(cap);
+        while self.workers.len() < width {
+            self.workers.push(SyncWorker::start()?);
         }
+        let workers = &self.workers[..width];
         let stopped = || std::io::Error::other("file sync worker stopped");
         let mut submitted = 0;
         let mut status =
             files
                 .iter()
-                .zip(self.0.iter().cycle())
+                .zip(workers.iter().cycle())
                 .try_for_each(|((tmp, _, bytes), worker)| {
                     let file = write_temp(tmp, bytes)?;
                     worker.send.send(file).map_err(|_| stopped())?;
                     submitted += 1;
                     Ok(())
                 });
-        for worker in self.0.iter().cycle().take(submitted) {
-            status = status.and(worker.done.recv().unwrap_or_else(|_| Err(stopped())));
+        let mut cpu = Some(Duration::ZERO);
+        // Always drain the submitted prefix, including after the first error.
+        for worker in workers.iter().cycle().take(submitted) {
+            match worker.done.recv().unwrap_or_else(|_| Err(stopped())) {
+                Ok(cost) => cpu = cpu.and_then(|v| v.checked_add(cost?)),
+                Err(e) => status = status.and(Err(e)),
+            }
         }
-        status
+        status?;
+        if !large && submitted >= 8 {
+            self.account(submitted as u32, cpu);
+        }
+        Ok(())
     }
 }
 
-/// Stage synced files concurrently, then publish in arrival order. The
-/// private single-writer store owns both directories. No ACK can precede
-/// either directory barrier. EOF is checked and published separately.
-fn publish_group(
+/// The only owner of the staging names waits for the ordered publisher
+/// to finish linking before it starts the next group. This keeps replay
+/// checks stable and bounds work ahead of the directory barriers.
+struct Stager {
+    rx: mpsc::Receiver<std::io::Result<(Opened, Staged)>>,
+    linked: mpsc::SyncSender<()>,
+}
+
+impl Stager {
+    fn start(committed: GroupReceiver, count: usize, segment_bytes: u32) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(0);
+        let (linked, released) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("sink-stage".into())
+            .spawn(move || {
+                let mut pool = SyncPool::default();
+                for item in committed {
+                    let result = item.and_then(|group| {
+                        let records = Opened::records(
+                            &group.frames,
+                            &group.plaintext,
+                            count,
+                            segment_bytes,
+                            None,
+                        );
+                        if records.len() != group.frames.len() {
+                            return Err(std::io::Error::other("inconsistent admitted records"));
+                        }
+                        let files = stage_group(Path::new("."), &records, count, &mut pool)?;
+                        Ok((group, files))
+                    });
+                    let failed = result.is_err();
+                    if tx.send(result).is_err() || failed || released.recv().is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { rx, linked })
+    }
+}
+
+/// Only successfully synchronized files may be linked into the published set.
+struct Staged(Vec<(PathBuf, PathBuf)>);
+
+impl Staged {
+    fn link(self) -> std::io::Result<()> {
+        for (tmp, path) in self.0 {
+            bpsec_bplib_rust::relay_store::publish_new(&tmp, &path)?;
+        }
+        Ok(())
+    }
+}
+
+fn stage_group(
     root: &Path,
     records: &[(usize, &[u8])],
     count: usize,
     pool: &mut SyncPool,
-) -> std::io::Result<()> {
+) -> std::io::Result<Staged> {
     let mut files = Vec::with_capacity(2 * records.len());
     for (slot, &(i, data)) in records.iter().enumerate() {
         if i + 1 == count {
@@ -830,12 +964,26 @@ fn publish_group(
             }
         }
     }
-    if !files.is_empty() {
-        pool.stage(&files)?;
-        for (tmp, path, _) in &files {
-            bpsec_bplib_rust::relay_store::publish_new(tmp, path)?;
-        }
-    }
+    pool.stage(&files)?;
+    Ok(Staged(
+        files
+            .into_iter()
+            .map(|(tmp, path, _)| (tmp, path))
+            .collect(),
+    ))
+}
+
+fn publish_group(
+    root: &Path,
+    records: &[(usize, &[u8])],
+    count: usize,
+    pool: &mut SyncPool,
+) -> std::io::Result<()> {
+    stage_group(root, records, count, pool)?.link()?;
+    sync_publication(root, records, count)
+}
+
+fn sync_publication(root: &Path, records: &[(usize, &[u8])], count: usize) -> std::io::Result<()> {
     // Include replayed files: a crash can occur after link but before sync.
     if records.iter().any(|(i, _)| i + 1 < count) {
         for dir in ["receipts", "output"] {
@@ -969,7 +1117,7 @@ fn publication_failure_drains_submitted_jobs_before_full_group_retry() {
     assert!(!root.join("output/ground-000000.ts").exists());
     fs::remove_dir(obstruction).unwrap();
     publish_group(&root, &records, 17, &mut pool).unwrap();
-    assert_eq!(pool.0.len(), 8);
+    assert!(matches!(pool.workers.len(), 8 | 16));
     for (i, bytes) in records {
         assert_eq!(
             fs::read(root.join(format!("receipts/{i:06}-00000.adu"))).unwrap(),
@@ -981,4 +1129,83 @@ fn publication_failure_drains_submitted_jobs_before_full_group_retry() {
         );
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn staging_is_private_and_link_conflicts_never_replace_the_winner() {
+    let root = std::env::temp_dir().join(format!(
+        "staged-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let receipts = root.join("receipts");
+    let output = root.join("output");
+    fs::create_dir(&receipts).unwrap();
+    fs::create_dir(&output).unwrap();
+    let mut pool = SyncPool::default();
+    let records: &[(usize, &[u8])] = &[(0, &[11; 56])];
+    let files = stage_group(&root, records, 2, &mut pool).unwrap();
+    let receipt = receipts.join("000000-00000.adu");
+    let payload = output.join("ground-000000.ts");
+    assert!(!receipt.exists() && !payload.exists());
+    assert_eq!(fs::read(output.join("partial-0")).unwrap(), [11; 16]);
+    fs::write(&payload, [9; 16]).unwrap();
+    assert!(files.link().is_err());
+    assert_eq!(fs::read(&payload).unwrap(), [9; 16]);
+    assert!(publish_group(&root, records, 2, &mut pool).is_err());
+    fs::remove_file(&payload).unwrap();
+    publish_group(&root, records, 2, &mut pool).unwrap();
+    assert_eq!(fs::read(&payload).unwrap(), [11; 16]);
+    assert_eq!(fs::read(&receipt).unwrap(), [11; 56]);
+    // A replay with no missing files must still check both directories.
+    fs::remove_file(&payload).unwrap();
+    fs::remove_dir(&output).unwrap();
+    assert!(sync_publication(&root, records, 2).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sync_budget_preserves_the_full_group_at_every_width() {
+    let mut pool = SyncPool {
+        limit: 16,
+        ..SyncPool::default()
+    };
+    for (cost, limit) in [(250, 16), (251, 8), (500, 8), (501, 4), (1, 4)] {
+        let before = pool.limit;
+        pool.account(32, Some(Duration::from_micros(cost * 32)));
+        assert_eq!(pool.limit, before);
+        pool.account(32, Some(Duration::from_micros(cost * 32)));
+        assert_eq!(pool.limit, limit);
+    }
+    let root = std::env::temp_dir().join(format!(
+        "sync-budget-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let files: Vec<_> = (0..32)
+        .map(|i| (root.join(i.to_string()), PathBuf::new(), b"test".as_slice()))
+        .collect();
+    for width in [16, 8, 4, 4] {
+        pool.limit = width;
+        pool.stage(&files).unwrap();
+        assert!(pool
+            .workers
+            .iter()
+            .all(|w| matches!(w.done.try_recv(), Err(mpsc::TryRecvError::Empty))));
+    }
+    for (file, _, bytes) in files {
+        assert_eq!(fs::read(file).unwrap(), bytes);
+    }
+    fs::remove_dir_all(root).unwrap();
+    pool.limit = 16;
+    pool.account(32, None);
+    assert_eq!(pool.limit, 8);
 }

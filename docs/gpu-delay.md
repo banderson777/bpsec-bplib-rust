@@ -2,6 +2,8 @@
 
 22 December 2026 UTC · [Completion probe](gpu-delay-probes.csv) · [Five-node diagnostics](gpu-delay-mission.csv) · [Qualification and controls](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-gpu-delay.md)
 
+See the [sink publication follow-up](gpu-publication.md) for the next comparison.
+
 ## What the slow run tells us
 
 In [the previous sweep](https://github.com/banderson777/bpsec-bplib-integration/blob/59d7f8b9a423ed5aed9b4cfb8d49249614afbe1c/docs/wsl-gpu-host-cost.csv),
