@@ -315,14 +315,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     fs::create_dir_all("output")?;
     let listener = TcpListener::bind(&args[2])?;
+    let mut archive = pipeline.then(|| db.plain_forwarder()).transpose()?;
     fs::write("ready", [])?;
     // Only the lost-ACK harness requests a reset after the first publication.
     let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
     let mut first_seen = false;
-    // With a single ordered peer, open one more group while the main
-    // thread commits and publishes the previous one. The rendezvous
-    // channel has no backlog. Keep PQ negotiation and the reset test
-    // on the synchronous path until pre-provisioned data can flow.
+    // One reader, one admission worker and one ordered publisher.
+    // Rendezvous channels bound each stage to a single group.
+    // PQ negotiation and the first controlled reset stay synchronous.
     #[allow(unused_mut)]
     let mut handles = handles.map(Arc::new);
     let config = ReceiveConfig {
@@ -333,19 +333,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sec,
     };
     let mut reader = None;
+    let mut pool = SyncPool::default();
     loop {
         if pipeline && !wait_for_reset && reader.is_none() {
-            reader = Some(config.start(
+            let rx = config.start(
                 listener.try_clone()?,
                 handles.clone().ok_or("missing keys")?,
+            )?;
+            reader = Some(start_admission(
+                rx,
+                archive.take().ok_or("missing archive")?,
+                count,
+                segment_bytes,
             )?);
         }
         let mut reset_probe = None;
-        let Opened {
-            links,
-            frames,
-            plaintext,
-        } = if let Some(rx) = &reader {
+        let opened = if let Some(rx) = &reader {
             rx.recv().map_err(|_| "sink reader stopped")??
         } else {
             let (stream, _) = listener.accept()?;
@@ -398,48 +401,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         #[cfg(feature = "gpu-gcm")]
         let key = &handles.as_deref().ok_or("missing keys")?.0;
-        // Bind the outer ID to the authenticated payload and bundle
-        // sequence before opening a database transaction.
-        let records: Vec<_> = frames
-            .iter()
-            .zip(&plaintext)
-            .map_while(|(frame, plain)| {
-                let bundle = Bundle::decode(plain).ok()?;
-                let i = usize::try_from(bundle.sequence).ok()?;
-                let data = bundle.payload;
-                if bundle.source != Ipn(10, 1)
-                    || bundle.destination != Ipn(50, 1)
-                    || !valid_record(data, i, count, segment_bytes)
-                    || frame[..8] != data[4..12]
-                    || frame[8..16] != bundle.sequence.to_be_bytes()
-                {
-                    return None;
-                }
-                #[cfg(feature = "pq")]
-                if use_pq && data[4..20] != session {
-                    return None;
-                }
-                Some((i, data))
-            })
-            .collect();
+        #[cfg(feature = "pq")]
+        let expected_session = use_pq.then_some(&session);
+        #[cfg(not(feature = "pq"))]
+        let expected_session = None;
+        // Reborrow from the moved group without copying payloads. A
+        // pipeline worker already checked this entire group before commit.
+        let records = Opened::records(
+            &opened.frames,
+            &opened.plaintext,
+            count,
+            segment_bytes,
+            expected_session,
+        );
         if pipeline {
-            if records.len() != frames.len()
-                || records
-                    .iter()
-                    .enumerate()
-                    .any(|(slot, (i, _))| *i + 1 == count && slot + 1 != records.len())
+            if records.len() != opened.frames.len()
+                || (reader.is_none() && !opened.admit(&db, &records, count)?)
             {
                 continue;
             }
-            if let Err(e) = db.accept_batch(&frames) {
-                if e.kind() == std::io::ErrorKind::InvalidData {
-                    continue;
-                }
-                return Err(e.into());
-            }
-            publish_group(Path::new("."), &records, count)?;
+            publish_group(Path::new("."), &records, count, &mut pool)?;
         }
-        for ((mut link, frame), (i, data)) in links.into_iter().zip(frames).zip(records) {
+        for ((mut link, frame), (i, data)) in
+            opened.links.into_iter().zip(opened.frames).zip(records)
+        {
             if !pipeline {
                 if let Err(e) = db.accept(&frame) {
                     if e.kind() == std::io::ErrorKind::InvalidData {
@@ -515,6 +500,99 @@ struct Opened {
     plaintext: Vec<Vec<u8>>,
 }
 
+impl Opened {
+    fn records<'a>(
+        frames: &[Vec<u8>],
+        plaintext: &'a [Vec<u8>],
+        count: usize,
+        segment_bytes: u32,
+        session: Option<&[u8; 16]>,
+    ) -> Vec<(usize, &'a [u8])> {
+        // Bind the outer ID to the authenticated payload and bundle
+        // sequence before opening a database transaction.
+        frames
+            .iter()
+            .zip(plaintext)
+            .map_while(|(frame, plain)| {
+                let bundle = Bundle::decode(plain).ok()?;
+                let i = usize::try_from(bundle.sequence).ok()?;
+                let data = bundle.payload;
+                if bundle.source != Ipn(10, 1)
+                    || bundle.destination != Ipn(50, 1)
+                    || !valid_record(data, i, count, segment_bytes)
+                    || frame[..8] != data[4..12]
+                    || frame[8..16] != bundle.sequence.to_be_bytes()
+                {
+                    return None;
+                }
+                if session.is_some_and(|id| data[4..20] != *id) {
+                    return None;
+                }
+                Some((i, data))
+            })
+            .collect()
+    }
+
+    fn admit(&self, db: &Store, records: &[(usize, &[u8])], count: usize) -> std::io::Result<bool> {
+        if records.len() != self.frames.len()
+            || records
+                .iter()
+                .enumerate()
+                .any(|(slot, (i, _))| *i + 1 == count && slot + 1 != records.len())
+        {
+            return Ok(false);
+        }
+        match db.accept_batch(&self.frames) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+type GroupReceiver = mpsc::Receiver<std::io::Result<Opened>>;
+
+/// Only pre-provisioned pipeline traffic uses this stage. Publish and
+/// ACK in the original order, after both SQLite and the file barriers.
+fn start_admission(
+    rx: GroupReceiver,
+    db: Store,
+    count: usize,
+    segment_bytes: u32,
+) -> std::io::Result<GroupReceiver> {
+    let (tx, committed) = mpsc::sync_channel(0);
+    thread::Builder::new()
+        .name("sink-admit".into())
+        .spawn(move || {
+            for item in rx {
+                let result = item.and_then(|group| {
+                    let records = Opened::records(
+                        &group.frames,
+                        &group.plaintext,
+                        count,
+                        segment_bytes,
+                        None,
+                    );
+                    let valid = group.admit(&db, &records, count)?;
+                    Ok(valid.then_some(group))
+                });
+                match result {
+                    Ok(None) => continue,
+                    Ok(Some(group)) => {
+                        if tx.send(Ok(group)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        break;
+                    }
+                }
+            }
+        })?;
+    Ok(committed)
+}
+
 #[derive(Clone, Copy)]
 struct ReceiveConfig {
     frame_limit: usize,
@@ -531,11 +609,7 @@ impl ReceiveConfig {
         (frame.len() >= 16).then_some((link, frame))
     }
 
-    fn start(
-        self,
-        listener: TcpListener,
-        keys: Arc<Keys>,
-    ) -> std::io::Result<mpsc::Receiver<std::io::Result<Opened>>> {
+    fn start(self, listener: TcpListener, keys: Arc<Keys>) -> std::io::Result<GroupReceiver> {
         let (tx, rx) = mpsc::sync_channel(0);
         thread::Builder::new()
             .name("sink-open".into())
@@ -639,10 +713,76 @@ impl ReceiveConfig {
     }
 }
 
+/// Each thread owns only fully written temporary files. One group is
+/// drained before the next one can reuse its temporary names.
+struct SyncWorker {
+    send: mpsc::SyncSender<fs::File>,
+    done: mpsc::Receiver<std::io::Result<()>>,
+}
+
+impl SyncWorker {
+    fn start() -> std::io::Result<Self> {
+        let (send, jobs) = mpsc::sync_channel::<fs::File>(4);
+        let (results, done) = mpsc::sync_channel(4);
+        thread::Builder::new()
+            .name("sink-sync".into())
+            .spawn(move || {
+                for file in jobs {
+                    let result = file.sync_all();
+                    drop(file);
+                    if results.send(result).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { send, done })
+    }
+}
+
+#[derive(Default)]
+struct SyncPool(Vec<SyncWorker>);
+
+impl SyncPool {
+    fn stage(
+        &mut self,
+        files: &[(std::path::PathBuf, std::path::PathBuf, &[u8])],
+    ) -> std::io::Result<()> {
+        // Two files per record, 16 records at most. Four slots in each
+        // direction suffice even if all completions precede the first wait.
+        if files.len() > 32 {
+            return Err(std::io::Error::other("oversized publication group"));
+        }
+        while self.0.len() < files.len().min(8) {
+            self.0.push(SyncWorker::start()?);
+        }
+        let stopped = || std::io::Error::other("file sync worker stopped");
+        let mut submitted = 0;
+        let mut status =
+            files
+                .iter()
+                .zip(self.0.iter().cycle())
+                .try_for_each(|((tmp, _, bytes), worker)| {
+                    let file = write_temp(tmp, bytes)?;
+                    worker.send.send(file).map_err(|_| stopped())?;
+                    submitted += 1;
+                    Ok(())
+                });
+        for worker in self.0.iter().cycle().take(submitted) {
+            status = status.and(worker.done.recv().unwrap_or_else(|_| Err(stopped())));
+        }
+        status
+    }
+}
+
 /// Stage synced files concurrently, then publish in arrival order. The
 /// private single-writer store owns both directories. No ACK can precede
 /// either directory barrier. EOF is checked and published separately.
-fn publish_group(root: &Path, records: &[(usize, &[u8])], count: usize) -> std::io::Result<()> {
+fn publish_group(
+    root: &Path,
+    records: &[(usize, &[u8])],
+    count: usize,
+    pool: &mut SyncPool,
+) -> std::io::Result<()> {
     let mut files = Vec::with_capacity(2 * records.len());
     for (slot, &(i, data)) in records.iter().enumerate() {
         if i + 1 == count {
@@ -670,26 +810,7 @@ fn publish_group(root: &Path, records: &[(usize, &[u8])], count: usize) -> std::
         }
     }
     if !files.is_empty() {
-        thread::scope(|scope| -> std::io::Result<()> {
-            let mut workers = Vec::new();
-            for chunk in files.chunks(files.len().div_ceil(8)) {
-                workers.push(thread::Builder::new().spawn_scoped(
-                    scope,
-                    move || -> std::io::Result<()> {
-                        for (tmp, _, bytes) in chunk {
-                            stage_file(tmp, bytes)?;
-                        }
-                        Ok(())
-                    },
-                )?);
-            }
-            for worker in workers {
-                worker
-                    .join()
-                    .map_err(|_| std::io::Error::other("publication worker failed"))??;
-            }
-            Ok(())
-        })?;
+        pool.stage(&files)?;
         for (tmp, path, _) in &files {
             bpsec_bplib_rust::relay_store::publish_new(tmp, path)?;
         }
@@ -705,7 +826,7 @@ fn publish_group(root: &Path, records: &[(usize, &[u8])], count: usize) -> std::
 
 /// A crash between link and unlink can leave a temporary name pointing
 /// to published data. Always unlink that name before creating a new inode.
-fn stage_file(tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_temp(tmp: &Path, bytes: &[u8]) -> std::io::Result<fs::File> {
     match fs::remove_file(tmp) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -713,7 +834,7 @@ fn stage_file(tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let mut file = fs::File::create_new(tmp)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    Ok(file)
 }
 
 /// Publish only complete, synced files. The supervisor provides a private
@@ -726,7 +847,7 @@ fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         }
     } else {
         let tmp = Path::new(dir).join("partial");
-        stage_file(&tmp, bytes)?;
+        write_temp(&tmp, bytes)?.sync_all()?;
         bpsec_bplib_rust::relay_store::publish_new(&tmp, &path)?;
     }
     bpsec_bplib_rust::relay_store::sync_directory(Path::new(dir))
@@ -778,26 +899,65 @@ fn publication_replays_and_stale_staging_links_preserve_files() {
     for name in ["receipts", "output"] {
         fs::create_dir(root.join(name)).unwrap();
     }
+    let mut pool = SyncPool::default();
     let a = [7; 56];
     let b = [8; 56];
     let records: &[(usize, &[u8])] = &[(0, &a), (1, &b), (2, &[0; 40])];
-    publish_group(&root, &records[..1], 3).unwrap();
+    publish_group(&root, &records[..1], 3, &mut pool).unwrap();
     let first = root.join("output/ground-000000.ts");
     let link = root.join("output/partial-0");
     // Simulate a crash after linking a complete file but before unlinking
     // the temporary name. A different sequence will reuse this slot.
     fs::hard_link(&first, &link).unwrap();
-    publish_group(&root, &records[1..], 3).unwrap();
+    publish_group(&root, &records[1..], 3, &mut pool).unwrap();
     assert_eq!(fs::read(&first).unwrap(), a[40..]);
     assert!(!root.join("output/complete").exists());
     fs::remove_file(root.join("output/ground-000001.ts")).unwrap();
-    publish_group(&root, records, 3).unwrap();
+    publish_group(&root, records, 3, &mut pool).unwrap();
     assert_eq!(
         fs::read(root.join("output/ground-000001.ts")).unwrap(),
         b[40..]
     );
     assert_eq!(fs::read(root.join("receipts/000001-00000.adu")).unwrap(), b);
-    assert!(publish_group(&root, &[(0, &b)], 3).is_err());
+    assert!(publish_group(&root, &[(0, &b)], 3, &mut pool).is_err());
     assert_eq!(fs::read(&first).unwrap(), a[40..]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn publication_failure_drains_submitted_jobs_before_full_group_retry() {
+    let root = std::env::temp_dir().join(format!(
+        "stage-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    for name in ["receipts", "output"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let mut pool = SyncPool::default();
+    let data: Vec<_> = (0..16).map(|i| [i as u8; 56]).collect();
+    let records: Vec<_> = data.iter().map(|v| v.as_slice()).enumerate().collect();
+    let obstruction = root.join("output/partial-1");
+    fs::create_dir(&obstruction).unwrap();
+    assert!(publish_group(&root, &records, 17, &mut pool).is_err());
+    assert!(!root.join("receipts/000000-00000.adu").exists());
+    assert!(!root.join("output/ground-000000.ts").exists());
+    fs::remove_dir(obstruction).unwrap();
+    publish_group(&root, &records, 17, &mut pool).unwrap();
+    assert_eq!(pool.0.len(), 8);
+    for (i, bytes) in records {
+        assert_eq!(
+            fs::read(root.join(format!("receipts/{i:06}-00000.adu"))).unwrap(),
+            bytes
+        );
+        assert_eq!(
+            fs::read(root.join(format!("output/ground-{i:06}.ts"))).unwrap(),
+            bytes[40..]
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }

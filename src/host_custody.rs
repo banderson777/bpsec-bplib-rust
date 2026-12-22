@@ -1540,10 +1540,12 @@ impl Store {
             links.push((link, key));
             frames.push(frame);
             leases.push(lease);
-            // Bound the live group below two maximum frames. With a
-            // configured node budget, never wait for a second reservation.
+            // Hand large records on promptly. Stop after the first
+            // frame that brings the group to 4 MiB. The final frame
+            // can take the group to just under 4 MiB + MAX_FRAME.
+            // A node budget still limits us to one reservation.
             if frames.len() == 16
-                || bytes >= MAX_FRAME
+                || bytes >= 4 * 1024 * 1024
                 || std::env::var_os("RUST_BPNODE_MEMORY_BYTES").is_some()
             {
                 break;

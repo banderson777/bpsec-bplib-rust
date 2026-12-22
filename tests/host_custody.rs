@@ -1161,3 +1161,48 @@ fn ready_window_refills_before_tail_ack_and_replays_after_mismatch() {
     });
     assert!(store.oldest().unwrap().is_none());
 }
+
+#[cfg(feature = "stcp")]
+#[test]
+fn ready_window_hands_off_at_four_mib_before_the_next_connection() {
+    if std::env::var_os("RUST_BPNODE_MEMORY_BYTES").is_some() {
+        return;
+    }
+    let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = listener.local_addr().unwrap();
+    let timeout = Duration::from_secs(5);
+    // Queue all connections before reading so listener readiness cannot
+    // split a group before the exact byte boundary.
+    let links: Vec<_> = (0..3)
+        .map(|_| {
+            StcpConnection::new(
+                std::net::TcpStream::connect(peer).unwrap(),
+                MAX_FRAME,
+                timeout,
+            )
+            .unwrap()
+        })
+        .collect();
+    let sender = std::thread::spawn(move || {
+        let mut links = links;
+        for (link, byte) in links.iter_mut().zip(1..=3u8) {
+            link.send(&vec![byte; if byte == 3 { 64 } else { 2 * 1024 * 1024 }])
+                .unwrap();
+        }
+        for (mut link, byte) in links.into_iter().zip(1..=3u8) {
+            assert_eq!(
+                link.receive().unwrap(),
+                [&b"ACK1"[..], &[byte; 16]].concat()
+            );
+        }
+    });
+    for expected in [2, 3] {
+        store
+            .receive_plain_window(&listener, listener.accept().unwrap().0, timeout, || {
+                assert_eq!(store.pending_sequences(0, 16).unwrap().len(), expected);
+            })
+            .unwrap();
+    }
+    sender.join().unwrap();
+}

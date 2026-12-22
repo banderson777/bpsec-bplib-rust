@@ -192,8 +192,13 @@ impl Engine {
         for w in &mut work {
             failed |= w.wipe().is_err();
         }
-        for w in &mut work {
-            failed |= w.join().is_err();
+        for w in &work {
+            failed |= w.done.record(w.stream).is_err();
+        }
+        if !failed {
+            for w in &mut work {
+                failed |= w.join().is_err();
+            }
         }
         if failed {
             self.failed = true;
@@ -238,6 +243,7 @@ fn split_at_block(targets: &[Target<'_>], total: usize) -> usize {
 }
 
 struct Lane {
+    done: cudarc::driver::CudaEvent,
     stream: Arc<CudaStream>,
     host: PinnedHostSlice<u8>,
     buffer: CudaSlice<u8>,
@@ -250,6 +256,9 @@ impl Lane {
         let stream = context.new_stream()?;
         let (host, buffer) = allocate(&stream, PARAM_BYTES + 8192)?;
         Ok(Self {
+            // Scoped to this lane. Do not change scheduling flags on
+            // the primary CUDA context shared with other clients.
+            done: context.new_event(Some(sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC))?,
             stream,
             host,
             buffer,
@@ -269,6 +278,7 @@ impl Lane {
             .as_mut_slice()
             .map_err(|_| "CUDA GCM host staging failed")?;
         let mut work = Work {
+            done: &self.done,
             stream: &self.stream,
             buffer: &mut self.buffer,
             bytes: &mut memory[..PARAM_BYTES + range.len()],
@@ -312,6 +322,7 @@ impl Lane {
 
 /// Exclusive borrow of one lane until DMA has finished and staging is wiped.
 struct Work<'a> {
+    done: &'a cudarc::driver::CudaEvent,
     stream: &'a Arc<CudaStream>,
     buffer: &'a mut CudaSlice<u8>,
     bytes: &'a mut [u8],
@@ -380,12 +391,24 @@ impl Work<'_> {
     }
 
     fn wipe(&mut self) -> std::result::Result<(), DriverError> {
+        // A wipe can be queued even on a lane skipped after a submit error.
+        self.pending = true;
         self.stream
             .memset_zeros(&mut self.buffer.slice_mut(..self.bytes.len()))
     }
 
     fn join(&mut self) -> std::result::Result<(), DriverError> {
-        self.stream.synchronize()?;
+        // Sleep until the download and wipe have completed. Only a
+        // successful wait permits the host buffers to be read or reused.
+        // Some WSL drivers still busy-wait for a blocking event.
+        // Bound polling and always check the final synchronization.
+        for _ in 0..64 {
+            if self.done.try_is_complete()? {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(25));
+        }
+        self.done.synchronize()?;
         self.pending = false;
         Ok(())
     }
@@ -395,7 +418,8 @@ impl Drop for Work<'_> {
     fn drop(&mut self) {
         if self.pending {
             let _ = self.wipe();
-            let _ = self.join();
+            // Do not rely on the event that may have just failed.
+            let _ = self.stream.synchronize();
         }
         self.bytes.zeroize();
     }

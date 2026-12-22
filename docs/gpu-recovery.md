@@ -2,6 +2,8 @@
 
 21 December 2026 UTC · [Original sink timings](gpu-recovery-stages.csv) · [Matched GPU controls and full comparison](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-gpu-recovery.md)
 
+See the [follow-up on host CPU and recovery](gpu-host-cost.md) for the current pipeline.
+
 After a ten-second outage the last hop had a backlog, but the old
 [host pipeline](gpu-pipeline.md) still waited for an entire window of
 ACKs before issuing more records. The sink opened its next group only
