@@ -235,11 +235,20 @@ impl Device {
             bundle.append_payload_body(&mut wire, Crc::X25);
             wire.extend([0x42, 0, 0]);
             let complete = (wire.len() - start) / TILE * TILE;
-            self.tiles.extend_from_slice(&wire[start..start + complete]);
+            if bundles.len() > 1 {
+                self.tiles.extend_from_slice(&wire[start..start + complete]);
+            }
             starts.push(start);
             wires.push(wire);
         }
-        self.run_tiles(None)?;
+        // A single encoded frame is already contiguous. Keep the exact
+        // same full-tile boundary and finish its tail on the host below.
+        if let [wire] = wires.as_slice() {
+            let header = &wire[starts[0]..];
+            self.run_tiles(Some(&header[..header.len() / TILE * TILE]))?;
+        } else {
+            self.run_tiles(None)?;
+        }
         let mut parts = self.parts.as_slice();
         for (wire, start) in wires.iter_mut().zip(starts) {
             let blocks = (wire.len() - start) / TILE;
@@ -270,7 +279,7 @@ impl Device {
         self.run_tiles(None)
     }
 
-    /// Receive uses a borrowed slice. Send uses the prepared batch buffer.
+    /// Borrow a single frame directly or upload gathered batch tiles.
     fn run_tiles(&mut self, received: Option<&[u8]>) -> Result<(), DriverError> {
         let tiles = received.unwrap_or(&self.tiles);
         debug_assert!(tiles.len().is_multiple_of(TILE));
@@ -377,6 +386,26 @@ mod tests {
             creation_time_ms: 42,
             lifetime_ms: 1000,
             payload,
+        }
+    }
+
+    #[test]
+    fn singleton_encode_skips_gather_after_batch_and_matches_scalar() {
+        let data = vec![0x57; MIN_BYTES + TILE];
+        let mut codec = X25Batch::automatic();
+        let available = codec.device.is_some();
+        let pair = [sample(&data, 1), sample(&data, 2)];
+        let encoded = codec.encode(&pair);
+        assert_eq!(codec.used_cuda(), available);
+        assert_eq!(codec.decode_batch(&encoded).unwrap(), pair);
+        for tail in 0..TILE {
+            let one = sample(&data[..MIN_BYTES + tail], tail as u64);
+            let expected = one.encode_with_block_crcs();
+            assert_eq!(codec.encode(&[one]), [expected]);
+            assert_eq!(codec.used_cuda(), available);
+            if let Some(device) = &codec.device {
+                assert!(device.tiles.is_empty());
+            }
         }
     }
 

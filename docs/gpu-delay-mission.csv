@@ -1,0 +1,7 @@
+build,inserted_ms,sample,recovery_s,cpu5_s,launches_rx,ack0_replays,queue_wall_us,queue_cpu_us,wait_wall_us,wait_cpu_us,final_wall_us,final_cpu_us,open_wall_us,open_cpu_us,publish_wall_us,publish_cpu_us
+previous,0,1,3.026408,1.11,2050,0,114867,114937,663814,70117,3793,3413,924851,329011,2520465,159556
+previous,0,2,2.967866,1.09,2050,0,106616,106619,682340,71233,3493,3062,932566,316895,2479599,159633
+previous,0,8,3.173237,1.07,2050,0,103016,103058,604319,63398,3393,3082,854160,306463,2714697,161792
+previous,4400,1,6.762627,5.36,2050,0,,,,,,,,,,
+early,4400,1,6.971534,1.01,2051,1,,,,,,,,,,
+final,4400,1,6.689984,1.04,2050,0,,,,,,,,,,

@@ -241,6 +241,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (key, bib) = handles.ok_or("missing session keys")?;
         let mut ready = Vec::with_capacity(16);
+        #[cfg(feature = "gpu-gcm")]
+        let mut unsealed = Vec::with_capacity(16);
         for i in first..count {
             let path = format!("input/{i:08}.adu");
             while !Path::new(&path).exists() {
@@ -264,11 +266,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 lifetime_ms: 3600000,
                 payload: &data,
             };
-            let mut frame = data[4..12].to_vec();
+            let mut frame = Vec::with_capacity(16);
+            frame.extend_from_slice(&data[4..12]);
             frame.extend_from_slice(&(i as u64).to_be_bytes());
             let wire = bundle.encode_with_primary_crc();
             if batched {
-                frame.extend(wire);
+                // Keep the original buffer until sealing. Only the protected
+                // wire needs to be copied behind the 16-byte custody ID.
+                #[cfg(feature = "gpu-gcm")]
+                unsealed.push(wire);
+                #[cfg(not(feature = "gpu-gcm"))]
+                return Err("GPU batching requires gpu-gcm".into());
             } else {
                 frame.extend(experimental_combined::seal(&wire, &bib, &key, sec)?);
             }
@@ -281,15 +289,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(feature = "gpu-gcm")]
                 if batched {
                     // Keep durable transaction grouping independent of the GPU limit.
-                    for chunk in ready.chunks_mut(batch_size) {
-                        let wires = chunk.iter().map(|frame| &frame[16..]).collect::<Vec<_>>();
+                    if unsealed.len() != ready.len() {
+                        return Err("missing input bundle".into());
+                    }
+                    for (frames, inputs) in ready
+                        .chunks_mut(batch_size)
+                        .zip(unsealed.chunks_mut(batch_size))
+                    {
+                        let wires = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
                         let sealed =
                             experimental_combined::seal_cuda_batch(&wires, &bib, &key, sec)?;
-                        for (frame, wire) in chunk.iter_mut().zip(sealed) {
-                            frame.truncate(16);
+                        // Release plaintext for this chunk before allocating its frames.
+                        for input in inputs {
+                            drop(std::mem::take(input));
+                        }
+                        if sealed.len() != frames.len() {
+                            return Err("missing protected bundle".into());
+                        }
+                        for (frame, wire) in frames.iter_mut().zip(sealed) {
                             frame.extend(wire);
                         }
                     }
+                    unsealed.clear();
                 }
                 db.accept_batch(&ready)?;
                 ready.clear();

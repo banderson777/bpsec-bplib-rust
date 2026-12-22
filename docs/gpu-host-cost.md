@@ -2,6 +2,8 @@
 
 22 December 2026 UTC · [Stage measurements](gpu-host-cost-stages.csv) · [Five-node results and reproduction](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-gpu-host-cost.md) · [Previous pipeline](gpu-recovery.md)
 
+See the [delayed completion investigation](gpu-delay.md) for the next set of measurements.
+
 The previous pipeline overlapped authenticated receive with delivery.
 It still kept a CPU busy during GPU completion, created file workers
 for each group and serialized SQLite admission with file publication.

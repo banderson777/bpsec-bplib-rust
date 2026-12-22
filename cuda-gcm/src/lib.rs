@@ -60,6 +60,11 @@ impl Engine {
 
     fn initialize(ordinal: usize, streams: usize) -> std::result::Result<Self, DriverError> {
         let context = CudaContext::new(ordinal)?;
+        // SAFETY: this cudarc wrapper is private to Engine. Each device
+        // slice is allocated, used and freed on its owning lane's stream.
+        // No slice or view escapes or crosses streams. The lane's explicit
+        // completion event covers the download and wipe before reuse.
+        unsafe { context.disable_event_tracking() };
 
         let module = context.load_module(Ptx::from_src(include_str!(concat!(
             env!("OUT_DIR"),
@@ -258,7 +263,7 @@ impl Lane {
         Ok(Self {
             // Scoped to this lane. Do not change scheduling flags on
             // the primary CUDA context shared with other clients.
-            done: context.new_event(Some(sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC))?,
+            done: context.new_event(None)?,
             stream,
             host,
             buffer,
@@ -398,20 +403,41 @@ impl Work<'_> {
     }
 
     fn join(&mut self) -> std::result::Result<(), DriverError> {
-        // Sleep until the download and wipe have completed. Only a
-        // successful wait permits the host buffers to be read or reused.
-        // Some WSL drivers still busy-wait for a blocking event.
-        // Bound polling and always check the final synchronization.
-        for _ in 0..64 {
-            if self.done.try_is_complete()? {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(25));
-        }
-        self.done.synchronize()?;
+        wait_for_completion(self.done)?;
         self.pending = false;
         Ok(())
     }
+}
+
+/// On WSL even a blocking event can spin in the driver when CUDA
+/// falls behind. Never switch to a synchronous wait on an unready
+/// event after a fixed poll count. Limit wakeups during a long delay.
+fn wait_for_completion(event: &cudarc::driver::CudaEvent) -> std::result::Result<(), DriverError> {
+    wait_until_ready(
+        || event.try_is_complete(),
+        |micros| std::thread::sleep(std::time::Duration::from_micros(micros)),
+    )?;
+    // Check the final driver status before reading or clearing staging.
+    event.synchronize()
+}
+
+fn wait_until_ready<E>(
+    mut query: impl FnMut() -> std::result::Result<bool, E>,
+    mut sleep: impl FnMut(u64),
+) -> std::result::Result<(), E> {
+    // Most small launches finish within a few wakeups. Exponential
+    // backoff from the first miss penalizes every record at cap one.
+    let mut short = 8;
+    let mut delay = 25;
+    while !query()? {
+        sleep(delay);
+        if short > 1 {
+            short -= 1;
+        } else {
+            delay = (delay * 2).min(1000);
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Work<'_> {
@@ -495,6 +521,21 @@ fn authenticate(key: &[u8; 32], iv: &[u8; 12], aad: &[u8], ct: &[u8]) -> [u8; 16
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_keeps_sleeping_through_slow_events_and_propagates_errors() {
+        for outcome in [Ok(true), Err("driver error")] {
+            let mut queries = std::iter::repeat_n(Ok(false), 100).chain([outcome]);
+            let mut sleeps = Vec::new();
+            let result = wait_until_ready(|| queries.next().unwrap(), |us| sleeps.push(us));
+            assert_eq!(result, outcome.map(|_| ()));
+            assert_eq!(sleeps.len(), 100);
+            assert_eq!(&sleeps[..8], &[25; 8]);
+            assert_eq!(&sleeps[8..13], &[50, 100, 200, 400, 800]);
+            assert!(sleeps[13..].iter().all(|&us| us == 1000));
+        }
+        wait_until_ready(|| Ok::<_, ()>(true), |_| panic!("already complete")).unwrap();
+    }
 
     #[test]
     fn expanded_schedule_matches_aes256_example() {
