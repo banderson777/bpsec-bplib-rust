@@ -244,9 +244,6 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
     if data.is_null() || !(1..=65536).contains(&len) {
         return false;
     }
-    let Ok(store) = Store::open(std::path::Path::new("rust-bpnode.db")) else {
-        return false;
-    };
     let Some(creation_time_ms) = dtn_now_ms() else {
         return false;
     };
@@ -287,8 +284,10 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
     let mut admit = || {
         #[cfg(any(feature = "ltp", feature = "epp"))]
         if protected_packet() {
-            return secure_epp::admit(&store, &mut bundle);
+            return secure_epp::admit(&mut bundle);
         }
+        let store =
+            Store::open(std::path::Path::new("rust-bpnode.db")).map_err(std::io::Error::other)?;
         bundle.sequence = store
             .reserve_bundle_sequence()
             .map_err(std::io::Error::other)?;
@@ -780,6 +779,9 @@ static FORWARDED: AtomicU32 = AtomicU32::new(0);
 /// shutdown, signal every worker before joining any in-flight contact.
 #[derive(Default)]
 struct Workers {
+    /// A protected LTP source keeps one admission connection per generation.
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    admission: Option<std::sync::Arc<Mutex<Option<Store>>>>,
     /// Prevent a busy passive peer from extending shutdown with new admissions.
     #[cfg(feature = "tcpcl")]
     stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,

@@ -51,7 +51,11 @@ checks stop, current time, eligibility and contact state between offers.
 No available work, a failed send or a clock error ends the burst.
 An explicit `BPNODE_WORKER_SLEEP_MS` keeps per-offer pacing, even
 when set to 1. Use this override for a mission requiring the original
-spacing. The setting does not change checkpoint, report or custody
+spacing. After eight successful sessions, a default source deducts
+the elapsed work in the burst from its pacing interval. It skips
+the extra sleep if the burst already took at least 1 ms. Idle,
+failed and clock-error cycles restore the full delay. Relays keep
+their previous burst cadence. The setting does not change checkpoint, report or custody
 deadlines. Direct EPP retains its previous dispatch cadence.
 
 The protected packet source now allocates its sequence and inserts
@@ -61,6 +65,33 @@ never leave the builder. Identity output and the sender notification
 follow a successful commit. Arming the peer offer, retry and exact
 ciphertext still commits separately before sending.
 
+### Source admission and writer coordination
+
+A running protected LTP source reuses one admission connection for
+its egress generation. This avoids reopening the database and running
+schema setup for every application call. A failed insert discards the
+connection. A new generation starts with an empty slot. Before startup
+and on direct EPP the application opens a connection per call. As for
+the other workers, restart the node after changing database policy.
+Only the connection is cached. Admission remains synchronous.
+
+The source orders local admission, offer arming and authenticated
+custody release through a FIFO. A queued sender shares its 100 ms
+writer acquisition budget between the FIFO and SQLite. Timing out
+removes that waiter and leaves the frame for another attempt. Admission
+and release allow up to ten seconds for a turn. SQLite separately
+arbitrates maintenance, expiry and other processes. The turn ends
+before network transmission. After waiting the source refreshes time
+for expiry, retry scheduling and signal freshness. The contact gate
+still applies before arming.
+
+This trades some admission latency for progress by waiting senders
+and receipt handlers. There is still a FULL commit for each admission
+and another for the offer. No payload, key or additional batch of
+pending frames is stored in the FIFO.
+
+### Custody release
+
 The common native custody handler releases validated matches for a
 single CCS in groups of at most 32. Selection checks the offering
 peer, endpoint policy, custodian and accepted range. The write checks
@@ -69,6 +100,8 @@ including cleanup triggers. An interrupted release can leave later
 matches pending for replay. The receiver still verifies the signed
 CCS before this path. The change also applies to other native callers
 of the same custody handler.
+
+See the [source timing comparison and regression checks](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-ltp-source.md).
 
 See the [single-hop measurements, regression tests and build procedure](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-rust-ltp.md).
 

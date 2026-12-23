@@ -228,35 +228,123 @@ fn key(name: &str, usage: bpsec_crypto::Usage) -> io::Result<bpsec_crypto::KeyHa
         .map_err(io::Error::other)
 }
 
+/// The local source has three independent SQLite connections. Line up their
+/// writes before SQLite can enter progressively longer busy waits. Maintenance and
+/// other processes still arbitrate through SQLite. Never gate socket I/O.
+struct WriteQueue {
+    turns: Mutex<std::collections::VecDeque<std::thread::ThreadId>>,
+    changed: std::sync::Condvar,
+}
+
+static SOURCE_WRITES: WriteQueue = WriteQueue::new();
+
+struct Turn<'a>(&'a WriteQueue);
+
+impl WriteQueue {
+    const fn new() -> Self {
+        Self {
+            turns: Mutex::new(std::collections::VecDeque::new()),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    /// A timed-out offer must leave no hole ahead of the next writer.
+    fn enter(&self, limit: Duration) -> io::Result<Turn<'_>> {
+        let id = thread::current().id();
+        let mut queue = self.turns.lock().map_err(|_| invalid())?;
+        if queue.contains(&id) {
+            return Err(io::Error::other("recursive source write"));
+        }
+        queue.push_back(id);
+        let (mut queue, _) = self
+            .changed
+            .wait_timeout_while(queue, limit, |q| q.front() != Some(&id))
+            .map_err(|_| invalid())?;
+        if queue.front() != Some(&id) {
+            queue.retain(|t| *t != id);
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Turn(self))
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut queue = self.0.turns.lock().unwrap_or_else(|e| e.into_inner());
+        queue.pop_front();
+        self.0.changed.notify_all();
+    }
+}
+
+/// Reuse a connection only within a running source generation. Do not hold
+/// the worker lifecycle lock across a write. Discard a failed connection.
+fn with_admission(
+    slot: &Mutex<Option<Store>>,
+    path: &Path,
+    insert: impl FnOnce(&Store) -> io::Result<u64>,
+) -> io::Result<u64> {
+    let mut slot = slot.lock().map_err(|_| invalid())?;
+    if slot.is_none() {
+        *slot = Some(Store::open(path).map_err(io::Error::other)?);
+    }
+    let _turn = reliable()
+        .then(|| SOURCE_WRITES.enter(Duration::from_secs(10)))
+        .transpose()?;
+    let result = insert(slot.as_ref().ok_or_else(invalid)?);
+    if result.is_err() {
+        *slot = None;
+    }
+    result
+}
+
 /// Create the source CT block with the durable cFE bundle sequence.
 /// Check the encrypted size before inserting. Reserve room on a relay
 /// route for three potentially wider CBOR integers and a block length.
-pub(super) fn admit(store: &Store, b: &mut Bundle<'_>) -> io::Result<u64> {
+pub(super) fn admit(b: &mut Bundle<'_>) -> io::Result<u64> {
     let p = Plan::read()?;
     p.check(b)?;
     if p.role != Role::Source || b.payload.len() > MAX_BUNDLE {
         return Err(invalid());
     }
     let _lease = Budget::node()?.reserve(3 * (b.payload.len() + 256))?;
-    store.accept_sequenced(|sequence| {
-        b.sequence = sequence;
-        let wire = b.encode_with_custody_crc32c(CustodyTransfer {
-            admin: p.local,
-            sequence_id: 1,
-            sequence_number: b.sequence,
-        });
-        let margin = if p.downstream == Some(Ipn(p.dest.0, 0)) {
-            0
-        } else {
-            32
-        };
-        if bpsec::protected_len_for_pair(&wire, lunar_pair()?).map_err(io::Error::other)? + margin
-            > MAX_BUNDLE
-        {
-            return Err(invalid());
-        }
-        Ok(incoming_frame(&wire))
-    })
+    let insert = |store: &Store| {
+        store.accept_sequenced(|sequence| {
+            b.sequence = sequence;
+            let wire = b.encode_with_custody_crc32c(CustodyTransfer {
+                admin: p.local,
+                sequence_id: 1,
+                sequence_number: b.sequence,
+            });
+            let margin = if p.downstream == Some(Ipn(p.dest.0, 0)) {
+                0
+            } else {
+                32
+            };
+            if bpsec::protected_len_for_pair(&wire, lunar_pair()?).map_err(io::Error::other)?
+                + margin
+                > MAX_BUNDLE
+            {
+                return Err(invalid());
+            }
+            Ok(incoming_frame(&wire))
+        })
+    };
+    let slot = if reliable() {
+        EGRESS
+            .lock()
+            .map_err(|_| invalid())?
+            .as_ref()
+            .and_then(|w| w.admission.clone())
+    } else {
+        None
+    };
+    // Before startup and for direct EPP, keep the per-call connection.
+    let local = Mutex::new(None);
+    with_admission(
+        slot.as_deref().unwrap_or(&local),
+        Path::new("rust-bpnode.db"),
+        insert,
+    )
 }
 
 /// Offer one eligible frame. Pin exact source ciphertext and peer authority
@@ -304,6 +392,21 @@ fn offer(
     if image.len() > MAX_BUNDLE {
         return Err(invalid());
     }
+    let budget = Duration::from_millis(100);
+    let started = Instant::now();
+    let turn = (p.role == Role::Source && reliable())
+        .then(|| SOURCE_WRITES.enter(budget))
+        .transpose()?;
+    // Refresh time after waiting, including for the expiry check and retry deadline.
+    let now = if turn.is_some() {
+        let current = dtn_now_ms().ok_or_else(invalid)?;
+        if current != now && discard_expired(store, &frame, current, None, None)? {
+            return Ok(false);
+        }
+        current
+    } else {
+        now
+    };
     // A command or schedule transition may have closed the contact
     // during BCB processing. Leave the frame eligible if it did.
     if !contact_open(PRIMARY_CONTACT) {
@@ -315,16 +418,29 @@ fn offer(
         Some(&peer),
         now,
         now.saturating_add(retry),
-        Duration::from_millis(100),
+        budget
+            .checked_sub(started.elapsed())
+            .ok_or(io::ErrorKind::WouldBlock)?,
         secret.map(|_| image.as_slice()),
     )? {
         return Ok(false);
     }
+    drop(turn);
     // A link report confirms only transport admission. Keep the frame,
     // protected image and peer association until a verified CCS or expiry.
     transmit(&image)?;
     count_transfer(&EGRESS_TOTALS, image.len());
     Ok(true)
+}
+
+/// For a successful default LTP source burst, charge work already done
+/// against the pacing interval. Explicit per-offer sleeps remain absolute.
+fn after_success(pacing: Duration, remaining: usize, source_work: Option<Duration>) -> Duration {
+    if remaining > 0 {
+        Duration::ZERO
+    } else {
+        pacing.saturating_sub(source_work.unwrap_or_default())
+    }
 }
 
 /// Schedule independent data egress. Return signals are produced
@@ -334,6 +450,9 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     let plan = Plan::read()?;
     if plan.role == Role::Destination {
         return Ok(());
+    }
+    if plan.role == Role::Source && reliable() {
+        workers.admission = Some(Default::default());
     }
     let link = data_link(&plan)?;
     let secret = (plan.role == Role::Source)
@@ -361,17 +480,13 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
         let mut seen = 0;
         let mut idle = Duration::ZERO;
         let mut remaining = 0usize;
-        loop {
-            let delay = if remaining == 0 {
-                pacing
-            } else {
-                Duration::ZERO
-            };
-            if !events::SEND.wait(&stop, &mut seen, delay, idle) {
-                break;
-            }
+        let mut delay = pacing;
+        let mut started = None;
+        while events::SEND.wait(&stop, &mut seen, delay, idle) {
+            delay = pacing;
             if remaining == 0 && burst {
                 remaining = 8;
+                started = (plan.role == Role::Source).then(Instant::now);
             }
             remaining = remaining.saturating_sub(1);
             let Some(now) = dtn_now_ms() else {
@@ -392,6 +507,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                 break;
             }
             idle = if matches!(result, Ok(true)) {
+                delay = after_success(pacing, remaining, started.map(|t| t.elapsed()));
                 Duration::ZERO
             } else {
                 remaining = 0;
@@ -458,7 +574,16 @@ fn signal(
     let peer = p.downstream.ok_or_else(invalid)?;
     let ccs = verify_payload_bib_with_scope(wire, mac, peer, IntegrityScope::FULL)
         .map_err(io::Error::other)?;
+    let turn = (p.role == Role::Source && reliable())
+        .then(|| SOURCE_WRITES.enter(Duration::from_secs(10)))
+        .transpose()?;
+    let now = if turn.is_some() {
+        dtn_now_ms().ok_or_else(invalid)?
+    } else {
+        now
+    };
     apply_transit_ccs(store, &ccs, p.local, peer, p.dest.0, now)?;
+    drop(turn);
     events::SEND.notify();
     Ok(())
 }

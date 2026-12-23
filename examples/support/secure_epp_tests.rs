@@ -547,3 +547,58 @@ fn mixed_file_node() {
     RustBpNode_StopEgress();
     assert!(!Path::new("file-delivery-error").exists());
 }
+
+/// A busy arm may time out without delaying the next two local writers.
+#[test]
+fn source_writes_stay_ordered_after_timeout() {
+    let gate = WriteQueue::new();
+    let first = gate.enter(Duration::ZERO).unwrap();
+    assert!(gate.enter(Duration::ZERO).is_err());
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(matches!(gate.enter(Duration::ZERO), Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+        }).join().unwrap();
+        let (tx, rx) = mpsc::channel();
+        for n in 1..=2 {
+            let tx = tx.clone();
+            let queue = &gate;
+            scope.spawn(move || {
+                let _turn = queue.enter(Duration::from_secs(5)).unwrap();
+                tx.send(n).unwrap();
+            });
+            let until = Instant::now() + Duration::from_secs(3);
+            while gate.turns.lock().unwrap().len() != n + 1 {
+                assert!(Instant::now() < until);
+                thread::yield_now();
+            }
+        }
+        drop(first);
+        drop(tx);
+        assert_eq!(rx.iter().collect::<Vec<_>>(), [1, 2]);
+    });
+    assert!(gate.turns.lock().unwrap().is_empty());
+}
+
+/// A fresh in-memory connection starts at one. Reuse preserves the sequence,
+/// a failed write drops the connection, and a new generation owns a new slot.
+#[test]
+fn source_connection_is_reused_only_after_success() {
+    let slot = Mutex::new(None);
+    let path = Path::new(":memory:");
+    let reserve = |store: &Store| store.reserve_bundle_sequence().map_err(io::Error::other);
+    assert_eq!(with_admission(&slot, path, reserve).unwrap(), 1);
+    assert_eq!(with_admission(&slot, path, reserve).unwrap(), 2);
+    assert!(with_admission(&slot, path, |_| Err(invalid())).is_err());
+    assert!(slot.lock().unwrap().is_none());
+    assert_eq!(with_admission(&slot, path, reserve).unwrap(), 1);
+    assert_eq!(with_admission(&Mutex::new(None), path, reserve).unwrap(), 1);
+}
+
+#[test]
+fn only_default_source_bursts_credit_elapsed_work() {
+    let ms = Duration::from_millis(1);
+    assert_eq!(after_success(ms, 1, None), Duration::ZERO);
+    assert_eq!(after_success(ms, 0, None), ms);
+    assert_eq!(after_success(ms, 0, Some(ms / 2)), ms / 2);
+    assert_eq!(after_success(ms, 0, Some(ms * 8)), Duration::ZERO);
+}
