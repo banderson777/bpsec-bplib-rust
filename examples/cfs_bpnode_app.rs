@@ -2664,6 +2664,7 @@ fn packet_mode() -> Result<bool, ()> {
                 | "MAX_ACTIVE_SESSIONS"
                 | "SUSPEND_ON_CONTACT_LOSS" => (),
                 "ROLE"
+                | "REPLY_QUEUE"
                 | "BCB_KEY_FILE"
                 | "RELAY_NODE"
                 | "UPSTREAM_NODE"

@@ -72,6 +72,27 @@ fn setting(suffix: &str) -> String {
     format!("RUST_BPNODE_{prefix}_{suffix}")
 }
 
+/// Bound pending signed responses separately from the one in transmission.
+/// Only protected LTP nodes with an upstream neighbor create this channel.
+#[cfg(feature = "ltp")]
+fn reply_capacity(role: Role) -> io::Result<usize> {
+    let name = "RUST_BPNODE_LTP_REPLY_QUEUE";
+    let Some(value) = env::var_os(name) else {
+        return Ok(8);
+    };
+    value
+        .to_str()
+        .filter(|s| role != Role::Source && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| (1..=1024).contains(n))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "RUST_BPNODE_LTP_REPLY_QUEUE requires 1..=1024 on a destination or relay",
+            )
+        })
+}
+
 /// Resolve the local and remote LTP engines independently of the IPN EIDs.
 /// The relay's second induct filters the preceding engine and its source IP.
 #[cfg(feature = "ltp")]
@@ -172,6 +193,7 @@ pub(super) fn validate() -> io::Result<()> {
         #[cfg(feature = "ltp")]
         {
             engines(p.role == Role::Relay)?;
+            reply_capacity(p.role)?;
             native_packet::ltp_options()?;
         }
     } else if env::var("RUST_BPNODE_EPP").as_deref() != Ok("1")
@@ -903,7 +925,9 @@ fn data_induct(p: &Plan, _workers: &mut Workers) -> io::Result<(Inbound, Replies
             env::var_os("RUST_BPNODE_EPP").is_some(),
             native_packet::ltp_options()?,
         );
-        let (tx, queue) = mpsc::sync_channel::<(Vec<u8>, bpsec_bplib_rust::memory::Lease)>(8);
+        let slots = reply_capacity(p.role)?;
+        let (tx, queue) = mpsc::sync_channel::<(Vec<u8>, bpsec_bplib_rust::memory::Lease)>(slots);
+        eprintln!("BPNode LTP custody reply slots={slots}");
         _workers.start("bpnode-ltp-ccs".into(), move |stop| {
             while matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                 match queue.recv_timeout(Duration::from_millis(25)) {
@@ -1027,6 +1051,13 @@ fn protected_ltp_configuration() {
     use std::process::Command;
     if let Some(expected) = env::var_os("TEST_LTP_POLICY") {
         assert_eq!(packet_mode().is_ok(), expected == "valid");
+        if let Ok(slots) = env::var("TEST_EXPECTED_SLOTS") {
+            let p = Plan::read().unwrap();
+            assert_eq!(
+                reply_capacity(p.role).unwrap(),
+                slots.parse::<usize>().unwrap()
+            );
+        }
         return;
     }
     let base = || {
@@ -1063,6 +1094,52 @@ fn protected_ltp_configuration() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
+    let queue = "RUST_BPNODE_LTP_REPLY_QUEUE";
+    let destination = || {
+        let mut cmd = base();
+        cmd.env("RUST_BPNODE_LTP_ROLE", "destination")
+            .env_remove("RUST_BPNODE_LTP_DOWNSTREAM_BIB_KEY_FILE")
+            .env("RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE", "hop1");
+        cmd
+    };
+    check(destination().env("TEST_EXPECTED_SLOTS", "8"), true);
+    for n in ["1", "32", "1024"] {
+        check(
+            destination().env(queue, n).env("TEST_EXPECTED_SLOTS", n),
+            true,
+        );
+    }
+    for n in [
+        "",
+        "0",
+        "1025",
+        " 8",
+        "8 ",
+        "+8",
+        "-8",
+        "8.0",
+        "18446744073709551616",
+    ] {
+        check(destination().env(queue, n), false);
+    }
+    let mut relay = base();
+    relay
+        .env("RUST_BPNODE_LTP_ROLE", "relay")
+        .env_remove("RUST_BPNODE_LTP_BCB_KEY_FILE")
+        .env("RUST_BPNODE_LTP_RELAY_NODE", "42")
+        .env("RUST_BPNODE_LTP_UPSTREAM_PEER_ID", "102")
+        .env("RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE", "hop2")
+        .env("RUST_BPNODE_LTP_UPSTREAM_LISTEN", "127.0.0.1:43102")
+        .env("RUST_BPNODE_LTP_UPSTREAM_PEER", "127.0.0.1:43103");
+    check(
+        relay.env(queue, "64").env("TEST_EXPECTED_SLOTS", "64"),
+        true,
+    );
+    check(base().env(queue, "8"), false);
+    check(
+        base().env_remove("RUST_BPNODE_LTP_ROLE").env(queue, "8"),
+        false,
+    );
     check(&mut base(), true);
     check(base().env("RUST_BPNODE_EPP", "1"), cfg!(feature = "epp"));
 

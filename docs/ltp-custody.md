@@ -28,13 +28,41 @@ noncustodial behavior.
   releases custody. Otherwise retention continues until acceptance or BP
   expiry. Local delivery to the Software Bus is a separate step.
 * The receiver polls data and reverse CCS independently of the data sender.
-  A separate return worker sends one CCS at a time. Up to eight waiting
-  responses are charged to the node memory budget. When admission to this
+  A separate return worker sends one CCS at a time. By default, up to eight
+  waiting responses are charged to the node memory budget. When admission to this
   queue fails the receive loop stays available and withholds successful link
   completion. A renewed BP offer regenerates the response from durable state.
   An in-progress LTP session, queued CCS and receipt cache are volatile.
   Preserve the databases, WALs, identities, keys and route across restarts.
   Drain before changing transport or credentials.
+
+## Size the signed custody reply queue
+
+Set `RUST_BPNODE_LTP_REPLY_QUEUE` on a protected LTP destination or
+relay before starting BPNode. The value is the number of waiting
+signed CCS messages per upstream link, in addition to the one the worker
+may be transmitting. The default is 8. Use decimal digits from 1 through
+1024. For example, to allow 64 waiting replies on a destination, run
+
+```bash
+export RUST_BPNODE_LTP_REPLY_QUEUE=64
+```
+
+Both LTP/UDP and LTP over EPP use this channel. The setting is rejected
+on a source, with direct EPP, without a protected LTP role, or when
+empty, signed, malformed or outside the range. The receiver logs its
+effective slot count at startup. Restart to change it.
+
+A larger channel absorbs a longer burst of offers while the return path
+is busy. It also allocates more channel metadata up front. Each queued
+wire image holds a transfer memory lease through its send attempt.
+`RUST_BPNODE_MEMORY_BYTES` can independently limit admission. A full
+channel immediately returns WouldBlock and drops the unsent response
+and lease. The source must retain its offer until authenticated acceptance
+or expiry. Neither a larger buffer nor a timeout authorizes release.
+This option leaves the sender burst, LTP timers and SQLite durability
+unchanged. Check blocked receives, retries and peak memory under the
+intended traffic before sizing a small node.
 
 ## Burst processing and durable admission
 
