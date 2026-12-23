@@ -433,6 +433,134 @@ fn offer(
     Ok(true)
 }
 
+/// One managed source per process. The sender publishes each prefix on
+/// completion or when a verified signal arrives, whichever comes first.
+/// A crash loses this volatile list, never the durable retry or ciphertext.
+type Dispatch = ([u8; 16], [u8; 32], u64);
+#[derive(Default)]
+pub(super) struct Dispatches(Mutex<Vec<Dispatch>>);
+
+impl Dispatches {
+    /// The sender never waits on storage from inside the LTP callback. If
+    /// publication fails the pinned rows remain retryable instead of granting
+    /// authority to an unconfirmed peer.
+    fn publish(&self, store: &Store, peer: &str) -> io::Result<()> {
+        let sent = std::mem::take(&mut *self.0.lock().map_err(|_| invalid())?);
+        store.publish_ltp(peer, &sent)
+    }
+}
+
+struct SourceBurst<'a> {
+    store: &'a Store,
+    plan: &'a Plan,
+    dispatched: &'a Dispatches,
+    secret: &'a bpsec_crypto::KeyHandle,
+    retry: u64,
+}
+
+impl SourceBurst<'_> {
+    /// Only first offers can share a commit. A retry uses the original
+    /// single-offer path, including ciphertext authentication.
+    fn send(
+        &self,
+        now: u64,
+        limit: usize,
+        mut transmit: impl FnMut(&[u8], Dispatch) -> io::Result<()>,
+    ) -> io::Result<usize> {
+        if !contact_open(PRIMARY_CONTACT) {
+            return Ok(0);
+        }
+        let frames = self
+            .store
+            .ltp_prefix(now, limit)
+            .map_err(io::Error::other)?;
+        if frames.len() < 2 {
+            return Ok(0);
+        }
+        let mut images = Vec::new();
+        for frame in &frames {
+            if self.store.protected_retry(frame)?.is_some() {
+                break;
+            }
+            let wire = &frame[16..];
+            let Ok(Some(ct)) = bpsec::custody_transfer(wire) else {
+                break;
+            };
+            let Ok(b) = Bundle::decode_legacy_lab(wire) else {
+                break;
+            };
+            if ct.admin != self.plan.local
+                || self.plan.check(&b).is_err()
+                || !matches!(lifetime(self.store, frame, &b, now)?, Lifetime::Current)
+            {
+                break;
+            }
+            let image = protected_source_image(self.store, frame, wire, self.secret, false)?;
+            if image.len() > MAX_BUNDLE {
+                break;
+            }
+            images.push(image);
+        }
+        if images.len() < 2 {
+            return Ok(0);
+        }
+        let peer = format!("ipn:{}.0", self.plan.downstream.ok_or_else(invalid)?.0);
+        let group: Vec<_> = frames
+            .iter()
+            .zip(&images)
+            .map(|(f, w)| (f.as_ref(), w.as_slice()))
+            .collect();
+        // An interrupted publication can leave only the current prefix.
+        // Never carry a stale notification into another burst.
+        self.dispatched.0.lock().map_err(|_| invalid())?.clear();
+        let start = Instant::now();
+        let budget = Duration::from_millis(100);
+        let turn = SOURCE_WRITES.enter(budget)?;
+        let armed = dtn_now_ms().ok_or_else(invalid)?;
+        let due = armed.saturating_add(self.retry);
+        if !contact_open(PRIMARY_CONTACT)
+            || !self.store.stage_ltp(
+                &group,
+                &peer,
+                armed,
+                due,
+                budget
+                    .checked_sub(start.elapsed())
+                    .ok_or(io::ErrorKind::WouldBlock)?,
+            )?
+        {
+            return Ok(0);
+        }
+        drop(turn);
+        let result = (|| {
+            let mut count = 0;
+            for (frame, wire) in group {
+                let at = dtn_now_ms().ok_or_else(invalid)?;
+                if at >= due
+                    || !contact_open(PRIMARY_CONTACT)
+                    || !self.store.staged_ltp_pending(frame, &peer, wire, due)?
+                    || discard_expired(self.store, frame, at, None, None)?
+                {
+                    break;
+                }
+                let entry = (
+                    frame[..16].try_into().unwrap(),
+                    bpsec_crypto::sha256(frame),
+                    at.saturating_add(self.retry),
+                );
+                transmit(wire, entry)?;
+                count_transfer(&EGRESS_TOTALS, wire.len());
+                count_forwarded();
+                count += 1;
+            }
+            Ok(count)
+        })();
+        let _turn = SOURCE_WRITES.enter(Duration::from_secs(10))?;
+        self.dispatched.publish(self.store, &peer)?;
+        result
+    }
+}
+
 /// For a successful default LTP source burst, charge work already done
 /// against the pacing interval. Explicit per-offer sleeps remain absolute.
 fn after_success(pacing: Duration, remaining: usize, source_work: Option<Duration>) -> Duration {
@@ -476,6 +604,21 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     // Keep explicit mission pacing per offer. With the default schedule,
     // amortize one worker wake over a bounded run of successful LTP sessions.
     let burst = reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+    let grouped = burst && plan.role == Role::Source && retry >= 1000 && {
+        #[cfg(feature = "ltp")]
+        {
+            matches!(&link,Outbound::Reliable(_,_,_,o) if o.one_way_ms==0)
+        }
+        #[cfg(not(feature = "ltp"))]
+        {
+            false
+        }
+    };
+    if grouped {
+        store.enable_ltp_staging().map_err(io::Error::other)?;
+        workers.dispatches = Some(Default::default());
+    }
+    let window = workers.dispatches.clone();
     workers.start("bpnode-packet-offer".into(), move |stop| {
         let mut seen = 0;
         let mut idle = Duration::ZERO;
@@ -495,6 +638,46 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                 continue;
             };
             let mut stopping = false;
+            if let Some((dispatched, key)) = window
+                .as_ref()
+                .zip(secret.as_ref())
+                .filter(|_| remaining > 0)
+            {
+                let source = SourceBurst {
+                    store: &store,
+                    plan: &plan,
+                    dispatched,
+                    secret: key,
+                    retry,
+                };
+                let result = source.send(now, remaining + 1, |bytes, entry| {
+                    link.submit_started(bytes, &stop, &mut stopping, || {
+                        dispatched
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(entry);
+                    })
+                });
+                if stopping {
+                    break;
+                }
+                match result {
+                    Ok(0) => (),
+                    Ok(n) => {
+                        remaining -= n - 1;
+                        delay = after_success(pacing, remaining, started.map(|t| t.elapsed()));
+                        idle = Duration::ZERO;
+                        continue;
+                    }
+                    Err(e) => {
+                        remaining = 0;
+                        idle = events::dispatch_delay(&store, now);
+                        note_forward(Err(e));
+                        continue;
+                    }
+                }
+            }
             let result = offer(
                 &store,
                 |bytes| link.submit(bytes, &stop, &mut stopping),
@@ -574,7 +757,19 @@ fn signal(
     let peer = p.downstream.ok_or_else(invalid)?;
     let ccs = verify_payload_bib_with_scope(wire, mac, peer, IntegrityScope::FULL)
         .map_err(io::Error::other)?;
-    let turn = (p.role == Role::Source && reliable())
+    // Obtain the generation before the writer turn. Shutdown can join a
+    // worker waiting for its turn while holding the lifecycle lock.
+    let grouped_source = p.role == Role::Source && reliable();
+    let window = if grouped_source {
+        EGRESS
+            .lock()
+            .map_err(|_| invalid())?
+            .as_ref()
+            .and_then(|w| w.dispatches.clone())
+    } else {
+        None
+    };
+    let turn = grouped_source
         .then(|| SOURCE_WRITES.enter(Duration::from_secs(10)))
         .transpose()?;
     let now = if turn.is_some() {
@@ -582,6 +777,9 @@ fn signal(
     } else {
         now
     };
+    if let Some(d) = window {
+        d.publish(store, &format!("ipn:{}.0", peer.0))?;
+    }
     apply_transit_ccs(store, &ccs, p.local, peer, p.dest.0, now)?;
     drop(turn);
     events::SEND.notify();

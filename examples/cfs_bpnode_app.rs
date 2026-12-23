@@ -782,6 +782,8 @@ struct Workers {
     /// A protected LTP source keeps one admission connection per generation.
     #[cfg(any(feature = "ltp", feature = "epp"))]
     admission: Option<std::sync::Arc<Mutex<Option<Store>>>>,
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    dispatches: Option<std::sync::Arc<secure_epp::Dispatches>>,
     /// Prevent a busy passive peer from extending shutdown with new admissions.
     #[cfg(feature = "tcpcl")]
     stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,

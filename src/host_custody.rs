@@ -414,6 +414,31 @@ impl Store {
         selected.transpose()
     }
 
+    /// Reserve a bounded prefix for sequential protected source sessions.
+    /// Reduce the prefix on memory pressure, never bypass the head.
+    pub fn ltp_prefix(&self, now: u64, limit: usize) -> rusqlite::Result<Vec<QueuedFrame>> {
+        let mut out = Vec::new();
+        let mut error = None;
+        if limit > 0 {
+            self.visit_eligible_ref(now, |_, frame| {
+                match QueuedFrame::copy(frame, true) {
+                    Ok(owned) => out.push(owned),
+                    Err(e) => {
+                        error = Some(e);
+                        return false;
+                    }
+                }
+                out.len() < limit.min(8)
+            })?;
+        }
+        if out.is_empty() {
+            if let Some(e) = error {
+                return Err(e);
+            }
+        }
+        Ok(out)
+    }
+
     /// Return only the validated subject ID and immutable digest. A custody
     /// signal can retire even a very large subject without copying its payload.
     pub fn matching_subject(
@@ -611,23 +636,72 @@ impl Store {
         wait: Duration,
         protected: Option<&[u8]>,
     ) -> io::Result<bool> {
-        let key = id(frame)?;
-        if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256)) {
-            return Err(invalid("invalid protected retry length"));
+        self.arm_group(&[(frame, protected)], peer, now, due, wait, false)
+    }
+
+    /// Pin up to eight serial LTP offers under one FULL commit. Staged peer
+    /// bindings cannot authorize release until dispatch. Failure to arm any
+    /// exact subject rolls back the entire prefix.
+    pub fn stage_ltp(
+        &self,
+        offers: &[(&[u8], &[u8])],
+        peer: &str,
+        now: u64,
+        due: u64,
+        wait: Duration,
+    ) -> io::Result<bool> {
+        if !(1..=8).contains(&offers.len()) || peer.is_empty() || due <= now {
+            return Err(invalid("invalid LTP group"));
+        }
+        let group: Vec<_> = offers.iter().map(|&(f, w)| (f, Some(w))).collect();
+        self.arm_group(&group, Some(peer), now, due, wait, true)
+    }
+
+    fn arm_group(
+        &self,
+        group: &[(&[u8], Option<&[u8]>)],
+        peer: Option<&str>,
+        now: u64,
+        due: u64,
+        wait: Duration,
+        staged: bool,
+    ) -> io::Result<bool> {
+        for &(frame, protected) in group {
+            id(frame)?;
+            if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256))
+            {
+                return Err(invalid("invalid protected retry length"));
+            }
         }
         // Compile the hot statements before taking the single WAL writer.
         // Keep the full byte comparison in ARM_RETRY. A stale selection with
         // the right ID must never authorize a different pending frame.
         let prepare = |sql| self.0.prepare_cached(sql).map_err(io::Error::other);
-        let mut arm = prepare(ARM_RETRY)?;
-        let mut pin = protected
+        let mut arm = prepare(if staged {
+            // Group only fresh offers. Never overwrite a retry selected by
+            // another worker or reactivate an already offered frame.
+            "INSERT OR IGNORE INTO custody_retry(id,due_ms)
+             SELECT id,?2 FROM records WHERE id=?1 AND frame=?3 AND ?2>?4
+             AND NOT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1)
+             AND NOT EXISTS(SELECT 1 FROM custody_offer_peers WHERE id=?1)"
+        } else {
+            ARM_RETRY
+        })?;
+        let mut pin = group[0]
+            .1
             .map(|_| prepare("INSERT OR IGNORE INTO custody_protected_wire(id,wire) VALUES (?,?)"))
             .transpose()?;
         let mut check = prepare(
             "SELECT EXISTS(SELECT 1 FROM custody_protected_wire WHERE id=?1 AND wire IS NOT ?2)",
         )?;
         let mut record = peer
-            .map(|_| prepare("INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)"))
+            .map(|_| {
+                prepare(if staged {
+                    "INSERT OR REPLACE INTO ltp_staged(id,peer) VALUES(?,?)"
+                } else {
+                    "INSERT OR IGNORE INTO custody_offer_peers(id,peer) VALUES(?,?)"
+                })
+            })
             .transpose()?;
         let bounded = wait < WRITE_TIMEOUT;
         if bounded {
@@ -647,11 +721,15 @@ impl Store {
                 io::Error::other(err)
             }
         })?;
-        let armed = arm
-            .execute(params![key, due, frame, now])
-            .map_err(io::Error::other)?
-            != 0;
-        if armed {
+        for &(frame, protected) in group {
+            let key = id(frame)?;
+            if arm
+                .execute(params![key, due, frame, now])
+                .map_err(io::Error::other)?
+                == 0
+            {
+                return Ok(false);
+            }
             if let (Some(stmt), Some(wire)) = (&mut pin, protected) {
                 stmt.execute(params![key, wire]).map_err(io::Error::other)?;
             }
@@ -666,7 +744,57 @@ impl Store {
             }
         }
         tx.commit().map_err(io::Error::other)?;
-        Ok(armed)
+        Ok(true)
+    }
+
+    /// Create the staging table only on a burst-enabled LTP source. Interrupted
+    /// offers retain their retry and exact image but no new CCS authority.
+    pub fn enable_ltp_staging(&self) -> rusqlite::Result<()> {
+        self.0.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ltp_staged (
+                id BLOB PRIMARY KEY, peer TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS clear_ltp_stage AFTER UPDATE OF frame ON records
+                WHEN NEW.frame IS NULL BEGIN DELETE FROM ltp_staged WHERE id=NEW.id; END;",
+        )
+    }
+
+    /// Publish only the actually dispatched prefix. Compare the immutable
+    /// digest and staged peer, and date each retry from its own dispatch.
+    pub fn publish_ltp(&self, peer: &str, sent: &[([u8; 16], [u8; 32], u64)]) -> io::Result<()> {
+        if sent.is_empty() {
+            return Ok(());
+        }
+        if sent.len() > 8 {
+            return Err(invalid("oversize dispatch list"));
+        }
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        let mut publish = self
+            .0
+            .prepare_cached(
+                "INSERT OR IGNORE INTO custody_offer_peers(id,peer)
+             SELECT id,peer FROM ltp_staged JOIN records USING(id)
+             WHERE id=? AND peer=? AND digest=? AND frame IS NOT NULL",
+            )
+            .map_err(io::Error::other)?;
+        for (key, digest, due) in sent {
+            if publish
+                .execute(params![key, peer, digest])
+                .map_err(io::Error::other)?
+                != 0
+            {
+                tx.execute(
+                    "UPDATE custody_retry SET due_ms=? WHERE id=?",
+                    params![due, key],
+                )
+                .map_err(io::Error::other)?;
+                tx.execute("DELETE FROM ltp_staged WHERE id=?", [key])
+                    .map_err(io::Error::other)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)
     }
 
     /// Read only pending subjects previously offered to the signaling peer.
@@ -687,6 +815,29 @@ impl Store {
             }
         }
         Ok(None)
+    }
+
+    /// Recheck the precise image, scheduled attempt and immutable frame
+    /// before each staged handoff. No SQLite state spans a socket operation.
+    pub fn staged_ltp_pending(
+        &self,
+        frame: &[u8],
+        peer: &str,
+        wire: &[u8],
+        due: u64,
+    ) -> io::Result<bool> {
+        self.0
+            .prepare_cached(
+                "SELECT EXISTS(
+            SELECT 1 FROM records JOIN ltp_staged USING(id)
+            JOIN custody_retry USING(id) JOIN custody_protected_wire USING(id)
+            WHERE id=? AND frame=? AND peer=? AND wire=? AND due_ms=?)",
+            )
+            .map_err(io::Error::other)?
+            .query_row(params![id(frame)?, frame, peer, wire, due], |row| {
+                row.get(0)
+            })
+            .map_err(io::Error::other)
     }
 
     /// Recheck a queued selection after taking a contact's in-flight reservation.
@@ -1683,6 +1834,98 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_ltp_is_atomic_and_not_release_authority_after_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "ltp-stage-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("db");
+        let db = Store::open(&path).unwrap();
+        db.enable_ltp_staging().unwrap();
+        let a = [1; 17];
+        let b = [2; 17];
+        let group: [(&[u8], &[u8]); 2] = [(&a, b"cipher1"), (&b, b"cipher2")];
+        let peer = "ipn:50.0";
+        db.accept(&a).unwrap();
+        // One stale selection rolls back every pin and retry.
+        assert!(!db.stage_ltp(&group, peer, 10, 1010, WRITE_TIMEOUT).unwrap());
+        assert!(db.protected_retry(&a).unwrap().is_none());
+        assert!(db.next_retry_after(0).unwrap().is_none());
+        db.accept(&b).unwrap();
+        assert!(db.stage_ltp(&group, peer, 10, 1010, WRITE_TIMEOUT).unwrap());
+        drop(db);
+        let db = Store::open(&path).unwrap();
+        db.enable_ltp_staging().unwrap();
+        assert_eq!(db.ltp_prefix(1009, 8).unwrap().len(), 0);
+        assert_eq!(db.ltp_prefix(1010, 8).unwrap().len(), 2);
+        assert!(db.staged_ltp_pending(&a, peer, b"cipher1", 1010).unwrap());
+        assert!(!db.staged_ltp_pending(&a, peer, b"cipher2", 1010).unwrap());
+        assert!(!db.staged_ltp_pending(&a, peer, b"cipher1", 1011).unwrap());
+        assert!(!db
+            .stage_ltp(&group, peer, 1011, 2011, WRITE_TIMEOUT)
+            .unwrap());
+        let dispatched = ([1; 16], bpsec_crypto::sha256(&a), 1020);
+        db.publish_ltp("ipn:20.0", &[dispatched]).unwrap();
+        db.publish_ltp(peer, &[([1; 16], [0; 32], 1020)]).unwrap();
+        db.release_matching_offers(peer, |_| true).unwrap();
+        assert!(db.is_pending(&a).unwrap() && db.is_pending(&b).unwrap());
+        db.publish_ltp(peer, &[dispatched]).unwrap();
+        assert_eq!(db.ltp_prefix(1010, 8).unwrap().len(), 1);
+        db.release_matching_offers(peer, |_| true).unwrap();
+        assert!(!db.is_pending(&a).unwrap() && db.is_pending(&b).unwrap());
+        assert_eq!(db.protected_retry(&b).unwrap().unwrap(), b"cipher2");
+        assert!(db
+            .arm_transmission(&b, Some(peer), 1010, 2010, WRITE_TIMEOUT, Some(b"cipher2"))
+            .unwrap());
+        db.release_matching_offers(peer, |_| true).unwrap();
+        assert!(db.oldest().unwrap().is_none());
+        assert_eq!(
+            db.0.query_row("SELECT count(*) FROM ltp_staged", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ltp_group_respects_bounds_and_publication_rollback() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        db.enable_ltp_staging().unwrap();
+        let frames: Vec<_> = (1..=9u8).map(|n| [n; 17]).collect();
+        for f in &frames {
+            db.accept(f).unwrap();
+        }
+        assert_eq!(db.ltp_prefix(1, usize::MAX).unwrap().len(), 8);
+        let offers: Vec<_> = frames
+            .iter()
+            .map(|f| (f.as_slice(), b"image".as_slice()))
+            .collect();
+        let peer = "ipn:50.0";
+        assert!(db.stage_ltp(&offers, peer, 1, 1001, WRITE_TIMEOUT).is_err());
+        assert!(db
+            .stage_ltp(&offers[..2], peer, 1, 1001, WRITE_TIMEOUT)
+            .unwrap());
+        db.0.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON custody_offer_peers
+            WHEN NEW.id=x'02020202020202020202020202020202' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        let sent: Vec<_> = frames[..2]
+            .iter()
+            .map(|f| ([f[0]; 16], bpsec_crypto::sha256(f), 1003))
+            .collect();
+        assert!(db.publish_ltp(peer, &sent).is_err());
+        assert!(db.oldest_offered_match(peer, |_| true).unwrap().is_none());
+        assert!(db
+            .staged_ltp_pending(&frames[0], peer, b"image", 1001)
+            .unwrap());
+    }
 
     #[test]
     fn failed_local_build_or_insert_does_not_publish_a_sequence() {

@@ -82,12 +82,31 @@ impl Outbound {
         _stop: &mpsc::Receiver<()>,
         _stopping: &mut bool,
     ) -> io::Result<()> {
+        self.submit_started(wire, _stop, _stopping, || {})
+    }
+
+    pub(super) fn submit_started(
+        &self,
+        wire: &[u8],
+        _stop: &mpsc::Receiver<()>,
+        _stopping: &mut bool,
+        started: impl FnOnce(),
+    ) -> io::Result<()> {
         match self {
             #[cfg(feature = "epp")]
-            Self::Direct(link) => link.send(wire),
+            Self::Direct(link) => {
+                link.send(wire)?;
+                started();
+                Ok(())
+            }
             #[cfg(feature = "ltp")]
-            Self::Reliable(peer, engine, epp, options) => {
-                ltp::transfer(*peer, *engine, wire, *epp, *options, || {
+            Self::Reliable(peer, engine, epp, options) => ltp::transfer_started(
+                *peer,
+                *engine,
+                wire,
+                *epp,
+                *options,
+                || {
                     if !matches!(_stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                         *_stopping = true;
                         ltp::Availability::Stop
@@ -96,8 +115,9 @@ impl Outbound {
                     } else {
                         ltp::Availability::Paused
                     }
-                })
-            }
+                },
+                started,
+            ),
         }
     }
 }

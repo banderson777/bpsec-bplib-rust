@@ -231,7 +231,7 @@ fn send_via(
         wire,
         options,
         || Availability::Open,
-        false,
+        None::<fn()>,
     )
 }
 
@@ -285,6 +285,20 @@ pub fn transfer(
     options: Options,
     gate: impl FnMut() -> Availability,
 ) -> io::Result<()> {
+    transfer_started(peer, engine, wire, epp, options, gate, || {})
+}
+
+/// Notify a managed source once, immediately after its first successful
+/// data send. A blocked or cancelled session with no bytes sent stays staged.
+pub fn transfer_started(
+    peer: SocketAddrV4,
+    engine: u64,
+    wire: &[u8],
+    epp: bool,
+    options: Options,
+    gate: impl FnMut() -> Availability,
+    started: impl FnOnce(),
+) -> io::Result<()> {
     let link = if epp {
         #[cfg(feature = "epp")]
         {
@@ -297,7 +311,7 @@ pub fn transfer(
     } else {
         Link::Raw
     };
-    exchange(link, peer, engine, wire, options, gate, true)
+    exchange(link, peer, engine, wire, options, gate, Some(started))
 }
 
 /// Wait for an available contact, excluding only time spent in a known
@@ -380,8 +394,9 @@ fn exchange(
     wire: &[u8],
     options: Options,
     mut gate: impl FnMut() -> Availability,
-    cancel: bool,
+    mut started: Option<impl FnOnce()>,
 ) -> io::Result<()> {
+    let cancel = started.is_some();
     let o = options.resolve()?;
     if engine == 0
         || peer.port() == 0
@@ -435,6 +450,9 @@ fn exchange(
                 packet = link.packet(data)?;
                 check(&mut gate)?;
                 socket.send(&packet)?;
+                if let Some(notify) = started.take() {
+                    notify();
+                }
                 cp = start..end;
             }
         }
@@ -1008,7 +1026,7 @@ mod tests {
     fn stopped_during_blackout() {
         let start = Instant::now();
         let mut calls = 0;
-        let result = transfer(
+        let result = transfer_started(
             SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40123),
             1,
             &[42],
@@ -1025,6 +1043,7 @@ mod tests {
                     Availability::Stop
                 }
             },
+            || panic!("cancelled before sending"),
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert!(start.elapsed() < Duration::from_secs(1));

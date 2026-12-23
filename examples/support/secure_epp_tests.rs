@@ -602,3 +602,71 @@ fn only_default_source_bursts_credit_elapsed_work() {
     assert_eq!(after_success(ms, 0, Some(ms / 2)), ms / 2);
     assert_eq!(after_success(ms, 0, Some(ms * 8)), Duration::ZERO);
 }
+
+/// Simulate a shutdown before the second session sends. A fresh signed
+/// acceptance for the unsent tail must not release its pinned frame.
+#[test]
+fn interrupted_burst_only_authorizes_started_sessions() {
+    let store = Store::open(":memory:".as_ref()).unwrap();
+    store.enable_ltp_staging().unwrap();
+    let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+    let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+    let now = dtn_now_ms().unwrap();
+    let local = Ipn(10, 0);
+    let peer = Ipn(50, 0);
+    let p = Plan {
+        role: Role::Source,
+        source: Ipn(10, 1),
+        dest: Ipn(50, 1),
+        local,
+        upstream: None,
+        downstream: Some(peer),
+    };
+    let mut inputs = Vec::new();
+    for sequence in 1..=3 {
+        let ct = CustodyTransfer {
+            admin: local,
+            sequence_id: 1,
+            sequence_number: sequence,
+        };
+        let b = Bundle {
+            destination: p.dest,
+            source: p.source,
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: now,
+            sequence,
+            lifetime_ms: 300_000,
+            payload: b"mission data",
+        };
+        let frame = incoming_frame(&b.encode_with_custody_crc32c(ct));
+        store.accept(&frame).unwrap();
+        inputs.push((frame, ct));
+    }
+    let dispatched = Dispatches::default();
+    let burst = SourceBurst {
+        store: &store,
+        plan: &p,
+        secret: &key,
+        dispatched: &dispatched,
+        retry: 1000,
+    };
+    let mut calls = 0;
+    let result = burst.send(now, 8, |wire, entry| {
+        calls += 1;
+        assert_eq!(store.protected_retry(&inputs[calls - 1].0)?.unwrap(), wire);
+        if calls == 2 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        dispatched.0.lock().unwrap().push(entry);
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert_eq!(calls, 2);
+    for (i, (frame, ct)) in inputs.iter().enumerate() {
+        let ack = custody_reply(peer, *ct, p.dest, now, 7, true).unwrap();
+        let signed = add_payload_bib_with_scope(&ack, &mac, peer, IntegrityScope::FULL).unwrap();
+        signal(&store, &p, &mac, &signed, now).unwrap();
+        assert_eq!(store.is_pending(frame).unwrap(), i != 0);
+        assert_eq!(store.protected_retry(frame).unwrap().is_some(), i != 0);
+    }
+}

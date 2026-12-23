@@ -86,9 +86,43 @@ for expiry, retry scheduling and signal freshness. The contact gate
 still applies before arming.
 
 This trades some admission latency for progress by waiting senders
-and receipt handlers. There is still a FULL commit for each admission
-and another for the offer. No payload, key or additional batch of
-pending frames is stored in the FIFO.
+and receipt handlers. Each admission still has a FULL commit.
+The FIFO contains no payloads or keys.
+
+### Durable source bursts
+
+On protected LTP sources with zero configured one-way propagation,
+default pacing and a BP retry of at least 1,000 ms, the worker stages
+two to eight eligible first offers in one SQLite FULL transaction.
+The bound is the remaining space in the current eight-session burst.
+Each frame uses a normal outbound memory reservation. An unavailable
+reservation shortens the prefix. Single offers, retransmissions,
+explicit pacing, shorter retries, nonzero propagation, relays and
+direct EPP use individual commits.
+
+The group transaction checks each exact frame and pins its protected
+image, retry and intended peer. A stale member rolls the group back.
+The new `ltp_staged` table holds provisional peer bindings. These
+cannot satisfy a CCS. The worker rechecks the clock, contact, lifetime,
+current frame, ciphertext, peer and retry before each serial handoff.
+A successful first data send records the ID, digest and individual retry
+deadline in the current egress generation. No notification occurs on
+cancellation before sending. The sender publishes the started prefix
+at the end of the burst. A concurrently verified CCS also publishes
+started entries before matching. Each publication rechecks the staged
+peer and digest in a transaction. Only the published peer association
+can authorize custody release.
+
+A crash or interrupted burst can leave provisional entries with the
+original group deadline. If the volatile notification is lost, a late
+CCS alone cannot release such an entry. At the deadline the ordinary
+retry path authenticates the pinned image and arms the individual
+offer. An interruption may therefore cause a duplicate transfer.
+Normal release and expiry remove provisional state. The extra table
+and cleanup trigger are created automatically on a burst-enabled
+source. No manual database conversion is needed.
+
+See the [sync measurements, safeguards and test procedure](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-ltp-gaps.md).
 
 ### Custody release
 
