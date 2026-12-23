@@ -8,7 +8,7 @@ use bpsec_bplib_rust::{
 };
 use std::{
     env, fs, io,
-    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -20,6 +20,7 @@ const WAIT: Duration = Duration::from_secs(30);
 /// One native adapter per side of a test process.
 enum Link {
     Files,
+    Datagram(UdpSocket),
     Stcp(TcpStream),
     Ion(TcpStream),
     Tcp(Box<dyn Transport>, SessionInit),
@@ -41,6 +42,14 @@ fn open(mode: &str, node: u16, base: u16, active: bool) -> io::Result<Link> {
     let addr = |p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p);
     let link = match mode {
         "file" => Link::Files,
+        "udp" => {
+            let socket = UdpSocket::bind(addr(if active { 0 } else { port }))?;
+            if active {
+                socket.connect(addr(port))?;
+            }
+            socket.set_read_timeout(Some(WAIT))?;
+            Link::Datagram(socket)
+        }
         "epp" => {
             let (a, b) = if active {
                 (port - 1, port)
@@ -117,6 +126,15 @@ impl Link {
                 Ok(())
             };
             let received = match self {
+                Self::Datagram(socket) => {
+                    let mut bytes = vec![0; LIMIT + 1];
+                    let size = socket.recv(&mut bytes)?;
+                    if !(1..=LIMIT).contains(&size) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    bytes.truncate(size);
+                    return Ok(bytes);
+                }
                 Self::Files => return fs::read(format!("input-{i}")),
                 Self::Ion(socket) => {
                     let mut reader =
@@ -142,6 +160,12 @@ impl Link {
     /// Wait for a complete LTP report or TCPCL transfer ACK where applicable.
     fn send(&mut self, i: usize, wire: &[u8]) -> io::Result<()> {
         match self {
+            Self::Datagram(socket) => {
+                if socket.send(wire)? != wire.len() {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                Ok(())
+            }
             Self::Files => fs::write(format!("output-{i}"), wire),
             Self::Stcp(socket) => write_stcp_frame(socket, wire, LIMIT),
             Self::Tcp(socket, peer) => send_bundle(socket, peer, i as u64 + 1, 512, wire),
@@ -197,7 +221,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 wire = p.protect(&wire)?;
             }
         }
-        fs::write(format!("wire-{i}"), &wire)?;
+        if service != "relay" {
+            fs::write(format!("wire-{i}"), &wire)?;
+        }
         if let Some(p) = &profile {
             if node == 50 {
                 wire = p.accept(&wire)?;
