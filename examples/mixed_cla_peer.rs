@@ -17,6 +17,18 @@ use std::{
 const LIMIT: usize = 17_000;
 const WAIT: Duration = Duration::from_secs(30);
 
+/// Reject malformed resource limits before announcing readiness.
+fn setting(name: &str, fallback: usize, limit: usize) -> io::Result<usize> {
+    let Some(raw) = env::var_os(name) else {
+        return Ok(fallback);
+    };
+    raw.to_str()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| (1..=limit).contains(n))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, name.to_owned()))
+}
+
 /// One native adapter per side of a test process.
 enum Link {
     Files,
@@ -25,7 +37,7 @@ enum Link {
     Ion(TcpStream),
     Tcp(Box<dyn Transport>, SessionInit),
     Packet(epp::Channel),
-    Receiver(ltp::Receiver),
+    Receiver(ltp::Receiver, usize, Duration),
     Sender(SocketAddrV4, u64, bool),
 }
 
@@ -65,7 +77,16 @@ fn open(mode: &str, node: u16, base: u16, active: bool) -> io::Result<Link> {
             } else {
                 ltp::Receiver::bind
             };
-            Link::Receiver(bind(addr(port), Ipv4Addr::LOCALHOST, peer.into())?)
+            let mut rx = bind(addr(port), Ipv4Addr::LOCALHOST, peer.into())?;
+            rx.configure(ltp::Options {
+                sessions: setting("BPLTP_RX_SESSIONS", 2, 16)?,
+                ..Default::default()
+            })?;
+            Link::Receiver(
+                rx,
+                setting("BPLTP_RX_BUDGET", 32, 32)?,
+                Duration::from_millis(setting("BPLTP_RX_WAIT_MS", 1000, 30000)? as u64),
+            )
         }
         "stcp" | "v4" | "tls" => {
             let stream = if active {
@@ -146,7 +167,13 @@ impl Link {
                     return receive_bundle(socket, local, LIMIT).map(|(_, data)| data)
                 }
                 Self::Packet(channel) => channel.poll(&mut buffer, admit)?,
-                Self::Receiver(rx) => rx.poll(admit)?,
+                Self::Receiver(rx, budget, cap) => {
+                    if rx.poll_limited(*budget, admit)? {
+                        return Ok(wire);
+                    }
+                    rx.wait_readable((*cap).min(end.saturating_duration_since(Instant::now())))?;
+                    continue;
+                }
                 Self::Sender(..) => unreachable!(),
             };
             if received {
@@ -174,7 +201,7 @@ impl Link {
                 let send = if *wrapped { ltp::send_epp } else { ltp::send };
                 send(*peer, *engine, wire, Duration::from_secs(1))
             }
-            Self::Receiver(_) | Self::Ion(_) => unreachable!(),
+            Self::Receiver(..) | Self::Ion(_) => unreachable!(),
         }
     }
 }

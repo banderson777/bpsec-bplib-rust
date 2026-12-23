@@ -8,6 +8,55 @@ out by default. Compiling it in adds a transport choice. Existing TCPCL,
 STCP and contact selections stay in effect until LTP is selected explicitly.
 No HDTN, ION or external LTP engine is required.
 
+## Event-driven LTP reception
+
+The Linux mixed CLA peers use socket readiness on LTP/UDP and LTP
+inside EPP. After an empty poll the receiver sleeps until input, an
+earlier report retry or incomplete-session expiry, or its configured
+wait limit. Each receive still has a 30-second outer deadline. Arrival
+wakes the receiver immediately even with a long wait limit. Acknowledgments,
+duplicates and rejected input all consume the work budget. Processing
+stops at the first complete block so local admission still precedes
+a positive report. The one-second transfer timer is independent of
+the receive wait.
+
+| Peer environment setting | Driver flag | Range | Default | Effect |
+| --- | --- | ---: | ---: | --- |
+| `BPLTP_RX_BUDGET` | `--rx-budget` | 1–32 | 32 | Maximum datagrams processed per poll |
+| `BPLTP_RX_SESSIONS` | `--rx-sessions` | 1–16 | 2 | Concurrent incomplete blocks and retained receipts per induct |
+| `BPLTP_RX_WAIT_MS` | `--rx-wait-ms` | 1–30,000 | 1,000 | Maximum idle wait in milliseconds |
+
+Set these decimal values on the receiving `mixed_cla_peer` process.
+The integration repository's `demo/compare_relays.py` passes its flag
+values explicitly, overriding the inherited environment. Invalid
+values fail startup. Other callers choose the library limits directly.
+Existing nonblocking and fixed 32-datagram APIs remain available.
+
+For one serial sender on a constrained platform, try a budget and
+session count of one with a 30,000 ms wait. This minimizes work per
+call and idle wakeups. It returns more often under load, and a single
+incomplete block can occupy the only slot. Increasing the session limit
+allows more overlapping work and retains completed receipts longer.
+Size it against actual memory and concurrency. These limits do not
+impose a sustained CPU quota. Schedule other work between bounded
+calls when sharing a task. Avoid holding an application lock across
+a wait. Shorten the cap for application deadlines or shutdown needs.
+
+For a single owner, set `Options.sessions` with `Receiver::configure`
+before traffic starts. Call `Receiver::poll_limited` with a budget and
+the same admission callback used for `poll`. On `Ok(false)`, use
+`Receiver::wait_readable` on Unix with the remaining time cap and loop
+after either boolean result. Propagate errors. Handle contact suspension
+separately since a paused receiver cannot process queued data. The
+library waits without consuming datagrams or calling admission.
+Deadline calculations use the configured retry and inactivity policy.
+
+Run `cargo test --locked --features ltp,epp --lib ltp::` for loopback
+coverage, including the one-datagram budget, invalid limits, suspension
+and a report retry without new traffic. The
+[AlmaLinux comparison](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma-ltp-events.md)
+covers both relay implementations.
+
 ## Wire profile and deployment limits
 
 Both implementations implement the same subset of

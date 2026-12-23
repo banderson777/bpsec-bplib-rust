@@ -665,12 +665,59 @@ impl Receiver {
         }
     }
 
+    /// Sleep until input, a report retry, partial-session expiry or the caller's cap.
+    /// Re-poll after either readiness (true) or timeout/interruption (false).
+    /// Intended for a single owner. Do not hold an application lock while waiting.
+    #[cfg(unix)]
+    pub fn wait_readable(&self, mut wait: Duration) -> io::Result<bool> {
+        use std::os::fd::AsRawFd;
+        if self.paused.is_some() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let o = self.options;
+        let ttl = self.idle_ttl();
+        let retry = Duration::from_millis(o.report_ms.into());
+        for b in &self.blocks {
+            if !b.admitted {
+                wait = wait.min(ttl.saturating_sub(b.touched.elapsed()));
+            }
+            if let Some(r) = &b.reply {
+                if r.remaining > 0 {
+                    wait = wait.min(retry.saturating_sub(r.sent.elapsed()));
+                }
+            }
+        }
+        let mut fd = libc::pollfd {
+            fd: self.socket.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+        // SAFETY: one initialized pollfd, and self keeps its socket alive.
+        if unsafe { libc::poll(&mut fd, 1, ms) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        if fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err(io::Error::other("LTP socket poll error"));
+        }
+        Ok(fd.revents & libc::POLLIN != 0)
+    }
+
+    fn idle_ttl(&self) -> Duration {
+        let o = self.options;
+        Duration::from_millis(
+            u64::from(o.checkpoint_ms + o.report_ms) * u64::from(o.max_retries + 2),
+        )
+    }
+
     /// Service unacknowledged reports and reclaim abandoned partial sessions.
     fn maintain(&mut self) -> io::Result<()> {
         let o = self.options;
-        let ttl = Duration::from_millis(
-            u64::from(o.checkpoint_ms + o.report_ms) * u64::from(o.max_retries + 2),
-        );
+        let ttl = self.idle_ttl();
         let mut i = 0;
         while i < self.blocks.len() {
             let b = &mut self.blocks[i];
@@ -707,11 +754,21 @@ impl Receiver {
     /// Drain at most 32 queued datagrams, including control and rejected
     /// input. Stop at the first admitted block, error, or empty socket.
     /// As with [Self::poll], admission runs at most once per call.
-    pub fn poll_burst(
+    pub fn poll_burst(&mut self, admit: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+        self.poll_limited(32, admit)
+    }
+
+    /// Process 1..=32 datagrams at most, counting even rejected input.
+    /// Stop on the first admission, error or empty socket.
+    pub fn poll_limited(
         &mut self,
+        budget: usize,
         mut admit: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<bool> {
-        for _ in 0..32 {
+        if !(1..=32).contains(&budget) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        for _ in 0..budget {
             let Some((n, source)) = self.next_datagram()? else {
                 break;
             };
@@ -941,6 +998,48 @@ mod tests {
         ] {
             assert_eq!(decode(invalid), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn limited_readiness_and_retry() {
+        let bind = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let mut rx = Receiver::bind(bind, Ipv4Addr::LOCALHOST, 1).unwrap();
+        rx.configure(Options {
+            report_ms: 30,
+            sessions: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let peer = UdpSocket::bind(bind).unwrap();
+        peer.connect(rx.local_addr().unwrap()).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert!(!rx.wait_readable(Duration::from_millis(2)).unwrap());
+        rx.set_available(false);
+        assert!(rx.wait_readable(Duration::ZERO).is_err());
+        rx.set_available(true);
+        peer.send(&[]).unwrap();
+        peer.send(&[3, 1, 2, 0, 1, 0, 1, 1, 0, 4]).unwrap();
+        for budget in [0, 33] {
+            assert!(rx.poll_limited(budget, |_| panic!()).is_err());
+        }
+        assert!(!rx.poll_limited(1, |_| panic!()).unwrap());
+        assert!(rx.wait_readable(Duration::from_secs(1)).unwrap());
+        assert!(rx
+            .poll_limited(1, |block| {
+                assert_eq!(block, &[4]);
+                Ok(())
+            })
+            .unwrap());
+        let mut first = [0u8; 100];
+        let n = peer.recv(&mut first).unwrap();
+        let start = Instant::now();
+        assert!(!rx.wait_readable(Duration::from_secs(4)).unwrap());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(!rx.poll_limited(2, |_| panic!()).unwrap());
+        let mut retry = [0u8; 100];
+        assert_eq!(peer.recv(&mut retry).unwrap(), n);
+        assert_eq!(first, retry);
     }
 
     #[test]
