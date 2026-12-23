@@ -112,14 +112,14 @@ pub(super) enum Inbound {
 
 impl Inbound {
     /// Pass complete BP SDUs to the same durable admission path.
-    pub(super) fn poll(&mut self, admit: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+    pub(super) fn poll(&mut self, admit: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<bool> {
         match self {
             #[cfg(feature = "epp")]
             Self::Direct(link, buf) => link.poll(buf, admit),
             #[cfg(feature = "ltp")]
             Self::Reliable(rx) => {
                 rx.set_available(contact_open(PRIMARY_CONTACT));
-                rx.poll(admit)
+                rx.poll_burst(admit)
             }
         }
     }

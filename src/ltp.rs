@@ -680,14 +680,47 @@ impl Receiver {
     /// Consume one segment. Only a complete, locally admitted block earns
     /// a full positive report. No admission callback runs on replay.
     pub fn poll(&mut self, admit: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+        match self.next_datagram()? {
+            Some((n, source)) => self.process_datagram(n, source, admit),
+            None => Ok(false),
+        }
+    }
+
+    /// Drain at most 32 queued datagrams, including control and rejected
+    /// input. Stop at the first admitted block, error, or empty socket.
+    /// As with [Self::poll], admission runs at most once per call.
+    pub fn poll_burst(
+        &mut self,
+        mut admit: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        for _ in 0..32 {
+            let Some((n, source)) = self.next_datagram()? else {
+                break;
+            };
+            if self.process_datagram(n, source, &mut admit)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn next_datagram(&mut self) -> io::Result<Option<(usize, SocketAddr)>> {
         if self.paused.is_some() {
-            return Ok(false);
+            return Ok(None);
         }
         self.maintain()?;
-        let (n, source) = match self.socket.recv_from(&mut self.buffer) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-            other => other?,
-        };
+        match self.socket.recv_from(&mut self.buffer) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
+    fn process_datagram(
+        &mut self,
+        n: usize,
+        source: SocketAddr,
+        admit: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
         let (ip, engine) = self.expected;
         if source.ip() != ip || n >= self.buffer.len() {
             return Ok(false);
@@ -890,6 +923,52 @@ mod tests {
         ] {
             assert_eq!(decode(invalid), None);
         }
+    }
+
+    #[test]
+    fn burst_bounds_work_and_stops_at_each_admission() {
+        let bind = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+        let mut rx = Receiver::bind(bind, Ipv4Addr::LOCALHOST, 1).unwrap();
+        let peer = UdpSocket::bind(bind).unwrap();
+        peer.connect(rx.local_addr().unwrap()).unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let data = [0, 1, 2, 0, 1, 0, 2, 1, 2];
+        let checkpoint = [3, 1, 2, 0, 1, 2, 1, 1, 0, 3];
+        peer.send(&[]).unwrap();
+        for _ in 0..30 {
+            peer.send(&[127]).unwrap();
+        }
+        peer.send(&data).unwrap();
+        peer.send(&checkpoint).unwrap();
+        peer.send(&checkpoint).unwrap();
+        peer.send(&[3, 1, 3, 0, 1, 0, 1, 1, 0, 4]).unwrap();
+        rx.set_available(false);
+        assert!(!rx.poll_burst(|_| panic!()).unwrap());
+        rx.set_available(true);
+        assert!(!rx.poll_burst(|_| panic!("exceeded 32 datagrams")).unwrap());
+        let rejected = rx
+            .poll_burst(|_| Err(io::ErrorKind::WouldBlock.into()))
+            .unwrap_err();
+        assert_eq!(rejected.kind(), io::ErrorKind::WouldBlock);
+        let mut report = [0; 96];
+        assert!(matches!(
+            peer.recv(&mut report).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ));
+        for expected in [&[1, 2, 3][..], &[4]] {
+            assert!(rx
+                .poll_burst(|block| {
+                    assert_eq!(block, expected);
+                    Ok(())
+                })
+                .unwrap());
+            assert!(peer.recv(&mut report).unwrap() > 0);
+            assert_eq!(report[0], REPORT);
+        }
+        peer.send(&checkpoint).unwrap();
+        assert!(!rx.poll_burst(|_| panic!("replayed admission")).unwrap());
+        assert!(peer.recv(&mut report).unwrap() > 0);
     }
 
     /// Pin partial sessions to the original UDP port. A conflicting duplicate

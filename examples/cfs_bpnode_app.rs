@@ -247,9 +247,6 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
     let Ok(store) = Store::open(std::path::Path::new("rust-bpnode.db")) else {
         return false;
     };
-    let Ok(sequence) = store.reserve_bundle_sequence() else {
-        return false;
-    };
     let Some(creation_time_ms) = dtn_now_ms() else {
         return false;
     };
@@ -278,27 +275,31 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
     } else {
         max_wire
     };
-    let bundle = Bundle {
+    let mut bundle = Bundle {
         destination: Ipn(dest, 1),
         source: Ipn(source, 1),
         report_to: Some(Ipn(report_to, 0)),
         creation_time_ms,
-        sequence,
+        sequence: 0,
         lifetime_ms,
         payload: unsafe { std::slice::from_raw_parts(data, len) },
     };
-    let admit = || {
+    let mut admit = || {
         #[cfg(any(feature = "ltp", feature = "epp"))]
         if protected_packet() {
-            return secure_epp::admit(&store, &bundle);
+            return secure_epp::admit(&store, &mut bundle);
         }
-        flight_ingress::admit_bounded(&store, &bundle, max_wire)
+        bundle.sequence = store
+            .reserve_bundle_sequence()
+            .map_err(std::io::Error::other)?;
+        flight_ingress::admit_bounded(&store, &bundle, max_wire)?;
+        Ok::<u64, std::io::Error>(bundle.sequence)
     };
-    let accepted = admit().is_ok();
-    if accepted {
-        events::SEND.notify();
-    }
-    if accepted && !identity.is_null() {
+    let Ok(sequence) = admit() else {
+        return false;
+    };
+    events::SEND.notify();
+    if !identity.is_null() {
         unsafe {
             identity.write(BundleIdentity {
                 source_node: source,
@@ -308,7 +309,7 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
             });
         }
     }
-    accepted
+    true
 }
 
 use std::{
@@ -2217,40 +2218,32 @@ fn apply_transit_ccs(
     now: u64,
 ) -> std::io::Result<()> {
     use bpsec_bplib_rust::{bpsec::custody_transfer, custody::confirms_acceptance_at};
-    use std::io;
 
     let signals = current_custody_signals(wire, downstream, local, now)?;
     let scope = scope.into();
     let peer = format!("ipn:{}.0", downstream.0);
-    loop {
-        let matches = |frame: &[u8]| {
-            custody_transfer(&frame[16..]).is_ok_and(|transfer| {
-                transfer.is_some_and(|transfer| {
-                    transfer.admin == local
-                        && confirms_acceptance_at(
-                            &signals,
-                            transfer,
-                            transit_metadata(&frame[16..]).ok().map(|b| b.destination),
-                        )
-                })
-            })
-        };
-        let frame = match scope {
+    store.release_matching_offers(&peer, |frame| {
+        let wire = &frame[16..];
+        match scope {
             #[cfg(feature = "tcpcl")]
-            CustodyScope::RecordedOffers => store.matching_subject(Some(&peer), matches),
+            CustodyScope::RecordedOffers => (),
             CustodyScope::Destination(destination) => {
-                store.matching_subject(Some(&peer), |frame| {
-                    transit_destination(&frame[16..], Some(destination)).is_some() && matches(frame)
-                })
+                if transit_destination(wire, Some(destination)).is_none() {
+                    return false;
+                }
             }
         }
-        .map_err(io::Error::other)?;
-        let Some((id, digest)) = frame else {
-            break;
-        };
-        store.release_custody_digest(&id, &digest)?;
-    }
-    Ok(())
+        custody_transfer(wire).is_ok_and(|transfer| {
+            transfer.is_some_and(|transfer| {
+                transfer.admin == local
+                    && confirms_acceptance_at(
+                        &signals,
+                        transfer,
+                        transit_metadata(wire).ok().map(|b| b.destination),
+                    )
+            })
+        })
+    })
 }
 
 struct AlternatePeer {

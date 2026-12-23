@@ -36,6 +36,42 @@ noncustodial behavior.
   Preserve the databases, WALs, identities, keys and route across restarts.
   Drain before changing transport or credentials.
 
+## Burst processing and durable admission
+
+`Receiver::poll` remains the single-datagram API. The native packet
+worker uses `poll_burst` for LTP over UDP and EPI 1. Each call consumes
+at most 32 datagrams per induct, including invalid input and controls.
+It stops on suspension, an empty socket, a local error or the first
+admission. It services report deadlines as before. A replay can
+regenerate the link response without invoking admission again.
+
+In the default protected LTP profile the sender can complete up to
+eight **sequential** successful offers per paced work cycle. It still
+checks stop, current time, eligibility and contact state between offers.
+No available work, a failed send or a clock error ends the burst.
+An explicit `BPNODE_WORKER_SLEEP_MS` keeps per-offer pacing, even
+when set to 1. Use this override for a mission requiring the original
+spacing. The setting does not change checkpoint, report or custody
+deadlines. Direct EPP retains its previous dispatch cadence.
+
+The protected packet source now allocates its sequence and inserts
+its frame in one SQLite FULL transaction. An encoding or insertion
+failure rolls back both. A sequence from a failed transaction must
+never leave the builder. Identity output and the sender notification
+follow a successful commit. Arming the peer offer, retry and exact
+ciphertext still commits separately before sending.
+
+The common native custody handler releases validated matches for a
+single CCS in groups of at most 32. Selection checks the offering
+peer, endpoint policy, custodian and accepted range. The write checks
+each ID and immutable digest again. Each group commits independently,
+including cleanup triggers. An interrupted release can leave later
+matches pending for replay. The receiver still verifies the signed
+CCS before this path. The change also applies to other native callers
+of the same custody handler.
+
+See the [single-hop measurements, regression tests and build procedure](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/wsl-rust-ltp.md).
+
 ## Three-node configuration
 
 Build with `make -f examples/Makefile.cfs cfs_bpnode_app` using the mission

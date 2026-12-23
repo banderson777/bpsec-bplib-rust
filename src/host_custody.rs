@@ -275,6 +275,23 @@ impl Store {
         )
     }
 
+    /// Allocate a sequence and persist its locally generated frame with one
+    /// FULL commit. The builder must only encode and validate, never expose
+    /// the sequence or perform I/O. On failure neither change is visible.
+    pub fn accept_sequenced(
+        &self,
+        build: impl FnOnce(u64) -> io::Result<Vec<u8>>,
+    ) -> io::Result<u64> {
+        let _writer = self.writer()?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        let sequence = self.reserve_bundle_sequence().map_err(io::Error::other)?;
+        self.record_frame(&build(sequence)?, true)?;
+        tx.commit().map_err(io::Error::other)?;
+        Ok(sequence)
+    }
+
     /// Open the egress connection before starting the ingress loop. Pair the
     /// two local writers so SQLite busy backoff cannot stall a hot link.
     /// SQLite still arbitrates other processes. Never lock across socket I/O.
@@ -404,6 +421,38 @@ impl Store {
         peer: Option<&str>,
         mut matches: impl FnMut(&[u8]) -> bool,
     ) -> rusqlite::Result<Option<([u8; 16], [u8; 32])>> {
+        let mut out = [([0; 16], [0; 32]); 1];
+        let count = self.collect_matches(peer, &mut matches, &mut out)?;
+        Ok((count != 0).then_some(out[0]))
+    }
+
+    /// Retire validated members of one peer's CCS in bounded groups.
+    /// Close the read cursor before writing. The release transaction checks
+    /// each ID and digest again and runs the usual custody cleanup triggers.
+    pub fn release_matching_offers(
+        &self,
+        peer: &str,
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<()> {
+        let mut batch = [([0; 16], [0; 32]); 32];
+        loop {
+            let n = self
+                .collect_matches(Some(peer), &mut matches, &mut batch)
+                .map_err(io::Error::other)?;
+            self.release_custody_batch(&batch[..n])?;
+            if n < batch.len() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn collect_matches(
+        &self,
+        peer: Option<&str>,
+        matches: &mut impl FnMut(&[u8]) -> bool,
+        out: &mut [([u8; 16], [u8; 32])],
+    ) -> rusqlite::Result<usize> {
+        let mut n = 0;
         let sql = if peer.is_some() {
             "SELECT id,digest,frame FROM records JOIN custody_offer_peers USING(id)
              WHERE frame IS NOT NULL AND peer=? ORDER BY sequence"
@@ -414,10 +463,14 @@ impl Store {
         let mut rows = stmt.query(rusqlite::params_from_iter(peer))?;
         while let Some(row) = rows.next()? {
             if matches(row.get_ref(2)?.as_blob()?) {
-                return Ok(Some((row.get(0)?, row.get(1)?)));
+                out[n] = (row.get(0)?, row.get(1)?);
+                n += 1;
+                if n == out.len() {
+                    break;
+                }
             }
         }
-        Ok(None)
+        Ok(n)
     }
 
     /// Reuse the empty-inbox poll statement, taking a fresh snapshot on each call.
@@ -1630,6 +1683,73 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_local_build_or_insert_does_not_publish_a_sequence() {
+        let root = std::env::temp_dir().join(format!(
+            "local-queue-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("queue.db");
+        let db = Store::open(&path).unwrap();
+        let frame = [42; 17];
+        assert_eq!(db.accept_sequenced(|_| Ok(frame.to_vec())).unwrap(), 1);
+        assert!(db.accept_sequenced(|_| Err(invalid("rejected"))).is_err());
+        let mut conflict = frame;
+        conflict[16] += 1;
+        assert!(db.accept_sequenced(|_| Ok(conflict.to_vec())).is_err());
+        drop(db);
+        let db = Store::open(&path).unwrap();
+        assert_eq!(db.oldest().unwrap().as_deref(), Some(frame.as_slice()));
+        assert_eq!(db.reserve_bundle_sequence().unwrap(), 2);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grouped_release_keeps_other_peers_and_unconfirmed_frames() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        for n in 1..=68 {
+            let frame = [n; 17];
+            db.accept(&frame).unwrap();
+            if n != 68 {
+                let peer = if n == 67 { "ipn:20.0" } else { "ipn:50.0" };
+                assert!(db.arm_peer_offer(&frame, peer, 10, 1010).unwrap());
+            }
+        }
+        db.release_matching_offers("ipn:50.0", |f| f[0] != 2)
+            .unwrap();
+        for n in 1..=68 {
+            assert_eq!(db.is_pending(&[n; 17]).unwrap(), matches!(n, 2 | 67 | 68));
+        }
+        let retries: i64 =
+            db.0.query_row("SELECT count(*) FROM custody_retry", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(retries, 2);
+    }
+
+    #[test]
+    fn release_batch_rolls_back_if_a_member_fails() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        for n in 1..=3 {
+            db.accept(&[n; 17]).unwrap();
+            assert!(db.arm_peer_offer(&[n; 17], "ipn:50.0", 10, 1010).unwrap());
+        }
+        db.0.execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE OF frame ON records
+          WHEN OLD.sequence=2 BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        assert!(db.release_matching_offers("ipn:50.0", |_| true).is_err());
+        for n in 1..=3 {
+            assert!(db.is_pending(&[n; 17]).unwrap());
+        }
+    }
 
     #[test]
     fn malformed_digest_is_a_local_cache_miss() {

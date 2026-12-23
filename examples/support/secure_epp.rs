@@ -231,29 +231,32 @@ fn key(name: &str, usage: bpsec_crypto::Usage) -> io::Result<bpsec_crypto::KeyHa
 /// Create the source CT block with the durable cFE bundle sequence.
 /// Check the encrypted size before inserting. Reserve room on a relay
 /// route for three potentially wider CBOR integers and a block length.
-pub(super) fn admit(store: &Store, b: &Bundle<'_>) -> io::Result<()> {
+pub(super) fn admit(store: &Store, b: &mut Bundle<'_>) -> io::Result<u64> {
     let p = Plan::read()?;
     p.check(b)?;
     if p.role != Role::Source || b.payload.len() > MAX_BUNDLE {
         return Err(invalid());
     }
     let _lease = Budget::node()?.reserve(3 * (b.payload.len() + 256))?;
-    let wire = b.encode_with_custody_crc32c(CustodyTransfer {
-        admin: p.local,
-        sequence_id: 1,
-        sequence_number: b.sequence,
-    });
-    let margin = if p.downstream == Some(Ipn(p.dest.0, 0)) {
-        0
-    } else {
-        32
-    };
-    if bpsec::protected_len_for_pair(&wire, lunar_pair()?).map_err(io::Error::other)? + margin
-        > MAX_BUNDLE
-    {
-        return Err(invalid());
-    }
-    store.accept(&incoming_frame(&wire))
+    store.accept_sequenced(|sequence| {
+        b.sequence = sequence;
+        let wire = b.encode_with_custody_crc32c(CustodyTransfer {
+            admin: p.local,
+            sequence_id: 1,
+            sequence_number: b.sequence,
+        });
+        let margin = if p.downstream == Some(Ipn(p.dest.0, 0)) {
+            0
+        } else {
+            32
+        };
+        if bpsec::protected_len_for_pair(&wire, lunar_pair()?).map_err(io::Error::other)? + margin
+            > MAX_BUNDLE
+        {
+            return Err(invalid());
+        }
+        Ok(incoming_frame(&wire))
+    })
 }
 
 /// Offer one eligible frame. Pin exact source ciphertext and peer authority
@@ -351,11 +354,28 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
         }
         _ => retry,
     };
+    // Keep explicit mission pacing per offer. With the default schedule,
+    // amortize one worker wake over a bounded run of successful LTP sessions.
+    let burst = reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
     workers.start("bpnode-packet-offer".into(), move |stop| {
         let mut seen = 0;
         let mut idle = Duration::ZERO;
-        while events::SEND.wait(&stop, &mut seen, pacing, idle) {
+        let mut remaining = 0usize;
+        loop {
+            let delay = if remaining == 0 {
+                pacing
+            } else {
+                Duration::ZERO
+            };
+            if !events::SEND.wait(&stop, &mut seen, delay, idle) {
+                break;
+            }
+            if remaining == 0 && burst {
+                remaining = 8;
+            }
+            remaining = remaining.saturating_sub(1);
             let Some(now) = dtn_now_ms() else {
+                remaining = 0;
                 idle = events::RESYNC;
                 continue;
             };
@@ -374,6 +394,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
             idle = if matches!(result, Ok(true)) {
                 Duration::ZERO
             } else {
+                remaining = 0;
                 events::dispatch_delay(&store, now)
             };
             note_forward(result);
