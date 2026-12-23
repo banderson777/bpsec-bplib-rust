@@ -8,6 +8,35 @@ out by default. Compiling it in adds a transport choice. Existing TCPCL,
 STCP and contact selections stay in effect until LTP is selected explicitly.
 No HDTN, ION or external LTP engine is required.
 
+## CPU placement for local LTP pairs
+
+The Linux `mixed_cla_peer` accepts an optional `BPLTP_CPU` decimal CPU
+index for LTP/UDP and LTP inside EPP. Unset it to inherit the scheduler's
+placement. The single-threaded peer checks that the CPU is already
+permitted and that the index fits the fixed Linux CPU mask before binding
+itself. Invalid or disallowed values fail startup. There is no priority
+change, dedicated CPU reservation or persistent host configuration.
+
+In the integration repository, `demo/compare_relays.py` sets this variable
+itself. Choose `--ltp-cpus paired` to place the two synchronous C/Rust
+peers on one vCPU and the feeder/collector on another, preferring a
+different guest core. With only one eligible CPU the automatic policy
+leaves the inherited placement intact. The default `inherit` keeps the
+existing behavior. To select each CPU explicitly, pass
+`--ltp-cpus TX,RX,DRIVER`, e.g. `--ltp-cpus 2,2,0`. A dash in a field
+keeps that role unpinned. Only links with two C/Rust peers using LTP
+or LTP over EPP are eligible. Other adapters and external routers keep
+their original placement. Existing datagram, session and wait limits
+are independent of CPU placement.
+
+The paired policy targets two cooperating processes on one Linux host.
+Use separate CPUs for independent pairs when available. The driver
+restores its allowed set after each case. Actual deployments on separate
+machines should measure scheduling locally. The CLI does not set CPU
+affinity for the cFS mission or other applications.
+
+See the [AlmaLinux placement and concurrency study](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma-ltp-multicore.md).
+
 ## Event-driven LTP reception
 
 The Linux mixed CLA peers use socket readiness on LTP/UDP and LTP

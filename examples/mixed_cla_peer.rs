@@ -29,6 +29,40 @@ fn setting(name: &str, fallback: usize, limit: usize) -> io::Result<usize> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, name.to_owned()))
 }
 
+/// Restrict this single-threaded Linux peer to one already permitted CPU.
+fn place_peer() -> io::Result<()> {
+    let Some(raw) = env::var_os("BPLTP_CPU") else {
+        return Ok(());
+    };
+    let cpu = raw
+        .to_str()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n < libc::CPU_SETSIZE as usize)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "BPLTP_CPU"))?;
+    let size = std::mem::size_of::<libc::cpu_set_t>();
+    // SAFETY: cpu_set_t is a plain bit mask, passed with its exact size.
+    // The index is in bounds and pid 0 selects only the calling thread.
+    unsafe {
+        let mut mask: libc::cpu_set_t = std::mem::zeroed();
+        if libc::sched_getaffinity(0, size, &mut mask) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if !libc::CPU_ISSET(cpu, &mask) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "BPLTP_CPU outside allowed set",
+            ));
+        }
+        libc::CPU_ZERO(&mut mask);
+        libc::CPU_SET(cpu, &mut mask);
+        if libc::sched_setaffinity(0, size, &mask) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// One native adapter per side of a test process.
 enum Link {
     Files,
@@ -239,6 +273,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    if matches!(input.as_str(), "ltp" | "ltpepp") || matches!(output.as_str(), "ltp" | "ltpepp") {
+        place_peer()?;
+    }
     let mut incoming = open(input, node, base, false)?;
     let mut outgoing = open(output, node, base, true)?;
     for i in 0..count {
