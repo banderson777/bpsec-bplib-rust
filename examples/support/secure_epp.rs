@@ -203,6 +203,7 @@ pub(super) fn validate() -> io::Result<()> {
         {
             engines(p.role == Role::Relay)?;
             reply_capacity(p.role)?;
+            ReplyPolicy::read(p.role)?;
             handoff_interval(p.role == Role::Relay)?;
             release_wait(p.role == Role::Relay)?;
             refused_interval(p.role)?;
@@ -1161,13 +1162,92 @@ fn signal_induct(_p: &Plan) -> io::Result<Inbound> {
     }
 }
 
+/// Count and latency limits are independent of queued reply capacity.
+#[cfg(feature = "ltp")]
+#[derive(Clone, Copy)]
+struct ReplyPolicy {
+    limit: usize,
+    wait: Duration,
+}
+
+#[cfg(feature = "ltp")]
+impl ReplyPolicy {
+    fn read(role: Role) -> io::Result<Self> {
+        let limit = env::var_os("RUST_BPNODE_LTP_REPLY_BATCH");
+        let wait = env::var_os("RUST_BPNODE_LTP_REPLY_WAIT_MS");
+        let parse = |v: &std::ffi::OsStr| {
+            v.to_str()
+                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or_else(invalid)
+        };
+        if role == Role::Source && (limit.is_some() || wait.is_some()) {
+            return Err(invalid());
+        }
+        let limit = limit.as_deref().map(parse).transpose()?.unwrap_or(1);
+        let ms = wait.as_deref().map(parse).transpose()?.unwrap_or(0);
+        if !(1..=32).contains(&limit) || ms > 100 || (limit == 1 && ms != 0) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            limit,
+            wait: Duration::from_millis(ms as u64),
+        })
+    }
+}
+
+#[cfg(feature = "ltp")]
+type QueuedReply = (Vec<u8>, bpsec_bplib_rust::memory::Lease, Instant);
+
+/// Only wait until the first admission's deadline. A zero wait drains
+/// immediately available entries. Never hold an inbox turn while waiting.
+#[cfg(feature = "ltp")]
+fn gather(queue: &mpsc::Receiver<QueuedReply>, batch: &mut Vec<QueuedReply>, policy: ReplyPolicy) {
+    while batch.len() < policy.limit {
+        let next = if policy.wait.is_zero() {
+            queue.try_recv().ok()
+        } else {
+            let Some(left) = policy.wait.checked_sub(batch[0].2.elapsed()) else {
+                break;
+            };
+            queue.recv_timeout(left).ok()
+        };
+        let Some(reply) = next else { break };
+        batch.push(reply);
+    }
+}
+
+/// Each entry is an unsigned response generated locally after durable
+/// admission. Separate incompatible authorities instead of widening a range.
+#[cfg(feature = "ltp")]
+fn emit_replies(
+    batch: &[QueuedReply],
+    local: Ipn,
+    upstream: Ipn,
+    mut emit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    if batch.len() > 1 {
+        if let Ok(combined) = bpsec_bplib_rust::custody::aggregate_acceptances(
+            local,
+            upstream,
+            batch.iter().map(|item| item.0.as_slice()),
+        ) {
+            return emit(&combined);
+        }
+    }
+    for item in batch {
+        emit(&item.0)?;
+    }
+    Ok(())
+}
+
 /// A signed acceptance travels back on its own reliable session. Keep the
 /// inbound worker free to receive reports and releases in both directions.
 enum Replies {
     #[cfg(feature = "epp")]
-    Direct(std::sync::Arc<Channel>),
+    Direct(std::sync::Arc<Channel>, bpsec_crypto::KeyHandle, Ipn),
     #[cfg(feature = "ltp")]
-    Queue(mpsc::SyncSender<(Vec<u8>, bpsec_bplib_rust::memory::Lease)>),
+    Queue(mpsc::SyncSender<QueuedReply>),
 }
 impl Replies {
     /// Never block the receiver on a slow return path. Saturation leaves the
@@ -1175,7 +1255,9 @@ impl Replies {
     fn send(&self, wire: Vec<u8>) -> io::Result<()> {
         match self {
             #[cfg(feature = "epp")]
-            Self::Direct(link) => {
+            Self::Direct(link, mac, local) => {
+                let wire = add_payload_bib_with_scope(&wire, mac, *local, IntegrityScope::FULL)
+                    .map_err(io::Error::other)?;
                 link.send(&wire)?;
                 count_transfer(&EGRESS_TOTALS, wire.len());
                 Ok(())
@@ -1184,7 +1266,7 @@ impl Replies {
             Self::Queue(queue) => {
                 let lease = Budget::node()?.reserve(wire.capacity())?;
                 queue
-                    .try_send((wire, lease))
+                    .try_send((wire, lease, Instant::now()))
                     .map_err(|_| io::ErrorKind::WouldBlock.into())
             }
         }
@@ -1193,7 +1275,11 @@ impl Replies {
 
 /// A relay uses a separate upstream listener. A destination uses its primary
 /// listener. Only the upstream neighbor can receive these signed responses.
-fn data_induct(p: &Plan, _workers: &mut Workers) -> io::Result<(Inbound, Replies)> {
+fn data_induct(
+    p: &Plan,
+    _workers: &mut Workers,
+    mac: bpsec_crypto::KeyHandle,
+) -> io::Result<(Inbound, Replies)> {
     let relay = p.role == Role::Relay;
     let (local, peer) = if relay {
         (
@@ -1214,23 +1300,47 @@ fn data_induct(p: &Plan, _workers: &mut Workers) -> io::Result<(Inbound, Replies
             native_packet::ltp_options()?,
         )?);
         let slots = reply_capacity(p.role)?;
-        let (tx, queue) = mpsc::sync_channel::<(Vec<u8>, bpsec_bplib_rust::memory::Lease)>(slots);
+        let policy = ReplyPolicy::read(p.role)?;
+        let local = p.local;
+        let upstream = p.upstream.ok_or_else(invalid)?;
+        let budget = Budget::node()?;
+        let scratch = budget.reserve(
+            policy.limit * std::mem::size_of::<QueuedReply>()
+                + if policy.limit > 1 { 4096 } else { 0 },
+        )?;
+        let (tx, queue) = mpsc::sync_channel::<QueuedReply>(slots);
         eprintln!("BPNode LTP custody reply slots={slots}");
+        eprintln!(
+            "BPNode LTP custody batch={} wait_ms={}",
+            policy.limit,
+            policy.wait.as_millis()
+        );
         _workers.start("bpnode-ltp-ccs".into(), move |stop| {
+            let _scratch = scratch;
+            let mut batch = Vec::with_capacity(policy.limit);
             while matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                match queue.recv_timeout(Duration::from_millis(25)) {
-                    Ok((wire, _lease)) => {
-                        let mut stopping = false;
-                        match link.submit(&wire, &stop, &mut stopping) {
-                            Ok(()) => count_transfer(&EGRESS_TOTALS, wire.len()),
-                            Err(e) => eprintln!("LTP custody response transfer: {e}"),
-                        }
-                        if stopping {
-                            break;
-                        }
-                    }
+                let first = match queue.recv_timeout(Duration::from_millis(25)) {
+                    Ok(entry) => entry,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                batch.push(first);
+                gather(&queue, &mut batch, policy);
+                let mut stopping = false;
+                let result = emit_replies(&batch, local, upstream, |ccs| {
+                    let _lease = budget.reserve(3 * ccs.len() + 512)?;
+                    let wire = add_payload_bib_with_scope(ccs, &mac, local, IntegrityScope::FULL)
+                        .map_err(io::Error::other)?;
+                    link.submit(&wire, &stop, &mut stopping)?;
+                    count_transfer(&EGRESS_TOTALS, wire.len());
+                    Ok(())
+                });
+                batch.clear();
+                if let Err(e) = result {
+                    eprintln!("LTP custody response transfer: {e}");
+                }
+                if stopping {
+                    break;
                 }
             }
         })?;
@@ -1245,7 +1355,7 @@ fn data_induct(p: &Plan, _workers: &mut Workers) -> io::Result<(Inbound, Replies
         };
         Ok((
             Inbound::Direct(link.clone(), Box::new([0; MAX_BUNDLE + 9])),
-            Replies::Direct(link),
+            Replies::Direct(link, mac, p.local),
         ))
     }
     #[cfg(not(feature = "epp"))]
@@ -1292,7 +1402,7 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     let output = Store::open(Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
     let mut workers = Workers::default();
     let incoming = up
-        .map(|key| data_induct(&p, &mut workers).map(|(rx, tx)| (rx, tx, key, inbox, secret)))
+        .map(|key| data_induct(&p, &mut workers, key).map(|(rx, tx)| (rx, tx, inbox, secret)))
         .transpose()?;
     #[cfg_attr(not(all(feature = "ltp", unix)), allow(unused_mut))]
     let mut returning = down
@@ -1311,13 +1421,7 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     })
 }
 
-type DataPath = (
-    Inbound,
-    Replies,
-    bpsec_crypto::KeyHandle,
-    Store,
-    Option<bpsec_crypto::KeyHandle>,
-);
+type DataPath = (Inbound, Replies, Store, Option<bpsec_crypto::KeyHandle>);
 type SignalPath = (Inbound, bpsec_crypto::KeyHandle, Store);
 
 /// Own one or both inducts until the ingress generation stops.
@@ -1380,15 +1484,12 @@ fn start_induct(
                     eprintln!("packet custody response: {e}")
                 }
             }
-            if let Some((channel, tx, mac, inbox, secret)) = &mut incoming {
+            if let Some((channel, tx, inbox, secret)) = &mut incoming {
                 if let Err(e) = channel.poll(|wire| {
                     let _lease = Budget::node()?.reserve(5 * wire.len() + 2048)?;
                     let result = accept(inbox, &p, secret.as_ref(), wire, now);
                     record_ingress(wire.len(), result.is_ok());
-                    let reply =
-                        add_payload_bib_with_scope(&result?, mac, p.local, IntegrityScope::FULL)
-                            .map_err(io::Error::other)?;
-                    tx.send(reply)
+                    tx.send(result?)
                 }) {
                     failed = true;
                     eprintln!("packet custody offer: {e}")
@@ -1559,6 +1660,18 @@ fn protected_ltp_configuration() {
             .env("RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE", "hop1");
         cmd
     };
+    let batch = "RUST_BPNODE_LTP_REPLY_BATCH";
+    let wait = "RUST_BPNODE_LTP_REPLY_WAIT_MS";
+    check(destination().env(batch, "32").env(wait, "100"), true);
+    check(destination().env(batch, "4").env(wait, "0"), true);
+    check(base().env(batch, "4"), false);
+    check(destination().env(wait, "5"), false);
+    for bad in ["", "0", "33", "-1", " 2", "+3"] {
+        check(destination().env(batch, bad), false);
+    }
+    for bad in ["", "101", "-1", " 2", "+3"] {
+        check(destination().env(batch, "8").env(wait, bad), false);
+    }
     check(destination().env("TEST_EXPECTED_SLOTS", "64"), true);
     for n in ["1", "8", "32", "1024"] {
         check(
@@ -1695,6 +1808,77 @@ fn protected_ltp_configuration() {
     }
     check(base().env_remove("RUST_BPNODE_LTP_BCB_KEY_FILE"), false);
     check(base().env_remove("RUST_BPNODE_LTP_ROLE"), false);
+}
+
+/// Aggregation is bounded even under backlog, and elapsed waits never
+/// restart. Mixed sequence authorities retain their independent envelopes.
+#[cfg(all(test, feature = "ltp"))]
+#[test]
+fn bounded_reply_collection() {
+    let local = Ipn(20, 0);
+    let peer = Ipn(10, 0);
+    let (tx, rx) = mpsc::sync_channel(4);
+    let add = |id, n, age| {
+        let wire = custody_reply(
+            local,
+            CustodyTransfer {
+                admin: peer,
+                sequence_id: id,
+                sequence_number: n,
+            },
+            Ipn(50, 1),
+            120,
+            n,
+            true,
+        )
+        .unwrap();
+        let lease = Budget::node().unwrap().reserve(wire.capacity()).unwrap();
+        tx.send((wire, lease, Instant::now() - Duration::from_millis(age)))
+            .unwrap();
+    };
+    add(1, 2, 0);
+    add(1, 4, 0);
+    add(1, 6, 200);
+    add(2, 7, 0);
+    let mut group = vec![rx.recv().unwrap()];
+    gather(
+        &rx,
+        &mut group,
+        ReplyPolicy {
+            limit: 2,
+            wait: Duration::ZERO,
+        },
+    );
+    assert_eq!(group.len(), 2);
+    let mut sent = Vec::new();
+    emit_replies(&group, local, peer, |w| {
+        sent.push(w.to_vec());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        bpsec_bplib_rust::custody::decode_ccs_bundle(&sent[0], local, peer).unwrap()[0].ranges,
+        vec![2..=2, 4..=4]
+    );
+    let mut group = vec![rx.recv().unwrap()];
+    gather(
+        &rx,
+        &mut group,
+        ReplyPolicy {
+            limit: 8,
+            wait: Duration::from_millis(50),
+        },
+    );
+    assert_eq!(group.len(), 1);
+    group.push(rx.recv().unwrap());
+    sent.clear();
+    emit_replies(&group, local, peer, |w| {
+        sent.push(w.to_vec());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(sent, vec![group[0].0.clone(), group[1].0.clone()]);
 }
 
 /// A blocked return link cannot stall the worker processing incoming CCS.

@@ -115,8 +115,8 @@ Drain before changing neighbors.
 
 Set `RUST_BPNODE_LTP_REPLY_QUEUE` on a protected LTP destination or
 relay before starting BPNode. The value is the number of waiting
-signed CCS messages per upstream link, in addition to the one the worker
-may be transmitting. The default is 64. Use decimal digits from 1 through
+committed dispositions per upstream link, in addition to the group
+the worker may be processing. The default is 64. Use decimal digits from 1 through
 1024. To restore the previous eight-slot limit on a small node, run
 
 ```bash
@@ -130,7 +130,7 @@ effective slot count at startup. Restart to change it.
 
 A larger channel absorbs a longer burst of offers while the return path
 is busy. It also allocates more channel metadata up front. Each queued
-wire image holds a transfer memory lease through its send attempt.
+response holds a transfer memory lease through its send attempt.
 `RUST_BPNODE_MEMORY_BYTES` can independently limit admission. A full
 channel immediately returns WouldBlock and drops the unsent response
 and lease. The source must retain its offer until authenticated acceptance
@@ -138,6 +138,77 @@ or expiry. Neither a larger buffer nor a timeout authorizes release.
 This option leaves the sender burst, LTP timers and SQLite durability
 unchanged. Check blocked receives, retries and peak memory under the
 intended traffic before sizing a small node.
+
+## Aggregate committed custody responses
+
+LTP destinations and relays can combine several acceptances in one
+CCSDS type-13 administrative bundle. Keep the settings off sources.
+The default sends each response individually. Example for a low-delay
+link with a one-second custody retry timer on the preceding node
+
+```bash
+export RUST_BPNODE_LTP_REPLY_BATCH=8
+export RUST_BPNODE_LTP_REPLY_WAIT_MS=25
+```
+
+* `RUST_BPNODE_LTP_REPLY_BATCH` accepts decimal integers from 1 through
+  32. The default is 1. The cap matches the durable release group size.
+* `RUST_BPNODE_LTP_REPLY_WAIT_MS` accepts 0 through 100, default 0.
+  With a count of 1 the wait must be 0. At 0 the worker takes only
+  immediately available entries. A positive wait ends on count or
+  deadline, whichever comes first. The deadline starts at enqueue of
+  the first response. Later arrivals do not extend it. This limits
+  intentional collection delay, not service time behind a blocked link.
+* Configure the count and wait separately from queue depth. The queue
+  can refill while the worker holds a group. Budget up to one group
+  beyond the queue, plus a small vector of entries, a 4 KiB scratch
+  reservation when grouping is enabled, and memory for signing.
+  Restart after changing settings. Check the startup line
+  `BPNode LTP custody batch=8 wait_ms=25` on each receiver.
+
+These settings apply to protected LTP over UDP and EPI 1. Direct EPP
+continues to sign a single acceptance immediately. The worker queues
+only locally generated responses after durable admission.
+The return worker groups single positive dispositions from
+one custodian to its configured upstream peer, with the same nonzero
+sequence identifier or the same exact destination EID for identifier
+zero. The route already pins the application source and destination.
+It sorts and deduplicates sequence numbers and encodes alternating
+accepted lengths and gaps. It never fills holes. Incompatible groups
+are sent as individual signed messages. Aggregate creation time is
+the oldest member's timestamp and the administrative sequence derives
+from a domain-separated digest of the length-prefixed member images.
+The encoder is for trusted local responses only.
+
+The return worker signs each outgoing envelope with the upstream
+integrity key and full BIB scope before submission. The receiver
+requires valid authentication, neighbor, lifetime, scope and durable
+offer state. A failed signing operation or failed send publishes no
+unauthenticated fallback. The volatile queue and in-flight group can
+be lost on restart. Outstanding offers stay with the preceding node
+until verified acceptance or expiry. Its retry regenerates responses
+from durable state. Budget the wait below the retry interval after
+allowing for round trip, storage, queueing and processing. A large wait
+can cause redundant retransmissions even when the forward path is clear.
+
+The peer-filtered SQLite queries now collect integer sequence numbers
+before reading ordered frame bodies. This avoids sorting large payloads
+and lets first-match lookups stop early. The same statement snapshot
+and peer filter apply. Release still checks ID and digest inside the
+write transaction. No migration, shared cache or change to WAL and
+FULL synchronization is required.
+
+Run the local regression checks with
+
+```bash
+cargo test --locked --features epp,ltp --lib --test custody --test host_custody --test memory --example cfs_bpnode_app
+cargo test --locked --no-default-features --features software,epp,ltp --lib --example cfs_bpnode_app
+```
+
+The tests cover exact sparse ranges, duplicate offers, zero and maximum
+sequence numbers, refusal and peer separation, full-scope verification,
+deadlines, queue saturation, startup limits, and peer-filtered release
+with large frames and reversed database IDs.
 
 ## Burst processing and durable admission
 

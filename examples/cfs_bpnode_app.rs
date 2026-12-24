@@ -2676,6 +2676,8 @@ fn packet_mode() -> Result<bool, ()> {
                 | "SUSPEND_ON_CONTACT_LOSS" => (),
                 "ROLE"
                 | "REPLY_QUEUE"
+                | "REPLY_BATCH"
+                | "REPLY_WAIT_MS"
                 | "HANDOFF_MS"
                 | "RELEASE_WAIT_US"
                 | "REFUSED_MS"

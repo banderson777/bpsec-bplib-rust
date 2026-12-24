@@ -180,3 +180,55 @@ fn ccsds_collections_match_only_the_reported_destination_and_runs() {
     assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x81, 0x83, 0, 5, 1]).is_err());
     assert!(decode_ccs(&[0x82, 13, 0xa1, 1, 0x81, 0x83, 7, 5, 0x82, 1, 1]).is_err());
 }
+
+/// Authenticate the entire sparse aggregate and reject a wrong key or peer.
+#[cfg(feature = "software")]
+#[test]
+fn signed_sparse_acceptances_preserve_holes_and_oldest_creation() {
+    use bpsec_bplib_rust::{
+        bib::{add_payload_bib_with_scope, verify_payload_bib_with_scope, IntegrityScope},
+        bundle::{Bundle, Ipn},
+        custody::{aggregate_acceptances, decode_ccs_bundle, encode_ccsds_signal, CustodyTransfer},
+    };
+    use bpsec_crypto::SoftwareCryptoProvider as Software;
+    let local = Ipn(20, 0);
+    let upstream = Ipn(10, 0);
+    let make = |n| {
+        encode_ccsds_signal(
+            local,
+            CustodyTransfer {
+                admin: upstream,
+                sequence_id: 1,
+                sequence_number: n,
+            },
+            Ipn(50, 1),
+            100 + n,
+            n,
+            true,
+        )
+        .unwrap()
+    };
+    let items = [4, 3, 1].map(make);
+    let ccs = aggregate_acceptances(local, upstream, items.iter().map(Vec::as_slice)).unwrap();
+    assert_eq!(
+        Bundle::decode_legacy_admin(&ccs).unwrap().creation_time_ms,
+        101
+    );
+    let key = Software::full_scope_vector();
+    let signed = add_payload_bib_with_scope(&ccs, &key, local, IntegrityScope::FULL).unwrap();
+    let checked =
+        verify_payload_bib_with_scope(&signed, &key, local, IntegrityScope::FULL).unwrap();
+    let decoded = decode_ccs_bundle(&checked, local, upstream).unwrap();
+    assert_eq!(decoded[0].ranges, vec![1..=1, 3..=4]);
+    assert!(verify_payload_bib_with_scope(
+        &signed,
+        &Software::relay_vectors().0,
+        local,
+        IntegrityScope::FULL
+    )
+    .is_err());
+    assert!(
+        verify_payload_bib_with_scope(&signed, &key, Ipn(30, 0), IntegrityScope::FULL).is_err()
+    );
+    assert!(decode_ccs_bundle(&checked, local, Ipn(11, 0)).is_err());
+}

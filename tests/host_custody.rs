@@ -1295,3 +1295,37 @@ fn ready_window_hands_off_at_four_mib_before_the_next_connection() {
     }
     sender.join().unwrap();
 }
+
+/// Peer matching must use queue order even if the ID index is in reverse order.
+#[test]
+fn peer_lookup_orders_large_frames_and_skips_retired_rows() {
+    let db = Store::open(":memory:".as_ref()).unwrap();
+    let peer = "ipn:20.0";
+    for n in (1..=6).rev() {
+        let frame = vec![n; 8192];
+        db.accept(&frame).unwrap();
+        if n != 4 {
+            assert!(db
+                .arm_peer_offer(&frame, if n == 5 { "ipn:30.0" } else { peer }, 10, 1010)
+                .unwrap());
+        }
+    }
+    let mut visited = Vec::new();
+    let frame = db
+        .oldest_offered_match(peer, |b| {
+            visited.push(b[0]);
+            b[0] == 3
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(visited, [6, 3]);
+    assert_eq!(frame, vec![3; 8192]);
+    let (id, _) = db.matching_subject(Some(peer), |_| true).unwrap().unwrap();
+    assert_eq!(id, [6; 16]);
+    db.release_matching_offers(peer, |b| b[0] >= 3).unwrap();
+    let (id, _) = db.matching_subject(Some(peer), |_| true).unwrap().unwrap();
+    assert_eq!(id, [2; 16]);
+    for n in [4, 5] {
+        assert!(db.is_pending(&vec![n; 8192]).unwrap());
+    }
+}

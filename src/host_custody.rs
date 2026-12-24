@@ -534,8 +534,11 @@ impl Store {
     ) -> rusqlite::Result<usize> {
         let mut n = 0;
         let sql = if peer.is_some() {
-            "SELECT id,digest,frame FROM records JOIN custody_offer_peers USING(id)
-             WHERE frame IS NOT NULL AND peer=? ORDER BY sequence"
+            // Order only integer rowids, then fetch each BLOB on demand in
+            // the same snapshot. The inner join uses the unique records id.
+            "SELECT id,digest,frame FROM records WHERE sequence IN
+             (SELECT sequence FROM custody_offer_peers JOIN records USING(id) WHERE peer=?)
+             AND frame IS NOT NULL ORDER BY sequence"
         } else {
             "SELECT id,digest,frame FROM records WHERE frame IS NOT NULL ORDER BY sequence"
         };
@@ -946,8 +949,9 @@ impl Store {
         mut matches: impl FnMut(&[u8]) -> bool,
     ) -> rusqlite::Result<Option<Vec<u8>>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT frame FROM custody_offer_peers JOIN records USING(id)
-             WHERE peer=? AND frame IS NOT NULL ORDER BY sequence",
+            "SELECT frame FROM records WHERE sequence IN
+             (SELECT sequence FROM custody_offer_peers JOIN records USING(id) WHERE peer=?)
+             AND frame IS NOT NULL ORDER BY sequence",
         )?;
         let mut rows = stmt.query([peer])?;
         while let Some(r) = rows.next()? {

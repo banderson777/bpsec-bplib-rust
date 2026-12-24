@@ -393,9 +393,155 @@ pub fn decode_ccs_for(
     Ok(signals)
 }
 
+/// Combine only locally generated, committed single acceptances for one
+/// administrative pair and one sequence authority. Retain the oldest timestamp.
+/// This is an encoder, never an alternative to authenticating received CCS.
+pub fn aggregate_acceptances<'a>(
+    local: Ipn,
+    upstream: Ipn,
+    replies: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<Vec<u8>, &'static str> {
+    use sha2::{Digest, Sha256};
+    let mut numbers = [0u64; 32];
+    let mut count = 0;
+    let mut scope = None;
+    let mut created = u64::MAX;
+    let mut hash = Sha256::new();
+    hash.update(b"BPNode aggregate CCS v1");
+    for wire in replies {
+        if count == numbers.len() || wire.len() > 17_000 {
+            return Err("oversize CCS collection");
+        }
+        let b = Bundle::decode_legacy_admin(wire)?;
+        if b.source != local
+            || b.destination != upstream
+            || b.report_to != Some(Ipn(0, 0))
+            || b.creation_time_ms == 0
+            || b.lifetime_ms != ACCEPTANCE_LIFETIME_MS
+        {
+            return Err("incompatible CCS envelope");
+        }
+        let signals = decode_ccs(b.payload)?;
+        let [signal] = signals.as_slice() else {
+            return Err("expected one CCS sequence");
+        };
+        let [run] = signal.ranges.as_slice() else {
+            return Err("expected one CCS range");
+        };
+        let key = (signal.sequence_id, signal.destination);
+        if !signal.accepted || run.start() != run.end() || scope.is_some_and(|old| old != key) {
+            return Err("incompatible CCS acceptance");
+        }
+        scope = Some(key);
+        created = created.min(b.creation_time_ms);
+        numbers[count] = *run.start();
+        count += 1;
+        hash.update((wire.len() as u64).to_be_bytes());
+        hash.update(wire);
+    }
+    let (id, dest) = scope.ok_or("empty CCS collection")?;
+    let numbers = &mut numbers[..count];
+    numbers.sort_unstable();
+    let mut payload = vec![0x82, 13, 0xa1, 1, 0x81, 0x83];
+    if let Some(d) = dest {
+        payload.extend([0x82, 2, 0x82]);
+        encode_uint(&mut payload, 0, d.0);
+        encode_uint(&mut payload, 0, d.1);
+    } else {
+        encode_uint(&mut payload, 0, id);
+    }
+    let mut lengths = [0u64; 63];
+    let mut index = 0;
+    let mut prev = numbers[0];
+    encode_uint(&mut payload, 0, prev);
+    lengths[0] = 1;
+    for &n in &numbers[1..] {
+        let delta = n - prev;
+        if delta == 0 {
+            continue;
+        }
+        if delta > 1 {
+            lengths[index + 1] = delta - 1;
+            index += 2;
+        }
+        lengths[index] += 1;
+        prev = n;
+    }
+    encode_uint(&mut payload, 0x80, (index + 1) as u64);
+    for &length in &lengths[..=index] {
+        encode_uint(&mut payload, 0, length);
+    }
+    Ok(Bundle {
+        source: local,
+        destination: upstream,
+        report_to: Some(Ipn(0, 0)),
+        creation_time_ms: created,
+        sequence: u64::from_be_bytes(hash.finalize()[..8].try_into().unwrap()),
+        lifetime_ms: ACCEPTANCE_LIFETIME_MS,
+        payload: &payload,
+    }
+    .encode_admin())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Never release holes, a refused sequence or another peer's subjects.
+    #[test]
+    fn aggregate_exact_scopes_and_extremes() {
+        let local = Ipn(20, 0);
+        let peer = Ipn(10, 0);
+        let dest = Ipn(50, 1);
+        let make = |id, n, d, ok| {
+            encode_ccsds_signal(
+                local,
+                CustodyTransfer {
+                    admin: peer,
+                    sequence_id: id,
+                    sequence_number: n,
+                },
+                d,
+                123,
+                42,
+                ok,
+            )
+            .unwrap()
+        };
+        for id in [0, 7] {
+            let blocks = [9, 4, 4, 5, 0, u64::MAX].map(|n| make(id, n, dest, true));
+            let wire =
+                aggregate_acceptances(local, peer, blocks.iter().map(Vec::as_slice)).unwrap();
+            let decoded = decode_ccs_bundle(&wire, local, peer).unwrap();
+            assert_eq!(
+                decoded[0].ranges,
+                vec![0..=0, 4..=5, 9..=9, u64::MAX..=u64::MAX]
+            );
+            assert_eq!(decoded[0].destination, (id == 0).then_some(dest));
+            let many: Vec<_> = (0..32).map(|n| make(id, 2 * n, dest, true)).collect();
+            let wire = aggregate_acceptances(local, peer, many.iter().map(Vec::as_slice)).unwrap();
+            assert_eq!(
+                decode_ccs_bundle(&wire, local, peer).unwrap()[0]
+                    .ranges
+                    .len(),
+                32
+            );
+            assert!(aggregate_acceptances(local, peer, [blocks[0].as_slice(); 33]).is_err());
+        }
+        let first = make(0, 1, dest, true);
+        for bad in [
+            make(0, 2, Ipn(50, 2), true),
+            make(9, 2, dest, true),
+            make(0, 2, dest, false),
+            vec![1],
+        ] {
+            assert!(
+                aggregate_acceptances(local, peer, [first.as_slice(), bad.as_slice()]).is_err()
+            );
+        }
+        assert!(aggregate_acceptances(local, Ipn(30, 0), [first.as_slice()]).is_err());
+        assert!(aggregate_acceptances(local, peer, []).is_err());
+    }
 
     /// Recover elapsed age from the extension when a CCS has no wall-clock timestamp.
     #[test]
