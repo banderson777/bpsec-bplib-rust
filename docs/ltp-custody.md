@@ -28,7 +28,7 @@ noncustodial behavior.
   releases custody. Otherwise retention continues until acceptance or BP
   expiry. Local delivery to the Software Bus is a separate step.
 * The receiver polls data and reverse CCS independently of the data sender.
-  A separate return worker sends one CCS at a time. By default, up to eight
+  A separate return worker sends one CCS at a time. By default, up to 64
   waiting responses are charged to the node memory budget. When admission to this
   queue fails the receive loop stays available and withholds successful link
   completion. A renewed BP offer regenerates the response from durable state.
@@ -36,16 +36,28 @@ noncustodial behavior.
   Preserve the databases, WALs, identities, keys and route across restarts.
   Drain before changing transport or credentials.
 
+## Pin the next custodian on a longer LTP route
+
+A protected LTP relay normally forwards directly to the final node.
+When another relay follows, set `RUST_BPNODE_LTP_DOWNSTREAM_NODE` to
+that neighbor's IPN node number. For the route 10 → 20 → 30 → 40 → 50,
+relay 30 uses RELAY_NODE 30, UPSTREAM_NODE 20 and DOWNSTREAM_NODE 40
+with the LTP prefix. Its data peer and downstream BIB key must belong
+to 40. Only that peer can acknowledge its offers. The application
+destination stays ipn:50.1. The setting is rejected on other roles
+and cannot point at the source, local relay or preceding custodian.
+Drain before changing neighbors.
+
 ## Size the signed custody reply queue
 
 Set `RUST_BPNODE_LTP_REPLY_QUEUE` on a protected LTP destination or
 relay before starting BPNode. The value is the number of waiting
 signed CCS messages per upstream link, in addition to the one the worker
-may be transmitting. The default is 8. Use decimal digits from 1 through
-1024. For example, to allow 64 waiting replies on a destination, run
+may be transmitting. The default is 64. Use decimal digits from 1 through
+1024. To restore the previous eight-slot limit on a small node, run
 
 ```bash
-export RUST_BPNODE_LTP_REPLY_QUEUE=64
+export RUST_BPNODE_LTP_REPLY_QUEUE=8
 ```
 
 Both LTP/UDP and LTP over EPP use this channel. The setting is rejected

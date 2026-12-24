@@ -2668,6 +2668,7 @@ fn packet_mode() -> Result<bool, ()> {
                 | "BCB_KEY_FILE"
                 | "RELAY_NODE"
                 | "UPSTREAM_NODE"
+                | "DOWNSTREAM_NODE"
                 | "UPSTREAM_PEER_ID"
                 | "UPSTREAM_LISTEN"
                 | "UPSTREAM_PEER"

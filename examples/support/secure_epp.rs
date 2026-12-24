@@ -78,7 +78,7 @@ fn setting(suffix: &str) -> String {
 fn reply_capacity(role: Role) -> io::Result<usize> {
     let name = "RUST_BPNODE_LTP_REPLY_QUEUE";
     let Some(value) = env::var_os(name) else {
-        return Ok(8);
+        return Ok(64);
     };
     value
         .to_str()
@@ -117,7 +117,7 @@ fn engines(relay: bool) -> io::Result<(u64, u64, Option<u64>)> {
 impl Plan {
     /// Bind IPN service 1 data to service 0 custody identities. At each
     /// endpoint the relay ID identifies the adjacent custodian. At a
-    /// relay it identifies this node, which forwards to the destination.
+    /// relay it identifies this node. The next custodian may be another relay.
     fn read() -> io::Result<Self> {
         let (source, dest) = lunar_pair()?.endpoints();
         let origin = Ipn(source.0, 0);
@@ -132,18 +132,26 @@ impl Plan {
         if previous.is_some() && (previous == relay || previous == Some(end)) {
             return Err(invalid());
         }
+        // Only the immediate successor may authenticate custody acceptance.
+        // Keep the end-to-end destination separate from this hop identity.
+        let next = configured_node("RUST_BPNODE_LTP_DOWNSTREAM_NODE")?.map(|n| Ipn(n, 0));
+        if let Some(n) = next {
+            if !reliable() || n == origin || Some(n) == relay || Some(n) == previous {
+                return Err(invalid());
+            }
+        }
         let (role, local, upstream, downstream) = match env::var(setting("ROLE")).as_deref() {
             Ok("source") => (Role::Source, origin, None, Some(relay.unwrap_or(end))),
             Ok("relay") => (
                 Role::Relay,
                 relay.ok_or_else(invalid)?,
                 Some(previous.unwrap_or(origin)),
-                Some(end),
+                Some(next.unwrap_or(end)),
             ),
             Ok("destination") => (Role::Destination, end, Some(relay.unwrap_or(origin)), None),
             _ => return Err(invalid()),
         };
-        if previous.is_some() && role != Role::Relay {
+        if (previous.is_some() || next.is_some()) && role != Role::Relay {
             return Err(invalid());
         }
         Ok(Self {
@@ -1051,6 +1059,11 @@ fn protected_ltp_configuration() {
     use std::process::Command;
     if let Some(expected) = env::var_os("TEST_LTP_POLICY") {
         assert_eq!(packet_mode().is_ok(), expected == "valid");
+        if let Ok(node) = env::var("TEST_NEXT") {
+            let p = Plan::read().unwrap();
+            assert_eq!(p.downstream, Some(Ipn(node.parse().unwrap(), 0)));
+            assert_eq!(p.dest, Ipn(50, 1));
+        }
         if let Ok(slots) = env::var("TEST_EXPECTED_SLOTS") {
             let p = Plan::read().unwrap();
             assert_eq!(
@@ -1102,8 +1115,8 @@ fn protected_ltp_configuration() {
             .env("RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE", "hop1");
         cmd
     };
-    check(destination().env("TEST_EXPECTED_SLOTS", "8"), true);
-    for n in ["1", "32", "1024"] {
+    check(destination().env("TEST_EXPECTED_SLOTS", "64"), true);
+    for n in ["1", "8", "32", "1024"] {
         check(
             destination().env(queue, n).env("TEST_EXPECTED_SLOTS", n),
             true,
@@ -1131,10 +1144,30 @@ fn protected_ltp_configuration() {
         .env("RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE", "hop2")
         .env("RUST_BPNODE_LTP_UPSTREAM_LISTEN", "127.0.0.1:43102")
         .env("RUST_BPNODE_LTP_UPSTREAM_PEER", "127.0.0.1:43103");
+    let next = "RUST_BPNODE_LTP_DOWNSTREAM_NODE";
     check(
-        relay.env(queue, "64").env("TEST_EXPECTED_SLOTS", "64"),
+        relay
+            .env("TEST_EXPECTED_SLOTS", "64")
+            .env("TEST_NEXT", "50"),
         true,
     );
+    check(
+        relay
+            .env(next, "43")
+            .env("TEST_NEXT", "43")
+            .env(queue, "8")
+            .env("TEST_EXPECTED_SLOTS", "8"),
+        true,
+    );
+    relay
+        .env_remove("TEST_NEXT")
+        .env_remove("TEST_EXPECTED_SLOTS")
+        .env("RUST_BPNODE_LTP_UPSTREAM_NODE", "30");
+    for bad in ["0", "10", "30", "42", "bad"] {
+        check(relay.env(next, bad), false);
+    }
+    check(base().env(next, "43"), false);
+    check(destination().env(next, "43"), false);
     check(base().env(queue, "8"), false);
     check(
         base().env_remove("RUST_BPNODE_LTP_ROLE").env(queue, "8"),
