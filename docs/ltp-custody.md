@@ -7,6 +7,33 @@ UDP or EPP protocol ID 1 on the managed IPv4 network. Both switches
 default off. Ordinary LTP with no security role retains its original
 noncustodial behavior.
 
+## Serial LTP senders
+
+Each managed data or custody-response worker owns one `ltp::Outduct`.
+It connects an ephemeral UDP socket to the configured peer on demand.
+A successful exchange can reuse that socket and its source port on
+the next block. Budget one live descriptor and the kernel's socket
+buffers per active outduct, in addition to the listening sockets.
+Do not use UDP port changes as a session delimiter. A restarted worker
+or a failed exchange can still change ports.
+
+Every block starts with fresh random session and checkpoint identifiers.
+The sender checks the engine, session, report scope, checkpoint and
+claims before returning the socket for reuse. Cancellation, timeout
+or an I/O error drops the active socket. The raw sender also reuses
+one segment buffer within a block. EPI 1 framing can still allocate.
+The one-shot library entry points keep no socket between calls.
+Neither a report nor a transport acknowledgment releases BP custody.
+A managed link still needs a trusted network and authenticated custody
+signals from the configured peer.
+
+Run the following unit test for source-port continuity, distinct sessions,
+a stale receiver cancellation and socket disposal on interruption.
+
+```bash
+cargo test --locked --no-default-features --features software,ltp --lib serial_sender_reuses_only_completed_socket
+```
+
 ## Queue page size and continuous forwarding
 
 For new databases opened through `Store::open` in an LTP build with

@@ -109,6 +109,12 @@ fn random_id() -> io::Result<u64> {
 /// Encode SDNVs with the most significant group first, omitting leading zeros.
 fn header(kind: u8, fields: &[u64]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER);
+    encode_header(&mut out, kind, fields);
+    out
+}
+
+/// Append the header directly into the reusable segment buffer.
+fn encode_header(out: &mut Vec<u8>, kind: u8, fields: &[u64]) {
     out.push(kind);
     for (index, &value) in fields.iter().enumerate() {
         let groups = (63 - value.leading_zeros().min(63)) / 7;
@@ -120,7 +126,6 @@ fn header(kind: u8, fields: &[u64]) -> Vec<u8> {
             out.push(0); // No header or trailer extensions.
         }
     }
-    out
 }
 
 /// Consume one canonical SDNV with checked arithmetic before narrowing.
@@ -225,11 +230,14 @@ fn send_via(
         ..Options::default()
     };
     exchange(
-        link,
-        peer,
-        engine,
+        &mut Outduct {
+            link,
+            peer,
+            engine,
+            options,
+            socket: None,
+        },
         wire,
-        options,
         || Availability::Open,
         None::<fn()>,
     )
@@ -299,19 +307,56 @@ pub fn transfer_started(
     gate: impl FnMut() -> Availability,
     started: impl FnOnce(),
 ) -> io::Result<()> {
-    let link = if epp {
-        #[cfg(feature = "epp")]
-        {
-            Link::Encapsulated
-        }
-        #[cfg(not(feature = "epp"))]
-        {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-    } else {
-        Link::Raw
-    };
-    exchange(link, peer, engine, wire, options, gate, Some(started))
+    Outduct::new(peer, engine, epp, options)?.transfer_started(wire, gate, started)
+}
+
+/// A serial sender bound to one peer. Only completed exchanges can lend
+/// their connected UDP socket to the next independent block.
+pub struct Outduct {
+    link: Link,
+    peer: SocketAddrV4,
+    engine: u64,
+    options: Options,
+    socket: Option<UdpSocket>,
+}
+impl Outduct {
+    /// Fix the peer, engine and framing for the worker lifetime.
+    pub fn new(peer: SocketAddrV4, engine: u64, epp: bool, options: Options) -> io::Result<Self> {
+        let link = if epp {
+            #[cfg(feature = "epp")]
+            {
+                Link::Encapsulated
+            }
+            #[cfg(not(feature = "epp"))]
+            {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+        } else {
+            Link::Raw
+        };
+        Ok(Self {
+            link,
+            peer,
+            engine,
+            options: options.resolve()?,
+            socket: None,
+        })
+    }
+
+    /// Return the validated timers and resource bounds.
+    pub fn options(&self) -> Options {
+        self.options
+    }
+
+    /// Start a fresh session and notify the caller after the first send.
+    pub fn transfer_started(
+        &mut self,
+        wire: &[u8],
+        gate: impl FnMut() -> Availability,
+        started: impl FnOnce(),
+    ) -> io::Result<()> {
+        exchange(self, wire, gate, Some(started))
+    }
 }
 
 /// Wait for an available contact, excluding only time spent in a known
@@ -388,14 +433,18 @@ fn cancel_sender(
 /// Emit each gap once. On timeout, repeat only the most recent checkpoint.
 /// A secondary checkpoint references the report that caused the repair.
 fn exchange(
-    link: Link,
-    peer: SocketAddrV4,
-    engine: u64,
+    sender: &mut Outduct,
     wire: &[u8],
-    options: Options,
     mut gate: impl FnMut() -> Availability,
     mut started: Option<impl FnOnce()>,
 ) -> io::Result<()> {
+    let Outduct {
+        link,
+        peer,
+        engine,
+        options,
+        ..
+    } = *sender;
     let cancel = started.is_some();
     let o = options.resolve()?;
     if engine == 0
@@ -405,9 +454,15 @@ fn exchange(
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    socket.connect(peer)?;
-    socket.set_write_timeout(Some(Duration::from_millis(25)))?;
+    // Drop on every error path, including cancellation and ICMP refusal.
+    let socket = if let Some(socket) = sender.socket.take() {
+        socket
+    } else {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        socket.connect(peer)?;
+        socket.set_write_timeout(Some(Duration::from_millis(25)))?;
+        socket
+    };
     let session = random_id()?;
     let mut checkpoint = random_id()?;
     let mut trigger = 0;
@@ -422,9 +477,9 @@ fn exchange(
             }
         })
     };
+    let mut packet = Vec::with_capacity(HEADER + wire.len().min(o.segment_bytes));
     'cycle: for _ in 0..=o.max_retries {
         let mut cp = 0..0;
-        let mut packet = Vec::new();
         for (i, gap) in ranges.iter().enumerate() {
             for start in gap.clone().step_by(o.segment_bytes) {
                 let end = gap.end.min(start + o.segment_bytes);
@@ -445,9 +500,10 @@ fn exchange(
                 } else {
                     REPAIR
                 };
-                let mut data = header(kind, &fields[..if last { 7 } else { 5 }]);
-                data.extend_from_slice(&wire[start..end]);
-                packet = link.packet(data)?;
+                packet.clear();
+                encode_header(&mut packet, kind, &fields[..if last { 7 } else { 5 }]);
+                packet.extend_from_slice(&wire[start..end]);
+                packet = link.packet(packet)?;
                 check(&mut gate)?;
                 socket.send(&packet)?;
                 if let Some(notify) = started.take() {
@@ -503,6 +559,7 @@ fn exchange(
                 }
                 socket.send(&link.packet(header(ACK, &[engine, session, serial]))?)?;
                 if gaps.is_empty() {
+                    sender.socket = Some(socket);
                     return Ok(());
                 }
                 trigger = serial;
@@ -1007,6 +1064,51 @@ mod tests {
         host_custody::Store,
     };
     use std::thread;
+
+    /// A delayed control from the previous session cannot cancel the next.
+    #[test]
+    fn serial_sender_reuses_only_completed_socket() {
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let std::net::SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut sender = Outduct::new(addr, 1, false, Options::default()).unwrap();
+        let responder = thread::spawn(move || {
+            let mut buf = [0; 256];
+            let mut previous = None;
+            for _ in 0..2 {
+                let (n, remote) = peer.recv_from(&mut buf).unwrap();
+                let ([engine, session, _, _, len, cp, _], _) = parse::<7>(&buf[..n], RED).unwrap();
+                if let Some((old, source)) = previous {
+                    assert_eq!(source, remote);
+                    assert_ne!(old, session);
+                    peer.send_to(&header(CR, &[engine, old, 2]), remote)
+                        .unwrap();
+                }
+                previous = Some((session, remote));
+                peer.send_to(
+                    &header(REPORT, &[engine, session, 1, cp, len, 0, 1, 0, len]),
+                    remote,
+                )
+                .unwrap();
+                let (n, source) = peer.recv_from(&mut buf).unwrap();
+                assert_eq!(remote, source);
+                assert_eq!(&buf[..n], header(ACK, &[engine, session, 1]));
+            }
+        });
+        for _ in 0..2 {
+            sender
+                .transfer_started(b"ok", || Availability::Open, || {})
+                .unwrap();
+            assert!(sender.socket.is_some());
+        }
+        responder.join().unwrap();
+        assert!(sender
+            .transfer_started(b"stop", || Availability::Stop, || panic!())
+            .is_err());
+        assert!(sender.socket.is_none());
+    }
 
     /// Timer arithmetic, independent overrides and bounded resources must fail closed.
     #[test]

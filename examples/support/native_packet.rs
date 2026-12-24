@@ -71,13 +71,13 @@ pub(super) enum Outbound {
     #[cfg(feature = "epp")]
     Direct(Arc<epp::Channel>),
     #[cfg(feature = "ltp")]
-    Reliable(SocketAddrV4, u64, bool, ltp::Options),
+    Reliable(ltp::Outduct),
 }
 
 impl Outbound {
     /// Keep the local channel handoff distinct from the LTP report exchange.
     pub(super) fn submit(
-        &self,
+        &mut self,
         wire: &[u8],
         _stop: &mpsc::Receiver<()>,
         _stopping: &mut bool,
@@ -86,7 +86,7 @@ impl Outbound {
     }
 
     pub(super) fn submit_started(
-        &self,
+        &mut self,
         wire: &[u8],
         _stop: &mpsc::Receiver<()>,
         _stopping: &mut bool,
@@ -100,12 +100,8 @@ impl Outbound {
                 Ok(())
             }
             #[cfg(feature = "ltp")]
-            Self::Reliable(peer, engine, epp, options) => ltp::transfer_started(
-                *peer,
-                *engine,
+            Self::Reliable(sender) => sender.transfer_started(
                 wire,
-                *epp,
-                *options,
                 || {
                     if !matches!(_stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                         *_stopping = true;
@@ -156,11 +152,13 @@ pub(super) fn sender(
     report_node: Option<u64>,
     pacing: Duration,
 ) -> io::Result<()> {
-    let link = match (engine, epp, peer) {
+    let mut link = match (engine, epp, peer) {
         #[cfg(feature = "epp")]
         (None, true, _) => Outbound::Direct(channel()?),
         #[cfg(feature = "ltp")]
-        (Some(id), encap, peer) => Outbound::Reliable(peer, id, encap, ltp_options()?),
+        (Some(id), encap, peer) => {
+            Outbound::Reliable(ltp::Outduct::new(peer, id, encap, ltp_options()?)?)
+        }
         _ => return Err(io::ErrorKind::Unsupported.into()),
     };
     workers.start("bpnode-packet-out".into(), move |stop| {

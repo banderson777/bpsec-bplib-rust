@@ -835,7 +835,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     if plan.role == Role::Source && reliable() {
         workers.admission = Some(Default::default());
     }
-    let link = data_link(&plan)?;
+    let mut link = data_link(&plan)?;
     let secret = (plan.role == Role::Source)
         .then(|| {
             key(
@@ -849,7 +849,8 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     // a delayed path. An explicit operator setting retains precedence.
     #[cfg(feature = "ltp")]
     let retry = match &link {
-        Outbound::Reliable(_, _, _, o) if env::var_os("RUST_BPNODE_CUSTODY_RETRY_MS").is_none() => {
+        Outbound::Reliable(sender) if env::var_os("RUST_BPNODE_CUSTODY_RETRY_MS").is_none() => {
+            let o = sender.options();
             retry.max(2 * u64::from(o.checkpoint_ms.max(o.report_ms)))
         }
         _ => retry,
@@ -860,7 +861,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     let grouped = burst && plan.role == Role::Source && retry >= 1000 && {
         #[cfg(feature = "ltp")]
         {
-            matches!(&link,Outbound::Reliable(_,_,_,o) if o.one_way_ms==0)
+            matches!(&link,Outbound::Reliable(sender) if sender.options().one_way_ms==0)
         }
         #[cfg(not(feature = "ltp"))]
         {
@@ -1100,12 +1101,12 @@ fn data_link(_p: &Plan) -> io::Result<Outbound> {
     #[cfg(feature = "ltp")]
     if reliable() {
         let (engine, _, _) = engines(_p.role == Role::Relay)?;
-        return Ok(Outbound::Reliable(
+        return Ok(Outbound::Reliable(ltp::Outduct::new(
             address("RUST_BPNODE_PEER")?,
             engine,
             env::var_os("RUST_BPNODE_EPP").is_some(),
             native_packet::ltp_options()?,
-        ));
+        )?));
     }
     #[cfg(feature = "epp")]
     {
@@ -1206,12 +1207,12 @@ fn data_induct(p: &Plan, _workers: &mut Workers) -> io::Result<(Inbound, Replies
     if reliable() {
         let (engine, remote, prev) = engines(relay)?;
         let rx = induct(local, peer, prev.unwrap_or(remote))?;
-        let link = Outbound::Reliable(
+        let mut link = Outbound::Reliable(ltp::Outduct::new(
             peer,
             engine,
             env::var_os("RUST_BPNODE_EPP").is_some(),
             native_packet::ltp_options()?,
-        );
+        )?);
         let slots = reply_capacity(p.role)?;
         let (tx, queue) = mpsc::sync_channel::<(Vec<u8>, bpsec_bplib_rust::memory::Lease)>(slots);
         eprintln!("BPNode LTP custody reply slots={slots}");
