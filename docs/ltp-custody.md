@@ -34,11 +34,34 @@ a stale receiver cancellation and socket disposal on interruption.
 cargo test --locked --no-default-features --features software,ltp --lib serial_sender_reuses_only_completed_socket
 ```
 
+## LTP dispatch and immediate custody release
+
+The source still commits the complete offer, protected retry image
+and timer before attempting dispatch. A signed acceptance can reach
+the source before it publishes the dispatched peer. With exactly one
+dispatch and no older published offer for that peer, the source checks
+the staged peer, frame ID, digest, live payload and verified signal
+under one IMMEDIATE transaction. A match releases directly using
+the usual cleanup triggers. This saves inserting a peer and updating
+a deadline just to delete both. A suppressed release fails the
+transaction. A nonmatch publishes the offer normally.
+
+Multiple dispatches and previously published offers use the ordered
+batch path. Retry and staging statements are reused across that prefix.
+An unchanged deadline skips the index update. Changes to deadlines,
+release authority, and rollback remain atomic. A staged but unsent
+suffix cannot be released by a response for the dispatched prefix.
+
+Run `cargo test --locked --no-default-features --features software,epp,ltp --lib`
+for the staged restart, deadline, wrong peer, wrong digest, nonmatching
+signal, suppressed release and rollback tests. Run
+`bash examples/check_sqlite_upgrade.sh` for the older writer's WAL.
+
 ## Queue page size and continuous forwarding
 
 For new databases opened through `Store::open` in an LTP build with
 `RUST_BPNODE_LTP_ROLE` set to source, relay or destination, the default
-SQLite page size is **2,048 bytes** when no page cap is configured.
+SQLite page size is **1,024 bytes** when no page cap is configured.
 Smaller pages reduce the amount of metadata written on short, frequent
 custody transactions. They can increase the number of reads and writes
 per payload. Measure on the intended filesystem.

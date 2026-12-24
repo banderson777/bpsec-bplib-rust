@@ -122,7 +122,7 @@ fn creation_page_bytes(
     capped: bool,
 ) -> rusqlite::Result<Option<u32>> {
     match configured {
-        None => Ok((protected_ltp && !capped).then_some(2048)),
+        None => Ok((protected_ltp && !capped).then_some(1024)),
         Some(raw) => match raw.to_str() {
             Some("1024") => Ok(Some(1024)),
             Some("2048") => Ok(Some(2048)),
@@ -898,6 +898,37 @@ impl Store {
         let tx =
             rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
                 .map_err(io::Error::other)?;
+        // Common direct link case: the verified response caught up with
+        // exactly one dispatch and this peer has no earlier offer. Check
+        // the same publication join under the writer lock. Avoid adding
+        // peer and timer index entries only to delete them in this commit.
+        if let [(key, digest, due)] = sent {
+            let accepted = self
+                .0
+                .prepare_cached(
+                    "SELECT frame FROM ltp_staged JOIN records USING(id)
+                     WHERE id=?1 AND peer=?2 AND digest=?3 AND frame IS NOT NULL
+                     AND NOT EXISTS(SELECT 1 FROM custody_offer_peers WHERE peer=?2)",
+                )
+                .map_err(io::Error::other)?
+                .query_row(params![key, peer, digest], |row| {
+                    Ok(matches(row.get_ref(0)?.as_blob()?))
+                })
+                .optional()
+                .map_err(io::Error::other)?;
+            if let Some(confirmed) = accepted {
+                if confirmed {
+                    i64::try_from(*due).map_err(|_| invalid("retry deadline overflow"))?;
+                    self.release_custody_batch(&[(*key, *digest)])?;
+                    if self.0.changes() != 1 {
+                        return Err(invalid("custody release suppressed"));
+                    }
+                } else {
+                    self.publish_dispatches(peer, sent)?;
+                }
+                return tx.commit().map_err(io::Error::other);
+            }
+        }
         self.publish_dispatches(peer, sent)?;
         let mut batch = [([0; 16], [0; 32]); 32];
         let n = self
@@ -921,22 +952,24 @@ impl Store {
              WHERE id=? AND peer=? AND digest=? AND frame IS NOT NULL",
             )
             .map_err(io::Error::other)?;
+        // One preparation per prefix. Avoid dirtying the retry index when
+        // staging and dispatch used the same millisecond timestamp.
+        let mut retry = self
+            .0
+            .prepare_cached("UPDATE custody_retry SET due_ms=?1 WHERE id=?2 AND due_ms<>?1")
+            .map_err(io::Error::other)?;
+        let mut unstage = self
+            .0
+            .prepare_cached("DELETE FROM ltp_staged WHERE id=?")
+            .map_err(io::Error::other)?;
         for (key, digest, due) in sent {
             if publish
                 .execute(params![key, peer, digest])
                 .map_err(io::Error::other)?
                 != 0
             {
-                self.0
-                    .prepare_cached("UPDATE custody_retry SET due_ms=? WHERE id=?")
-                    .map_err(io::Error::other)?
-                    .execute(params![due, key])
-                    .map_err(io::Error::other)?;
-                self.0
-                    .prepare_cached("DELETE FROM ltp_staged WHERE id=?")
-                    .map_err(io::Error::other)?
-                    .execute([key])
-                    .map_err(io::Error::other)?;
+                retry.execute(params![due, key]).map_err(io::Error::other)?;
+                unstage.execute([key]).map_err(io::Error::other)?;
             }
         }
         Ok(())
@@ -2160,6 +2193,83 @@ mod tests {
     }
 
     #[test]
+    fn single_dispatch_release_checks_peer_digest_and_matching_ccs() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        db.enable_ltp_staging().unwrap();
+        let peer = "ipn:50.0";
+        let a = [1; 17];
+        let b = [2; 17];
+        db.accept(&a).unwrap();
+        db.accept(&b).unwrap();
+        let offers: [(&[u8], &[u8]); 2] = [(&a, b"one"), (&b, b"two")];
+        assert!(db.stage_ltp(&offers, peer, 1, 1001, WRITE_TIMEOUT).unwrap());
+        let sent = [([1; 16], bpsec_crypto::sha256(&a), 1003)];
+        db.publish_ltp_and_release("ipn:20.0", &sent, |_| panic!())
+            .unwrap();
+        db.publish_ltp_and_release(peer, &[([1; 16], [0; 32], 1003)], |_| panic!())
+            .unwrap();
+        assert!(db.staged_ltp_pending(&a, peer, b"one", 1001).unwrap());
+        db.0.execute_batch(
+            "CREATE TRIGGER no_insert BEFORE INSERT ON custody_offer_peers
+             BEGIN SELECT RAISE(ABORT,'unneeded index write'); END;
+             CREATE TRIGGER suppress BEFORE UPDATE OF frame ON records
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+        assert!(db.publish_ltp_and_release(peer, &sent, |_| true).is_err());
+        assert!(db.staged_ltp_pending(&a, peer, b"one", 1001).unwrap());
+        db.0.execute_batch("DROP TRIGGER suppress").unwrap();
+        db.publish_ltp_and_release(peer, &sent, |frame| frame == a)
+            .unwrap();
+        assert!(!db.is_pending(&a).unwrap());
+        assert!(db.protected_retry(&a).unwrap().is_none());
+        assert!(db.staged_ltp_pending(&b, peer, b"two", 1001).unwrap());
+        db.0.execute_batch("DROP TRIGGER no_insert").unwrap();
+        let mut calls = 0;
+        db.publish_ltp_and_release(peer, &[([2; 16], bpsec_crypto::sha256(&b), 1010)], |_| {
+            calls += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(db.next_retry_after(0).unwrap(), Some(1010));
+        assert_eq!(db.oldest_offered_match(peer, |_| true).unwrap().unwrap(), b);
+    }
+
+    #[test]
+    fn publish_skips_unchanged_deadline_but_updates_later_dispatch() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        db.enable_ltp_staging().unwrap();
+        let peer = "ipn:50.0";
+        let a = [1; 17];
+        let b = [2; 17];
+        db.accept(&a).unwrap();
+        db.accept(&b).unwrap();
+        db.0.execute_batch(
+            "CREATE TRIGGER forbid_noop BEFORE UPDATE ON custody_retry
+             WHEN NEW.due_ms=OLD.due_ms BEGIN SELECT RAISE(ABORT,'extra write'); END;",
+        )
+        .unwrap();
+        let group: [(&[u8], &[u8]); 2] = [(&a, b"first"), (&b, b"second")];
+        assert!(db.stage_ltp(&group, peer, 10, 1010, WRITE_TIMEOUT).unwrap());
+        db.publish_ltp(
+            peer,
+            &[
+                ([1; 16], bpsec_crypto::sha256(&a), 1010),
+                ([2; 16], bpsec_crypto::sha256(&b), 1011),
+            ],
+        )
+        .unwrap();
+        assert_eq!(db.next_retry_after(0).unwrap(), Some(1010));
+        db.release_matching_offers(peer, |frame| frame == a)
+            .unwrap();
+        assert_eq!(db.next_retry_after(0).unwrap(), Some(1011));
+        assert_eq!(db.protected_retry(&b).unwrap().unwrap(), b"second");
+        db.release_matching_offers(peer, |_| true).unwrap();
+        assert_eq!(db.next_retry_after(0).unwrap(), None);
+    }
+
+    #[test]
     fn ltp_group_respects_bounds_and_publication_rollback() {
         let db = Store::open(":memory:".as_ref()).unwrap();
         db.enable_ltp_staging().unwrap();
@@ -2255,7 +2365,7 @@ mod tests {
     #[test]
     fn creation_sizes_preserve_capped_defaults_and_existing_queues() {
         for (ltp, capped, want) in [
-            (true, false, Some(2048)),
+            (true, false, Some(1024)),
             (true, true, None),
             (false, false, None),
         ] {
@@ -2279,7 +2389,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir(&root).unwrap();
-        for (old, new) in [(2048, 4096), (4096, 2048)] {
+        for (old, new) in [(1024, 4096), (2048, 1024), (4096, 1024)] {
             let path = root.join(format!("{old}.db"));
             let frame = [7; 19];
             let db = Store::open_queue(&path, StoragePolicy::default(), Some(old)).unwrap();
