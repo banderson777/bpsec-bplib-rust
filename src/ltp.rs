@@ -526,7 +526,6 @@ struct Block {
     bytes: Vec<u8>,
     have: Vec<bool>,
     count: usize,
-    high: usize,
     size: usize,
     admitted: bool,
     touched: Instant,
@@ -549,10 +548,9 @@ impl Block {
         Self {
             source,
             session,
-            bytes: vec![0; MAX_BLOCK],
-            have: vec![false; MAX_BLOCK],
+            bytes: Vec::with_capacity(MAX_BLOCK),
+            have: Vec::new(),
             count: 0,
-            high: 0,
             size: 0,
             admitted: false,
             touched: Instant::now(),
@@ -560,9 +558,60 @@ impl Block {
         }
     }
 
+    /// A validated, in-order prefix needs no coverage map. On a gap or
+    /// overlap seed the map from the entire prefix before comparing bytes.
+    /// Keep that representation until eviction, including after a repair.
+    fn insert(&mut self, start: usize, data: &[u8]) -> bool {
+        let end = start + data.len();
+        debug_assert!(end <= MAX_BLOCK);
+        if self.have.is_empty() {
+            if start == self.bytes.len() {
+                self.bytes.extend_from_slice(data);
+                self.count = end;
+                return true;
+            }
+            self.have = vec![false; MAX_BLOCK];
+            self.have[..self.bytes.len()].fill(true);
+        }
+        if (start..end)
+            .zip(data)
+            .any(|(i, &v)| self.have[i] && self.bytes[i] != v)
+        {
+            return false;
+        }
+        if end > self.bytes.len() {
+            self.bytes.resize(end, 0);
+        }
+        for seen in &mut self.have[start..end] {
+            if !*seen {
+                self.count += 1;
+                *seen = true;
+            }
+        }
+        self.bytes[start..end].copy_from_slice(data);
+        true
+    }
+
     /// Emit one claim per contiguous run in the full red scope. This
     /// profile limits claims to fit a single report, including EPI 1.
     fn claims(&self, engine: u64, checkpoint: u64, serial: u64) -> io::Result<Vec<u8>> {
+        if self.count == self.size && self.size != 0 {
+            let size = self.size as u64;
+            return Ok(header(
+                REPORT,
+                &[
+                    engine,
+                    self.session,
+                    serial,
+                    checkpoint,
+                    size,
+                    0,
+                    1,
+                    0,
+                    size,
+                ],
+            ));
+        }
         let mut fields = vec![
             engine,
             self.session,
@@ -900,7 +949,8 @@ impl Receiver {
         };
         let b = &mut self.blocks[i];
         if (b.size != 0 && extent.end > b.size)
-            || (kind == RED && (extent.end < b.high || (b.size != 0 && extent.end != b.size)))
+            || (kind == RED
+                && (extent.end < b.bytes.len() || (b.size != 0 && extent.end != b.size)))
         {
             return Ok(false);
         }
@@ -918,21 +968,9 @@ impl Receiver {
         {
             return Ok(false);
         }
-        if extent
-            .clone()
-            .zip(bytes)
-            .any(|(i, &v)| b.have[i] && b.bytes[i] != v)
-        {
+        if !b.insert(extent.start, bytes) {
             return Ok(false);
         }
-        for i in extent.clone() {
-            if !b.have[i] {
-                b.count += 1;
-                b.have[i] = true;
-            }
-        }
-        b.bytes[extent.clone()].copy_from_slice(bytes);
-        b.high = b.high.max(extent.end);
         b.touched = Instant::now();
         if kind == DATA {
             return Ok(false);
@@ -1107,6 +1145,32 @@ mod tests {
         peer.send(&checkpoint).unwrap();
         assert!(!rx.poll_burst(|_| panic!("replayed admission")).unwrap());
         assert!(peer.recv(&mut report).unwrap() > 0);
+    }
+
+    /// A gap after a contiguous prefix must preserve claims. A conflicted
+    /// overlap must not commit even the previously missing part.
+    #[test]
+    fn lazy_coverage_handles_gaps_and_conflicting_repairs() {
+        let mut b = Block::new("127.0.0.1:42".parse().unwrap(), 2);
+        assert!(b.insert(0, b"ab") && b.insert(2, b"cd"));
+        assert!(b.have.is_empty());
+        b.size = 4;
+        assert_eq!(report_id(&b.claims(1, 3, 4).unwrap(), 1, 2, 3, 4), Some(4));
+        b.size = 8;
+        assert!(b.insert(6, b"gh"));
+        assert_eq!(
+            b.claims(1, 3, 4).unwrap(),
+            header(REPORT, &[1, 2, 4, 3, 8, 0, 2, 0, 4, 6, 2])
+        );
+        assert!(!b.insert(3, b"defx"));
+        assert_eq!(b.count, 6);
+        assert!(!b.have[4] && !b.have[5]);
+        assert!(!b.insert(1, b"X"));
+        assert!(b.insert(3, b"defg"));
+        assert!(b.insert(4, b"ef"));
+        assert_eq!(b.count, 8);
+        assert_eq!(b.bytes, b"abcdefgh");
+        assert_eq!(report_id(&b.claims(1, 3, 4).unwrap(), 1, 2, 3, 8), Some(4));
     }
 
     /// Pin partial sessions to the original UDP port. A conflicting duplicate

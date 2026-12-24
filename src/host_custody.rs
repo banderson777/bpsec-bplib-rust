@@ -114,16 +114,60 @@ enum ArmMode<'a> {
     Relay(&'a mut dyn FnMut(&[u8]) -> bool),
 }
 
+/// A creation hint only. Leave the SQLite default alone for page-capped
+/// deployments unless the operator also chooses the page size explicitly.
+fn creation_page_bytes(
+    configured: Option<&std::ffi::OsStr>,
+    protected_ltp: bool,
+    capped: bool,
+) -> rusqlite::Result<Option<u32>> {
+    match configured {
+        None => Ok((protected_ltp && !capped).then_some(2048)),
+        Some(raw) => match raw.to_str() {
+            Some("1024") => Ok(Some(1024)),
+            Some("2048") => Ok(Some(2048)),
+            Some("4096") => Ok(Some(4096)),
+            _ => Err(rusqlite::Error::InvalidParameterName(
+                "RUST_BPNODE_DB_CREATE_PAGE_BYTES".into(),
+            )),
+        },
+    }
+}
+
 impl Store {
     /// Open a queue under the process storage policy. Reject invalid limits.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        Self::open_with_policy(path, StoragePolicy::from_environment()?)
+        let policy = StoragePolicy::from_environment()?;
+        let ltp = cfg!(feature = "ltp")
+            && matches!(
+                std::env::var("RUST_BPNODE_LTP_ROLE").as_deref(),
+                Ok("source" | "relay" | "destination")
+            );
+        let page_bytes = creation_page_bytes(
+            std::env::var_os("RUST_BPNODE_DB_CREATE_PAGE_BYTES").as_deref(),
+            ltp,
+            policy.max_pages.is_some(),
+        )?;
+        Self::open_queue(path, policy, page_bytes)
     }
 
     /// Explicit policy for embedded consumers and independent mission queues.
     pub fn open_with_policy(path: &Path, policy: StoragePolicy) -> rusqlite::Result<Self> {
+        Self::open_queue(path, policy, None)
+    }
+
+    fn open_queue(
+        path: &Path,
+        policy: StoragePolicy,
+        page_bytes: Option<u32>,
+    ) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(WRITE_TIMEOUT)?;
+        // Set before the first schema write and WAL activation. SQLite
+        // retains the on-disk page size on reopen. Never VACUUM here.
+        if let Some(size) = page_bytes {
+            db.pragma_update(None, "page_size", size)?;
+        }
         policy.limit_pages(&db)?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -269,18 +313,21 @@ impl Store {
 
     /// Reserve a durable sequence number before creating a locally sourced bundle.
     pub fn reserve_bundle_sequence(&self) -> rusqlite::Result<u64> {
-        self.0.execute_batch(
-            "CREATE TABLE IF NOT EXISTS local_bundle_sequence (
+        // Keep schema creation lazy for constrained stores. Re-execute
+        // the cached guard because the first allocation can roll back.
+        self.0
+            .prepare_cached(
+                "CREATE TABLE IF NOT EXISTS local_bundle_sequence (
                 id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL
-            );
-            INSERT OR IGNORE INTO local_bundle_sequence VALUES (1, 0);",
-        )?;
-        self.0.query_row(
-            "UPDATE local_bundle_sequence SET value = value + 1
-             WHERE id = 1 AND value < 9223372036854775807 RETURNING value",
-            [],
-            |row| row.get(0),
-        )
+            )",
+            )?
+            .execute([])?;
+        self.0
+            .prepare_cached(
+                "INSERT INTO local_bundle_sequence(id,value) VALUES (1,1)
+                 ON CONFLICT(id) DO UPDATE SET value=value+1 RETURNING value",
+            )?
+            .query_row([], |row| row.get(0))
     }
 
     /// Allocate a sequence and persist its locally generated frame with one
@@ -2202,6 +2249,50 @@ mod tests {
     }
 
     #[test]
+    fn creation_sizes_preserve_capped_defaults_and_existing_queues() {
+        for (ltp, capped, want) in [
+            (true, false, Some(2048)),
+            (true, true, None),
+            (false, false, None),
+        ] {
+            assert_eq!(creation_page_bytes(None, ltp, capped).unwrap(), want);
+        }
+        for size in ["1024", "2048", "4096"] {
+            assert_eq!(
+                creation_page_bytes(Some(size.as_ref()), true, true).unwrap(),
+                Some(size.parse().unwrap())
+            );
+        }
+        for bad in ["", "0", "2048 ", "+2048", "512", "2049"] {
+            assert!(creation_page_bytes(Some(bad.as_ref()), true, false).is_err());
+        }
+        let root = std::env::temp_dir().join(format!(
+            "page-size-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        for (old, new) in [(2048, 4096), (4096, 2048)] {
+            let path = root.join(format!("{old}.db"));
+            let frame = [7; 19];
+            let db = Store::open_queue(&path, StoragePolicy::default(), Some(old)).unwrap();
+            db.accept(&frame).unwrap();
+            db.arm_custody_retry(&frame, 1, 1001).unwrap();
+            drop(db);
+            let db = Store::open_queue(&path, StoragePolicy::default(), Some(new)).unwrap();
+            let pragma = |sql| db.0.query_row(sql, [], |r| r.get::<_, u32>(0)).unwrap();
+            assert_eq!(pragma("PRAGMA page_size"), old);
+            assert_eq!(pragma("PRAGMA synchronous"), 2);
+            assert_eq!(db.oldest().unwrap().unwrap(), frame);
+            assert_eq!(db.next_retry_after(0).unwrap(), Some(1001));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn failed_local_build_or_insert_does_not_publish_a_sequence() {
         let root = std::env::temp_dir().join(format!(
             "local-queue-{}-{}",
@@ -2214,6 +2305,9 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let path = root.join("queue.db");
         let db = Store::open(&path).unwrap();
+        assert!(db
+            .accept_sequenced(|_| Err(invalid("rejected first build")))
+            .is_err());
         let frame = [42; 17];
         assert_eq!(db.accept_sequenced(|_| Ok(frame.to_vec())).unwrap(), 1);
         assert!(db.accept_sequenced(|_| Err(invalid("rejected"))).is_err());

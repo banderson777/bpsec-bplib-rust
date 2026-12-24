@@ -7,6 +7,42 @@ UDP or EPP protocol ID 1 on the managed IPv4 network. Both switches
 default off. Ordinary LTP with no security role retains its original
 noncustodial behavior.
 
+## Queue page size and continuous forwarding
+
+For new databases opened through `Store::open` in an LTP build with
+`RUST_BPNODE_LTP_ROLE` set to source, relay or destination, the default
+SQLite page size is **2,048 bytes** when no page cap is configured.
+Smaller pages reduce the amount of metadata written on short, frequent
+custody transactions. They can increase the number of reads and writes
+per payload. Measure on the intended filesystem.
+
+* Set `RUST_BPNODE_DB_CREATE_PAGE_BYTES` to `1024`, `2048` or `4096`
+  to choose the creation size explicitly. This variable applies to
+  process-configured stores, including other transports. Invalid values
+  fail at open. Use the same settings on every writer.
+* When `RUST_BPNODE_DB_MAX_PAGES` is set, the default stays with SQLite
+  unless the new variable is also set. Budget main database bytes as
+  page count times the **actual** page size, plus separate WAL and
+  shared-memory space. Other roles and `Store::open_with_policy` keep
+  the SQLite default in the absence of a process override. The explicit
+  policy API ignores both environment settings.
+* The hint only affects database creation. A restart retains the old
+  file's page size. Inspect it with `PRAGMA page_size`. No conversion
+  or VACUUM runs on startup. WAL and `synchronous=FULL` remain enabled.
+
+The LTP receiver appends contiguous data directly. The first overlap
+or gap creates the bounded coverage map and marks all previously
+received bytes. Conflicting overlaps are rejected before any new
+bytes are accepted. A complete block produces the single full-range
+claim without a coverage scan. The admission callback still has to
+succeed before the receiver sends a positive report.
+
+Source sequence allocation reuses prepared statements in the existing
+transaction. An initial build failure rolls back table creation and
+reservation together. Signed custody processing reuses the decoded
+destination within a single subject check. Each subject still has
+to match the peer, administrator, scope and acceptance rules.
+
 ## Delivery and trust boundaries
 
 * The [packet custody policy](epp-custody.md#what-a-custody-acceptance-means)

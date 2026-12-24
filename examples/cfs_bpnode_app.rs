@@ -919,7 +919,7 @@ fn transit_metadata(wire: &[u8]) -> Result<Bundle<'_>, &'static str> {
 }
 
 /// Match only the explicitly allowed transit destination.
-#[cfg(any(feature = "tcpcl", feature = "epp", feature = "ltp"))]
+#[cfg(feature = "tcpcl")]
 fn transit_destination(wire: &[u8], configured: Option<u64>) -> Option<u64> {
     configured
         .filter(|node| transit_metadata(wire).is_ok_and(|bundle| bundle.destination.0 == *node))
@@ -2241,25 +2241,23 @@ fn transit_ccs_match(
     let signals = current_custody_signals(wire, downstream, local, now)?;
     Ok(move |frame: &[u8]| {
         let wire = &frame[16..];
+        let Ok(Some(transfer)) = custody_transfer(wire) else {
+            return false;
+        };
+        if transfer.admin != local {
+            return false;
+        }
+        let destination = transit_metadata(wire).ok().map(|b| b.destination);
         match scope {
             #[cfg(feature = "tcpcl")]
             CustodyScope::RecordedOffers => (),
-            CustodyScope::Destination(destination) => {
-                if transit_destination(wire, Some(destination)).is_none() {
+            CustodyScope::Destination(node) => {
+                if destination.map(|d| d.0) != Some(node) {
                     return false;
                 }
             }
         }
-        custody_transfer(wire).is_ok_and(|transfer| {
-            transfer.is_some_and(|transfer| {
-                transfer.admin == local
-                    && confirms_acceptance_at(
-                        &signals,
-                        transfer,
-                        transit_metadata(wire).ok().map(|b| b.destination),
-                    )
-            })
-        })
+        confirms_acceptance_at(&signals, transfer, destination)
     })
 }
 
