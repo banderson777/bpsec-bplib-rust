@@ -204,6 +204,7 @@ pub(super) fn validate() -> io::Result<()> {
             engines(p.role == Role::Relay)?;
             reply_capacity(p.role)?;
             handoff_interval(p.role == Role::Relay)?;
+            release_wait(p.role == Role::Relay)?;
             native_packet::ltp_options()?;
         }
     } else if env::var("RUST_BPNODE_EPP").as_deref() != Ok("1")
@@ -293,6 +294,44 @@ pub(super) fn handoff_interval(relay: bool) -> io::Result<Duration> {
         .filter(|d| *d <= Duration::from_millis(50))
         .ok_or_else(invalid)?;
     Ok(ms)
+}
+
+/// Limit how long a dedicated receiver may wait for the next offer.
+/// Restrict pairing to the same short-path profile as the independent
+/// relay workers. Zero disables the extra wait.
+#[cfg(feature = "ltp")]
+fn release_wait(relay: bool) -> io::Result<Duration> {
+    let value = env::var_os("RUST_BPNODE_LTP_RELEASE_WAIT_US");
+    if !cfg!(unix)
+        || !relay
+        || handoff_interval(relay)?.is_zero()
+        || native_packet::ltp_options()?.one_way_ms != 0
+    {
+        return if value.is_some() {
+            Err(invalid())
+        } else {
+            Ok(Duration::ZERO)
+        };
+    }
+    let Some(value) = value else {
+        return Ok(Duration::from_micros(500));
+    };
+    value
+        .to_str()
+        .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|&n| n <= 1000)
+        .map(Duration::from_micros)
+        .ok_or_else(invalid)
+}
+
+/// Coordinate authenticated delivery with local retirement on the same
+/// inbox. No turn covers decryption or application publication.
+pub(super) fn destination_write<T>(write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let _turn = (env::var("RUST_BPNODE_LTP_ROLE").as_deref() == Ok("destination"))
+        .then(|| INBOX_WRITES.enter(Duration::from_secs(10)))
+        .transpose()?;
+    write()
 }
 
 /// The owner commits to the outbox, then retires the inbox copy. Give
@@ -421,6 +460,91 @@ pub(super) fn admit(b: &mut Bundle<'_>) -> io::Result<u64> {
     )
 }
 
+/// One verified response per egress generation. The receiver retains its
+/// existing memory reservation until the writer confirms a durable commit
+/// or gives the response back. The sender never waits for a response.
+#[derive(Default)]
+pub(super) struct RelayRelease {
+    wait: Duration,
+    state: Mutex<ReleaseState>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+enum ReleaseState {
+    #[default]
+    Idle,
+    Pending {
+        ccs: Vec<u8>,
+        local: Ipn,
+        peer: Ipn,
+        dest: Ipn,
+    },
+    Committed,
+}
+
+impl RelayRelease {
+    /// Wait without a database turn. If the sender already owns the slot at
+    /// timeout, reacquiring the mutex waits for its definitive transaction
+    /// result. Never tell LTP that the CCS succeeded on a mere handoff.
+    fn submit(&self, ccs: Vec<u8>, p: &Plan) -> io::Result<Option<Vec<u8>>> {
+        let mut state = self.state.lock().map_err(|_| invalid())?;
+        if !matches!(*state, ReleaseState::Idle) {
+            return Ok(Some(ccs));
+        }
+        *state = ReleaseState::Pending {
+            ccs,
+            local: p.local,
+            peer: p.downstream.ok_or_else(invalid)?,
+            dest: p.dest,
+        };
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, self.wait, |s| {
+                matches!(s, ReleaseState::Pending { .. })
+            })
+            .map_err(|_| invalid())?;
+        match std::mem::take(&mut *state) {
+            ReleaseState::Committed => Ok(None),
+            ReleaseState::Pending { ccs, .. } => Ok(Some(ccs)),
+            ReleaseState::Idle => Err(invalid()),
+        }
+    }
+
+    /// Called under the outbox writer turn. Recheck the neighbor, scope
+    /// and signal lifetime after waiting. Invalid input takes the original
+    /// receive path so it cannot block an unrelated transmission.
+    fn try_pair(
+        &self,
+        p: &Plan,
+        now: u64,
+        arm: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool) -> io::Result<bool>,
+    ) -> io::Result<Option<bool>> {
+        let mut state = self.state.lock().map_err(|_| invalid())?;
+        let ReleaseState::Pending {
+            ccs,
+            local,
+            peer,
+            dest,
+        } = &*state
+        else {
+            return Ok(None);
+        };
+        if *local != p.local || Some(*peer) != p.downstream || *dest != p.dest {
+            return Ok(None);
+        }
+        let Ok(mut matches) = transit_ccs_match(ccs, *local, *peer, dest.0.into(), now) else {
+            return Ok(None);
+        };
+        let committed = arm(&mut matches)?;
+        if committed {
+            *state = ReleaseState::Committed;
+            self.changed.notify_one();
+        }
+        Ok(Some(committed))
+    }
+}
+
 /// Offer one eligible frame. Pin exact source ciphertext and peer authority
 /// atomically before the datagram is visible. A relay forwards opaque BCB
 /// bytes with its own custody ID and applies BP forwarding updates once.
@@ -431,6 +555,7 @@ fn offer(
     secret: Option<&bpsec_crypto::KeyHandle>,
     now: u64,
     retry: u64,
+    release: Option<&RelayRelease>,
 ) -> io::Result<bool> {
     if !contact_open(PRIMARY_CONTACT) {
         return Ok(false);
@@ -484,16 +609,31 @@ fn offer(
         return Ok(false);
     }
     let peer = format!("ipn:{}.0", p.downstream.ok_or_else(invalid)?.0);
-    if !store.arm_transmission(
-        &frame,
-        Some(&peer),
-        now,
-        now.saturating_add(retry),
+    let remaining = || {
         budget
             .checked_sub(started.elapsed())
-            .ok_or(io::ErrorKind::WouldBlock)?,
-        secret.map(|_| image.as_slice()),
-    )? {
+            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
+    };
+    let due = now.saturating_add(retry);
+    let paired = if let Some(slot) = release {
+        slot.try_pair(p, now, |matches| {
+            store.arm_relay_and_release(&frame, &peer, now, due, remaining()?, matches)
+        })?
+    } else {
+        None
+    };
+    let armed = match paired {
+        Some(result) => result,
+        None => store.arm_transmission(
+            &frame,
+            Some(&peer),
+            now,
+            due,
+            remaining()?,
+            secret.map(|_| image.as_slice()),
+        )?,
+    };
+    if !armed {
         return Ok(false);
     }
     drop(turn);
@@ -689,6 +829,17 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
         store.enable_ltp_staging().map_err(io::Error::other)?;
         workers.dispatches = Some(Default::default());
     }
+    #[cfg(all(feature = "ltp", unix))]
+    if reliable() && plan.role == Role::Relay {
+        let wait = release_wait(true)?;
+        if !wait.is_zero() {
+            workers.relay_release = Some(std::sync::Arc::new(RelayRelease {
+                wait,
+                ..Default::default()
+            }));
+        }
+    }
+    let release = workers.relay_release.clone();
     let window = workers.dispatches.clone();
     workers.start("bpnode-packet-offer".into(), move |stop| {
         let mut seen = 0;
@@ -756,6 +907,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                 secret.as_ref(),
                 now,
                 retry,
+                release.as_deref(),
             );
             if stopping {
                 break;
@@ -820,7 +972,14 @@ fn accept(
             let opened = bpsec::unprotect_for_pair_delivery(k, wire, lunar_pair()?)
                 .map_err(io::Error::other)?;
             let mut reply = None;
-            stage_custody_reply(store, &opened, p.local, transfer, now, Some(&mut reply))?;
+            destination_write(|| {
+                let at = if reliable() {
+                    dtn_now_ms().ok_or_else(invalid)?
+                } else {
+                    now
+                };
+                stage_custody_reply(store, &opened, p.local, transfer, at, Some(&mut reply))
+            })?;
             reply.ok_or_else(invalid)
         }
         _ => Err(invalid()),
@@ -842,15 +1001,23 @@ fn signal(
         .map_err(io::Error::other)?;
     // Obtain the generation before the writer turn. Shutdown can join a
     // worker waiting for its turn while holding the lifecycle lock.
-    let grouped_source = p.role == Role::Source && reliable();
-    let window = if grouped_source {
+    let (window, release) = if reliable() {
         EGRESS
             .lock()
             .map_err(|_| invalid())?
             .as_ref()
-            .and_then(|w| w.dispatches.clone())
+            .map(|w| (w.dispatches.clone(), w.relay_release.clone()))
+            .unwrap_or_default()
     } else {
-        None
+        (None, None)
+    };
+    let ccs = if let Some(slot) = release.filter(|_| p.role == Role::Relay) {
+        match slot.submit(ccs, p)? {
+            None => return Ok(()),
+            Some(ccs) => ccs,
+        }
+    } else {
+        ccs
     };
     let turn = reliable()
         .then(|| OUTBOX_WRITES.enter(Duration::from_secs(10)))
@@ -860,7 +1027,7 @@ fn signal(
     } else {
         now
     };
-    if let Some(d) = window {
+    if let Some(d) = window.filter(|_| p.role == Role::Source) {
         let matches = transit_ccs_match(&ccs, p.local, peer, p.dest.0.into(), now)?;
         let sent = std::mem::take(&mut *d.0.lock().map_err(|_| invalid())?);
         store.publish_ltp_and_release(&format!("ipn:{}.0", peer.0), &sent, matches)?;
@@ -1174,6 +1341,59 @@ fn start_induct(
     })
 }
 
+/// An idle link must give the receiver its signal back. A sender with a
+/// different plan, a stale CCS or a failed write cannot mark it committed.
+#[cfg(all(test, feature = "ltp"))]
+#[test]
+fn paired_response_waits_for_commit() {
+    let now = dtn_now_ms().unwrap();
+    let peer = Ipn(30, 0);
+    let p = Plan {
+        role: Role::Relay,
+        local: Ipn(20, 0),
+        source: Ipn(10, 1),
+        upstream: Some(Ipn(10, 0)),
+        downstream: Some(peer),
+        dest: Ipn(50, 1),
+    };
+    let ct = CustodyTransfer {
+        admin: p.local,
+        sequence_id: 1,
+        sequence_number: 1,
+    };
+    let ccs = custody_reply(peer, ct, p.dest, now, 1, true).unwrap();
+    assert_eq!(
+        RelayRelease::default().submit(ccs.clone(), &p).unwrap(),
+        Some(ccs.clone())
+    );
+    let slot = RelayRelease {
+        wait: Duration::from_secs(5),
+        ..Default::default()
+    };
+    thread::scope(|scope| {
+        let submit = scope.spawn(|| slot.submit(ccs.clone(), &p).unwrap());
+        let start = Instant::now();
+        while !matches!(*slot.state.lock().unwrap(), ReleaseState::Pending { .. }) {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::yield_now();
+        }
+        let wrong = Plan {
+            downstream: Some(Ipn(40, 0)),
+            ..p
+        };
+        assert_eq!(slot.try_pair(&wrong, now, |_| panic!()).unwrap(), None);
+        assert_eq!(slot.try_pair(&p, u64::MAX, |_| panic!()).unwrap(), None);
+        assert!(slot
+            .try_pair(&p, now, |_| Err(io::Error::other("fixture")))
+            .is_err());
+        assert_eq!(slot.try_pair(&p, now, |_| Ok(false)).unwrap(), Some(false));
+        assert!(!submit.is_finished());
+        assert_eq!(slot.try_pair(&p, now, |_| Ok(true)).unwrap(), Some(true));
+        assert!(submit.join().unwrap().is_none());
+    });
+    assert_eq!(slot.try_pair(&p, now, |_| panic!()).unwrap(), None);
+}
+
 /// Isolate process-wide mission settings. A misspelled key, mixed CLA
 /// profile or incomplete security policy must never downgrade to ordinary BP.
 #[cfg(all(test, feature = "ltp"))]
@@ -1186,6 +1406,12 @@ fn protected_ltp_configuration() {
             let p = Plan::read().unwrap();
             assert_eq!(p.downstream, Some(Ipn(node.parse().unwrap(), 0)));
             assert_eq!(p.dest, Ipn(50, 1));
+        }
+        if let Ok(us) = env::var("TEST_RELEASE_WAIT") {
+            assert_eq!(
+                release_wait(true).unwrap().as_micros(),
+                us.parse::<u128>().unwrap()
+            );
         }
         if let Ok(ms) = env::var("TEST_INTERVAL") {
             assert_eq!(
@@ -1275,6 +1501,29 @@ fn protected_ltp_configuration() {
         .env("RUST_BPNODE_LTP_UPSTREAM_LISTEN", "127.0.0.1:43102")
         .env("RUST_BPNODE_LTP_UPSTREAM_PEER", "127.0.0.1:43103");
     let interval = "RUST_BPNODE_LTP_HANDOFF_MS";
+    let wait = "RUST_BPNODE_LTP_RELEASE_WAIT_US";
+    check(base().env(wait, "1"), false);
+    check(destination().env(wait, "1"), false);
+    if cfg!(unix) {
+        check(relay.env("TEST_RELEASE_WAIT", "500"), true);
+        for value in ["0", "1", "1000"] {
+            check(relay.env(wait, value).env("TEST_RELEASE_WAIT", value), true);
+        }
+        relay.env_remove("TEST_RELEASE_WAIT");
+        for value in ["", " 5", "+2", "-1", "1001", "0.5"] {
+            check(relay.env(wait, value), false);
+        }
+        for (key, value) in [
+            (interval, "0"),
+            ("BPNODE_WORKER_SLEEP_MS", "1"),
+            ("RUST_BPNODE_CUSTODY_RETRY_MS", "999"),
+            ("RUST_BPNODE_LTP_ONE_WAY_LIGHT_TIME_MS", "1"),
+        ] {
+            check(relay.env(key, value).env(wait, "1"), false);
+            relay.env_remove(key);
+        }
+        relay.env_remove(wait);
+    }
     check(relay.env("TEST_INTERVAL", "24"), true);
     for valid in ["0", "1", "50"] {
         check(relay.env(interval, valid).env("TEST_INTERVAL", valid), true);

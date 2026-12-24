@@ -156,14 +156,61 @@ and custody release. Maintenance, expiry and external writers still
 use SQLite arbitration. Durability, authenticated peer matching and
 the configured response and memory limits remain unchanged.
 
+### Pairing an earlier release with the next transmission
+
+On Unix, automatically paced protected LTP relays with separate
+receive workers, zero configured one-way propagation and a custody
+retry of at least 1,000 ms can share an outbox commit. With those
+settings, `RUST_BPNODE_LTP_RELEASE_WAIT_US` defaults to **500**
+microseconds. Acceptable values are decimal integers from 0 to 1,000.
+Set it to zero to retain separate commits without changing handoff
+batching. Omit it on other roles or ineligible profiles, including
+`RUST_BPNODE_LTP_HANDOFF_MS=0`. An explicit value on an ineligible
+profile fails validation.
+
+After full-scope BIB verification, the response worker offers one
+CCS to the active egress generation without holding a SQLite writer.
+The worker retains its memory lease. The sender never waits to fill
+the slot. If it finds a pending response it checks the local node,
+downstream neighbor and destination, revalidates the signal envelope
+and lifetime, then uses the normal acceptance and refusal rules.
+Only offers already pinned to that peer can match. Matching happens
+inside BEGIN IMMEDIATE before the selected frame can be armed.
+
+One FULL commit retires up to 32 matching identities and arms the
+next exact frame, retry deadline and peer. The sender releases its
+writer turn before socket I/O. The response worker waits for commit
+success before acknowledging LTP admission. A timeout before pairing
+returns the response for ordinary processing. If a sender has claimed
+the slot, the response worker waits for its definitive result even
+past the configured pairing interval. The interval bounds the search
+for a partner, not SQLite commit time or total response latency.
+
+A stale selection, a response covering the selected retry, more than
+32 matches or a failed arm rolls back both writes. The response can
+then use the existing independent path. On process loss before the
+commit, the old offer is still durable. Loss after commit but before
+transmission leaves the new retry durable. No schema migration, new
+thread or payload queue is needed.
+
+### Destination writer scheduling
+
+At the protected LTP destination, authenticated admission and retirement
+after local publication use the same inbox FIFO. Decryption and the
+application callback run outside the turn. Each record still has its
+own FULL admission and retirement. Backpressure leaves the subject
+queued. The C ABI continues to deliver at most one record per call.
+The file-test subscriber's optional burst is independent of cFE task
+and Software Bus pacing.
+
+### Source admission and writer coordination
+
 The protected packet source allocates its sequence and inserts
 its frame in one SQLite FULL transaction. An encoding or insertion
 failure rolls back both. A sequence from a failed transaction must
 never leave the builder. Identity output and the sender notification
 follow a successful commit. Arming the peer offer, retry and exact
 ciphertext still commits separately before sending.
-
-### Source admission and writer coordination
 
 A running protected LTP source reuses one admission connection for
 its egress generation. This avoids reopening the database and running

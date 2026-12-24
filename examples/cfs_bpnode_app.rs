@@ -784,6 +784,8 @@ struct Workers {
     admission: Option<std::sync::Arc<Mutex<Option<Store>>>>,
     #[cfg(any(feature = "ltp", feature = "epp"))]
     dispatches: Option<std::sync::Arc<secure_epp::Dispatches>>,
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    relay_release: Option<std::sync::Arc<secure_epp::RelayRelease>>,
     /// Prevent a busy passive peer from extending shutdown with new admissions.
     #[cfg(feature = "tcpcl")]
     stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2677,6 +2679,7 @@ fn packet_mode() -> Result<bool, ()> {
                 "ROLE"
                 | "REPLY_QUEUE"
                 | "HANDOFF_MS"
+                | "RELEASE_WAIT_US"
                 | "BCB_KEY_FILE"
                 | "RELAY_NODE"
                 | "UPSTREAM_NODE"
@@ -4100,8 +4103,14 @@ fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize
         }
         _ => -1,
     };
-    if result != 0 && store.release_local(&frame).is_err() {
-        return -1;
+    if result != 0 {
+        #[cfg(feature = "ltp")]
+        let released = secure_epp::destination_write(|| store.release_local(&frame));
+        #[cfg(not(feature = "ltp"))]
+        let released = store.release_local(&frame);
+        if released.is_err() {
+            return -1;
+        }
     }
     result
 }

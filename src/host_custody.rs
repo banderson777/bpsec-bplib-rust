@@ -106,6 +106,14 @@ pub struct Store(
     std::sync::Arc<std::sync::Mutex<()>>,
 );
 
+/// A relay can retire an earlier verified offer in the transaction that
+/// arms the next frame. Source staging is deliberately a distinct mode.
+enum ArmMode<'a> {
+    Ordinary,
+    Staged,
+    Relay(&'a mut dyn FnMut(&[u8]) -> bool),
+}
+
 impl Store {
     /// Open a queue under the process storage policy. Reject invalid limits.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -636,7 +644,14 @@ impl Store {
         wait: Duration,
         protected: Option<&[u8]>,
     ) -> io::Result<bool> {
-        self.arm_group(&[(frame, protected)], peer, now, due, wait, false)
+        self.arm_group(
+            &[(frame, protected)],
+            peer,
+            now,
+            due,
+            wait,
+            ArmMode::Ordinary,
+        )
     }
 
     /// Pin up to eight serial LTP offers under one FULL commit. Staged peer
@@ -654,7 +669,33 @@ impl Store {
             return Err(invalid("invalid LTP group"));
         }
         let group: Vec<_> = offers.iter().map(|&(f, w)| (f, Some(w))).collect();
-        self.arm_group(&group, Some(peer), now, due, wait, true)
+        self.arm_group(&group, Some(peer), now, due, wait, ArmMode::Staged)
+    }
+
+    /// Combine one relay arm with a verified CCS for the same neighbor.
+    /// Match only already offered frames. An obsolete arm, a CCS spanning
+    /// more than 32 subjects or a collision with the retry being selected
+    /// rolls back both operations. On false or error process the CCS normally.
+    pub fn arm_relay_and_release(
+        &self,
+        frame: &[u8],
+        peer: &str,
+        now: u64,
+        due: u64,
+        wait: Duration,
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        if peer.is_empty() || due <= now {
+            return Err(invalid("invalid relay offer"));
+        }
+        self.arm_group(
+            &[(frame, None)],
+            Some(peer),
+            now,
+            due,
+            wait,
+            ArmMode::Relay(&mut matches),
+        )
     }
 
     fn arm_group(
@@ -664,8 +705,9 @@ impl Store {
         now: u64,
         due: u64,
         wait: Duration,
-        staged: bool,
+        mode: ArmMode<'_>,
     ) -> io::Result<bool> {
+        let staged = matches!(mode, ArmMode::Staged);
         for &(frame, protected) in group {
             id(frame)?;
             if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256))
@@ -721,6 +763,18 @@ impl Store {
                 io::Error::other(err)
             }
         })?;
+        if let ArmMode::Relay(mut matches) = mode {
+            // Read the pre-arm authority inside this IMMEDIATE transaction.
+            // A newly selected subject must never authorize its own release.
+            let mut batch = [([0; 16], [0; 32]); 33];
+            let n = self
+                .collect_matches(peer, &mut matches, &mut batch)
+                .map_err(io::Error::other)?;
+            if n == batch.len() {
+                return Ok(false);
+            }
+            self.release_custody_batch(&batch[..n])?;
+        }
         for &(frame, protected) in group {
             let key = id(frame)?;
             if arm
@@ -1261,10 +1315,9 @@ impl Store {
     /// Release a pending frame after local delivery, retaining its replay record.
     pub fn release_local(&self, frame: &[u8]) -> io::Result<()> {
         self.0
-            .execute(
-                "UPDATE records SET frame=NULL WHERE id=? AND frame=?",
-                params![id(frame)?, frame],
-            )
+            .prepare_cached("UPDATE records SET frame=NULL WHERE id=? AND frame=?")
+            .map_err(io::Error::other)?
+            .execute(params![id(frame)?, frame])
             .map_err(io::Error::other)?;
         Ok(())
     }
@@ -1924,6 +1977,75 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Match only the previous peer snapshot. If the arm fails, every
+    /// earlier offer and retry remains intact for standalone CCS processing.
+    #[test]
+    fn paired_release_requires_valid_arm_and_prior_authority() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        let peer = "ipn:20.0";
+        let other = "ipn:30.0";
+        let [a, b, c] = [[1; 17], [2; 17], [3; 17]];
+        for frame in [&a, &b, &c] {
+            db.accept(frame).unwrap();
+        }
+        assert!(db.arm_peer_offer(&a, peer, 1, 101).unwrap());
+        assert!(db.arm_peer_offer(&c, other, 1, 101).unwrap());
+        let arm =
+            |frame: &[u8]| db.arm_relay_and_release(frame, peer, 102, 202, WRITE_TIMEOUT, |_| true);
+        assert!(!arm(&a).unwrap());
+        let mut stale = b;
+        stale[16] += 1;
+        assert!(!arm(&stale).unwrap());
+        assert!(db.is_pending(&a).unwrap());
+        db.0.execute_batch(
+            "CREATE TRIGGER deny BEFORE INSERT ON custody_offer_peers
+            BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        assert!(arm(&b).is_err());
+        assert_eq!(db.next_retry_after(0).unwrap(), Some(101));
+        assert!(db.next_retry_after(101).unwrap().is_none());
+        assert_eq!(db.oldest_offered_match(peer, |_| true).unwrap().unwrap(), a);
+        db.0.execute_batch("DROP TRIGGER deny").unwrap();
+        assert!(arm(&b).unwrap());
+        assert!(!db.is_pending(&a).unwrap());
+        assert_eq!(db.oldest_offered_match(peer, |_| true).unwrap().unwrap(), b);
+        assert_eq!(
+            db.oldest_offered_match(other, |_| true).unwrap().unwrap(),
+            c
+        );
+        assert_eq!(db.next_retry_after(101).unwrap(), Some(202));
+    }
+
+    /// A wide signal must not be partially consumed or authorize the new
+    /// offer. The existing bounded standalone path can process the whole set.
+    #[test]
+    fn paired_release_respects_batch_bound() {
+        for n in [32u8, 33] {
+            let db = Store::open(":memory:".as_ref()).unwrap();
+            let peer = "ipn:20.0";
+            for i in 1..=n {
+                let frame = [i; 17];
+                db.accept(&frame).unwrap();
+                assert!(db.arm_peer_offer(&frame, peer, 1, 101).unwrap());
+            }
+            let b = [42; 17];
+            db.accept(&b).unwrap();
+            assert_eq!(
+                db.arm_relay_and_release(&b, peer, 10, 110, WRITE_TIMEOUT, |_| true)
+                    .unwrap(),
+                n == 32
+            );
+            if n == 33 {
+                assert_eq!(db.pending_sequences(0, 40).unwrap().len(), 34);
+                db.release_matching_offers(peer, |_| true).unwrap();
+                assert!(db.oldest_offered_match(peer, |_| true).unwrap().is_none());
+            }
+            assert_eq!(db.oldest().unwrap().unwrap(), b);
+            assert_eq!(db.pending_sequences(0, 40).unwrap().len(), 1);
+        }
+    }
 
     #[test]
     fn staged_ltp_is_atomic_and_not_release_authority_after_restart() {
