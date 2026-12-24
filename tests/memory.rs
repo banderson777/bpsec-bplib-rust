@@ -445,11 +445,26 @@ fn handoff_batch_stops_at_available_workspace() {
         input.stage_transit_handoff(&frame).unwrap();
     }
     let held = pool.reserve(14000).unwrap();
-    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
+    assert_eq!(
+        input
+            .handoff_pass(&output, true, || Ok(()), || Ok(()))
+            .unwrap(),
+        (1, true)
+    );
     assert_eq!(pool.usage().current, 56000);
     drop(held);
-    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 2);
-    assert_eq!(input.flush_ready_handoffs(&output).unwrap(), 1);
+    assert_eq!(
+        input
+            .handoff_pass(&output, true, || Ok(()), || Ok(()))
+            .unwrap(),
+        (2, true)
+    );
+    assert_eq!(
+        input
+            .handoff_pass(&output, true, || Ok(()), || Ok(()))
+            .unwrap(),
+        (1, false)
+    );
     assert_eq!(pool.usage().waits, 0);
     assert_eq!(pool.usage().current, 0);
     assert_eq!(output.pending_sequences(0, 5).unwrap().len(), 4);

@@ -141,7 +141,7 @@ See the [source ACK and contact analysis](validation/2026-12-11-source-ack/READM
 
 ### Handoff batches and WAL checkpoint timing
 
-The native worker moves one row per pass by default. The optional Cargo feature `handoff-batching` groups queued rows to reduce the number of durable commits. The feature shortened the isolated queue test but increased end-to-end drain time in the measured 20-node trials. Benchmark the deployed storage and contact plan before enabling it. To build the native library with the default transports and batching, run `cargo build --locked --release --features handoff-batching --example cfs_bpnode_app`.
+The native worker normally moves one row per pass. [Protected LTP relays](ltp-custody.md#relay-scheduling-and-sqlite-writers) have a bounded automatic batch mode with a configurable interval. The optional Cargo feature `handoff-batching` groups queued rows to reduce the number of durable commits. The feature shortened the isolated queue test but increased end-to-end drain time in the measured 20-node trials. Benchmark the deployed storage and contact plan before enabling it. To build the native library with the default transports and batching, run `cargo build --locked --release --features handoff-batching --example cfs_bpnode_app`.
 
 With batching enabled the worker takes up to eight rows that are already waiting in the inbox. It does not wait to fill a batch. Additional rows must fit within the smaller of 64 KiB and a third of the transfer budget's data allowance, measured in wire bytes across the batch. A single larger frame keeps its usual eligibility. At a 384 KiB budget the scenario can copy three 8 KiB subjects together. The existing single-row APIs are still available.
 

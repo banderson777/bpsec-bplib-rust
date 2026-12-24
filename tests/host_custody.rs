@@ -413,6 +413,23 @@ fn eligible_since_time_prevents_head_of_line_starvation() {
     store.arm_custody_retry(&frames[0], 100, 200).unwrap();
     drop(store);
     let store = Store::open(&path).unwrap();
+    // The bounded head and prefix must agree with a full ordered scan,
+    // both before and after the older frame becomes retryable.
+    for now in [199, 200, 400] {
+        let mut all = Vec::new();
+        store
+            .visit_eligible(now, |_, f| {
+                all.push(f);
+                true
+            })
+            .unwrap();
+        assert_eq!(store.first_eligible(now).unwrap().unwrap().as_ref(), all[0]);
+        let prefix = store.ltp_prefix(now, 2).unwrap();
+        assert_eq!(prefix.len(), 2);
+        for (f, want) in prefix.iter().zip(&all) {
+            assert_eq!(f.as_ref(), want);
+        }
+    }
     assert_eq!(
         store.oldest_eligible(400, |_| true).unwrap().unwrap(),
         frames[1]
@@ -781,6 +798,28 @@ fn coordinated_handoff_replays_after_missed_turn() {
             .unwrap(),
         0
     );
+}
+
+/// A full prefix must bypass the coalescing interval. An empty pass
+/// must let the worker return to its idle wait.
+#[test]
+fn handoff_pass_reports_saturation() {
+    let input = Store::open(":memory:".as_ref()).unwrap();
+    let output = Store::open(":memory:".as_ref()).unwrap();
+    let pass = || {
+        input
+            .handoff_pass(&output, true, || Ok(()), || Ok(()))
+            .unwrap()
+    };
+    assert_eq!(pass(), (0, false));
+    for n in 1..=9 {
+        let f = [n; 40];
+        input.accept(&f).unwrap();
+        input.stage_transit_handoff(&f).unwrap();
+    }
+    assert_eq!(pass(), (8, true));
+    assert_eq!(pass(), (1, false));
+    assert_eq!(pass(), (0, false));
 }
 
 /// A later identity collision rolls back the group. Only the valid head can

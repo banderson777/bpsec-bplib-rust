@@ -420,7 +420,7 @@ impl Store {
         let mut out = Vec::new();
         let mut error = None;
         if limit > 0 {
-            self.visit_eligible_ref(now, |_, frame| {
+            self.visit_first(now, limit.min(8) as i64, |_, frame| {
                 match QueuedFrame::copy(frame, true) {
                     Ok(owned) => out.push(owned),
                     Err(e) => {
@@ -762,15 +762,53 @@ impl Store {
     /// Publish only the actually dispatched prefix. Compare the immutable
     /// digest and staged peer, and date each retry from its own dispatch.
     pub fn publish_ltp(&self, peer: &str, sent: &[([u8; 16], [u8; 32], u64)]) -> io::Result<()> {
-        if sent.is_empty() {
-            return Ok(());
-        }
         if sent.len() > 8 {
             return Err(invalid("oversize dispatch list"));
+        }
+        if sent.is_empty() {
+            return Ok(());
         }
         let tx =
             rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
                 .map_err(io::Error::other)?;
+        self.publish_dispatches(peer, sent)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// A verified CCS can arrive before the sender publishes its dispatched
+    /// prefix. Make those peer bindings and the first bounded release atomic.
+    /// Check every subject against the same peer, digest and caller predicate
+    /// as ordinary release. Never expose the remaining staged suffix.
+    pub fn publish_ltp_and_release(
+        &self,
+        peer: &str,
+        sent: &[([u8; 16], [u8; 32], u64)],
+        mut matches: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<()> {
+        if sent.len() > 8 {
+            return Err(invalid("oversize dispatch list"));
+        }
+        if sent.is_empty() {
+            return self.release_matching_offers(peer, matches);
+        }
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        self.publish_dispatches(peer, sent)?;
+        let mut batch = [([0; 16], [0; 32]); 32];
+        let n = self
+            .collect_matches(Some(peer), &mut matches, &mut batch)
+            .map_err(io::Error::other)?;
+        self.release_custody_batch(&batch[..n])?;
+        tx.commit().map_err(io::Error::other)?;
+        if n == batch.len() {
+            self.release_matching_offers(peer, matches)?;
+        }
+        Ok(())
+    }
+
+    /// Caller owns an IMMEDIATE transaction and has observed dispatch.
+    fn publish_dispatches(&self, peer: &str, sent: &[([u8; 16], [u8; 32], u64)]) -> io::Result<()> {
         let mut publish = self
             .0
             .prepare_cached(
@@ -785,16 +823,19 @@ impl Store {
                 .map_err(io::Error::other)?
                 != 0
             {
-                tx.execute(
-                    "UPDATE custody_retry SET due_ms=? WHERE id=?",
-                    params![due, key],
-                )
-                .map_err(io::Error::other)?;
-                tx.execute("DELETE FROM ltp_staged WHERE id=?", [key])
+                self.0
+                    .prepare_cached("UPDATE custody_retry SET due_ms=? WHERE id=?")
+                    .map_err(io::Error::other)?
+                    .execute(params![due, key])
+                    .map_err(io::Error::other)?;
+                self.0
+                    .prepare_cached("DELETE FROM ltp_staged WHERE id=?")
+                    .map_err(io::Error::other)?
+                    .execute([key])
                     .map_err(io::Error::other)?;
             }
         }
-        tx.commit().map_err(io::Error::other)
+        Ok(())
     }
 
     /// Read only pending subjects previously offered to the signaling peer.
@@ -884,6 +925,27 @@ impl Store {
     pub fn visit_eligible_ref(
         &self,
         now: u64,
+        visit: impl FnMut(i64, &[u8]) -> bool,
+    ) -> rusqlite::Result<()> {
+        self.visit_first(now, -1, visit)
+    }
+
+    /// An unfiltered packet sender needs only the head. Keep the same order
+    /// as the full visitor, but bound the SQLite sort workspace.
+    pub fn first_eligible(&self, now: u64) -> rusqlite::Result<Option<QueuedFrame>> {
+        let mut selected = None;
+        self.visit_first(now, 1, |_, frame| {
+            selected = Some(QueuedFrame::copy(frame, true));
+            false
+        })?;
+        selected.transpose()
+    }
+
+    /// A negative limit preserves the complete scan for route predicates.
+    fn visit_first(
+        &self,
+        now: u64,
+        limit: i64,
         mut visit: impl FnMut(i64, &[u8]) -> bool,
     ) -> rusqlite::Result<()> {
         // Select by time waiting for service. An older retained frame can
@@ -894,12 +956,12 @@ impl Store {
             "SELECT sequence FROM records LEFT JOIN custody_retry USING(id)
              LEFT JOIN receipt_times USING(id)
              WHERE frame IS NOT NULL AND (due_ms IS NULL OR due_ms<=?1)
-             ORDER BY COALESCE(due_ms, dtn_ms, 0), sequence",
+             ORDER BY COALESCE(due_ms, dtn_ms, 0), sequence LIMIT ?2",
         )?;
         let mut body = self
             .0
             .prepare_cached("SELECT frame FROM records WHERE sequence=?1")?;
-        let mut rows = stmt.query([now])?;
+        let mut rows = stmt.query(params![now, limit])?;
         while let Some(row) = rows.next()? {
             let sequence: i64 = row.get(0)?;
             if !body.query_row([sequence], |r| {
@@ -1216,7 +1278,8 @@ impl Store {
     /// Retire the validated in-session matches of one custody signal together.
     /// Supply only subjects accepted by the authorized downstream peer. The
     /// digest predicate makes stale matches and repeated signals harmless.
-    /// SQLite commits a singleton implicitly. For a range, one FULL commit
+    /// Outside a dispatch transaction SQLite commits a singleton implicitly.
+    /// For a range, one FULL commit
     /// covers every update and its cleanup triggers, or all changes roll back.
     pub fn release_custody_batch(&self, accepted: &[([u8; ID_BYTES], [u8; 32])]) -> io::Result<()> {
         if accepted.is_empty() {
@@ -1228,7 +1291,7 @@ impl Store {
                 "UPDATE records SET frame=NULL WHERE id=? AND digest=? AND frame IS NOT NULL",
             )
             .map_err(io::Error::other)?;
-        let tx = (accepted.len() > 1)
+        let tx = (accepted.len() > 1 && self.0.is_autocommit())
             .then(|| self.0.unchecked_transaction())
             .transpose()
             .map_err(io::Error::other)?;
@@ -1386,40 +1449,33 @@ impl Store {
             rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
                 .map_err(io::Error::other)?;
         let existing: Option<i64> = tx
-            .query_row(
-                "SELECT number FROM transit_sequence_assignments WHERE id=?",
-                [id.as_slice()],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT number FROM transit_sequence_assignments WHERE id=?")
+            .map_err(io::Error::other)?
+            .query_row([id.as_slice()], |row| row.get(0))
             .optional()
             .map_err(io::Error::other)?;
         let (bsid, number) = if let Some(number) = existing {
             (1, number as u64)
         } else if tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM records WHERE id=?)",
-                [id.as_slice()],
-                |row| row.get::<_, bool>(0),
-            )
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM records WHERE id=?)")
+            .map_err(io::Error::other)?
+            .query_row([id.as_slice()], |row| row.get::<_, bool>(0))
             .map_err(io::Error::other)?
         {
             (legacy_bsid, 1)
         } else {
             let last: i64 = tx
-                .query_row(
-                    "SELECT COALESCE(MAX(number),-1) FROM transit_sequence_assignments",
-                    [],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT COALESCE(MAX(number),-1) FROM transit_sequence_assignments")
+                .map_err(io::Error::other)?
+                .query_row([], |row| row.get(0))
                 .map_err(io::Error::other)?;
             let next = last
                 .checked_add(1)
                 .ok_or_else(|| invalid("custody sequence counter exhausted"))?;
-            tx.execute(
-                "INSERT INTO transit_sequence_assignments(number,id) VALUES (?,?)",
-                params![next, id.as_slice()],
-            )
-            .map_err(io::Error::other)?;
+            tx.prepare_cached("INSERT INTO transit_sequence_assignments(number,id) VALUES (?,?)")
+                .map_err(io::Error::other)?
+                .execute(params![next, id.as_slice()])
+                .map_err(io::Error::other)?;
             (1, next as u64)
         };
         let result = admit(bsid, number)?;
@@ -1616,7 +1672,21 @@ impl Store {
         outbox: impl FnOnce() -> io::Result<O>,
         inbox: impl FnOnce() -> io::Result<I>,
     ) -> io::Result<usize> {
-        let limit = if batch_ready { 8 } else { 1 };
+        self.handoff_pass(output, batch_ready, outbox, inbox)
+            .map(|(n, _)| n)
+    }
+
+    /// Also tell a paced owner when the prefix hit a work, memory or storage
+    /// limit. In that case it can retry promptly instead of coalescing again.
+    pub fn handoff_pass<O, I>(
+        &self,
+        output: &Store,
+        batch_ready: bool,
+        outbox: impl FnOnce() -> io::Result<O>,
+        inbox: impl FnOnce() -> io::Result<I>,
+    ) -> io::Result<(usize, bool)> {
+        let mut limited = false;
+        let limit: usize = if batch_ready { 8 } else { 1 };
         let mut batch = Vec::new();
         {
             let mut query = self
@@ -1635,11 +1705,15 @@ impl Store {
                     .as_blob()
                     .map_err(io::Error::other)?;
                 if !batch.is_empty() && wire.len() > room {
+                    limited = true;
                     break;
                 }
                 let frame = match QueuedFrame::copy(wire, false) {
                     Ok(frame) => frame,
-                    Err(_) if !batch.is_empty() => break,
+                    Err(_) if !batch.is_empty() => {
+                        limited = true;
+                        break;
+                    }
                     Err(e) => return Err(io::Error::other(e)),
                 };
                 room = room.saturating_sub(frame.len());
@@ -1651,7 +1725,7 @@ impl Store {
             }
         }
         if batch.is_empty() {
-            return Ok(0);
+            return Ok((0, false));
         }
         // A later conflicting identity or a full database must not prevent
         // progress on a valid head. Roll back the group and try the head once.
@@ -1664,6 +1738,7 @@ impl Store {
             if batch.len() == 1 || !(full || error.kind() == io::ErrorKind::InvalidData) {
                 return Err(error);
             }
+            limited = true;
             batch.truncate(1);
             output.accept_handoffs(&batch)?;
         }
@@ -1684,7 +1759,7 @@ impl Store {
             }
         }
         tx.commit().map_err(io::Error::other)?;
-        Ok(batch.len())
+        Ok((batch.len(), limited || batch.len() == limit))
     }
 
     /// Commit all selected identities and their original receipt baselines
@@ -1940,6 +2015,68 @@ mod tests {
         assert!(db
             .staged_ltp_pending(&frames[0], peer, b"image", 1001)
             .unwrap());
+    }
+
+    /// A failed release rolls back publication, including every peer and
+    /// retry deadline. Never let a valid signal release an unsent suffix.
+    #[test]
+    fn dispatch_release_rolls_back_and_excludes_unsent_rows() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        db.enable_ltp_staging().unwrap();
+        let peer = "ipn:20.0";
+        let frames = [[1; 17], [2; 17], [3; 17]];
+        for frame in &frames {
+            db.accept(frame).unwrap();
+        }
+        let offers: Vec<_> = frames
+            .iter()
+            .map(|f| (f.as_slice(), b"cipher".as_slice()))
+            .collect();
+        assert!(db.stage_ltp(&offers, peer, 1, 1001, WRITE_TIMEOUT).unwrap());
+        let sent: Vec<_> = frames[..2]
+            .iter()
+            .map(|f| ([f[0]; 16], bpsec_crypto::sha256(f), 1010))
+            .collect();
+        db.0.execute_batch("CREATE TRIGGER deny BEFORE UPDATE OF frame ON records WHEN OLD.sequence=2 BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(db.publish_ltp_and_release(peer, &sent, |_| true).is_err());
+        for f in &frames {
+            assert!(db.staged_ltp_pending(f, peer, b"cipher", 1001).unwrap());
+        }
+        assert!(db.oldest_offered_match(peer, |_| true).unwrap().is_none());
+        db.0.execute_batch("DROP TRIGGER deny").unwrap();
+        db.publish_ltp_and_release("ipn:40.0", &sent, |_| true)
+            .unwrap();
+        assert!(db.is_pending(&frames[0]).unwrap());
+        db.publish_ltp_and_release(peer, &sent, |_| true).unwrap();
+        assert!(!db.is_pending(&frames[0]).unwrap() && !db.is_pending(&frames[1]).unwrap());
+        assert!(db
+            .staged_ltp_pending(&frames[2], peer, b"cipher", 1001)
+            .unwrap());
+    }
+
+    /// The 33rd validated release follows the bounded publication transaction.
+    #[test]
+    fn dispatch_release_continues_after_full_batch() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        db.enable_ltp_staging().unwrap();
+        let peer = "ipn:20.0";
+        for n in 1..=32u8 {
+            let frame = [n; 17];
+            db.accept(&frame).unwrap();
+            assert!(db.arm_peer_offer(&frame, peer, 1, 1001).unwrap());
+        }
+        let frame = [33; 17];
+        db.accept(&frame).unwrap();
+        assert!(db
+            .stage_ltp(&[(&frame, b"cipher")], peer, 1, 1001, WRITE_TIMEOUT)
+            .unwrap());
+        db.publish_ltp_and_release(
+            peer,
+            &[([33; 16], bpsec_crypto::sha256(&frame), 1010)],
+            |_| true,
+        )
+        .unwrap();
+        assert!(db.oldest().unwrap().is_none());
     }
 
     #[test]

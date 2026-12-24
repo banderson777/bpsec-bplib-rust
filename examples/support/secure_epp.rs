@@ -29,6 +29,7 @@ enum Role {
 }
 
 /// Administrative neighbors and application endpoints for one active role.
+#[derive(Clone, Copy)]
 struct Plan {
     role: Role,
     source: Ipn,
@@ -202,6 +203,7 @@ pub(super) fn validate() -> io::Result<()> {
         {
             engines(p.role == Role::Relay)?;
             reply_capacity(p.role)?;
+            handoff_interval(p.role == Role::Relay)?;
             native_packet::ltp_options()?;
         }
     } else if env::var("RUST_BPNODE_EPP").as_deref() != Ok("1")
@@ -270,16 +272,44 @@ static OUTBOX_WRITES: WriteQueue = WriteQueue::new();
 
 static INBOX_WRITES: WriteQueue = WriteQueue::new();
 
+/// Bound coalescing to short intervals on automatic protected LTP relays.
+/// An explicit worker sleep or short custody retry keeps the previous cadence.
+#[cfg(feature = "ltp")]
+pub(super) fn handoff_interval(relay: bool) -> io::Result<Duration> {
+    let value = env::var_os("RUST_BPNODE_LTP_HANDOFF_MS");
+    if !relay || env::var_os("BPNODE_WORKER_SLEEP_MS").is_some() || custody_retry_ms()? < 1000 {
+        return if value.is_some() {
+            Err(invalid())
+        } else {
+            Ok(Duration::ZERO)
+        };
+    }
+    let Some(value) = value else {
+        return Ok(Duration::from_millis(24));
+    };
+    let ms = value
+        .to_str()
+        .and_then(parse_worker_sleep)
+        .filter(|d| *d <= Duration::from_millis(50))
+        .ok_or_else(invalid)?;
+    Ok(ms)
+}
+
 /// The owner commits to the outbox, then retires the inbox copy. Give
 /// each database its own turn so unrelated commits can still overlap.
-pub(super) fn relay_handoff(input: &Store, output: &Store) -> io::Result<bool> {
+pub(super) fn relay_handoff(
+    input: &Store,
+    output: &Store,
+    batch: bool,
+) -> io::Result<(bool, bool)> {
     let wait = Duration::from_secs(10);
-    Ok(input.flush_coordinated_handoffs(
+    let (count, limited) = input.handoff_pass(
         output,
-        cfg!(feature = "handoff-batching"),
+        batch || cfg!(feature = "handoff-batching"),
         || OUTBOX_WRITES.enter(wait),
         || INBOX_WRITES.enter(wait),
-    )? != 0)
+    )?;
+    Ok((count != 0, limited))
 }
 
 struct Turn<'a>(&'a WriteQueue);
@@ -405,10 +435,7 @@ fn offer(
     if !contact_open(PRIMARY_CONTACT) {
         return Ok(false);
     }
-    let Some(frame) = store
-        .reserved_eligible(now, |_| true)
-        .map_err(io::Error::other)?
-    else {
+    let Some(frame) = store.first_eligible(now).map_err(io::Error::other)? else {
         return Ok(false);
     };
     if discard_expired(store, &frame, now, None, None)? {
@@ -834,9 +861,12 @@ fn signal(
         now
     };
     if let Some(d) = window {
-        d.publish(store, &format!("ipn:{}.0", peer.0))?;
+        let matches = transit_ccs_match(&ccs, p.local, peer, p.dest.0.into(), now)?;
+        let sent = std::mem::take(&mut *d.0.lock().map_err(|_| invalid())?);
+        store.publish_ltp_and_release(&format!("ipn:{}.0", peer.0), &sent, matches)?;
+    } else {
+        apply_transit_ccs(store, &ccs, p.local, peer, p.dest.0, now)?;
     }
-    apply_transit_ccs(store, &ccs, p.local, peer, p.dest.0, now)?;
     drop(turn);
     events::SEND.notify();
     Ok(())
@@ -1001,7 +1031,7 @@ fn data_induct(p: &Plan, _workers: &mut Workers) -> io::Result<(Inbound, Replies
 }
 
 /// Bind the primary link once. A relay has a second, independent upstream
-/// socket. Alternate polls so a stream of offers cannot starve releases.
+/// socket. Independent databases can commit concurrently on busy relays.
 /// No queue lock or transaction spans a socket operation.
 pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     let p = Plan::read()?;
@@ -1037,28 +1067,70 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     let inbox = Store::open(Path::new(INBOX)).map_err(io::Error::other)?;
     let output = Store::open(Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
     let mut workers = Workers::default();
-    let mut incoming = up
-        .map(|key| data_induct(&p, &mut workers).map(|(rx, tx)| (rx, tx, key)))
+    let incoming = up
+        .map(|key| data_induct(&p, &mut workers).map(|(rx, tx)| (rx, tx, key, inbox, secret)))
         .transpose()?;
+    #[cfg_attr(not(all(feature = "ltp", unix)), allow(unused_mut))]
     let mut returning = down
-        .map(|key| signal_induct(&p).map(|rx| (rx, key)))
+        .map(|key| signal_induct(&p).map(|rx| (rx, key, output)))
         .transpose()?;
-    let automatic =
-        p.role == Role::Relay && reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
-    workers.start("bpnode-packet-in".into(), move |stop| {
+    #[cfg(all(feature = "ltp", unix))]
+    if reliable() && p.role == Role::Relay && !handoff_interval(true)?.is_zero() {
+        // A downstream FULL commit must not delay the next inbound admission.
+        // Move the existing induct and connection. No additional message queue.
+        start_induct(&mut workers, p, pacing, None, returning.take())?;
+    }
+    start_induct(&mut workers, p, pacing, incoming, returning)?;
+    Ok(Ingress {
+        _workers: workers,
+        delivery: Default::default(),
+    })
+}
+
+type DataPath = (
+    Inbound,
+    Replies,
+    bpsec_crypto::KeyHandle,
+    Store,
+    Option<bpsec_crypto::KeyHandle>,
+);
+type SignalPath = (Inbound, bpsec_crypto::KeyHandle, Store);
+
+/// Own one or both inducts until the ingress generation stops.
+fn start_induct(
+    workers: &mut Workers,
+    p: Plan,
+    pacing: Duration,
+    mut incoming: Option<DataPath>,
+    mut returning: Option<SignalPath>,
+) -> io::Result<()> {
+    let automatic = reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+    let name = if incoming.is_none() && p.role == Role::Relay {
+        "bpnode-signal"
+    } else {
+        "bpnode-packet-in"
+    };
+    workers.start(name.into(), move |stop| {
         let paced = pacing.max(Duration::from_millis(1));
         let mut failed = false;
         loop {
-            // A duplex LTP relay has a single owner for both inducts. Bound
+            // Respect both deadlines when the inducts share one owner. Bound
             // shutdown latency and retain pacing on errors or closed contacts.
             let ready = || {
                 #[cfg(all(feature = "ltp", unix))]
-                if let (Some((Inbound::Reliable(data), _, _)), Some((Inbound::Reliable(ccs), _))) =
-                    (&incoming, &returning)
                 {
-                    return data
-                        .wait_readable_pair(Some(ccs), Duration::from_millis(10))
-                        .is_ok();
+                    let cap = Duration::from_millis(10);
+                    match (&incoming, &returning) {
+                        (
+                            Some((Inbound::Reliable(data), ..)),
+                            Some((Inbound::Reliable(ccs), ..)),
+                        ) => return data.wait_readable_pair(Some(ccs), cap).is_ok(),
+                        (Some((Inbound::Reliable(rx), ..)), None)
+                        | (None, Some((Inbound::Reliable(rx), ..))) => {
+                            return rx.wait_readable(cap).is_ok()
+                        }
+                        _ => (),
+                    }
                 }
                 false
             };
@@ -1073,10 +1145,10 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
             failed = true;
             let Some(now) = dtn_now_ms() else { continue };
             failed = false;
-            if let Some((primary, mac)) = &mut returning {
+            if let Some((primary, mac, output)) = &mut returning {
                 if let Err(e) = primary.poll(|wire| {
                     let _lease = Budget::node()?.reserve(3 * wire.len() + 512)?;
-                    let result = signal(&output, &p, mac, wire, now);
+                    let result = signal(output, &p, mac, wire, now);
                     record_ingress(wire.len(), result.is_ok());
                     result
                 }) {
@@ -1084,10 +1156,10 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
                     eprintln!("packet custody response: {e}")
                 }
             }
-            if let Some((channel, tx, mac)) = &mut incoming {
+            if let Some((channel, tx, mac, inbox, secret)) = &mut incoming {
                 if let Err(e) = channel.poll(|wire| {
                     let _lease = Budget::node()?.reserve(5 * wire.len() + 2048)?;
-                    let result = accept(&inbox, &p, secret.as_ref(), wire, now);
+                    let result = accept(inbox, &p, secret.as_ref(), wire, now);
                     record_ingress(wire.len(), result.is_ok());
                     let reply =
                         add_payload_bib_with_scope(&result?, mac, p.local, IntegrityScope::FULL)
@@ -1099,10 +1171,6 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
                 }
             }
         }
-    })?;
-    Ok(Ingress {
-        _workers: workers,
-        delivery: Default::default(),
     })
 }
 
@@ -1118,6 +1186,12 @@ fn protected_ltp_configuration() {
             let p = Plan::read().unwrap();
             assert_eq!(p.downstream, Some(Ipn(node.parse().unwrap(), 0)));
             assert_eq!(p.dest, Ipn(50, 1));
+        }
+        if let Ok(ms) = env::var("TEST_INTERVAL") {
+            assert_eq!(
+                handoff_interval(true).unwrap().as_millis(),
+                ms.parse::<u128>().unwrap()
+            );
         }
         if let Ok(slots) = env::var("TEST_EXPECTED_SLOTS") {
             let p = Plan::read().unwrap();
@@ -1141,6 +1215,7 @@ fn protected_ltp_configuration() {
             }
         }
         command
+            .env_remove("BPNODE_WORKER_SLEEP_MS")
             .env("RUST_BPNODE_LISTEN", "127.0.0.1:43100")
             .env("RUST_BPNODE_PEER", "127.0.0.1:43101")
             .env("RUST_BPNODE_LTP_ENGINE_ID", "100")
@@ -1199,6 +1274,25 @@ fn protected_ltp_configuration() {
         .env("RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE", "hop2")
         .env("RUST_BPNODE_LTP_UPSTREAM_LISTEN", "127.0.0.1:43102")
         .env("RUST_BPNODE_LTP_UPSTREAM_PEER", "127.0.0.1:43103");
+    let interval = "RUST_BPNODE_LTP_HANDOFF_MS";
+    check(relay.env("TEST_INTERVAL", "24"), true);
+    for valid in ["0", "1", "50"] {
+        check(relay.env(interval, valid).env("TEST_INTERVAL", valid), true);
+    }
+    relay.env_remove("TEST_INTERVAL");
+    for bad in ["", "51", " 4", "+1", "-1", "bad"] {
+        check(relay.env(interval, bad), false);
+    }
+    check(base().env(interval, "1"), false);
+    check(destination().env(interval, "1"), false);
+    for (key, value) in [
+        ("BPNODE_WORKER_SLEEP_MS", "1"),
+        ("RUST_BPNODE_CUSTODY_RETRY_MS", "999"),
+    ] {
+        check(relay.env(interval, "1").env(key, value), false);
+        check(relay.env_remove(interval).env("TEST_INTERVAL", "0"), true);
+        relay.env_remove(key).env_remove("TEST_INTERVAL");
+    }
     let next = "RUST_BPNODE_LTP_DOWNSTREAM_NODE";
     check(
         relay

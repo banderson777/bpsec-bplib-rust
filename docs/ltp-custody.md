@@ -99,21 +99,45 @@ dispatch deadline. Direct EPP retains its previous dispatch cadence.
 
 ### Relay scheduling and SQLite writers
 
-On Unix a protected LTP relay with default pacing waits for data
-or signed custody traffic on either UDP socket. The earlier report
-retry or partial session expiry from either receiver shortens the
-10 ms wait cap. Each wake services the return path first and then
-data, with the same independent 32-datagram and one-admission limits
-per socket. A closed contact, poll error, failed cycle, non-Unix host
-or explicit worker sleep uses paced polling with a 1 ms minimum.
-The cap bounds time asleep in poll, excluding processing and storage.
+On Unix with automatic pacing, sources, destinations and relays
+wait on their LTP sockets. Report retry and partial session expiry
+shorten the 10 ms wait cap. A closed contact, poll error, failed cycle,
+non-Unix host or explicit worker sleep uses paced polling with a 1 ms
+minimum. The cap bounds time asleep in poll, excluding processing and
+storage. Each socket keeps its 32-datagram and one-admission limit.
 
-The default handoff worker credits time spent transferring a record
-against its 1 ms interval and can wake immediately from idle on a
-commit. It still checks for external changes periodically. Setting
-`BPNODE_WORKER_SLEEP_MS=1` explicitly restores the previous spacing
-for receive, handoff and individual sends. The `handoff-batching`
-feature remains opt-in. Neither setting changes custody or LTP timers.
+For a protected LTP relay with automatic pacing and a custody retry of
+at least 1,000 ms, `RUST_BPNODE_LTP_HANDOFF_MS` sets the interval
+between productive handoff passes. Its default is **24 ms**. Acceptable
+values are decimal integers 0–50. Omit this setting on other roles,
+with an explicit worker sleep or with shorter custody retries. These
+combinations fail configuration validation if the variable is present.
+
+| Relay setting | Handoff behavior | Unix receive workers |
+| --- | --- | --- |
+| Omitted, eligible defaults | 24 ms, bounded prefix | Separate data and CCS |
+| 1–50 | Requested interval, bounded prefix | Separate data and CCS |
+| 0 | Original automatic cadence | One worker polling both inducts |
+| Explicit `BPNODE_WORKER_SLEEP_MS` or shorter custody retry, handoff setting omitted | Original worker pacing | One shared worker |
+
+A positive interval moves the existing return socket and outbox
+connection to one additional worker on Unix. This costs a thread and
+its stack. No extra payload channel or database connection is needed.
+Independent commits can overlap. The shared worker services return
+traffic first and then data. For a small platform, start with zero
+and leave the Cargo feature `handoff-batching` off for single-row
+handoffs. That feature can still group ready rows independently.
+
+After idle, a committed admission wakes the handoff worker without a
+batch fill wait. Each positive-interval pass takes up to eight ready
+rows. Additional rows must fit the existing budget of one third of
+the data workspace capped at 64 KiB across the prefix. The first row
+keeps its normal allowance. A full prefix, memory pressure or a
+single-row fallback after a storage conflict requests a prompt follow-up.
+Otherwise work time counts against the interval. This can add latency
+to later records at each hop. Check the interval against the contact
+duration and bundle lifetime. A scheduled transfer never extends a
+custody retry, report or checkpoint deadline.
 
 Protected LTP relays use two local FIFO writer queues even with
 explicit pacing. Incoming admission and retirement share the inbox
@@ -132,7 +156,7 @@ and custody release. Maintenance, expiry and external writers still
 use SQLite arbitration. Durability, authenticated peer matching and
 the configured response and memory limits remain unchanged.
 
-The protected packet source now allocates its sequence and inserts
+The protected packet source allocates its sequence and inserts
 its frame in one SQLite FULL transaction. An encoding or insertion
 failure rolls back both. A sequence from a failed transaction must
 never leave the builder. Identity output and the sender notification
@@ -176,16 +200,27 @@ direct EPP use individual commits.
 
 The group transaction checks each exact frame and pins its protected
 image, retry and intended peer. A stale member rolls the group back.
-The new `ltp_staged` table holds provisional peer bindings. These
+The `ltp_staged` table holds provisional peer bindings. These
 cannot satisfy a CCS. The worker rechecks the clock, contact, lifetime,
 current frame, ciphertext, peer and retry before each serial handoff.
 A successful first data send records the ID, digest and individual retry
 deadline in the current egress generation. No notification occurs on
 cancellation before sending. The sender publishes the started prefix
-at the end of the burst. A concurrently verified CCS also publishes
-started entries before matching. Each publication rechecks the staged
-peer and digest in a transaction. Only the published peer association
-can authorize custody release.
+at the end of the burst. A concurrently verified CCS can publish
+started entries and release up to 32 matching subjects in the same
+FULL transaction. The receiver verifies the BIB and checks the signal
+envelope and lifetime before taking dispatch entries. Publication
+rechecks the staged peer and digest. Only published offers can match
+the destination and custody acceptance predicate. Failure rolls back
+that transaction, leaving staged entries retryable. Larger releases
+continue in bounded groups. No socket processing occurs inside the
+transaction.
+
+Packet selection limits the sorted result to one eligible subject or
+the requested source prefix up to eight. It retains the existing
+time-waiting and sequence order. Route-filtered scans can still visit
+the full queue. Cached SQLite statements cover sequence allocation,
+retry updates and provisional peer removal.
 
 A crash or interrupted burst can leave provisional entries with the
 original group deadline. If the volatile notification is lost, a late

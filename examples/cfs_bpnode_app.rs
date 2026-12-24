@@ -2221,12 +2221,23 @@ fn apply_transit_ccs(
     scope: impl Into<CustodyScope>,
     now: u64,
 ) -> std::io::Result<()> {
-    use bpsec_bplib_rust::{bpsec::custody_transfer, custody::confirms_acceptance_at};
+    let matches = transit_ccs_match(wire, local, downstream, scope.into(), now)?;
+    store.release_matching_offers(&format!("ipn:{}.0", downstream.0), matches)
+}
 
+/// Validate the response before taking any volatile dispatch prefix. Use
+/// the identical destination and sequence checks for both release paths.
+#[cfg(any(feature = "tcpcl", feature = "epp", feature = "ltp"))]
+fn transit_ccs_match(
+    wire: &[u8],
+    local: Ipn,
+    downstream: Ipn,
+    scope: CustodyScope,
+    now: u64,
+) -> std::io::Result<impl Fn(&[u8]) -> bool> {
+    use bpsec_bplib_rust::{bpsec::custody_transfer, custody::confirms_acceptance_at};
     let signals = current_custody_signals(wire, downstream, local, now)?;
-    let scope = scope.into();
-    let peer = format!("ipn:{}.0", downstream.0);
-    store.release_matching_offers(&peer, |frame| {
+    Ok(move |frame: &[u8]| {
         let wire = &frame[16..];
         match scope {
             #[cfg(feature = "tcpcl")]
@@ -2665,6 +2676,7 @@ fn packet_mode() -> Result<bool, ()> {
                 | "SUSPEND_ON_CONTACT_LOSS" => (),
                 "ROLE"
                 | "REPLY_QUEUE"
+                | "HANDOFF_MS"
                 | "BCB_KEY_FILE"
                 | "RELAY_NODE"
                 | "UPSTREAM_NODE"
@@ -2835,6 +2847,12 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
     let ltp_relay =
         cfg!(feature = "ltp") && std::env::var("RUST_BPNODE_LTP_ROLE").as_deref() == Ok("relay");
     let automatic = ltp_relay && std::env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+    #[cfg(feature = "ltp")]
+    let Ok(interval) = secure_epp::handoff_interval(ltp_relay) else {
+        return false;
+    };
+    #[cfg(not(feature = "ltp"))]
+    let interval = Duration::ZERO;
     let Ok(output) = Store::open(outbox) else {
         return false;
     };
@@ -2892,16 +2910,23 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     if let Some(input) = &inbox {
                         let started = Instant::now();
                         #[cfg(any(feature = "ltp", feature = "epp"))]
-                        let moved = if ltp_relay {
-                            secure_epp::relay_handoff(input, &output)?
+                        let (moved, limited) = if ltp_relay {
+                            secure_epp::relay_handoff(input, &output, !interval.is_zero())?
                         } else {
-                            flush_native_handoffs(input, &output)?
+                            (flush_native_handoffs(input, &output)?, false)
                         };
                         #[cfg(not(any(feature = "ltp", feature = "epp")))]
-                        let moved = flush_native_handoffs(input, &output)?;
+                        let (moved, limited) = (flush_native_handoffs(input, &output)?, false);
                         if automatic {
+                            // Copy the first item immediately. Only subsequent passes
+                            // share a cadence. Never wait for a minimum batch size.
                             delay = if moved {
-                                pacing.saturating_sub(started.elapsed())
+                                let target = if limited {
+                                    pacing
+                                } else {
+                                    pacing.max(interval)
+                                };
+                                target.saturating_sub(started.elapsed())
                             } else {
                                 Duration::ZERO
                             };
