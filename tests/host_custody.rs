@@ -733,6 +733,56 @@ fn handoff_batch_restarts_between_commits_without_duplicate_delivery() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A missed writer turn before copy or retirement must preserve the head.
+/// A single test mutex also proves that the turns never overlap.
+#[test]
+fn coordinated_handoff_replays_after_missed_turn() {
+    use std::{io, sync::Mutex};
+    let input = Store::open(":memory:".as_ref()).unwrap();
+    let output = Store::open(":memory:".as_ref()).unwrap();
+    let gate = Mutex::new(());
+    let enter = || {
+        gate.try_lock()
+            .map_err(|_| io::Error::other("nested turns"))
+    };
+    let busy = || Err::<(), _>(io::Error::from(io::ErrorKind::WouldBlock));
+    let frames = [[1; 40], [2; 40]];
+    for frame in &frames {
+        input.accept(frame).unwrap();
+        input.stage_transit_handoff(frame).unwrap();
+    }
+    assert_eq!(
+        input
+            .flush_coordinated_handoffs(&output, false, busy, enter)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!output.is_pending(&frames[0]).unwrap());
+    assert_eq!(
+        input
+            .flush_coordinated_handoffs(&output, false, enter, busy)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(output.is_pending(&frames[0]).unwrap());
+    assert!(!output.is_pending(&frames[1]).unwrap());
+    assert_eq!(
+        input
+            .flush_coordinated_handoffs(&output, true, enter, enter)
+            .unwrap(),
+        2
+    );
+    assert!(output.is_pending(&frames[1]).unwrap());
+    assert_eq!(
+        input
+            .flush_coordinated_handoffs(&output, true, busy, busy)
+            .unwrap(),
+        0
+    );
+}
+
 /// A later identity collision rolls back the group. Only the valid head can
 /// advance, leaving the conflicting row and everything behind it recoverable.
 #[test]

@@ -669,42 +669,57 @@ impl Receiver {
     /// Re-poll after either readiness (true) or timeout/interruption (false).
     /// Intended for a single owner. Do not hold an application lock while waiting.
     #[cfg(unix)]
-    pub fn wait_readable(&self, mut wait: Duration) -> io::Result<bool> {
+    pub fn wait_readable(&self, wait: Duration) -> io::Result<bool> {
+        self.wait_readable_pair(None, wait)
+    }
+
+    /// As for wait_readable, with an optional second induct owned by the same
+    /// worker. Service both after waking, including on a protocol deadline.
+    #[cfg(unix)]
+    pub fn wait_readable_pair(&self, other: Option<&Self>, mut wait: Duration) -> io::Result<bool> {
         use std::os::fd::AsRawFd;
-        if self.paused.is_some() {
-            return Err(io::ErrorKind::NotConnected.into());
-        }
-        let o = self.options;
-        let ttl = self.idle_ttl();
-        let retry = Duration::from_millis(o.report_ms.into());
-        for b in &self.blocks {
-            if !b.admitted {
-                wait = wait.min(ttl.saturating_sub(b.touched.elapsed()));
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        }; 2];
+        let count = 1 + usize::from(other.is_some());
+        for (fd, rx) in fds.iter_mut().zip(std::iter::once(self).chain(other)) {
+            if rx.paused.is_some() {
+                return Err(io::ErrorKind::NotConnected.into());
             }
-            if let Some(r) = &b.reply {
-                if r.remaining > 0 {
-                    wait = wait.min(retry.saturating_sub(r.sent.elapsed()));
+            fd.fd = rx.socket.as_raw_fd();
+            let o = rx.options;
+            let ttl = rx.idle_ttl();
+            let retry = Duration::from_millis(o.report_ms.into());
+            for b in &rx.blocks {
+                if !b.admitted {
+                    wait = wait.min(ttl.saturating_sub(b.touched.elapsed()));
+                }
+                if let Some(r) = &b.reply {
+                    if r.remaining > 0 {
+                        wait = wait.min(retry.saturating_sub(r.sent.elapsed()));
+                    }
                 }
             }
         }
-        let mut fd = libc::pollfd {
-            fd: self.socket.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
         let ms = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
-        // SAFETY: one initialized pollfd, and self keeps its socket alive.
-        if unsafe { libc::poll(&mut fd, 1, ms) } < 0 {
+        // SAFETY: count is one or two. The initialized descriptors and their
+        // borrowed sockets remain live through poll.
+        if unsafe { libc::poll(fds.as_mut_ptr(), count as _, ms) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
                 return Ok(false);
             }
             return Err(error);
         }
-        if fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+        if fds
+            .iter()
+            .any(|fd| fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0)
+        {
             return Err(io::Error::other("LTP socket poll error"));
         }
-        Ok(fd.revents & libc::POLLIN != 0)
+        Ok(fds.iter().any(|fd| fd.revents & libc::POLLIN != 0))
     }
 
     fn idle_ttl(&self) -> Duration {
@@ -1017,6 +1032,8 @@ mod tests {
         assert!(!rx.wait_readable(Duration::from_millis(2)).unwrap());
         rx.set_available(false);
         assert!(rx.wait_readable(Duration::ZERO).is_err());
+        let other = Receiver::bind(bind, Ipv4Addr::LOCALHOST, 2).unwrap();
+        assert!(other.wait_readable_pair(Some(&rx), Duration::ZERO).is_err());
         rx.set_available(true);
         peer.send(&[]).unwrap();
         peer.send(&[3, 1, 2, 0, 1, 0, 1, 1, 0, 4]).unwrap();
@@ -1025,6 +1042,8 @@ mod tests {
         }
         assert!(!rx.poll_limited(1, |_| panic!()).unwrap());
         assert!(rx.wait_readable(Duration::from_secs(1)).unwrap());
+        assert!(other.wait_readable_pair(Some(&rx), Duration::ZERO).unwrap());
+        assert!(rx.wait_readable_pair(Some(&other), Duration::ZERO).unwrap());
         assert!(rx
             .poll_limited(1, |block| {
                 assert_eq!(block, &[4]);
@@ -1034,7 +1053,9 @@ mod tests {
         let mut first = [0u8; 100];
         let n = peer.recv(&mut first).unwrap();
         let start = Instant::now();
-        assert!(!rx.wait_readable(Duration::from_secs(4)).unwrap());
+        assert!(!other
+            .wait_readable_pair(Some(&rx), Duration::from_secs(4))
+            .unwrap());
         assert!(start.elapsed() < Duration::from_secs(3));
         assert!(!rx.poll_limited(2, |_| panic!()).unwrap());
         let mut retry = [0u8; 100];

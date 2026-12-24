@@ -91,12 +91,46 @@ checks stop, current time, eligibility and contact state between offers.
 No available work, a failed send or a clock error ends the burst.
 An explicit `BPNODE_WORKER_SLEEP_MS` keeps per-offer pacing, even
 when set to 1. Use this override for a mission requiring the original
-spacing. After eight successful sessions, a default source deducts
-the elapsed work in the burst from its pacing interval. It skips
-the extra sleep if the burst already took at least 1 ms. Idle,
-failed and clock-error cycles restore the full delay. Relays keep
-their previous burst cadence. The setting does not change checkpoint, report or custody
-deadlines. Direct EPP retains its previous dispatch cadence.
+spacing. After eight successful sessions a default source or relay
+subtracts the work already done from the pacing interval. Failed
+offers and clock errors restore normal pacing. A default relay that
+finds no work can wake directly on a committed handoff or the next
+dispatch deadline. Direct EPP retains its previous dispatch cadence.
+
+### Relay scheduling and SQLite writers
+
+On Unix a protected LTP relay with default pacing waits for data
+or signed custody traffic on either UDP socket. The earlier report
+retry or partial session expiry from either receiver shortens the
+10 ms wait cap. Each wake services the return path first and then
+data, with the same independent 32-datagram and one-admission limits
+per socket. A closed contact, poll error, failed cycle, non-Unix host
+or explicit worker sleep uses paced polling with a 1 ms minimum.
+The cap bounds time asleep in poll, excluding processing and storage.
+
+The default handoff worker credits time spent transferring a record
+against its 1 ms interval and can wake immediately from idle on a
+commit. It still checks for external changes periodically. Setting
+`BPNODE_WORKER_SLEEP_MS=1` explicitly restores the previous spacing
+for receive, handoff and individual sends. The `handoff-batching`
+feature remains opt-in. Neither setting changes custody or LTP timers.
+
+Protected LTP relays use two local FIFO writer queues even with
+explicit pacing. Incoming admission and retirement share the inbox
+queue. Copying to the outbox, arming a send and applying an authenticated
+custody signal share the outbox queue. The queues hold thread IDs only.
+Turns on different files can overlap. The handoff snapshots its input,
+takes the outbox turn, commits and releases that turn before requesting
+the inbox turn. Failure between commits leaves the same identity queued
+for replay. No turn spans a network send, response enqueue or socket wait.
+
+A sender has 100 ms total for local queueing and SQLite writer
+acquisition. This is not a bound on commit time. The other paths
+allow ten seconds to obtain a turn. The sender rechecks time and
+contact after waiting, and the receiver refreshes time for admission
+and custody release. Maintenance, expiry and external writers still
+use SQLite arbitration. Durability, authenticated peer matching and
+the configured response and memory limits remain unchanged.
 
 The protected packet source now allocates its sequence and inserts
 its frame in one SQLite FULL transaction. An encoding or insertion

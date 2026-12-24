@@ -258,7 +258,7 @@ fn key(name: &str, usage: bpsec_crypto::Usage) -> io::Result<bpsec_crypto::KeyHa
         .map_err(io::Error::other)
 }
 
-/// The local source has three independent SQLite connections. Line up their
+/// Sources and relays have independent SQLite connections. Line up their
 /// writes before SQLite can enter progressively longer busy waits. Maintenance and
 /// other processes still arbitrate through SQLite. Never gate socket I/O.
 struct WriteQueue {
@@ -266,7 +266,21 @@ struct WriteQueue {
     changed: std::sync::Condvar,
 }
 
-static SOURCE_WRITES: WriteQueue = WriteQueue::new();
+static OUTBOX_WRITES: WriteQueue = WriteQueue::new();
+
+static INBOX_WRITES: WriteQueue = WriteQueue::new();
+
+/// The owner commits to the outbox, then retires the inbox copy. Give
+/// each database its own turn so unrelated commits can still overlap.
+pub(super) fn relay_handoff(input: &Store, output: &Store) -> io::Result<bool> {
+    let wait = Duration::from_secs(10);
+    Ok(input.flush_coordinated_handoffs(
+        output,
+        cfg!(feature = "handoff-batching"),
+        || OUTBOX_WRITES.enter(wait),
+        || INBOX_WRITES.enter(wait),
+    )? != 0)
+}
 
 struct Turn<'a>(&'a WriteQueue);
 
@@ -283,7 +297,7 @@ impl WriteQueue {
         let id = thread::current().id();
         let mut queue = self.turns.lock().map_err(|_| invalid())?;
         if queue.contains(&id) {
-            return Err(io::Error::other("recursive source write"));
+            return Err(io::Error::other("recursive queue write"));
         }
         queue.push_back(id);
         let (mut queue, _) = self
@@ -318,7 +332,7 @@ fn with_admission(
         *slot = Some(Store::open(path).map_err(io::Error::other)?);
     }
     let _turn = reliable()
-        .then(|| SOURCE_WRITES.enter(Duration::from_secs(10)))
+        .then(|| OUTBOX_WRITES.enter(Duration::from_secs(10)))
         .transpose()?;
     let result = insert(slot.as_ref().ok_or_else(invalid)?);
     if result.is_err() {
@@ -424,8 +438,8 @@ fn offer(
     }
     let budget = Duration::from_millis(100);
     let started = Instant::now();
-    let turn = (p.role == Role::Source && reliable())
-        .then(|| SOURCE_WRITES.enter(budget))
+    let turn = reliable()
+        .then(|| OUTBOX_WRITES.enter(budget))
         .transpose()?;
     // Refresh time after waiting, including for the expiry check and retry deadline.
     let now = if turn.is_some() {
@@ -545,7 +559,7 @@ impl SourceBurst<'_> {
         self.dispatched.0.lock().map_err(|_| invalid())?.clear();
         let start = Instant::now();
         let budget = Duration::from_millis(100);
-        let turn = SOURCE_WRITES.enter(budget)?;
+        let turn = OUTBOX_WRITES.enter(budget)?;
         let armed = dtn_now_ms().ok_or_else(invalid)?;
         let due = armed.saturating_add(self.retry);
         if !contact_open(PRIMARY_CONTACT)
@@ -585,19 +599,19 @@ impl SourceBurst<'_> {
             }
             Ok(count)
         })();
-        let _turn = SOURCE_WRITES.enter(Duration::from_secs(10))?;
+        let _turn = OUTBOX_WRITES.enter(Duration::from_secs(10))?;
         self.dispatched.publish(self.store, &peer)?;
         result
     }
 }
 
-/// For a successful default LTP source burst, charge work already done
+/// For a successful default LTP burst, charge work already done
 /// against the pacing interval. Explicit per-offer sleeps remain absolute.
-fn after_success(pacing: Duration, remaining: usize, source_work: Option<Duration>) -> Duration {
+fn after_success(pacing: Duration, remaining: usize, burst_work: Option<Duration>) -> Duration {
     if remaining > 0 {
         Duration::ZERO
     } else {
-        pacing.saturating_sub(source_work.unwrap_or_default())
+        pacing.saturating_sub(burst_work.unwrap_or_default())
     }
 }
 
@@ -659,7 +673,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
             delay = pacing;
             if remaining == 0 && burst {
                 remaining = 8;
-                started = (plan.role == Role::Source).then(Instant::now);
+                started = Some(Instant::now());
             }
             remaining = remaining.saturating_sub(1);
             let Some(now) = dtn_now_ms() else {
@@ -724,6 +738,10 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                 Duration::ZERO
             } else {
                 remaining = 0;
+                if burst && plan.role == Role::Relay && matches!(result, Ok(false)) {
+                    // Already idle. Let a handoff wake us without a second pacing floor.
+                    delay = Duration::ZERO;
+                }
                 events::dispatch_delay(&store, now)
             };
             note_forward(result);
@@ -760,6 +778,14 @@ fn accept(
     }
     match (p.role, secret) {
         (Role::Relay, None) => {
+            let turn = reliable()
+                .then(|| INBOX_WRITES.enter(Duration::from_secs(10)))
+                .transpose()?;
+            let now = if turn.is_some() {
+                dtn_now_ms().ok_or_else(invalid)?
+            } else {
+                now
+            };
             stage_bounded_transit(store, wire, p.local, previous, now, true, None, MAX_BUNDLE)?
                 .ok_or_else(invalid)
         }
@@ -799,8 +825,8 @@ fn signal(
     } else {
         None
     };
-    let turn = grouped_source
-        .then(|| SOURCE_WRITES.enter(Duration::from_secs(10)))
+    let turn = reliable()
+        .then(|| OUTBOX_WRITES.enter(Duration::from_secs(10)))
         .transpose()?;
     let now = if turn.is_some() {
         dtn_now_ms().ok_or_else(invalid)?
@@ -1017,9 +1043,36 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     let mut returning = down
         .map(|key| signal_induct(&p).map(|rx| (rx, key)))
         .transpose()?;
+    let automatic =
+        p.role == Role::Relay && reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
     workers.start("bpnode-packet-in".into(), move |stop| {
-        while wait_for_worker_cycle(&stop, pacing.max(Duration::from_millis(1))) {
+        let paced = pacing.max(Duration::from_millis(1));
+        let mut failed = false;
+        loop {
+            // A duplex LTP relay has a single owner for both inducts. Bound
+            // shutdown latency and retain pacing on errors or closed contacts.
+            let ready = || {
+                #[cfg(all(feature = "ltp", unix))]
+                if let (Some((Inbound::Reliable(data), _, _)), Some((Inbound::Reliable(ccs), _))) =
+                    (&incoming, &returning)
+                {
+                    return data
+                        .wait_readable_pair(Some(ccs), Duration::from_millis(10))
+                        .is_ok();
+                }
+                false
+            };
+            let delay = if automatic && !failed && contact_open(PRIMARY_CONTACT) && ready() {
+                Duration::ZERO
+            } else {
+                paced
+            };
+            if !wait_for_worker_cycle(&stop, delay) {
+                break;
+            }
+            failed = true;
             let Some(now) = dtn_now_ms() else { continue };
+            failed = false;
             if let Some((primary, mac)) = &mut returning {
                 if let Err(e) = primary.poll(|wire| {
                     let _lease = Budget::node()?.reserve(3 * wire.len() + 512)?;
@@ -1027,6 +1080,7 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
                     record_ingress(wire.len(), result.is_ok());
                     result
                 }) {
+                    failed = true;
                     eprintln!("packet custody response: {e}")
                 }
             }
@@ -1040,6 +1094,7 @@ pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
                             .map_err(io::Error::other)?;
                     tx.send(reply)
                 }) {
+                    failed = true;
                     eprintln!("packet custody offer: {e}")
                 }
             }

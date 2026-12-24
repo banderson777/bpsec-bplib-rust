@@ -1589,7 +1589,8 @@ impl Store {
     /// Return true only after moving a staged item. The native owner uses
     /// this result to wake senders and keep draining without an idle timeout.
     pub fn try_flush_report_handoff(&self, output: &Store) -> io::Result<bool> {
-        self.flush_prefix(output, 1).map(|n| n != 0)
+        self.flush_coordinated_handoffs(output, false, || Ok(()), || Ok(()))
+            .map(|n| n != 0)
     }
 
     /// Move up to eight already staged subjects without waiting to fill a
@@ -1597,14 +1598,25 @@ impl Store {
     /// (a concurrently refreshed version can still be queued). Keep the
     /// one-item API for consumers that schedule each handoff themselves.
     pub fn flush_ready_handoffs(&self, output: &Store) -> io::Result<usize> {
-        self.flush_prefix(output, 8)
+        self.flush_coordinated_handoffs(output, true, || Ok(()), || Ok(()))
     }
 
     /// Snapshot a FIFO prefix before acquiring any writer. Extra copies share
     /// at most a third of the data workspace, capped at 64 KiB per batch.
     /// The first row may use its normal single-frame allowance. All copies
     /// hold leases, and pressure after the first row ends collection immediately.
-    fn flush_prefix(&self, output: &Store, limit: usize) -> io::Result<usize> {
+    /// Acquire independent process-local writer turns only around the corresponding
+    /// transactions. Never nest the two turns. Failure to acquire the second
+    /// leaves the staged item replayable, just like interruption after copying.
+    /// Select one item or the same bounded prefix as flush_ready_handoffs.
+    pub fn flush_coordinated_handoffs<O, I>(
+        &self,
+        output: &Store,
+        batch_ready: bool,
+        outbox: impl FnOnce() -> io::Result<O>,
+        inbox: impl FnOnce() -> io::Result<I>,
+    ) -> io::Result<usize> {
+        let limit = if batch_ready { 8 } else { 1 };
         let mut batch = Vec::new();
         {
             let mut query = self
@@ -1643,6 +1655,7 @@ impl Store {
         }
         // A later conflicting identity or a full database must not prevent
         // progress on a valid head. Roll back the group and try the head once.
+        let turn = outbox()?;
         if let Err(error) = output.accept_handoffs(&batch) {
             let full = error
                 .get_ref()
@@ -1654,6 +1667,8 @@ impl Store {
             batch.truncate(1);
             output.accept_handoffs(&batch)?;
         }
+        drop(turn);
+        let _turn = inbox()?;
         // Commit the outbox before opening the inbox writer. An interruption
         // here replays the same IDs. Delete only the exact version copied so
         // readmission cannot lose a refreshed custody signal.

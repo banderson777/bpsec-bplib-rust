@@ -2832,7 +2832,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
         return false;
     };
     // A single handoff owner copies committed inbox work to the outbox.
-    // Neither network worker can hold up this transfer between stores.
+    let ltp_relay =
+        cfg!(feature = "ltp") && std::env::var("RUST_BPNODE_LTP_ROLE").as_deref() == Ok("relay");
+    let automatic = ltp_relay && std::env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
     let Ok(output) = Store::open(outbox) else {
         return false;
     };
@@ -2847,7 +2849,9 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
             let mut next_cleanup = Instant::now();
             let mut seen = 0;
             let mut idle = Duration::ZERO;
-            while events::HANDOFF.wait(&stop, &mut seen, pacing, idle) {
+            let mut delay = pacing;
+            while events::HANDOFF.wait(&stop, &mut seen, delay, idle) {
+                delay = pacing;
                 idle = events::RESYNC;
                 let result = (|| {
                     if let Some(path) = path
@@ -2886,7 +2890,23 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                         );
                     }
                     if let Some(input) = &inbox {
-                        if flush_native_handoffs(input, &output)? {
+                        let started = Instant::now();
+                        #[cfg(any(feature = "ltp", feature = "epp"))]
+                        let moved = if ltp_relay {
+                            secure_epp::relay_handoff(input, &output)?
+                        } else {
+                            flush_native_handoffs(input, &output)?
+                        };
+                        #[cfg(not(any(feature = "ltp", feature = "epp")))]
+                        let moved = flush_native_handoffs(input, &output)?;
+                        if automatic {
+                            delay = if moved {
+                                pacing.saturating_sub(started.elapsed())
+                            } else {
+                                Duration::ZERO
+                            };
+                        }
+                        if moved {
                             events::SEND.notify();
                             idle = Duration::ZERO;
                         }
@@ -2900,6 +2920,7 @@ pub extern "C" fn RustBpNode_StartEgress() -> bool {
                     Ok::<_, std::io::Error>(())
                 })();
                 if let Err(error) = result {
+                    delay = pacing;
                     if retry_queue_pressure(&error) {
                         idle = Duration::ZERO;
                     } else {
