@@ -205,6 +205,7 @@ pub(super) fn validate() -> io::Result<()> {
             reply_capacity(p.role)?;
             handoff_interval(p.role == Role::Relay)?;
             release_wait(p.role == Role::Relay)?;
+            refused_interval(p.role)?;
             native_packet::ltp_options()?;
         }
     } else if env::var("RUST_BPNODE_EPP").as_deref() != Ok("1")
@@ -294,6 +295,47 @@ pub(super) fn handoff_interval(relay: bool) -> io::Result<Duration> {
         .filter(|d| *d <= Duration::from_millis(50))
         .ok_or_else(invalid)?;
     Ok(ms)
+}
+
+/// A connected UDP refusal is evidence about this peer, not just one
+/// bundle. Limit fresh offers while the peer is unavailable. Preserve
+/// explicit pacing and the schedule of short retries and delayed links.
+#[cfg(feature = "ltp")]
+fn refused_interval(role: Role) -> io::Result<Duration> {
+    let value = env::var_os("RUST_BPNODE_LTP_REFUSED_MS");
+    if role != Role::Relay
+        || env::var_os("BPNODE_WORKER_SLEEP_MS").is_some()
+        || custody_retry_ms()? < 1000
+        || native_packet::ltp_options()?.one_way_ms != 0
+    {
+        return if value.is_some() {
+            Err(invalid())
+        } else {
+            Ok(Duration::ZERO)
+        };
+    }
+    let Some(value) = value else {
+        return Ok(Duration::from_millis(100));
+    };
+    value
+        .to_str()
+        .and_then(parse_worker_sleep)
+        .filter(|d| *d <= Duration::from_millis(250))
+        .ok_or_else(invalid)
+}
+
+/// Apply the floor to the next sender cycle only. An arrival can wake
+/// an idle worker, but cannot make a refused peer ready. Keep the error
+/// intact for logging and leave every durable retry deadline untouched.
+fn pace_refusal(
+    result: io::Result<()>,
+    interval: Duration,
+    delay: &mut Duration,
+) -> io::Result<()> {
+    if matches!(&result, Err(e) if e.kind() == io::ErrorKind::ConnectionRefused) {
+        *delay = (*delay).max(interval);
+    }
+    result
 }
 
 /// Limit how long a dedicated receiver may wait for the next offer.
@@ -839,6 +881,14 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
             }));
         }
     }
+    #[cfg(feature = "ltp")]
+    let refused = if reliable() {
+        refused_interval(plan.role)?
+    } else {
+        Duration::ZERO
+    };
+    #[cfg(not(feature = "ltp"))]
+    let refused = Duration::ZERO;
     let release = workers.relay_release.clone();
     let window = workers.dispatches.clone();
     workers.start("bpnode-packet-offer".into(), move |stop| {
@@ -902,7 +952,13 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
             }
             let result = offer(
                 &store,
-                |bytes| link.submit(bytes, &stop, &mut stopping),
+                |bytes| {
+                    pace_refusal(
+                        link.submit(bytes, &stop, &mut stopping),
+                        refused,
+                        &mut delay,
+                    )
+                },
                 &plan,
                 secret.as_ref(),
                 now,
@@ -1394,6 +1450,29 @@ fn paired_response_waits_for_commit() {
     assert_eq!(slot.try_pair(&p, now, |_| panic!()).unwrap(), None);
 }
 
+/// Only an explicit socket refusal can raise the next pacing floor.
+#[test]
+fn refused_peer_preserves_error_and_pacing() {
+    let ms = Duration::from_millis;
+    use io::ErrorKind::{ConnectionAborted, ConnectionRefused, TimedOut, WouldBlock};
+    for (kind, interval, expected) in [
+        (ConnectionRefused, 100, 100),
+        (ConnectionRefused, 0, 5),
+        (ConnectionRefused, 2, 5),
+        (ConnectionAborted, 100, 5),
+        (TimedOut, 100, 5),
+        (WouldBlock, 100, 5),
+    ] {
+        let mut delay = ms(5);
+        let err = pace_refusal(Err(kind.into()), ms(interval), &mut delay).unwrap_err();
+        assert_eq!(err.kind(), kind);
+        assert_eq!(delay, ms(expected));
+    }
+    let mut delay = ms(1);
+    pace_refusal(Ok(()), ms(100), &mut delay).unwrap();
+    assert_eq!(delay, ms(1));
+}
+
 /// Isolate process-wide mission settings. A misspelled key, mixed CLA
 /// profile or incomplete security policy must never downgrade to ordinary BP.
 #[cfg(all(test, feature = "ltp"))]
@@ -1406,6 +1485,14 @@ fn protected_ltp_configuration() {
             let p = Plan::read().unwrap();
             assert_eq!(p.downstream, Some(Ipn(node.parse().unwrap(), 0)));
             assert_eq!(p.dest, Ipn(50, 1));
+        }
+        if let Ok(ms) = env::var("TEST_REFUSED") {
+            assert_eq!(
+                refused_interval(Plan::read().unwrap().role)
+                    .unwrap()
+                    .as_millis(),
+                ms.parse::<u128>().unwrap()
+            );
         }
         if let Ok(us) = env::var("TEST_RELEASE_WAIT") {
             assert_eq!(
@@ -1500,6 +1587,26 @@ fn protected_ltp_configuration() {
         .env("RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE", "hop2")
         .env("RUST_BPNODE_LTP_UPSTREAM_LISTEN", "127.0.0.1:43102")
         .env("RUST_BPNODE_LTP_UPSTREAM_PEER", "127.0.0.1:43103");
+    let refused = "RUST_BPNODE_LTP_REFUSED_MS";
+    check(base().env(refused, "1"), false);
+    check(destination().env(refused, "1"), false);
+    check(relay.env("TEST_REFUSED", "100"), true);
+    for value in ["0", "1", "100", "250"] {
+        check(relay.env(refused, value).env("TEST_REFUSED", value), true);
+    }
+    relay.env_remove("TEST_REFUSED");
+    for value in ["", " 5", "+2", "-1", "251", "0.5", "4294967296"] {
+        check(relay.env(refused, value), false);
+    }
+    for (key, value) in [
+        ("BPNODE_WORKER_SLEEP_MS", "1"),
+        ("RUST_BPNODE_CUSTODY_RETRY_MS", "999"),
+        ("RUST_BPNODE_LTP_ONE_WAY_LIGHT_TIME_MS", "1"),
+    ] {
+        check(relay.env(key, value).env(refused, "1"), false);
+        check(relay.env_remove(refused).env("TEST_REFUSED", "0"), true);
+        relay.env_remove(key).env_remove("TEST_REFUSED");
+    }
     let interval = "RUST_BPNODE_LTP_HANDOFF_MS";
     let wait = "RUST_BPNODE_LTP_RELEASE_WAIT_US";
     check(base().env(wait, "1"), false);

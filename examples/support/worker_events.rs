@@ -157,6 +157,24 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// A backlog may notify before the next wait. Only shutdown may
+    /// bypass a refused peer's pacing floor.
+    #[test]
+    fn queued_event_obeys_floor_and_stop_interrupts_it() {
+        let event = Event::new();
+        let (stop, rx) = mpsc::channel();
+        let mut seen = 0;
+        event.notify();
+        let start = Instant::now();
+        let floor = Duration::from_millis(15);
+        assert!(event.wait(&rx, &mut seen, floor, Duration::ZERO));
+        assert!(start.elapsed() >= floor);
+        assert_eq!(seen, 1);
+        stop.send(()).unwrap();
+        event.notify();
+        assert!(!event.wait(&rx, &mut seen, floor, Duration::ZERO));
+    }
+
     /// Every static contact has its own cursor, including a sender still busy
     /// when the other worker consumes the same queue change.
     #[test]

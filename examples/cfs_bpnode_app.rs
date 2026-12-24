@@ -2680,6 +2680,7 @@ fn packet_mode() -> Result<bool, ()> {
                 | "REPLY_QUEUE"
                 | "HANDOFF_MS"
                 | "RELEASE_WAIT_US"
+                | "REFUSED_MS"
                 | "BCB_KEY_FILE"
                 | "RELAY_NODE"
                 | "UPSTREAM_NODE"

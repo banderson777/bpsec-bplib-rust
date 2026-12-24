@@ -156,6 +156,33 @@ and custody release. Maintenance, expiry and external writers still
 use SQLite arbitration. Durability, authenticated peer matching and
 the configured response and memory limits remain unchanged.
 
+### Pacing offers after a refused UDP transfer
+
+On automatically paced protected LTP relays with zero configured
+one-way light time and a custody retry of at least 1,000 ms,
+`RUST_BPNODE_LTP_REFUSED_MS` defaults to **100 ms**. Valid settings
+are decimal integers from 0 to 250. Zero retains the original cadence.
+Omit this variable on sources, destinations, delayed links, short
+custody retries and profiles with explicit `BPNODE_WORKER_SLEEP_MS`.
+An explicit value on an ineligible profile fails validation.
+
+If a connected UDP transfer returns `ConnectionRefused`, the relay
+waits at least this long before selecting another record for that
+downstream peer. New arrivals cannot bypass the wait. Shutdown can
+interrupt it. Once the wait ends the normal contact, lifetime and
+retry checks apply. A refusal while the peer is coming back can cost
+one additional pacing interval before the next opportunity. Choose
+a smaller value for brief contacts or a larger one to constrain
+failed attempts during longer outages.
+
+The wait uses the existing sender and holds no writer turn. Upstream
+admission and verified custody responses can continue. The sender
+still reports each error. Neither a refusal nor the wait changes
+a persisted retry deadline, authorizes release, or changes LTP
+checkpoint and report timers. Timeouts, receiver cancellations and
+local backpressure keep their existing handling. A silent packet
+drop does not generate this refusal signal.
+
 ### Pairing an earlier release with the next transmission
 
 On Unix, automatically paced protected LTP relays with separate
