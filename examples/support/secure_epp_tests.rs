@@ -520,6 +520,7 @@ extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
 /// Read a complete group before opening a transaction. A deliberate
 /// contact gap follows the first committed record, even in grouped runs.
 fn admit_files(role: Role, count: usize) {
+    let (src, dst) = lunar_pair().unwrap().endpoints();
     assert!((1..=4096).contains(&count));
     let (limit, release) = source_limits(role).unwrap();
     eprintln!("BPNode SQL admit={limit} release={release}");
@@ -540,7 +541,7 @@ fn admit_files(role: Role, count: usize) {
             .collect();
         if limit == 1 {
             let bytes = &records[0];
-            assert!(unsafe { RustBpNode_Admit(bytes.as_ptr(), bytes.len(), 10, 50) });
+            assert!(unsafe { RustBpNode_Admit(bytes.as_ptr(), bytes.len(), src.0, dst.0) });
         } else {
             let group: Vec<_> = records
                 .iter()
@@ -550,7 +551,7 @@ fn admit_files(role: Role, count: usize) {
                 })
                 .collect();
             // SAFETY: both the vectors and their descriptors outlive admission.
-            assert!(unsafe { RustBpNode_AdmitGroup(group.as_ptr(), group.len(), 10, 50) });
+            assert!(unsafe { RustBpNode_AdmitGroup(group.as_ptr(), group.len(), src.0, dst.0) });
         }
         i = end;
     }
@@ -574,7 +575,7 @@ fn mixed_file_node() {
     while !Path::new("endpoint-stop").exists() {
         assert!(started.elapsed() < Duration::from_secs(120));
         if p.role == Role::Destination {
-            assert!(RustBpNode_Deliver(50, file_delivery) >= 0);
+            assert!(RustBpNode_Deliver(p.dest.0, file_delivery) >= 0);
         }
         thread::sleep(Duration::from_millis(5));
     }

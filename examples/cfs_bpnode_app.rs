@@ -1063,6 +1063,14 @@ fn tcpcl_admin_eid(value: &str) -> std::io::Result<Ipn> {
 /// Read the deployment's matched LUN/MOC BCB policy. Invalid settings fail closed.
 fn lunar_pair() -> std::io::Result<bpsec_bplib_rust::bpsec::LunarPair> {
     use bpsec_bplib_rust::bpsec::LunarPair;
+    if let Some(flow) = std::env::var_os("RUST_BPNODE_ROVER_FLOW") {
+        if std::env::var_os("RUST_BPNODE_LUNAR_PAIR").is_some()
+            || std::env::var_os("RUST_BPNODE_LTP_ROLE").is_none()
+        {
+            return Err(std::io::Error::other("rover requires a dedicated LTP role"));
+        }
+        return LunarPair::rover(flow.to_str().unwrap_or_default()).map_err(std::io::Error::other);
+    }
     match std::env::var("RUST_BPNODE_LUNAR_PAIR") {
         Err(std::env::VarError::NotPresent) => Ok(LunarPair::DEFAULT),
         Ok(value) => LunarPair::new(value.parse().map_err(std::io::Error::other)?)

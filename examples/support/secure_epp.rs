@@ -152,6 +152,16 @@ impl Plan {
             Ok("destination") => (Role::Destination, end, Some(relay.unwrap_or(origin)), None),
             _ => return Err(invalid()),
         };
+        if let Some(flow) = env::var_os("RUST_BPNODE_ROVER_FLOW") {
+            // All three rover workers use ipn:20.0. Only suit traffic has an
+            // intermediate custodian. Never let a contact override redirect it.
+            let via = (flow == "suit").then_some(Ipn(20, 0));
+            if relay != via
+                || (role == Role::Relay && (upstream != Some(origin) || downstream != Some(end)))
+            {
+                return Err(invalid());
+            }
+        }
         if (previous.is_some() || next.is_some()) && role != Role::Relay {
             return Err(invalid());
         }
@@ -194,6 +204,15 @@ pub(super) fn route_matches(local: u64, destination: u64) -> bool {
 /// parameters. No plaintext fallback is permitted for incomplete profiles.
 pub(super) fn validate() -> io::Result<()> {
     let p = Plan::read()?;
+    if let Some(flow) = env::var_os("RUST_BPNODE_ROVER_FLOW") {
+        eprintln!(
+            "ROVER flow={} local={} source={} destination={}",
+            flow.to_string_lossy(),
+            p.local.0,
+            p.source.0,
+            p.dest.0
+        );
+    }
     source_limits(p.role)?;
     let local = address("RUST_BPNODE_LISTEN")?;
     let peer = address("RUST_BPNODE_PEER")?;

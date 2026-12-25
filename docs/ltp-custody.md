@@ -7,6 +7,34 @@ UDP or EPP protocol ID 1 on the managed IPv4 network. Both switches
 default off. Ordinary LTP with no security role retains its original
 noncustodial behavior.
 
+## Concurrent rover workers
+
+Set `RUST_BPNODE_ROVER_FLOW` only in the protected LTP host profile.
+The following three processes share ipn:20.0 and use separate engine
+IDs, ports, working directories, databases and hop credentials. This
+allows independent sender, receiver and transit work without a shared
+writer lock. Do not combine the selector with `RUST_BPNODE_LUNAR_PAIR`.
+
+| Flow | LTP role at rover | Source → destination | Relay setting |
+| --- | --- | --- | --- |
+| science | source | 20 → 50 | unset |
+| command | destination | 50 → 20 | unset |
+| suit | relay | 10 → 40 | 20 on all three peers |
+
+Set the same flow on each remote worker with its corresponding role.
+The suit relay accepts only upstream 10 and downstream 40, has both
+hop BIB keys and no payload key. Use a separate AES key for each
+application pair. All application EIDs use service 1, custody uses 0.
+The source and delivery APIs take the actual configured node numbers.
+The original lunar constructor still accepts only indices 1 through 4.
+The rover constructor encodes the complete security source, including
+MOC 50. The regression exercises wrong-direction and tampered bundles.
+
+The integration driver `scripts/rover.py` supplies a real LTP transport
+and independent file callbacks. It terminates and reopens only the
+transit worker during a router restart. It does not actuate commands
+or establish a common rate limiter across the three processes.
+
 ## Serial LTP senders
 
 Each managed data or custody-response worker owns one `ltp::Outduct`.

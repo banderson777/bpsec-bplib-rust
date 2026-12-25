@@ -14,7 +14,7 @@ use crate::status::{
 use bpsec_crypto::{KeyHandle, Sealed};
 
 use crate::bundle::CCSDS_BUNDLE_LIMIT as LIMIT;
-/// A mission-configured lunar source and its corresponding operations center.
+/// A pinned application pair for the lunar and rover missions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LunarPair(u8);
 
@@ -30,13 +30,25 @@ impl LunarPair {
             .ok_or("lunar pair must be 1 through 4")
     }
 
+    /// Select one directed rover flow. Never select the policy from received bytes.
+    pub fn rover(flow: &str) -> Result<Self, &'static str> {
+        match flow {
+            "science" => Ok(Self(5)),
+            "command" => Ok(Self(6)),
+            "suit" => Ok(Self(7)),
+            _ => Err("unknown rover flow"),
+        }
+    }
+
     /// Source and destination application EIDs for this mission pair.
     /// Convergence layers use the same assignment as endpoint protection.
     pub fn endpoints(self) -> (Ipn, Ipn) {
-        (
-            Ipn(9 + u64::from(self.0), 1),
-            Ipn(49 + u64::from(self.0), 1),
-        )
+        match self.0 {
+            5 => (Ipn(20, 1), Ipn(50, 1)),
+            6 => (Ipn(50, 1), Ipn(20, 1)),
+            7 => (Ipn(10, 1), Ipn(40, 1)),
+            n => (Ipn(9 + u64::from(n), 1), Ipn(49 + u64::from(n), 1)),
+        }
     }
 
     /// Check both application services independently of the BCB security source.
@@ -174,21 +186,10 @@ fn pair_prefix(
     iv: &[u8; 12],
     tag: &[u8; 16],
 ) -> Vec<u8> {
-    let mut asb = vec![
-        0x81,
-        1,
-        2,
-        1,
-        0x82,
-        2,
-        0x82,
-        9 + pair.0,
-        0,
-        0x83,
-        0x82,
-        1,
-        0x4c,
-    ];
+    let mut asb = vec![0x81, 1, 2, 1, 0x82, 2, 0x82];
+    let (source, _) = pair.endpoints();
+    encode_uint(&mut asb, 0, source.0);
+    asb.extend([0, 0x83, 0x82, 1, 0x4c]);
     asb.extend(iv);
     asb.extend(PARAMETERS);
     asb.extend(tag);
@@ -341,7 +342,7 @@ fn decode_lab_asb<'a>(
     source: Ipn,
     payload: &'a [u8],
 ) -> Result<EncryptedPayload<'a>, &'static str> {
-    if !(10..=13).contains(&source.0) || source.1 != 1 {
+    if !matches!(source.0, 10..=13 | 20 | 50) || source.1 != 1 {
         return Err("unexpected BCB security source");
     }
     let (iv, results) = bcb_fields(asb, 1, Ipn(source.0, 0))?;
@@ -1164,6 +1165,39 @@ fn parse_blocks(
 #[cfg(all(test, feature = "software"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rover_flows_are_directional_even_under_a_shared_test_key() {
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        assert!(LunarPair::rover("").is_err());
+        for flow in ["science", "command", "suit"] {
+            let pair = LunarPair::rover(flow).unwrap();
+            let (source, destination) = pair.endpoints();
+            let plain = Bundle {
+                source,
+                destination,
+                report_to: Some(Ipn(0, 0)),
+                creation_time_ms: 1,
+                sequence: 1,
+                lifetime_ms: 1000,
+                payload: b"control",
+            }
+            .encode_with_crc32c();
+            let sealed = protect_for_pair(&key, &plain, pair).unwrap();
+            assert_eq!(protected_len_for_pair(&plain, pair).unwrap(), sealed.len());
+            for other in ["science", "command", "suit"] {
+                assert_eq!(
+                    unprotect_for_pair(&key, &sealed, LunarPair::rover(other).unwrap()).is_ok(),
+                    flow == other
+                );
+            }
+            assert!(unprotect_for_pair(&key, &sealed, LunarPair::DEFAULT).is_err());
+            let mut bad = sealed;
+            let end = bad.len() - 2;
+            bad[end] ^= 1;
+            assert!(unprotect_for_pair(&key, &bad, pair).is_err());
+        }
+    }
 
     /// Equal keys across missions must not make other endpoint pairs acceptable.
     #[test]
