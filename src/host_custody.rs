@@ -313,6 +313,11 @@ impl Store {
 
     /// Reserve a durable sequence number before creating a locally sourced bundle.
     pub fn reserve_bundle_sequence(&self) -> rusqlite::Result<u64> {
+        self.reserve_sequences(1)
+    }
+
+    /// Advance once for the complete group inside the caller's transaction.
+    fn reserve_sequences(&self, count: usize) -> rusqlite::Result<u64> {
         // Keep schema creation lazy for constrained stores. Re-execute
         // the cached guard because the first allocation can roll back.
         self.0
@@ -324,10 +329,10 @@ impl Store {
             .execute([])?;
         self.0
             .prepare_cached(
-                "INSERT INTO local_bundle_sequence(id,value) VALUES (1,1)
-                 ON CONFLICT(id) DO UPDATE SET value=value+1 RETURNING value",
+                "INSERT INTO local_bundle_sequence(id,value) VALUES (1,?1)
+                 ON CONFLICT(id) DO UPDATE SET value=value+excluded.value RETURNING value",
             )?
-            .query_row([], |row| row.get(0))
+            .query_row([count], |row| row.get(0))
     }
 
     /// Allocate a sequence and persist its locally generated frame with one
@@ -337,14 +342,36 @@ impl Store {
         &self,
         build: impl FnOnce(u64) -> io::Result<Vec<u8>>,
     ) -> io::Result<u64> {
+        let mut build = Some(build);
+        self.accept_sequenced_group(1, |_, seq| build.take().unwrap()(seq))
+    }
+
+    /// Commit a bounded ordered group and its sequence allocation together.
+    /// Builders must only encode and validate already available data. No I/O
+    /// or exposure of a candidate identity is permitted before this returns.
+    /// Return the first assigned sequence. A failure rolls back the whole group.
+    pub fn accept_sequenced_group(
+        &self,
+        count: usize,
+        mut build: impl FnMut(usize, u64) -> io::Result<Vec<u8>>,
+    ) -> io::Result<u64> {
+        if !(1..=64).contains(&count) {
+            return Err(invalid("invalid source group size"));
+        }
         let _writer = self.writer()?;
         let tx =
             rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
                 .map_err(io::Error::other)?;
-        let sequence = self.reserve_bundle_sequence().map_err(io::Error::other)?;
-        self.record_frame(&build(sequence)?, true)?;
+        let last = self.reserve_sequences(count).map_err(io::Error::other)?;
+        let first = last
+            .checked_sub(count as u64 - 1)
+            .filter(|&n| n != 0)
+            .ok_or_else(|| invalid("invalid sequence range"))?;
+        for i in 0..count {
+            self.record_frame(&build(i, first + i as u64)?, true)?;
+        }
         tx.commit().map_err(io::Error::other)?;
-        Ok(sequence)
+        Ok(first)
     }
 
     /// Open the egress connection before starting the ingress loop. Pair the
@@ -512,15 +539,24 @@ impl Store {
     pub fn release_matching_offers(
         &self,
         peer: &str,
+        matches: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<()> {
+        self.release_matching_limited(peer, matches, 32)
+    }
+
+    fn release_matching_limited(
+        &self,
+        peer: &str,
         mut matches: impl FnMut(&[u8]) -> bool,
+        limit: usize,
     ) -> io::Result<()> {
         let mut batch = [([0; 16], [0; 32]); 32];
         loop {
             let n = self
-                .collect_matches(Some(peer), &mut matches, &mut batch)
+                .collect_matches(Some(peer), &mut matches, &mut batch[..limit])
                 .map_err(io::Error::other)?;
             self.release_custody_batch(&batch[..n])?;
-            if n < batch.len() {
+            if n < limit {
                 return Ok(());
             }
         }
@@ -887,13 +923,29 @@ impl Store {
         &self,
         peer: &str,
         sent: &[([u8; 16], [u8; 32], u64)],
-        mut matches: impl FnMut(&[u8]) -> bool,
+        matches: impl FnMut(&[u8]) -> bool,
     ) -> io::Result<()> {
+        self.publish_ltp_and_release_limited(peer, sent, matches, 32)
+    }
+
+    /// Bound one release transaction to 1..=32 verified matches. A later
+    /// chunk failure leaves earlier commits intact. A repeated authenticated
+    /// acceptance can retry any still-live offers without double release.
+    pub fn publish_ltp_and_release_limited(
+        &self,
+        peer: &str,
+        sent: &[([u8; 16], [u8; 32], u64)],
+        mut matches: impl FnMut(&[u8]) -> bool,
+        limit: usize,
+    ) -> io::Result<()> {
+        if !(1..=32).contains(&limit) {
+            return Err(invalid("invalid release group size"));
+        }
         if sent.len() > 8 {
             return Err(invalid("oversize dispatch list"));
         }
         if sent.is_empty() {
-            return self.release_matching_offers(peer, matches);
+            return self.release_matching_limited(peer, matches, limit);
         }
         let tx =
             rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
@@ -932,12 +984,12 @@ impl Store {
         self.publish_dispatches(peer, sent)?;
         let mut batch = [([0; 16], [0; 32]); 32];
         let n = self
-            .collect_matches(Some(peer), &mut matches, &mut batch)
+            .collect_matches(Some(peer), &mut matches, &mut batch[..limit])
             .map_err(io::Error::other)?;
         self.release_custody_batch(&batch[..n])?;
         tx.commit().map_err(io::Error::other)?;
-        if n == batch.len() {
-            self.release_matching_offers(peer, matches)?;
+        if n == limit {
+            self.release_matching_limited(peer, matches, limit)?;
         }
         Ok(())
     }
@@ -2404,6 +2456,124 @@ mod tests {
             assert_eq!(db.next_retry_after(0).unwrap(), Some(1001));
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Exit with an open WAL after one grouped commit and in the middle of
+    /// the next. A new process must recover only committed identities.
+    #[test]
+    fn source_group_wal_recovery() {
+        const KEY: &str = "BP_TEST_GROUP_WAL_CHILD";
+        if let Some(path) = std::env::var_os(KEY) {
+            let db =
+                Store::open_queue(Path::new(&path), StoragePolicy::default(), Some(1024)).unwrap();
+            let build = |_: usize, n: u64| Ok(vec![n as u8; 4112]);
+            assert_eq!(db.accept_sequenced_group(8, build).unwrap(), 1);
+            db.accept_sequenced_group(8, |i, n| {
+                if i == 6 {
+                    std::process::exit(0);
+                }
+                build(i, n)
+            })
+            .unwrap();
+            panic!("child did not stop");
+        }
+        let root = std::env::temp_dir().join(format!(
+            "group-wal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("group.db");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("source_group_wal_recovery")
+            .env(KEY, &path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(root.join("group.db-wal").metadata().unwrap().len() > 0);
+        let db = Store::open_queue(&path, StoragePolicy::default(), None).unwrap();
+        assert_eq!(db.pending_sequences(0, 20).unwrap().len(), 8);
+        for n in 1..=8 {
+            let frame = vec![n; 4112];
+            assert!(db.is_pending(&frame).unwrap());
+        }
+        assert_eq!(db.reserve_bundle_sequence().unwrap(), 9);
+        assert_eq!(
+            db.0.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sequenced_groups_bound_and_rollback_allocations() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        for bad in [0, 65] {
+            assert!(db.accept_sequenced_group(bad, |_, _| panic!()).is_err());
+        }
+        assert!(db
+            .accept_sequenced_group(4, |i, n| {
+                if i == 3 {
+                    Err(invalid("final item"))
+                } else {
+                    Ok(vec![n as u8; 17])
+                }
+            })
+            .is_err());
+        assert!(db.oldest().unwrap().is_none());
+        assert_eq!(
+            db.accept_sequenced_group(64, |_, n| Ok(vec![n as u8; 17]))
+                .unwrap(),
+            1
+        );
+        assert_eq!(db.pending_sequences(0, 65).unwrap().len(), 64);
+        assert!(db
+            .accept_sequenced_group(2, |i, n| {
+                let mut v = vec![n as u8; 17];
+                if i == 1 {
+                    v[..16].fill(1);
+                }
+                Ok(v)
+            })
+            .is_err());
+        assert_eq!(db.reserve_bundle_sequence().unwrap(), 65);
+        assert_eq!(db.pending_sequences(0, 65).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn limited_release_commits_only_complete_verified_chunks() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        let peer = "ipn:50.0";
+        for n in 1..=5 {
+            let frame = [n; 17];
+            db.accept(&frame).unwrap();
+            assert!(db.arm_peer_offer(&frame, peer, 1, 1001).unwrap());
+        }
+        for bad in [0, 33] {
+            assert!(db
+                .publish_ltp_and_release_limited(peer, &[], |_| true, bad)
+                .is_err());
+        }
+        db.0.execute_batch(
+            "CREATE TRIGGER fail BEFORE UPDATE OF frame ON records
+            WHEN OLD.sequence=4 BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+        assert!(db
+            .publish_ltp_and_release_limited(peer, &[], |_| true, 2)
+            .is_err());
+        for n in 1..=5 {
+            assert_eq!(db.is_pending(&[n; 17]).unwrap(), n > 2);
+        }
+        db.0.execute_batch("DROP TRIGGER fail").unwrap();
+        db.publish_ltp_and_release_limited(peer, &[], |_| true, 2)
+            .unwrap();
+        assert!(db.next_retry_after(0).unwrap().is_none());
     }
 
     #[test]

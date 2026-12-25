@@ -194,6 +194,7 @@ pub(super) fn route_matches(local: u64, destination: u64) -> bool {
 /// parameters. No plaintext fallback is permitted for incomplete profiles.
 pub(super) fn validate() -> io::Result<()> {
     let p = Plan::read()?;
+    source_limits(p.role)?;
     let local = address("RUST_BPNODE_LISTEN")?;
     let peer = address("RUST_BPNODE_PEER")?;
     if reliable() {
@@ -453,18 +454,119 @@ fn with_admission(
     result
 }
 
-/// Create the source CT block with the durable cFE bundle sequence.
-/// Check the encrypted size before inserting. Reserve room on a relay
-/// route for three potentially wider CBOR integers and a block length.
+/// One borrowed application record in a protected LTP source group.
+#[repr(C)]
+pub struct SourceAdu {
+    pub data: *const u8,
+    pub len: usize,
+}
+
+/// Admit a ready group in one FULL transaction. No partial success, no
+/// waiting for additional records. Existing single ADU calls are unchanged.
+///
+/// # Safety
+/// The caller supplies an aligned array of count descriptors and readable
+/// immutable payloads for this synchronous call. No pointers are retained.
+#[no_mangle]
+pub unsafe extern "C" fn RustBpNode_AdmitGroup(
+    records: *const SourceAdu,
+    count: usize,
+    source: u64,
+    destination: u64,
+) -> bool {
+    if records.is_null() || !(1..=64).contains(&count) || !reliable() {
+        return false;
+    }
+    let Some(creation_time_ms) = dtn_now_ms() else {
+        return false;
+    };
+    if !matches!(expiration_report_node(), Ok(None) | Ok(Some(0))) {
+        return false;
+    }
+    let lifetime_ms = match env::var("RUST_BPNODE_ADU_LIFETIME_MS") {
+        Ok(raw) => match raw.parse::<u64>() {
+            Ok(n) if n > 0 => n,
+            _ => return false,
+        },
+        Err(env::VarError::NotPresent) => 300_000,
+        Err(_) => return false,
+    };
+    let Ok(_lease) =
+        Budget::node().and_then(|b| b.reserve(count * std::mem::size_of::<Bundle<'_>>()))
+    else {
+        return false;
+    };
+    let mut bundles = Vec::with_capacity(count);
+    // SAFETY: descriptors and payloads remain borrowed only until commit.
+    for adu in unsafe { std::slice::from_raw_parts(records, count) } {
+        if adu.data.is_null() || !(1..=65536).contains(&adu.len) {
+            return false;
+        }
+        bundles.push(Bundle {
+            source: Ipn(source, 1),
+            destination: Ipn(destination, 1),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms,
+            lifetime_ms,
+            sequence: 0,
+            // SAFETY: each descriptor names a live input buffer.
+            payload: unsafe { std::slice::from_raw_parts(adu.data, adu.len) },
+        });
+    }
+    if admit_group(&mut bundles).is_err() {
+        return false;
+    }
+    events::SEND.notify();
+    true
+}
+
+/// Source limits are independent of signed reply collection at the next hop.
+fn source_limits(role: Role) -> io::Result<(usize, usize)> {
+    let parse = |name: &str, max: usize, default: usize| {
+        let Some(raw) = env::var_os(name) else {
+            return Ok(default);
+        };
+        raw.to_str()
+            .filter(|s| reliable() && role == Role::Source && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=max).contains(n))
+            .ok_or_else(invalid)
+    };
+    Ok((
+        parse("RUST_BPNODE_SQL_ADMIT_GROUP", 64, 1)?,
+        parse("RUST_BPNODE_SQL_RELEASE_GROUP", 32, 32)?,
+    ))
+}
+
+/// Synchronous single-record callers never wait for other producers.
 pub(super) fn admit(b: &mut Bundle<'_>) -> io::Result<u64> {
+    let sequence = admit_group(std::slice::from_mut(b))?;
+    b.sequence = sequence;
+    Ok(sequence)
+}
+
+/// Only locally originated bundles are grouped. Incoming custody admission
+/// still commits before a positive transport report or signed response.
+fn admit_group(bundles: &mut [Bundle<'_>]) -> io::Result<u64> {
     let p = Plan::read()?;
-    p.check(b)?;
-    if p.role != Role::Source || b.payload.len() > MAX_BUNDLE {
+    let (limit, _) = source_limits(p.role)?;
+    if p.role != Role::Source || bundles.is_empty() || bundles.len() > limit {
         return Err(invalid());
     }
-    let _lease = Budget::node()?.reserve(3 * (b.payload.len() + 256))?;
+    let mut largest = 0;
+    for b in bundles.iter() {
+        p.check(b)?;
+        if b.payload.is_empty() || b.payload.len() > MAX_BUNDLE {
+            return Err(invalid());
+        }
+        largest = largest.max(b.payload.len());
+    }
+    // The caller owns input slices. Only one encoded frame lives at a time.
+    let _lease = Budget::node()?.reserve(3 * (largest + 256))?;
+    let pair = lunar_pair()?;
     let insert = |store: &Store| {
-        store.accept_sequenced(|sequence| {
+        store.accept_sequenced_group(bundles.len(), |i, sequence| {
+            let b = &mut bundles[i];
             b.sequence = sequence;
             let wire = b.encode_with_custody_crc32c(CustodyTransfer {
                 admin: p.local,
@@ -476,8 +578,7 @@ pub(super) fn admit(b: &mut Bundle<'_>) -> io::Result<u64> {
             } else {
                 32
             };
-            if bpsec::protected_len_for_pair(&wire, lunar_pair()?).map_err(io::Error::other)?
-                + margin
+            if bpsec::protected_len_for_pair(&wire, pair).map_err(io::Error::other)? + margin
                 > MAX_BUNDLE
             {
                 return Err(invalid());
@@ -1087,8 +1188,14 @@ fn signal(
     };
     if let Some(d) = window.filter(|_| p.role == Role::Source) {
         let matches = transit_ccs_match(&ccs, p.local, peer, p.dest.0.into(), now)?;
+        let (_, limit) = source_limits(p.role)?;
         let sent = std::mem::take(&mut *d.0.lock().map_err(|_| invalid())?);
-        store.publish_ltp_and_release(&format!("ipn:{}.0", peer.0), &sent, matches)?;
+        store.publish_ltp_and_release_limited(
+            &format!("ipn:{}.0", peer.0),
+            &sent,
+            matches,
+            limit,
+        )?;
     } else {
         apply_transit_ccs(store, &ccs, p.local, peer, p.dest.0, now)?;
     }
@@ -1787,6 +1894,17 @@ fn protected_ltp_configuration() {
     }
     check(base().env(next, "43"), false);
     check(destination().env(next, "43"), false);
+    let admit = "RUST_BPNODE_SQL_ADMIT_GROUP";
+    let release = "RUST_BPNODE_SQL_RELEASE_GROUP";
+    check(base().env(admit, "64").env(release, "32"), true);
+    check(base().env(admit, "65"), false);
+    check(base().env(release, "33"), false);
+    for name in [admit, release] {
+        check(destination().env(name, "8"), false);
+        for bad in ["", "0", "-1", "8x", " 4"] {
+            check(base().env(name, bad), false);
+        }
+    }
     check(base().env(queue, "8"), false);
     check(
         base().env_remove("RUST_BPNODE_LTP_ROLE").env(queue, "8"),

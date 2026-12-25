@@ -34,6 +34,58 @@ a stale receiver cancellation and socket disposal on interruption.
 cargo test --locked --no-default-features --features software,ltp --lib serial_sender_reuses_only_completed_socket
 ```
 
+## Ready groups at a protected LTP source
+
+The default remains single-record admission. Set
+`RUST_BPNODE_SQL_ADMIT_GROUP` to a decimal value from 1 to 64 on
+the **source**. Set `RUST_BPNODE_SQL_RELEASE_GROUP` to 1 through 32
+(default 32) to bound verified custody matches in one transaction.
+These settings are independent of the receiving node's reply count
+and wait. Do not set either source variable on the relay or destination.
+
+A producer that already has data available can use the synchronous C
+ABI below. The payloads and the descriptor array must remain valid
+and immutable until the call returns.
+
+```c
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { const uint8_t *data; size_t len; } SourceAdu;
+extern bool RustBpNode_AdmitGroup(const SourceAdu *records, size_t count,
+                                  uint64_t source, uint64_t destination);
+```
+
+One call admits a nonempty group no larger than the configured limit.
+Use one application pair. Submit short final groups immediately. The
+producer owns the input backlog and any collection deadline. The call
+does not wait for more records. The existing single-ADU and identity
+APIs still admit synchronously one at a time. The cFE subscriber must
+explicitly supply a group to use the new interface. The file driver
+does so when the configured limit exceeds one.
+
+The node reserves descriptor and encoding workspace, verifies each
+endpoint and protected length, allocates one contiguous sequence range
+and commits its frames in one IMMEDIATE transaction. No network I/O or
+payload encryption takes place under that transaction. A failed build,
+insert or commit prevents publishing any success or waking the sender
+for a partial batch. Budget the producer's buffers separately. A 64
+record producer with 4 KiB per ADU holds 256 KiB plus headers before
+the call. Limit the group if admission delays other outbox writers.
+
+Each positive custody signal must first pass the existing full-scope BIB
+and peer, lifetime and range checks. The source bounds the number of
+matched subjects per release commit. A failure in a later chunk leaves
+earlier durable releases intact. A repeated verified acceptance can
+retire the remaining offers. A release cap does not enlarge a signed
+response. The per-hop reply settings below control that separately.
+
+Run `cargo test --release --locked --no-default-features --features software,epp,ltp --lib --example cfs_bpnode_app`
+to test group size validation, source sequence rollback, uncheckpointed
+WAL recovery after an interrupted group, and a failed middle release
+chunk followed by authenticated-path matching tests.
+
 ## LTP dispatch and immediate custody release
 
 The source still commits the complete offer, protected retry image

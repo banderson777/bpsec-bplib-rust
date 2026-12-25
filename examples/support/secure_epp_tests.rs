@@ -517,6 +517,45 @@ extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
     len as i32
 }
 
+/// Read a complete group before opening a transaction. A deliberate
+/// contact gap follows the first committed record, even in grouped runs.
+fn admit_files(role: Role, count: usize) {
+    assert!((1..=4096).contains(&count));
+    let (limit, release) = source_limits(role).unwrap();
+    eprintln!("BPNode SQL admit={limit} release={release}");
+    let mut i = 0;
+    while i < count {
+        if i == 1 && env::var_os("TEST_FIVE_GAP").is_some() {
+            while !Path::new("input/continue").exists() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let end = if i == 0 && env::var_os("TEST_FIVE_GAP").is_some() {
+            1
+        } else {
+            (i + limit).min(count)
+        };
+        let records: Vec<_> = (i..end)
+            .map(|n| fs::read(format!("input/{n:08}.adu")).unwrap())
+            .collect();
+        if limit == 1 {
+            let bytes = &records[0];
+            assert!(unsafe { RustBpNode_Admit(bytes.as_ptr(), bytes.len(), 10, 50) });
+        } else {
+            let group: Vec<_> = records
+                .iter()
+                .map(|v| SourceAdu {
+                    data: v.as_ptr(),
+                    len: v.len(),
+                })
+                .collect();
+            // SAFETY: both the vectors and their descriptors outlive admission.
+            assert!(unsafe { RustBpNode_AdmitGroup(group.as_ptr(), group.len(), 10, 50) });
+        }
+        i = end;
+    }
+}
+
 /// Start a real Rust BPNode transport and queue pair with a file application
 /// in place of the cFE subscriber. The mixed driver verifies each input
 /// record independently and stops this process only after network drain.
@@ -528,11 +567,7 @@ fn mixed_file_node() {
     // A deliberate crash after the supervisor verified durable admission
     // must replay the existing outbox without assigning new BP identities.
     if p.role == Role::Source && env::var_os("TEST_MIXED_RESUME").is_none() {
-        for i in 0..4 {
-            let bytes = fs::read(format!("input/{i:08}.adu")).unwrap();
-            // The ADU remains alive throughout the synchronous admission call.
-            assert!(unsafe { RustBpNode_Admit(bytes.as_ptr(), bytes.len(), 10, 50) });
-        }
+        admit_files(p.role, 4);
     }
     fs::write("endpoint-ready", []).unwrap();
     let started = Instant::now();
