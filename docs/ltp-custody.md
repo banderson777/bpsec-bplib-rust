@@ -7,6 +7,28 @@ UDP or EPP protocol ID 1 on the managed IPv4 network. Both switches
 default off. Ordinary LTP with no security role retains its original
 noncustodial behavior.
 
+## Shared LTP contact scheduler
+
+The `ltp` feature includes `contact::{Service, Heads, Policy}`. Keep
+one Service per shared transmitter. Supply the head size in bytes of
+each nonempty queue, including headers, in science / suit / command
+order. Use zero for idle. Call select only when ready to transmit
+one packet. Retain its updated debt and remove only the selected
+head. Idle queues cannot bank credit. Weights 1–100 split the
+unreserved portion. A command reservation of 0–95 percent adds
+that share to the command class. Backlogged classes borrow unused
+capacity. Each packet is nonpreemptive.
+
+Run `cargo test --release --locked --no-default-features --features software,epp,ltp --lib contact::tests`.
+The integration radio links the same Rust module via
+`examples/support/contact_radio.rs` with a common Linux UDP gateway.
+Use the integration driver to route RUST_BPNODE_PEER and, on a
+transit worker, RUST_BPNODE_LTP_UPSTREAM_PEER to that gateway.
+The listener, LTP engine IDs, AES keys and authenticated custody
+peers stay unchanged. The radio services both directions including
+control packets. The scheduler cannot guarantee delivery during
+a contact gap. See the integration report docs/alma-rover-contact.md.
+
 ## Concurrent rover workers
 
 Set `RUST_BPNODE_ROVER_FLOW` only in the protected LTP host profile.

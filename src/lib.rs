@@ -6,6 +6,8 @@ pub mod bib;
 pub mod bpsec;
 pub mod bundle;
 pub mod connection;
+#[cfg(feature = "ltp")]
+pub mod contact;
 pub mod custody;
 #[cfg(feature = "epp")]
 pub mod epp;
