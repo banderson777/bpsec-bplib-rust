@@ -1,5 +1,66 @@
 # BPSec and BPLib integration in Rust
 
+`bpsec-bplib-rust` is a Rust implementation of selected Bundle Protocol
+version 7 (BPv7) and Bundle Protocol Security (BPSec) functions for
+delay-tolerant networks. Use it to develop and test nodes on a workstation,
+exchange bundles with C BPNode peers, or run a Rust application under NASA's
+core Flight System (cFS). The host examples run independently of cFS.
+
+## What the Rust version supports
+
+- **Bundles and security.** Encode and decode bundles, check lifetimes, verify
+  integrity with a Block Integrity Block (BIB), encrypt payloads with a Block
+  Confidentiality Block (BCB), or combine both protections.
+- **Intermittent links.** Store bundles in SQLite, track custody and resume
+  forwarding when a contact returns.
+- **Transport choices.** The default build includes STCP, TCPCLv4, Pause and
+  software keys. LTP over UDP and EPP encapsulation are opt-in features.
+- **Interoperability.** Run host tests, native cFE application checks and
+  mixed C/Rust transfer scenarios. See the [conformance review](CONFORMANCE.md)
+  for supported profiles and remaining verification work.
+
+## Quick start — trace a transfer and check bundle security
+
+Use a current stable Rust toolchain with Cargo and a native C compiler for
+bundled SQLite. The locked SQLite dependencies require Rust 1.89 or newer.
+On Ubuntu, install the system packages below and use [rustup](https://rustup.rs/)
+for Rust. If your rustup toolchain is older, run `rustup update stable`.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git build-essential pkg-config libssl-dev
+git clone https://github.com/banderson777/bpsec-bplib-rust.git
+cd bpsec-bplib-rust
+rustc --version
+```
+
+If you already have the source, start in the directory containing this README
+and `Cargo.toml`. These commands select only the features each exercise needs.
+
+**1. Follow three frames through five local nodes.**
+
+```bash
+cargo run --locked --no-default-features --features stcp --example stcp_chain -- 3 8192 trace
+```
+
+The example starts four loopback TCP links in one process. Follow each
+`frame_id` in the CSV output to see an 8,192-byte frame cross the relays and
+reach the sink. The throughput summary goes to standard error. This exercise
+tests transport only.
+
+**2. Verify protected bundles against independent test data.**
+
+```bash
+cargo test --locked --no-default-features --features software,stcp --test bpsec_profile
+```
+
+Look for `test result: ok` with zero failures. The tests check bundle lifetime,
+decrypt a BCB test vector and open a bundle with combined protection.
+For the next step, see the [BPNode user manual](docs/user-manual.md) or the
+[key handling guide](CRYPTO_BOUNDARY.md).
+
+## Further reading
+
 [Batched GPU protection and five-node measurements](docs/gpu-gcm-batch.md) · [Experimental CUDA AES-256-GCM for endpoint encryption and decryption](docs/gpu-gcm.md)
 
 [Optional CUDA encoding, receive validation, lunar queue command and benchmarks](docs/gpu-x25.md)
