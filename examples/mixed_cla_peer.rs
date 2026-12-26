@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Fixed-route Linux peer for the mixed 20-node CLA regression.
 use bpsec_bplib_rust::{
     epp, ltp, read_stcp_frame,
@@ -69,10 +70,11 @@ enum Link {
     Datagram(UdpSocket),
     Stcp(TcpStream),
     Ion(TcpStream),
-    Tcp(Box<dyn Transport>, SessionInit),
+    Tcp(Box<dyn Transport>, SessionInit, usize),
     Packet(epp::Channel),
     Receiver(ltp::Receiver, usize, Duration),
     Sender(SocketAddrV4, u64, bool),
+    Reusable(ltp::Outduct),
 }
 
 /// Signal that the inbound socket is bound before the supervisor starts the previous node.
@@ -104,7 +106,24 @@ fn open(mode: &str, node: u16, base: u16, active: bool) -> io::Result<Link> {
             };
             Link::Packet(epp::Channel::open(addr(a), addr(b))?)
         }
-        "ltp" | "ltpepp" if active => Link::Sender(addr(port), node.into(), mode == "ltpepp"),
+        "ltp" | "ltpepp" if active => {
+            let wrapped = mode == "ltpepp";
+            match env::var_os("LAB_LTP_REUSE").as_deref() {
+                None => Link::Sender(addr(port), node.into(), wrapped),
+                Some(v) if v == "0" => Link::Sender(addr(port), node.into(), wrapped),
+                Some(v) if v == "1" => Link::Reusable(ltp::Outduct::new(
+                    addr(port),
+                    node.into(),
+                    wrapped,
+                    ltp::Options {
+                        segment_bytes: ltp::MAX_BLOCK,
+                        checkpoint_ms: 1000,
+                        ..Default::default()
+                    },
+                )?),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "LAB_LTP_REUSE")),
+            }
+        }
         "ltp" | "ltpepp" => {
             let bind = if mode == "ltpepp" {
                 ltp::Receiver::bind_epp
@@ -149,17 +168,22 @@ fn open(mode: &str, node: u16, base: u16, active: bool) -> io::Result<Link> {
             } else {
                 None
             };
+            let segment = setting("LAB_TCPCL_SEGMENT", 512, LIMIT)?;
             let local = SessionInit {
                 node_id: format!("ipn:{node}.0"),
                 keepalive_seconds: 0,
-                segment_mru: 512,
+                segment_mru: segment as u64,
                 transfer_mru: LIMIT as u64,
             };
             let (socket, remote) = negotiate(stream, active, &local, tls.as_ref())?;
             if remote.node_id != format!("ipn:{}.0", if node == 50 { 28 } else { peer }) {
                 return Err(io::Error::other("unexpected TCPCL peer"));
             }
-            return Ok(Link::Tcp(socket, if active { remote } else { local }));
+            return Ok(Link::Tcp(
+                socket,
+                if active { remote } else { local },
+                segment,
+            ));
         }
         _ => return Err(io::Error::other("invalid test link")),
     };
@@ -197,7 +221,7 @@ impl Link {
                     return bpsec_bplib_rust::read_ion_stcp_frame(&mut reader, LIMIT);
                 }
                 Self::Stcp(socket) => return read_stcp_frame(socket, LIMIT),
-                Self::Tcp(socket, local) => {
+                Self::Tcp(socket, local, _) => {
                     return receive_bundle(socket, local, LIMIT).map(|(_, data)| data)
                 }
                 Self::Packet(channel) => channel.poll(&mut buffer, admit)?,
@@ -208,7 +232,7 @@ impl Link {
                     rx.wait_readable((*cap).min(end.saturating_duration_since(Instant::now())))?;
                     continue;
                 }
-                Self::Sender(..) => unreachable!(),
+                Self::Sender(..) | Self::Reusable(_) => unreachable!(),
             };
             if received {
                 return Ok(wire);
@@ -229,7 +253,10 @@ impl Link {
             }
             Self::Files => fs::write(format!("output-{i}"), wire),
             Self::Stcp(socket) => write_stcp_frame(socket, wire, LIMIT),
-            Self::Tcp(socket, peer) => send_bundle(socket, peer, i as u64 + 1, 512, wire),
+            Self::Tcp(socket, peer, cap) => send_bundle(socket, peer, i as u64 + 1, *cap, wire),
+            Self::Reusable(outduct) => {
+                outduct.transfer_started(wire, || ltp::Availability::Open, || {})
+            }
             Self::Packet(channel) => channel.send(wire),
             Self::Sender(peer, engine, wrapped) => {
                 let send = if *wrapped { ltp::send_epp } else { ltp::send };
