@@ -1,6 +1,10 @@
 BPSec / BPLib Integration
 Maintained by banderson777.
 
+The Rust custody-response scheduler, its tests and documentation are
+available under the Apache License, Version 2.0 (SPDX: Apache-2.0).
+See LICENSE. Third-party components retain their respective licenses.
+
 This integration contains local additions and modifications to components from:
 - NASA BPLib: https://github.com/nasa/bplib
 - NASA BPNode: https://github.com/nasa/bp

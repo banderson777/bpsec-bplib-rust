@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Protected direct BP/EPP or segmented LTP (raw UDP or EPI 1) on a
 //! managed duplex contact. Data flows toward the MOC. A distinct BIB key on each hop
 //! authorizes the return CCS. A packet write never retires an offer.
@@ -1424,21 +1425,26 @@ impl ReplyPolicy {
 #[cfg(feature = "ltp")]
 type QueuedReply = (Vec<u8>, bpsec_bplib_rust::memory::Lease, Instant);
 
-/// Only wait until the first admission's deadline. A zero wait drains
-/// immediately available entries. Never hold an inbox turn while waiting.
+/// Drain committed replies first, even if the previous report wait used
+/// the entire coalescing budget. Only waiting for a *future* admission is
+/// deadline-limited. Never reset the clock or exceed the configured batch.
 #[cfg(feature = "ltp")]
 fn gather(queue: &mpsc::Receiver<QueuedReply>, batch: &mut Vec<QueuedReply>, policy: ReplyPolicy) {
     while batch.len() < policy.limit {
-        let next = if policy.wait.is_zero() {
-            queue.try_recv().ok()
-        } else {
-            let Some(left) = policy.wait.checked_sub(batch[0].2.elapsed()) else {
-                break;
-            };
-            queue.recv_timeout(left).ok()
-        };
-        let Some(reply) = next else { break };
-        batch.push(reply);
+        match queue.try_recv() {
+            Ok(reply) => batch.push(reply),
+            Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => {
+                let left = policy.wait.saturating_sub(batch[0].2.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                let Ok(reply) = queue.recv_timeout(left) else {
+                    break;
+                };
+                batch.push(reply);
+            }
+        }
     }
 }
 
@@ -2106,8 +2112,10 @@ fn bounded_reply_collection() {
             wait: Duration::from_millis(50),
         },
     );
-    assert_eq!(group.len(), 1);
-    group.push(rx.recv().unwrap());
+    // An old head still collects the other queued entry. Its different
+    // sequence authority forces two independent responses at emission.
+    assert_eq!(group.len(), 2);
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     sent.clear();
     emit_replies(&group, local, peer, |w| {
         sent.push(w.to_vec());
@@ -2115,6 +2123,54 @@ fn bounded_reply_collection() {
     })
     .unwrap();
     assert_eq!(sent, vec![group[0].0.clone(), group[1].0.clone()]);
+}
+
+/// Model arrivals behind a long report wait. A stale batch must drain
+/// exactly its cap, coalesce duplicate IDs, and leave gaps unacknowledged.
+#[cfg(all(test, feature = "ltp"))]
+#[test]
+fn delayed_report_drains_ready_acceptances() {
+    let local = Ipn(50, 0);
+    let peer = Ipn(20, 0);
+    let (tx, rx) = mpsc::sync_channel(5);
+    let at = Instant::now() - Duration::from_secs(2);
+    for n in [2, 1, 2, 4, 5] {
+        let wire = custody_reply(
+            local,
+            CustodyTransfer {
+                admin: peer,
+                sequence_id: 1,
+                sequence_number: n,
+            },
+            Ipn(50, 1),
+            120,
+            n,
+            true,
+        )
+        .unwrap();
+        let lease = Budget::node().unwrap().reserve(wire.capacity()).unwrap();
+        tx.send((wire, lease, at)).unwrap();
+    }
+    let policy = ReplyPolicy {
+        limit: 4,
+        wait: Duration::from_millis(25),
+    };
+    let mut group = vec![rx.recv().unwrap()];
+    gather(&rx, &mut group, policy);
+    assert_eq!(group.len(), 4);
+    let mut sent = Vec::new();
+    emit_replies(&group, local, peer, |wire| {
+        sent.push(wire.to_vec());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(sent.len(), 1);
+    let signals = bpsec_bplib_rust::custody::decode_ccs_bundle(&sent[0], local, peer).unwrap();
+    assert_eq!(signals[0].ranges, vec![1..=2, 4..=4]);
+    let mut tail = vec![rx.try_recv().unwrap()];
+    drop(tx);
+    gather(&rx, &mut tail, policy);
+    assert_eq!(tail.len(), 1);
 }
 
 /// A blocked return link cannot stall the worker processing incoming CCS.
