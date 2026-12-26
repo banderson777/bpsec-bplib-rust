@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Rust command state for the initial cFS BPNode interface.
 use bpsec_bplib_rust::memory::Budget;
 use std::sync::Mutex;
@@ -2684,6 +2685,7 @@ fn packet_mode() -> Result<bool, ()> {
                 | "SUSPEND_ON_CONTACT_LOSS" => (),
                 "ROLE"
                 | "TX_WINDOW"
+                | "TX_BPS"
                 | "REPLY_QUEUE"
                 | "REPLY_BATCH"
                 | "REPLY_WAIT_MS"

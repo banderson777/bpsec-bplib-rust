@@ -84,6 +84,54 @@ a stale receiver cancellation and socket disposal on interruption.
 cargo test --locked --no-default-features --features software,ltp --lib serial_sender_reuses_only_completed_socket
 ```
 
+## Pace pipelined LTP launches
+
+A source can issue independent sessions concurrently while spacing
+their launches on a constrained contact. Set these variables on the
+protected LTP source before startup. The example gives science traffic
+a nominal 64,000 bits/s share of a 128,000 bits/s shared radio.
+
+```bash
+export RUST_BPNODE_LTP_TX_WINDOW=3
+export RUST_BPNODE_LTP_TX_BPS=64000
+```
+
+The rate is optional. Omitting it preserves simultaneous launches.
+It accepts a positive decimal u64 with a window of 2 through 8. The
+window defaults to 1. Use automatic worker pacing and a custody retry
+of at least 1,000 ms for the pipelined source. The receiver needs room
+for active sessions including receipts waiting for ACKs.
+
+The first staged offer can go out immediately. Within the same group
+the next launch waits for the preceding protected image length in bits
+divided by the rate, rounded up to a nanosecond. For example, 4,096
+protected bytes take 512 ms at 64,000 bits/s. Budget for bundle overhead,
+transport headers and contention when choosing a rate. This is launch
+spacing within a group, not a radio-wide throughput cap. Individual
+offers, retries, custody responses and relay traffic keep their previous
+paths. Commands on another worker keep their own priority.
+
+The sender drops the database write turn before waiting. Shutdown
+interrupts the wait. If spacing would consume the remaining staged
+retry budget, the sender stops submitting the group. The stored tail
+remains available for retry. The sender checks the contact, lifetime
+and protected offer again before dispatch. Neither the transport
+deadlines nor signed custody rules change. A missing report still
+causes an ordinary checkpoint retry.
+
+Run the focused tests from the Rust root.
+
+```bash
+cargo test --locked --release --no-default-features --features software,epp,ltp \
+    --example cfs_bpnode_app -- pipeline_pacing_limits pacing_cannot_authorize
+cargo test --locked --release --no-default-features --features software,epp,ltp \
+    --lib missing_report_repeats_the_checkpoint
+```
+
+The implementation, examples and tests are available under the
+[Apache License, Version 2.0](../LICENSE) (SPDX `Apache-2.0`).
+See [NOTICE](../NOTICE) for attribution.
+
 ## Ready groups at a protected LTP source
 
 The default remains single-record admission. Set

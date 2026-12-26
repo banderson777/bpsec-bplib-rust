@@ -878,6 +878,45 @@ fn tx_width(value: Option<&std::ffi::OsStr>) -> io::Result<usize> {
         .ok_or_else(invalid)
 }
 
+/// Optional rate for protected bundle bytes offered by a pipelined
+/// source. The contact scheduler still accounts for transport overhead.
+fn tx_rate(value: Option<&std::ffi::OsStr>, width: usize) -> io::Result<Option<u64>> {
+    let Some(value) = value else { return Ok(None) };
+    let bps = value
+        .to_str()
+        .filter(|s| width > 1 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(invalid)?;
+    Ok(Some(bps))
+}
+
+fn serialization_time(bytes: usize, bps: u64) -> Duration {
+    // Images are bounded by MAX_BUNDLE. Round up to avoid rate overshoot.
+    Duration::from_nanos((bytes as u64 * 8_000_000_000).div_ceil(bps))
+}
+
+/// Wait on the offer worker's shutdown channel, never on a transport
+/// worker or under the database write turn. Do not hold up a due retry.
+struct LaunchPacer<'a> {
+    rate: u64,
+    stop: &'a mpsc::Receiver<()>,
+    stopped: bool,
+}
+
+impl LaunchPacer<'_> {
+    fn wait(&mut self, delay: Duration, remaining: Duration) -> bool {
+        if delay >= remaining {
+            return false;
+        }
+        self.stopped = !matches!(
+            self.stop.recv_timeout(delay),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        !self.stopped
+    }
+}
+
 struct SourceBurst<'a> {
     store: &'a Store,
     plan: &'a Plan,
@@ -893,6 +932,7 @@ impl SourceBurst<'_> {
         &self,
         now: u64,
         limit: usize,
+        mut pacer: Option<&mut LaunchPacer<'_>>,
         mut transmit: impl FnMut(&[u8], Dispatch) -> io::Result<Option<Completion>>,
     ) -> io::Result<usize> {
         if !contact_open(PRIMARY_CONTACT) {
@@ -963,7 +1003,17 @@ impl SourceBurst<'_> {
         let mut pending = Vec::new();
         let mut result = (|| {
             let mut count = 0;
+            let mut gap = Duration::ZERO;
             for (frame, wire) in group {
+                if let Some(p) = pacer.as_deref_mut() {
+                    let now = dtn_now_ms().ok_or_else(invalid)?;
+                    if !p.wait(gap, Duration::from_millis(due.saturating_sub(now))) {
+                        break;
+                    }
+                    gap = serialization_time(wire.len(), p.rate);
+                }
+                // Revalidate after pacing. The session timer starts only
+                // inside the outduct after its checkpoint is submitted.
                 let at = dtn_now_ms().ok_or_else(invalid)?;
                 if at >= due
                     || !contact_open(PRIMARY_CONTACT)
@@ -1020,6 +1070,7 @@ fn after_success(pacing: Duration, remaining: usize, burst_work: Option<Duration
 pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> io::Result<()> {
     let plan = Plan::read()?;
     let width = tx_width(env::var_os("RUST_BPNODE_LTP_TX_WINDOW").as_deref())?;
+    let rate = tx_rate(env::var_os("RUST_BPNODE_LTP_TX_BPS").as_deref(), width)?;
     if width > 1 && (plan.role != Role::Source || !reliable()) {
         return Err(invalid());
     }
@@ -1130,7 +1181,12 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                 } else {
                     width.min(remaining + 1)
                 };
-                let result = source.send(now, limit, |bytes, entry| {
+                let mut pacer = rate.map(|rate| LaunchPacer {
+                    rate,
+                    stop: &stop,
+                    stopped: false,
+                });
+                let result = source.send(now, limit, pacer.as_mut(), |bytes, entry| {
                     if !slots.is_empty() {
                         let (done, result) = mpsc::channel();
                         available
@@ -1153,7 +1209,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                     })?;
                     Ok(None)
                 });
-                if stopping {
+                if stopping || pacer.is_some_and(|p| p.stopped) {
                     break;
                 }
                 match result {

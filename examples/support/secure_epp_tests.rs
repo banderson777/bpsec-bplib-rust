@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Exercise actual native entry points in separate processes so each node
 //! owns its environment, contact gates, UDP endpoints and SQLite files.
 use super::*;
@@ -643,12 +644,46 @@ fn only_default_source_bursts_credit_elapsed_work() {
 /// acceptance for the unsent tail must not release its pinned frame.
 #[test]
 fn interrupted_burst_only_authorizes_started_sessions() {
-    check_interrupted_burst(false);
+    check_interrupted_burst(false, None);
 }
 
 #[test]
 fn failed_window_only_authorizes_started_sessions() {
-    check_interrupted_burst(true);
+    check_interrupted_burst(true, None);
+}
+
+#[test]
+fn pacing_cannot_authorize_a_deferred_tail() {
+    // At one bit per second the next launch would exceed the retry
+    // deadline. The unsent staged tail must remain in durable custody.
+    check_interrupted_burst(false, Some(1));
+}
+
+#[test]
+fn pipeline_pacing_limits_and_shutdown() {
+    assert_eq!(tx_rate(None, 1).unwrap(), None);
+    assert!(tx_rate(Some("64000".as_ref()), 1).is_err());
+    for bad in ["", "0", "-1", "+1", " 2", "1x", "18446744073709551616"] {
+        assert!(tx_rate(Some(bad.as_ref()), 3).is_err());
+    }
+    let rate = tx_rate(Some("64000".as_ref()), 3).unwrap().unwrap();
+    assert_eq!(serialization_time(4096, rate), Duration::from_millis(512));
+    assert_eq!(
+        serialization_time(1, 3),
+        Duration::from_nanos(2_666_666_667)
+    );
+    let (tx, stop) = mpsc::channel();
+    let mut pacer = LaunchPacer {
+        rate,
+        stop: &stop,
+        stopped: false,
+    };
+    assert!(pacer.wait(Duration::ZERO, Duration::from_secs(1)));
+    assert!(!pacer.wait(Duration::from_secs(2), Duration::from_secs(1)));
+    assert!(!pacer.stopped);
+    tx.send(()).unwrap();
+    assert!(!pacer.wait(Duration::from_secs(1), Duration::from_secs(2)));
+    assert!(pacer.stopped);
 }
 
 #[test]
@@ -664,7 +699,7 @@ fn session_window_is_bounded() {
 
 /// Fail the second job before it starts, with the first still pending in
 /// the deferred case. Only the first dispatch can authorize a signed CCS.
-fn check_interrupted_burst(deferred: bool) {
+fn check_interrupted_burst(deferred: bool, rate: Option<u64>) {
     let store = Store::open(":memory:".as_ref()).unwrap();
     store.enable_ltp_staging().unwrap();
     let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
@@ -710,7 +745,13 @@ fn check_interrupted_burst(deferred: bool) {
     };
     let mut calls = 0;
     let mut first = None;
-    let result = burst.send(now, 8, |wire, entry| {
+    let (_tx, stop) = mpsc::channel();
+    let mut pacer = rate.map(|rate| LaunchPacer {
+        rate,
+        stop: &stop,
+        stopped: false,
+    });
+    let result = burst.send(now, 8, pacer.as_mut(), |wire, entry| {
         calls += 1;
         assert_eq!(store.protected_retry(&inputs[calls - 1].0)?.unwrap(), wire);
         if calls == 2 {
@@ -729,8 +770,13 @@ fn check_interrupted_burst(deferred: bool) {
         dispatched.0.lock().unwrap().push(entry);
         Ok(None)
     });
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
-    assert_eq!(calls, 2);
+    if rate.is_some() {
+        assert_eq!(result.unwrap(), 1);
+        assert_eq!(calls, 1);
+    } else {
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(calls, 2);
+    }
     for (i, (frame, ct)) in inputs.iter().enumerate() {
         let ack = custody_reply(peer, *ct, p.dest, now, 7, true).unwrap();
         let signed = add_payload_bib_with_scope(&ack, &mac, peer, IntegrityScope::FULL).unwrap();

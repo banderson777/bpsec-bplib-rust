@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Bounded all-red LTP over UDP or EPI 1. One BP block per session.
 //! Keep report admission independent of BP custody. This profile assumes
 //! a trusted managed channel and one configured engine per induct.
@@ -1066,6 +1067,47 @@ mod tests {
     use std::thread;
 
     /// A delayed control from the previous session cannot cancel the next.
+    /// A missing report still requires the same checkpoint in the same
+    /// session. Retrying must never fire the first-send callback again.
+    #[test]
+    fn missing_report_repeats_the_checkpoint() {
+        let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let responder = thread::spawn(move || {
+            let mut buf = [0; 256];
+            let (n, remote) = peer.recv_from(&mut buf).unwrap();
+            let checkpoint = buf[..n].to_vec();
+            let ([engine, session, _, _, len, cp, _], _) = parse::<7>(&checkpoint, RED).unwrap();
+            // No reply to the first checkpoint.
+            let (n, source) = peer.recv_from(&mut buf).unwrap();
+            assert_eq!(source, remote);
+            assert_eq!(&buf[..n], checkpoint);
+            peer.send_to(
+                &header(REPORT, &[engine, session, 1, cp, len, 0, 1, 0, len]),
+                remote,
+            )
+            .unwrap();
+            loop {
+                let (n, source) = peer.recv_from(&mut buf).unwrap();
+                assert_eq!(source, remote);
+                if buf[..n] != checkpoint {
+                    assert_eq!(&buf[..n], header(ACK, &[engine, session, 1]));
+                    break;
+                }
+            }
+        });
+        let mut sender = Outduct::new(addr, 1, false, Options::default()).unwrap();
+        let mut starts = 0;
+        sender
+            .transfer_started(b"block", || Availability::Open, || starts += 1)
+            .unwrap();
+        responder.join().unwrap();
+        assert_eq!(starts, 1);
+    }
+
     #[test]
     fn serial_sender_reuses_only_completed_socket() {
         let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
