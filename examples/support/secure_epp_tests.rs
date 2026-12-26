@@ -643,6 +643,28 @@ fn only_default_source_bursts_credit_elapsed_work() {
 /// acceptance for the unsent tail must not release its pinned frame.
 #[test]
 fn interrupted_burst_only_authorizes_started_sessions() {
+    check_interrupted_burst(false);
+}
+
+#[test]
+fn failed_window_only_authorizes_started_sessions() {
+    check_interrupted_burst(true);
+}
+
+#[test]
+fn session_window_is_bounded() {
+    assert_eq!(tx_width(None).unwrap(), 1);
+    for n in 1..=8 {
+        assert_eq!(tx_width(Some(n.to_string().as_ref())).unwrap(), n);
+    }
+    for bad in ["", "+1", "0", "-1", " 3", "9", "1x", "18446744073709551616"] {
+        assert!(tx_width(Some(bad.as_ref())).is_err());
+    }
+}
+
+/// Fail the second job before it starts, with the first still pending in
+/// the deferred case. Only the first dispatch can authorize a signed CCS.
+fn check_interrupted_burst(deferred: bool) {
     let store = Store::open(":memory:".as_ref()).unwrap();
     store.enable_ltp_staging().unwrap();
     let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
@@ -687,14 +709,25 @@ fn interrupted_burst_only_authorizes_started_sessions() {
         retry: 1000,
     };
     let mut calls = 0;
+    let mut first = None;
     let result = burst.send(now, 8, |wire, entry| {
         calls += 1;
         assert_eq!(store.protected_retry(&inputs[calls - 1].0)?.unwrap(), wire);
         if calls == 2 {
+            if let Some((tx, started)) = first.take() {
+                dispatched.0.lock().unwrap().push(started);
+                mpsc::Sender::send(&tx, Err(io::ErrorKind::Interrupted.into())).unwrap();
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             return Err(io::ErrorKind::Interrupted.into());
         }
+        if deferred {
+            let (tx, rx) = mpsc::channel();
+            first = Some((tx, entry));
+            return Ok(Some(rx));
+        }
         dispatched.0.lock().unwrap().push(entry);
-        Ok(())
+        Ok(None)
     });
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
     assert_eq!(calls, 2);

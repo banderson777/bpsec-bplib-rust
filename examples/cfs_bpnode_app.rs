@@ -2683,6 +2683,7 @@ fn packet_mode() -> Result<bool, ()> {
                 | "MAX_ACTIVE_SESSIONS"
                 | "SUSPEND_ON_CONTACT_LOSS" => (),
                 "ROLE"
+                | "TX_WINDOW"
                 | "REPLY_QUEUE"
                 | "REPLY_BATCH"
                 | "REPLY_WAIT_MS"

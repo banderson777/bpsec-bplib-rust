@@ -824,6 +824,59 @@ impl Dispatches {
     }
 }
 
+type Completion = mpsc::Receiver<io::Result<()>>;
+struct Session {
+    image: Vec<u8>,
+    dispatch: Dispatch,
+    done: mpsc::Sender<io::Result<()>>,
+}
+
+/// One outduct per slot. Only the source thread stages offers, and it drains
+/// every completion before staging another group. Dropping the senders wakes
+/// idle workers. Workers::drop interrupts active sessions through their gates.
+fn session_pool(
+    workers: &mut Workers,
+    plan: &Plan,
+    width: usize,
+) -> io::Result<Vec<mpsc::SyncSender<Session>>> {
+    let mut slots = Vec::new();
+    if width > 1 {
+        for i in 0..width {
+            let mut link = data_link(plan)?;
+            let dispatched = workers.dispatches.clone().ok_or_else(invalid)?;
+            let (tx, rx) = mpsc::sync_channel::<Session>(0);
+            workers.start(format!("ltp-session-{i}"), move |stop| {
+                let mut stopping = false;
+                while let Ok(job) = rx.recv() {
+                    let result = link.submit_started(&job.image, &stop, &mut stopping, || {
+                        dispatched
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(job.dispatch);
+                    });
+                    let _ = job.done.send(result);
+                    if stopping {
+                        break;
+                    }
+                }
+            })?;
+            slots.push(tx);
+        }
+    }
+    Ok(slots)
+}
+
+fn tx_width(value: Option<&std::ffi::OsStr>) -> io::Result<usize> {
+    let Some(value) = value else { return Ok(1) };
+    value
+        .to_str()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .filter(|n| (1..=8).contains(n))
+        .ok_or_else(invalid)
+}
+
 struct SourceBurst<'a> {
     store: &'a Store,
     plan: &'a Plan,
@@ -839,7 +892,7 @@ impl SourceBurst<'_> {
         &self,
         now: u64,
         limit: usize,
-        mut transmit: impl FnMut(&[u8], Dispatch) -> io::Result<()>,
+        mut transmit: impl FnMut(&[u8], Dispatch) -> io::Result<Option<Completion>>,
     ) -> io::Result<usize> {
         if !contact_open(PRIMARY_CONTACT) {
             return Ok(0);
@@ -906,7 +959,8 @@ impl SourceBurst<'_> {
             return Ok(0);
         }
         drop(turn);
-        let result = (|| {
+        let mut pending = Vec::new();
+        let mut result = (|| {
             let mut count = 0;
             for (frame, wire) in group {
                 let at = dtn_now_ms().ok_or_else(invalid)?;
@@ -922,13 +976,27 @@ impl SourceBurst<'_> {
                     bpsec_crypto::sha256(frame),
                     at.saturating_add(self.retry),
                 );
-                transmit(wire, entry)?;
-                count_transfer(&EGRESS_TOTALS, wire.len());
-                count_forwarded();
+                if let Some(done) = transmit(wire, entry)? {
+                    pending.push((wire.len(), done));
+                } else {
+                    count_transfer(&EGRESS_TOTALS, wire.len());
+                    count_forwarded();
+                }
                 count += 1;
             }
             Ok(count)
         })();
+        // Even if staging a later entry failed, every earlier session must
+        // finish before its dispatch list can be published or reused.
+        for (len, done) in pending {
+            match done.recv().map_err(|_| invalid()).and_then(|r| r) {
+                Ok(()) => {
+                    count_transfer(&EGRESS_TOTALS, len);
+                    count_forwarded();
+                }
+                Err(error) => result = Err(error),
+            }
+        }
         let _turn = OUTBOX_WRITES.enter(Duration::from_secs(10))?;
         self.dispatched.publish(self.store, &peer)?;
         result
@@ -950,6 +1018,10 @@ fn after_success(pacing: Duration, remaining: usize, burst_work: Option<Duration
 /// LTP worker handles retransmission of responses on delayed contacts.
 pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> io::Result<()> {
     let plan = Plan::read()?;
+    let width = tx_width(env::var_os("RUST_BPNODE_LTP_TX_WINDOW").as_deref())?;
+    if width > 1 && (plan.role != Role::Source || !reliable()) {
+        return Err(invalid());
+    }
     if plan.role == Role::Destination {
         return Ok(());
     }
@@ -979,16 +1051,22 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     // Keep explicit mission pacing per offer. With the default schedule,
     // amortize one worker wake over a bounded run of successful LTP sessions.
     let burst = reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
-    let grouped = burst && plan.role == Role::Source && retry >= 1000 && {
-        #[cfg(feature = "ltp")]
-        {
-            matches!(&link,Outbound::Reliable(sender) if sender.options().one_way_ms==0)
-        }
-        #[cfg(not(feature = "ltp"))]
-        {
-            false
-        }
-    };
+    let grouped = burst
+        && plan.role == Role::Source
+        && retry >= 1000
+        && {
+            #[cfg(feature = "ltp")]
+            {
+                matches!(&link,Outbound::Reliable(sender) if sender.options().one_way_ms==0 || width > 1)
+            }
+            #[cfg(not(feature = "ltp"))]
+            {
+                false
+            }
+        };
+    if width > 1 && !grouped {
+        return Err(invalid());
+    }
     if grouped {
         store.enable_ltp_staging().map_err(io::Error::other)?;
         workers.dispatches = Some(Default::default());
@@ -1012,6 +1090,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
     #[cfg(not(feature = "ltp"))]
     let refused = Duration::ZERO;
     let release = workers.relay_release.clone();
+    let slots = session_pool(workers, &plan, width)?;
     let window = workers.dispatches.clone();
     workers.start("bpnode-packet-offer".into(), move |stop| {
         let mut seen = 0;
@@ -1044,14 +1123,34 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                     secret: key,
                     retry,
                 };
-                let result = source.send(now, remaining + 1, |bytes, entry| {
+                let mut available = slots.iter();
+                let limit = if slots.is_empty() {
+                    remaining + 1
+                } else {
+                    width.min(remaining + 1)
+                };
+                let result = source.send(now, limit, |bytes, entry| {
+                    if !slots.is_empty() {
+                        let (done, result) = mpsc::channel();
+                        available
+                            .next()
+                            .ok_or_else(invalid)?
+                            .send(Session {
+                                image: bytes.to_vec(),
+                                dispatch: entry,
+                                done,
+                            })
+                            .map_err(|_| invalid())?;
+                        return Ok(Some(result));
+                    }
                     link.submit_started(bytes, &stop, &mut stopping, || {
                         dispatched
                             .0
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .push(entry);
-                    })
+                    })?;
+                    Ok(None)
                 });
                 if stopping {
                     break;
