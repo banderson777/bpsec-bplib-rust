@@ -412,10 +412,21 @@ impl Store {
             [frame] => return self.accept(frame),
             _ => {}
         }
+        // Prepare a bounded prefix outside both writer locks. Preserve the
+        // original atomic semantics and constant extra space for larger input.
+        let mut prepared = [[0u8; 32]; 8];
+        for (slot, frame) in prepared.iter_mut().zip(frames) {
+            id(frame)?;
+            *slot = bpsec_crypto::sha256(frame);
+        }
         let _writer = self.writer()?;
         let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
-        for frame in frames {
-            self.record_frame(frame, true)?;
+        for (i, frame) in frames.iter().enumerate() {
+            if let Some(digest) = prepared.get(i) {
+                self.record_hashed(frame, true, digest)?;
+            } else {
+                self.record_frame(frame, true)?;
+            }
         }
         tx.commit().map_err(io::Error::other)
     }
@@ -424,8 +435,12 @@ impl Store {
     /// payload. A metadata-only insertion is valid exclusively inside atomic
     /// transit admission, which must commit the handoff before acknowledging.
     fn record_frame(&self, frame: &[u8], keep_payload: bool) -> io::Result<()> {
+        id(frame)?;
+        self.record_hashed(frame, keep_payload, &bpsec_crypto::sha256(frame))
+    }
+
+    fn record_hashed(&self, frame: &[u8], keep_payload: bool, digest: &[u8; 32]) -> io::Result<()> {
         let key = id(frame)?;
-        let digest = bpsec_crypto::sha256(frame);
         let inserted = self
             .0
             .prepare_cached(
@@ -740,6 +755,90 @@ impl Store {
         )
     }
 
+    /// Persist ready, freshly identified protected offers and their retry state in
+    /// one FULL commit. The caller owns peer selection and encryption and must not
+    /// transmit before success. Existing IDs (including tombstones) are refused.
+    /// Use the ordinary retry APIs for an already admitted offer. This is for
+    /// direct offers, never for LTP dispatches requiring delayed publication.
+    pub fn admit_protected_offers(
+        &self,
+        peer: &str,
+        offers: &[(&[u8], &[u8])],
+        now: u64,
+        due: u64,
+    ) -> io::Result<()> {
+        if peer.is_empty() || due <= now || !(1..=8).contains(&offers.len()) {
+            return Err(invalid("invalid direct offer group"));
+        }
+        let mut digests = [[0u8; 32]; 8];
+        for (digest, &(frame, wire)) in digests.iter_mut().zip(offers) {
+            id(frame)?;
+            if wire.is_empty() || wire.len() > frame.len().saturating_add(256) {
+                return Err(invalid("invalid protected retry length"));
+            }
+            *digest = bpsec_crypto::sha256(frame);
+        }
+        // Compile and hash before acquiring the writer. All four inserts are
+        // strict, including under a trigger which silently suppresses a row.
+        let prepare = |sql| self.0.prepare_cached(sql).map_err(io::Error::other);
+        let mut insert = prepare("INSERT INTO records(id,digest,frame) VALUES(?,?,?)")?;
+        let mut retry = prepare("INSERT INTO custody_retry(id,due_ms) VALUES(?,?)")?;
+        let mut pin = prepare("INSERT INTO custody_protected_wire(id,wire) VALUES(?,?)")?;
+        let mut bind = prepare("INSERT INTO custody_offer_peers(id,peer) VALUES(?,?)")?;
+        let _writer = self.writer()?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+                .map_err(io::Error::other)?;
+        for (&(frame, wire), digest) in offers.iter().zip(digests) {
+            let key = id(frame)?;
+            if insert
+                .execute(params![key, digest, frame])
+                .map_err(io::Error::other)?
+                != 1
+                || retry.execute(params![key, due]).map_err(io::Error::other)? != 1
+                || pin.execute(params![key, wire]).map_err(io::Error::other)? != 1
+                || bind.execute(params![key, peer]).map_err(io::Error::other)? != 1
+            {
+                return Err(invalid("direct offer suppressed"));
+            }
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+
+    /// Retire exact, individually authenticated acceptances without scanning
+    /// unrelated offers. The caller must first verify the CCS, its lifetime,
+    /// destination and accepted transfer for every member. A stale, duplicate
+    /// or wrong-peer member aborts the entire group, including cleanup triggers.
+    pub fn release_verified_offers(&self, peer: &str, frames: &[&[u8]]) -> io::Result<()> {
+        if peer.is_empty() || !(1..=32).contains(&frames.len()) {
+            return Err(invalid("invalid verified group"));
+        }
+        let mut digests = [[0u8; 32]; 32];
+        for (&frame, digest) in frames.iter().zip(&mut digests) {
+            id(frame)?;
+            *digest = bpsec_crypto::sha256(frame);
+        }
+        let mut release = self
+            .0
+            .prepare_cached(
+                "UPDATE records SET frame=NULL WHERE id=?1 AND digest=?2 AND frame=?3
+             AND EXISTS(SELECT 1 FROM custody_offer_peers WHERE id=?1 AND peer=?4)",
+            )
+            .map_err(io::Error::other)?;
+        let _writer = self.writer()?;
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        for (&frame, digest) in frames.iter().zip(digests) {
+            if release
+                .execute(params![id(frame)?, digest, frame, peer])
+                .map_err(io::Error::other)?
+                != 1
+            {
+                return Err(invalid("offer is stale or not bound to peer"));
+            }
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+
     /// Pin up to eight serial LTP offers under one FULL commit. Staged peer
     /// bindings cannot authorize release until dispatch. Failure to arm any
     /// exact subject rolls back the entire prefix.
@@ -950,6 +1049,49 @@ impl Store {
         let tx =
             rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
                 .map_err(io::Error::other)?;
+        // For a dispatched prefix covered by one authenticated signal, avoid
+        // writing offer and timer indexes only to delete them in this commit.
+        // Fall back to the ordered scan if an older offer exists or the
+        // configured release bound could split the prefix.
+        if sent.len() > 1 && sent.len() <= limit {
+            let previous: bool = self
+                .0
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM custody_offer_peers WHERE peer=?)")
+                .map_err(io::Error::other)?
+                .query_row([peer], |r| r.get(0))
+                .map_err(io::Error::other)?;
+            if !previous {
+                let mut lookup = self
+                    .0
+                    .prepare_cached(
+                        "SELECT frame FROM ltp_staged JOIN records USING(id)
+                     WHERE id=?1 AND peer=?2 AND digest=?3 AND frame IS NOT NULL",
+                    )
+                    .map_err(io::Error::other)?;
+                let mut pending = Vec::with_capacity(sent.len());
+                for &(key, digest, due) in sent {
+                    let accepted = lookup
+                        .query_row(params![key, peer, digest], |r| {
+                            Ok(matches(r.get_ref(0)?.as_blob()?))
+                        })
+                        .optional()
+                        .map_err(io::Error::other)?;
+                    if accepted == Some(true) {
+                        i64::try_from(due).map_err(|_| invalid("retry deadline overflow"))?;
+                        self.release_custody_batch(&[(key, digest)])?;
+                        if self.0.changes() != 1 {
+                            return Err(invalid("custody release suppressed"));
+                        }
+                    } else if accepted == Some(false) {
+                        pending.push((key, digest, due));
+                    }
+                }
+                if !pending.is_empty() {
+                    self.publish_dispatches(peer, &pending)?;
+                }
+                return tx.commit().map_err(io::Error::other);
+            }
+        }
         // Common direct link case: the verified response caught up with
         // exactly one dispatch and this peer has no earlier offer. Check
         // the same publication join under the writer lock. Avoid adding
@@ -2113,6 +2255,145 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Independent producers racing on a shared ID must each see all or
+    /// none of their group. Only the winning peer can release after reopen.
+    #[test]
+    fn concurrent_protected_admissions_are_atomic() {
+        use std::sync::Barrier;
+        let root = std::env::temp_dir().join(format!(
+            "offer-race-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("queue.db");
+        let stores = [Store::open(&path).unwrap(), Store::open(&path).unwrap()];
+        let gate = Barrier::new(2);
+        let result = std::thread::scope(|s| {
+            let jobs: Vec<_> = stores
+                .into_iter()
+                .enumerate()
+                .map(|(i, db)| {
+                    let barrier = &gate;
+                    s.spawn(move || {
+                        let own = [i as u8 + 1; 17];
+                        barrier.wait();
+                        db.admit_protected_offers(
+                            &format!("ipn:{}.0", i + 20),
+                            &[(&own, b"one"), (&[3; 17], b"two")],
+                            1,
+                            1001,
+                        )
+                        .is_ok()
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_ne!(result[0], result[1]);
+        let winner = usize::from(result[1]);
+        let db = Store::open(&path).unwrap();
+        assert_eq!(db.pending_sequences(0, 8).unwrap().len(), 2);
+        assert!(!db.is_pending(&[2 - winner as u8; 17]).unwrap());
+        let frames: &[&[u8]] = &[&[1 + winner as u8; 17], &[3; 17]];
+        assert!(db
+            .release_verified_offers(&format!("ipn:{}.0", 21 - winner), frames)
+            .is_err());
+        db.release_verified_offers(&format!("ipn:{}.0", 20 + winner), frames)
+            .unwrap();
+        assert!(db.pending_sequences(0, 8).unwrap().is_empty());
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn group_dispatch_releases_only_matching_dispatched_prefix() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        db.enable_ltp_staging().unwrap();
+        let peer = "ipn:50.0";
+        let frames = [[1u8; 17], [2; 17], [3; 17], [4; 17]];
+        let mut sent = Vec::new();
+        for f in &frames {
+            db.accept(f).unwrap();
+            sent.push((f[..16].try_into().unwrap(), bpsec_crypto::sha256(f), 1002));
+        }
+        let group: Vec<_> = frames
+            .iter()
+            .map(|f| (f.as_slice(), b"test".as_slice()))
+            .collect();
+        assert!(db.stage_ltp(&group, peer, 1, 1001, WRITE_TIMEOUT).unwrap());
+        db.publish_ltp_and_release("ipn:20.0", &sent, |_| panic!("wrong peer"))
+            .unwrap();
+        db.0.execute_batch(
+            "CREATE TRIGGER deny BEFORE UPDATE OF frame ON records
+            WHEN OLD.sequence=2 BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+        assert!(db
+            .publish_ltp_and_release(peer, &sent[..2], |_| true)
+            .is_err());
+        assert!(db.is_pending(&frames[0]).unwrap());
+        db.0.execute_batch("DROP TRIGGER deny").unwrap();
+        sent[2].1[0] ^= 1;
+        db.publish_ltp_and_release(peer, &sent[..3], |f| f[0] != 2)
+            .unwrap();
+        assert!(!db.is_pending(&frames[0]).unwrap());
+        db.release_matching_offers(peer, |_| true).unwrap();
+        assert!(!db.is_pending(&frames[1]).unwrap());
+        for f in &frames[2..] {
+            assert!(db.is_pending(f).unwrap());
+            assert!(db.protected_retry(f).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn protected_groups_fail_closed_and_keep_retry_images() {
+        let db = Store::open(":memory:".as_ref()).unwrap();
+        let peer = "ipn:50.0";
+        let a = [1u8; 17];
+        let b = [2u8; 17];
+        let c = [3u8; 17];
+        let pair = [
+            (a.as_slice(), b"one".as_slice()),
+            (b.as_slice(), b"two".as_slice()),
+        ];
+        let admit = |items: &[(&[u8], &[u8])]| db.admit_protected_offers(peer, items, 1, 1001);
+        assert!(admit(&[]).is_err());
+        assert!(admit(&[pair[0]; 9]).is_err());
+        assert!(admit(&[pair[0], pair[0]]).is_err());
+        assert!(db.pending_sequences(0, 8).unwrap().is_empty());
+        db.0.execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON custody_offer_peers
+            WHEN NEW.id=x'02020202020202020202020202020202' BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+        assert!(admit(&pair).is_err());
+        assert!(db.pending_sequences(0, 8).unwrap().is_empty());
+        db.0.execute_batch("DROP TRIGGER refuse").unwrap();
+        admit(&pair).unwrap();
+        db.admit_protected_offers("ipn:20.0", &[(&c, b"three")], 1, 1001)
+            .unwrap();
+        let mut bad = b;
+        bad[16] ^= 1;
+        for last in [&a, &bad, &c] {
+            assert!(db.release_verified_offers(peer, &[&a, last]).is_err());
+            assert!(db.is_pending(&a).unwrap());
+            assert_eq!(db.protected_retry(&a).unwrap().unwrap(), b"one");
+            assert_eq!(db.next_retry_after(0).unwrap(), Some(1001));
+        }
+        db.release_verified_offers(peer, &[&a, &b]).unwrap();
+        assert!(db.protected_retry(&a).unwrap().is_none());
+        assert!(admit(&pair).is_err());
+        assert!(db.is_pending(&c).unwrap());
+        assert_eq!(db.pending_sequences(0, 8).unwrap().len(), 1);
+    }
 
     /// Match only the previous peer snapshot. If the arm fails, every
     /// earlier offer and retry remains intact for standalone CCS processing.
