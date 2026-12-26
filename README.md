@@ -1,5 +1,20 @@
 # BPSec and BPLib integration in Rust
 
+> [!WARNING]
+> **Disclaimer for the original work in this project**
+>
+> Note that this project has been wholly created by AI. AI can make mistakes, come to incorrect conclusions, have hallucinations, be poisoned with bad data, etc., and its results need human validation and verification. This platform is an experiment, and available for entertainment purposes only, and in no way claims to be accurate in its findings, uses, tests, evaluations, or in any other respect. Additionally, it may not be secure, and so should not be used to hold proprietary data. It may, perhaps, serve as a somewhat useful way to explore ideas, can be freely forked to create more useful platforms, etc. under the Apache 2.0 license.
+
+**License and attribution.** The project's original contributions are licensed
+under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`). You may use,
+modify and redistribute them under its terms. When redistributing, include a
+copy of the license, mark changed files and retain applicable copyright and
+attribution notices. See [NOTICE](NOTICE) for credits. The software is provided
+"AS IS", without warranties, subject to the license and applicable law.
+
+The AI disclaimer applies to this project's original work. NASA and other
+third-party components retain their own authorship, licenses and notices.
+
 `bpsec-bplib-rust` is a Rust implementation of selected Bundle Protocol
 version 7 (BPv7) and Bundle Protocol Security (BPSec) functions for
 delay-tolerant networks. Use it to develop and test nodes on a workstation,
