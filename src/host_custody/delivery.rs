@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Crash-replayable file publication for a single writer in a private directory.
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::Path,
+};
+
+fn conflict() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "conflicting delivery")
+}
+
+/// Require an existing regular file with exactly this content.
+pub fn verify(path: &Path, data: &[u8]) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() != data.len() as u64 {
+        return Err(conflict());
+    }
+    let mut file = File::open(path)?;
+    let mut buf = [0u8; 4096];
+    for chunk in data.chunks(buf.len()) {
+        file.read_exact(&mut buf[..chunk.len()])?;
+        if &buf[..chunk.len()] != chunk {
+            return Err(conflict());
+        }
+    }
+    if file.read(&mut buf[..1])? != 0 {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+/// Install up to eight records without replacement. On error keep every inbox
+/// item for replay. Visible files may form a prefix until the directory barrier.
+/// Only this function may create these names in the dedicated output directory.
+pub fn publish(dir: &Path, records: &[(u64, &[u8])]) -> io::Result<()> {
+    if !(1..=8).contains(&records.len())
+        || records
+            .iter()
+            .enumerate()
+            .any(|(i, r)| records[..i].iter().any(|p| p.0 == r.0))
+    {
+        return Err(conflict());
+    }
+    let directory = File::open(dir)?;
+    for &(id, data) in records {
+        let path = dir.join(format!("record-{id}.adu"));
+        let tmp = dir.join(format!("record-{id}.adu.tmp"));
+        match fs::remove_file(&tmp) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => (),
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                // All published files passed sync_data before the link.
+                verify(&path, data)?;
+                File::open(&path)?.sync_data()?;
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_data()?;
+        fs::hard_link(&tmp, &path)?;
+        fs::remove_file(tmp)?;
+    }
+    directory.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_custody::Store;
+    #[test]
+    fn exact_group_or_rollback() {
+        let db = Store::open(Path::new(":memory:")).unwrap();
+        let first = [1; 17];
+        let second = [2; 17];
+        db.accept(&first).unwrap();
+        db.accept(&second).unwrap();
+        let mut stale = second;
+        stale[16] = 0;
+        assert!(db.release_local_group(&[&first, &stale]).is_err());
+        assert!(db.release_local_group(&[&first, &first]).is_err());
+        assert!(db.is_pending(&first).unwrap() && db.is_pending(&second).unwrap());
+        db.release_local_group(&[&first, &second]).unwrap();
+        assert!(db.pending_sequences(0, 8).unwrap().is_empty());
+    }
+
+    #[test]
+    fn replay_partial_group_and_refuse_conflicts() {
+        let root = std::env::temp_dir().join(format!("delivery-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let next = root.join("record-2.adu");
+        fs::create_dir(&next).unwrap();
+        let group: &[(u64, &[u8])] = &[(1, b"one"), (2, b"two")];
+        assert!(publish(&root, group).is_err());
+        verify(&root.join("record-1.adu"), b"one").unwrap();
+        fs::remove_dir(&next).unwrap();
+        fs::write(root.join("record-2.adu.tmp"), b"partial").unwrap();
+        publish(&root, group).unwrap();
+        publish(&root, group).unwrap();
+        assert!(publish(&root, &[(2, b"six")]).is_err());
+        assert!(publish(&root, &[(1, b"one"), (1, b"one")]).is_err());
+        assert!(publish(&root, &[(0, b"" as &[u8]); 9]).is_err());
+        verify(&next, b"two").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&next, root.join("record-3.adu")).unwrap();
+            assert!(publish(&root, &[(3, b"two")]).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}

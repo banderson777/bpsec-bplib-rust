@@ -1,5 +1,6 @@
 //! Durable hop-by-hop transfer for the Rust host profile.
 //! A data frame starts with a globally unique, producer-assigned 16-byte ID.
+pub mod delivery;
 #[cfg(feature = "stcp")]
 use crate::connection::StcpConnection;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -1588,6 +1589,33 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// Retire a bounded group only after durable local publication. A stale
+    /// frame or duplicate rolls back all changes, including cleanup triggers.
+    pub fn release_local_group(&self, frames: &[&[u8]]) -> io::Result<()> {
+        if !(1..=8).contains(&frames.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid local release count",
+            ));
+        }
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        {
+            let mut statement = tx
+                .prepare_cached("UPDATE records SET frame=NULL WHERE id=? AND frame=?")
+                .map_err(io::Error::other)?;
+            for &frame in frames {
+                if statement
+                    .execute(params![id(frame)?, frame])
+                    .map_err(io::Error::other)?
+                    != 1
+                {
+                    return Err(io::Error::other("local delivery changed"));
+                }
+            }
+        }
+        tx.commit().map_err(io::Error::other)
     }
 
     /// Release a pending frame after local delivery, retaining its replay record.

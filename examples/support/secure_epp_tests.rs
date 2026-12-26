@@ -500,22 +500,70 @@ fn admission_failures_are_atomic() {
     assert!(output.oldest().unwrap().is_some());
 }
 
-/// A C lab ADU is a BPD1/BPE1 byte record, not a cFE Software Bus packet.
-/// Deliver the complete record to the harness without changing production
-/// Software Bus checks. A duplicate delivery is a test failure.
-extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
-    // The callback gets a validated, readable ADU for this call only.
-    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+/// Decode only the lab application's BPD1/BPE1 record header.
+fn file_record(bytes: &[u8]) -> io::Result<(u64, &[u8])> {
     if bytes.len() < 40 || !matches!(&bytes[..4], b"BPD1" | b"BPE1") {
-        return -1;
+        return Err(invalid());
     }
-    let index = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
-    let path = format!("record-{index}.adu");
-    if Path::new(&path).exists() || fs::write(&path, bytes).is_err() {
+    Ok((
+        u32::from_be_bytes(bytes[20..24].try_into().unwrap()) as u64,
+        bytes,
+    ))
+}
+
+/// The native delivery ABI retries only on zero. Keep the record on I/O errors.
+extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller lends a validated readable ADU for this call.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    if file_record(bytes)
+        .and_then(|r| bpsec_bplib_rust::host_custody::delivery::publish(Path::new("."), &[r]))
+        .is_err()
+    {
         let _ = fs::write("file-delivery-error", []);
-        return -1;
+        return 0;
     }
     len as i32
+}
+
+/// Dedicated single-consumer file fixture. No SQLite cursor or writer permit
+/// spans file I/O. Never mix this path with transit or report handling.
+fn deliver_files(store: &Store, node: u64, limit: u32) -> io::Result<bool> {
+    let ids = store
+        .pending_sequences(0, limit)
+        .map_err(io::Error::other)?;
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let mut frames = Vec::new();
+    for id in ids {
+        let frame = store
+            .reserved_frame(Some(id))
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        if frame.len() <= 16 || configured_transit(&frame[16..])?.is_some_and(|d| d != node) {
+            return Err(invalid());
+        }
+        if discard_expired(store, &frame, dtn_now_ms().ok_or_else(invalid)?, None, None)? {
+            continue;
+        }
+        frames.push(frame);
+    }
+    if frames.is_empty() {
+        return Ok(true);
+    }
+    let mut records = Vec::new();
+    let mut exact = Vec::new();
+    for frame in &frames {
+        let bundle = decode_local_data(&frame[16..])?;
+        if bundle.destination != Ipn(node, 1) {
+            return Err(invalid());
+        }
+        records.push(file_record(bundle.payload)?);
+        exact.push(&frame[..]);
+    }
+    bpsec_bplib_rust::host_custody::delivery::publish(Path::new("."), &records)?;
+    destination_write(|| store.release_local_group(&exact))?;
+    Ok(true)
 }
 
 /// Read a complete group before opening a transaction. A deliberate
@@ -565,6 +613,15 @@ fn admit_files(role: Role, count: usize) {
 #[ignore = "run with examples/check_mixed_epp.py"]
 fn mixed_file_node() {
     let p = Plan::read().unwrap();
+    let files = env::var_os("RUST_BPNODE_FILE_GROUP").map(|v| {
+        assert!(
+            p.role == Role::Destination
+                && env::var_os("RUST_BPNODE_IN_EXPIRATION_SOURCE_NODE").is_none()
+        );
+        let limit = v.to_str().unwrap().parse::<u32>().unwrap();
+        assert!((1..=8).contains(&limit));
+        (Store::open(Path::new(INBOX)).unwrap(), limit)
+    });
     assert!(RustBpNode_StartEgress() && RustBpNode_StartIngress());
     // A deliberate crash after the supervisor verified durable admission
     // must replay the existing outbox without assigning new BP identities.
@@ -575,7 +632,11 @@ fn mixed_file_node() {
     let started = Instant::now();
     while !Path::new("endpoint-stop").exists() {
         assert!(started.elapsed() < Duration::from_secs(120));
-        if p.role == Role::Destination {
+        if let Some((store, limit)) = &files {
+            if deliver_files(store, p.dest.0, *limit).unwrap() {
+                continue;
+            }
+        } else if p.role == Role::Destination {
             assert!(RustBpNode_Deliver(p.dest.0, file_delivery) >= 0);
         }
         thread::sleep(Duration::from_millis(5));
