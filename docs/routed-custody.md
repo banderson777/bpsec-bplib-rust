@@ -116,3 +116,32 @@ socket reuse. The mixed peer creates a fresh outduct per group for the
 matched C comparison. Use `transfer_started` for segmented blocks or a
 contact gate. The public API checks run with
 `cargo test --locked --features ltp,epp --test ltp_window`.
+
+### Shared-link priority
+
+Set `BPLTP_PRIORITY=1` on the mixed peers for the marked profile. The
+default is off. Configure the actual bottleneck queue to honor the marks.
+The [integration driver](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma-priority.md)
+uses `--link-policy priority --priority-libs DIR` on a routed contact.
+`--link-policy fifo` uses identical classification without priority service.
+
+* `ltp::set_thread_traffic` selects unmarked, data or dedicated custody
+  service on the current owner thread. Configure an induct before bind
+  and initialize each transmit worker separately. The reverse-only path
+  carries signed custody signals. Never infer authorization from DSCP.
+* The IPv4 lab assigns CS5 to LTP reports, report ACKs and cancellation
+  controls, CS4 to data segments carrying the dedicated custody service
+  and default forwarding to ordinary data and its checkpoint retries.
+  The same rule applies inside EPP. The payload, checkpoint intervals,
+  admission rules and BPSec processing are unchanged.
+* At each serialization boundary `ltp::priority::select` picks a nonempty
+  FIFO on the physical lane. The low mask bits represent data, custody
+  and control. After eight consecutive urgent packets it serves waiting
+  data. After four consecutive controls it prefers waiting custody unless
+  data is due. An in-flight datagram always finishes first. The scheduler
+  is work-conserving and has no byte-rate reservation.
+* Marking alone cannot change an external FIFO device. The two-direction
+  radio emulator runs this native policy for Rust nodes and its C equivalent
+  for C nodes. The Python controller owns delay and queue storage. A
+  physical deployment needs the equivalent mapping on the actual egress
+  scheduler. The test does not install any host-wide traffic policy.

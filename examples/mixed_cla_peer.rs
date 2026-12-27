@@ -424,6 +424,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if timed && !(11..=28).contains(&node) {
         return Err("timed relay outside orbital route".into());
     }
+    let traffic = match env::var("BPLTP_PRIORITY") {
+        Err(env::VarError::NotPresent) => ltp::Traffic::Unmarked,
+        Ok(v) if v == "0" => ltp::Traffic::Unmarked,
+        Ok(v) if v == "1" && reverse => ltp::Traffic::Custody,
+        Ok(v) if v == "1" => ltp::Traffic::Data,
+        _ => return Err("BPLTP_PRIORITY must be 0 or 1".into()),
+    };
+    ltp::set_thread_traffic(traffic);
     let slots = match env::var_os("BPLTP_FORWARD_SLOTS").as_deref() {
         None => 0,
         Some(v) if v == "0" => 0,
@@ -441,7 +449,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if slots > 0 && profile.is_none() && matches!(output.as_str(), "ltp" | "ltpepp") {
         relay_queued(
             &mut incoming,
-            || open(output, node, base, true, reverse),
+            || {
+                ltp::set_thread_traffic(traffic);
+                open(output, node, base, true, reverse)
+            },
             count,
             slots,
             width,

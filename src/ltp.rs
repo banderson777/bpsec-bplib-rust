@@ -9,6 +9,78 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "ltp_priority.rs"]
+pub mod priority;
+
+/// Per-owner traffic policy. Use Custody only on a dedicated signal outduct.
+/// A marking is never evidence of signature validity or transfer of custody.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Traffic {
+    Unmarked,
+    Data,
+    Custody,
+}
+
+thread_local! {
+    static TRAFFIC: std::cell::Cell<Traffic> = const { std::cell::Cell::new(Traffic::Unmarked) };
+}
+
+/// Set before opening an induct or starting an outduct on this thread.
+/// The default leaves ordinary LTP sockets unchanged. Workers opt in separately.
+pub fn set_thread_traffic(traffic: Traffic) {
+    TRAFFIC.set(traffic);
+}
+
+fn mark(socket: &UdpSocket, control: bool) -> io::Result<()> {
+    let class = TRAFFIC.get();
+    if class == Traffic::Unmarked {
+        return Ok(());
+    }
+    let dscp = if control {
+        40
+    } else if class == Traffic::Custody {
+        32
+    } else {
+        0
+    };
+    set_tos(socket, dscp << 2)
+}
+
+fn set_tos(socket: &UdpSocket, value: libc::c_int) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the exclusively owned IPv4 socket and integer remain live
+        // for the synchronous setsockopt call. No raw descriptor escapes.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_IP,
+                libc::IP_TOS,
+                std::ptr::addr_of!(value).cast(),
+                std::mem::size_of_val(&value) as libc::socklen_t,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (socket, value);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+// A successfully completed outduct may move between owners.
+fn clear_mark(socket: &UdpSocket) -> io::Result<()> {
+    if TRAFFIC.get() != Traffic::Unmarked {
+        set_tos(socket, 0)?;
+    }
+    Ok(())
+}
+
 /// Match the native C mission limit, including all encoded BP headers.
 pub const MAX_BLOCK: usize = 17_000;
 const HEADER: usize = 96;
@@ -394,6 +466,7 @@ fn cancel_sender(
         if gate() != Availability::Open {
             return Ok(());
         }
+        mark(&socket, true)?;
         socket.send(&packet)?;
         let deadline = Instant::now() + Duration::from_millis(o.checkpoint_ms.into());
         loop {
@@ -514,6 +587,7 @@ impl Outduct {
                         &[engine, s.id, 1, 0, wire.len() as u64, s.checkpoint, 0],
                     );
                     data.extend_from_slice(wire);
+                    mark(&socket, false)?;
                     socket.send(&link.packet(data)?)?;
                     repeats += usize::from(s.attempts > 0);
                     s.attempts += 1;
@@ -546,6 +620,7 @@ impl Outduct {
             };
             if let Some(([id, session], [_])) = parse::<2>(raw, CR) {
                 if id == engine && sessions.iter().any(|s| s.id == session && !s.complete) {
+                    mark(&socket, true)?;
                     socket.send(&link.packet(header(CAR, &[engine, session]))?)?;
                     return Err(io::ErrorKind::ConnectionAborted.into());
                 }
@@ -577,12 +652,14 @@ impl Outduct {
             if !gaps.is_empty() {
                 continue;
             }
+            mark(&socket, true)?;
             socket.send(&link.packet(header(ACK, &[engine, s.id, serial]))?)?;
             if !s.complete {
                 left -= 1;
             }
             s.complete = true;
         }
+        clear_mark(&socket)?;
         self.socket = Some(socket);
         Ok(repeats)
     }
@@ -630,6 +707,7 @@ fn exchange(
         available(gate, o.suspend).inspect_err(|_| {
             if cancel {
                 if let Ok(packet) = link.packet(header(CS, &[engine, session, 0])) {
+                    let _ = mark(&socket, true);
                     let _ = socket.send(&packet);
                 }
             }
@@ -663,6 +741,7 @@ fn exchange(
                 packet.extend_from_slice(&wire[start..end]);
                 packet = link.packet(packet)?;
                 check(&mut gate)?;
+                mark(&socket, false)?;
                 socket.send(&packet)?;
                 if let Some(notify) = started.take() {
                     notify();
@@ -673,6 +752,7 @@ fn exchange(
         for attempt in 0..=o.max_retries {
             if attempt != 0 {
                 check(&mut gate)?;
+                mark(&socket, false)?;
                 socket.send(&packet)?;
             }
             let mut deadline = Instant::now() + Duration::from_millis(o.checkpoint_ms.into());
@@ -703,6 +783,7 @@ fn exchange(
                 };
                 if let Some(([id, s], [_])) = parse::<2>(raw, CR) {
                     if (id, s) == (engine, session) {
+                        mark(&socket, true)?;
                         socket.send(&link.packet(header(CAR, &[engine, session]))?)?;
                         return Err(io::ErrorKind::ConnectionAborted.into());
                     }
@@ -715,8 +796,10 @@ fn exchange(
                 if trigger == serial {
                     continue;
                 }
+                mark(&socket, true)?;
                 socket.send(&link.packet(header(ACK, &[engine, session, serial]))?)?;
                 if gaps.is_empty() {
+                    clear_mark(&socket)?;
                     sender.socket = Some(socket);
                     return Ok(());
                 }
@@ -875,6 +958,8 @@ impl Receiver {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let socket = UdpSocket::bind(local)?;
+        // Induct sockets emit only reports and cancellation controls.
+        mark(&socket, true)?;
         socket.set_nonblocking(true)?;
         Ok(Self {
             link: Link::Raw,
