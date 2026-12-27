@@ -1719,7 +1719,11 @@ fn start_induct(
     mut incoming: Option<DataPath>,
     mut returning: Option<SignalPath>,
 ) -> io::Result<()> {
-    let automatic = reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+    let automatic = env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+    let budget = native_packet::turn_budget(reliable())?;
+    // Give each dedicated custody induct first service every turn. Never
+    // let an EPP data burst consume several offers before checking replies.
+    let budget = if reliable() { budget } else { 1 };
     let name = if incoming.is_none() && p.role == Role::Relay {
         "bpnode-signal"
     } else {
@@ -1732,22 +1736,13 @@ fn start_induct(
             // Respect both deadlines when the inducts share one owner. Bound
             // shutdown latency and retain pacing on errors or closed contacts.
             let ready = || {
-                #[cfg(all(feature = "ltp", unix))]
-                {
-                    let cap = Duration::from_millis(10);
-                    match (&incoming, &returning) {
-                        (
-                            Some((Inbound::Reliable(data), ..)),
-                            Some((Inbound::Reliable(ccs), ..)),
-                        ) => return data.wait_readable_pair(Some(ccs), cap).is_ok(),
-                        (Some((Inbound::Reliable(rx), ..)), None)
-                        | (None, Some((Inbound::Reliable(rx), ..))) => {
-                            return rx.wait_readable(cap).is_ok()
-                        }
-                        _ => (),
-                    }
+                let data = incoming.as_ref().map(|v| &v.0);
+                let signals = returning.as_ref().map(|v| &v.0);
+                match (data, signals) {
+                    (Some(rx), other) => rx.wait_turn(other),
+                    (None, Some(rx)) => rx.wait_turn(None),
+                    _ => false,
                 }
-                false
             };
             let delay = if automatic && !failed && contact_open(PRIMARY_CONTACT) && ready() {
                 Duration::ZERO
@@ -1761,7 +1756,7 @@ fn start_induct(
             let Some(now) = dtn_now_ms() else { continue };
             failed = false;
             if let Some((primary, mac, output)) = &mut returning {
-                if let Err(e) = primary.poll(|wire| {
+                if let Err(e) = primary.poll(budget, |wire| {
                     let _lease = Budget::node()?.reserve(3 * wire.len() + 512)?;
                     let result = signal(output, &p, mac, wire, now);
                     record_ingress(wire.len(), result.is_ok());
@@ -1772,7 +1767,7 @@ fn start_induct(
                 }
             }
             if let Some((channel, tx, inbox, secret)) = &mut incoming {
-                if let Err(e) = channel.poll(|wire| {
+                if let Err(e) = channel.poll(budget, |wire| {
                     let _lease = Budget::node()?.reserve(5 * wire.len() + 2048)?;
                     let result = accept(inbox, &p, secret.as_ref(), wire, now);
                     record_ingress(wire.len(), result.is_ok());

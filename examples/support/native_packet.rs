@@ -126,16 +126,72 @@ pub(super) enum Inbound {
     Reliable(ltp::Receiver),
 }
 
+/// Read the bounded datagram allowance once before starting the owner.
+/// Explicit pacing retains the old one-EPP-packet cadence.
+pub(super) fn turn_budget(reliable: bool) -> io::Result<usize> {
+    let fallback = if reliable { 32 } else { 4 };
+    let configured = match std::env::var("RUST_BPNODE_RX_BUDGET") {
+        Ok(v) if v.bytes().all(|b| b.is_ascii_digit()) => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=32).contains(n))
+            .ok_or(io::ErrorKind::InvalidInput)?,
+        Err(std::env::VarError::NotPresent) => fallback,
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    Ok(
+        if !reliable && std::env::var_os("BPNODE_WORKER_SLEEP_MS").is_some() {
+            1
+        } else {
+            configured
+        },
+    )
+}
+
 impl Inbound {
+    /// Check both descriptors before a turn. A timer expiry also needs
+    /// service. On socket errors retain paced retries and check shutdown.
+    pub(super) fn wait_turn(&self, other: Option<&Self>) -> bool {
+        #[cfg(unix)]
+        {
+            let cap = Duration::from_millis(10);
+            match (self, other) {
+                #[cfg(feature = "epp")]
+                (Self::Direct(a, _), Some(Self::Direct(b, _))) => {
+                    a.wait_readable_pair(Some(b), cap).is_ok()
+                }
+                #[cfg(feature = "epp")]
+                (Self::Direct(a, _), None) => a.wait_readable(cap).is_ok(),
+                #[cfg(feature = "ltp")]
+                (Self::Reliable(a), Some(Self::Reliable(b))) => {
+                    a.wait_readable_pair(Some(b), cap).is_ok()
+                }
+                #[cfg(feature = "ltp")]
+                (Self::Reliable(a), None) => a.wait_readable(cap).is_ok(),
+                #[cfg(all(feature = "ltp", feature = "epp"))]
+                _ => false,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = other;
+            false
+        }
+    }
+
     /// Pass complete BP SDUs to the same durable admission path.
-    pub(super) fn poll(&mut self, admit: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+    pub(super) fn poll(
+        &mut self,
+        budget: usize,
+        admit: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
         match self {
             #[cfg(feature = "epp")]
-            Self::Direct(link, buf) => link.poll(buf, admit),
+            Self::Direct(link, buf) => link.drain(buf, budget, admit).map(|n| n != 0),
             #[cfg(feature = "ltp")]
             Self::Reliable(rx) => {
                 rx.set_available(contact_open(PRIMARY_CONTACT));
-                rx.poll_burst(admit)
+                rx.poll_limited(budget, admit)
             }
         }
     }
@@ -235,15 +291,28 @@ pub(super) fn receiver(
     };
     let store = Store::open(std::path::Path::new(INBOX)).map_err(io::Error::other)?;
     let mut workers = Workers::default();
+    let automatic = std::env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+    let budget = turn_budget(engine.is_some())?;
     workers.start("bpnode-packet-in".into(), move |stop| {
-        while wait_for_worker_cycle(&stop, pacing.max(Duration::from_millis(1))) {
-            let result = rx.poll(|wire| {
+        let mut failed = false;
+        loop {
+            let delay =
+                if automatic && !failed && contact_open(PRIMARY_CONTACT) && rx.wait_turn(None) {
+                    Duration::ZERO
+                } else {
+                    pacing.max(Duration::from_millis(1))
+                };
+            if !wait_for_worker_cycle(&stop, delay) {
+                break;
+            }
+            let result = rx.poll(budget, |wire| {
                 let _lease = Budget::node()?.reserve(wire.len() + 16)?;
                 let accepted =
                     decode_local_data(wire).and_then(|_| store.accept(&incoming_frame(wire)));
                 record_ingress(wire.len(), accepted.is_ok());
                 accepted
             });
+            failed = result.is_err();
             if let Err(error) = result {
                 eprintln!("BPNode packet receive: {error}");
             }

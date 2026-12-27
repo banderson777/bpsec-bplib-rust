@@ -211,7 +211,7 @@ impl Link {
                 wire.extend_from_slice(data);
                 Ok(())
             };
-            let received = match self {
+            match self {
                 Self::Datagram(socket) => {
                     let mut bytes = vec![0; LIMIT + 1];
                     let size = socket.recv(&mut bytes)?;
@@ -231,7 +231,13 @@ impl Link {
                 Self::Tcp(socket, local, _) => {
                     return receive_bundle(socket, local, LIMIT).map(|(_, data)| data)
                 }
-                Self::Packet(channel) => channel.poll(&mut buffer, admit)?,
+                Self::Packet(channel) => {
+                    // This receiver has exactly one admission credit.
+                    if channel.poll(&mut buffer, admit)? {
+                        return Ok(wire);
+                    }
+                    channel.wait_readable(end.saturating_duration_since(Instant::now()))?;
+                }
                 Self::Receiver(rx, budget, cap) => {
                     if rx.poll_limited(*budget, admit)? {
                         return Ok(wire);
@@ -240,11 +246,7 @@ impl Link {
                     continue;
                 }
                 Self::Sender(..) | Self::Reusable(_) => unreachable!(),
-            };
-            if received {
-                return Ok(wire);
             }
-            thread::sleep(Duration::from_millis(1));
         }
         Err(io::ErrorKind::TimedOut.into())
     }

@@ -260,6 +260,31 @@ impl Link {
             Self::Encapsulated => crate::epp::encapsulate(crate::epp::Protocol::Ltp, &data),
         }
     }
+    /// Borrow the payload for EPI 1, including selective and timer retries.
+    /// For raw UDP, keep the original contiguous datagram across retries.
+    fn send_data(
+        self,
+        socket: &UdpSocket,
+        packet: &mut Vec<u8>,
+        payload: &[u8],
+        retry: bool,
+    ) -> io::Result<()> {
+        match self {
+            Self::Raw => {
+                if !retry {
+                    packet.extend_from_slice(payload);
+                }
+                if socket.send(packet)? != packet.len() {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                Ok(())
+            }
+            #[cfg(feature = "epp")]
+            Self::Encapsulated => {
+                crate::epp::send_packet(socket, crate::epp::Protocol::Ltp, packet, payload)
+            }
+        }
+    }
     /// Ignore malformed, idle and wrong-service packets before parsing LTP.
     fn segment(self, data: &[u8]) -> Option<&[u8]> {
         match self {
@@ -586,9 +611,8 @@ impl Outduct {
                         RED,
                         &[engine, s.id, 1, 0, wire.len() as u64, s.checkpoint, 0],
                     );
-                    data.extend_from_slice(wire);
                     mark(&socket, false)?;
-                    socket.send(&link.packet(data)?)?;
+                    link.send_data(&socket, &mut data, wire, false)?;
                     repeats += usize::from(s.attempts > 0);
                     s.attempts += 1;
                     s.deadline = Instant::now() + timeout;
@@ -738,11 +762,9 @@ fn exchange(
                 };
                 packet.clear();
                 encode_header(&mut packet, kind, &fields[..if last { 7 } else { 5 }]);
-                packet.extend_from_slice(&wire[start..end]);
-                packet = link.packet(packet)?;
                 check(&mut gate)?;
                 mark(&socket, false)?;
-                socket.send(&packet)?;
+                link.send_data(&socket, &mut packet, &wire[start..end], false)?;
                 if let Some(notify) = started.take() {
                     notify();
                 }
@@ -753,7 +775,7 @@ fn exchange(
             if attempt != 0 {
                 check(&mut gate)?;
                 mark(&socket, false)?;
-                socket.send(&packet)?;
+                link.send_data(&socket, &mut packet, &wire[cp.clone()], true)?;
             }
             let mut deadline = Instant::now() + Duration::from_millis(o.checkpoint_ms.into());
             loop {
@@ -1313,6 +1335,16 @@ mod tests {
     /// session. Retrying must never fire the first-send callback again.
     #[test]
     fn missing_report_repeats_the_checkpoint() {
+        check_repeat(Link::Raw, false);
+    }
+
+    #[test]
+    #[cfg(feature = "epp")]
+    fn missing_report_repeats_the_vectored_checkpoint() {
+        check_repeat(Link::Encapsulated, true);
+    }
+
+    fn check_repeat(link: Link, wrapped: bool) {
         let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
@@ -1322,13 +1354,16 @@ mod tests {
             let mut buf = [0; 256];
             let (n, remote) = peer.recv_from(&mut buf).unwrap();
             let checkpoint = buf[..n].to_vec();
-            let ([engine, session, _, _, len, cp, _], _) = parse::<7>(&checkpoint, RED).unwrap();
+            let ([engine, session, _, _, len, cp, _], _) =
+                parse::<7>(link.segment(&checkpoint).unwrap(), RED).unwrap();
             // No reply to the first checkpoint.
             let (n, source) = peer.recv_from(&mut buf).unwrap();
             assert_eq!(source, remote);
             assert_eq!(&buf[..n], checkpoint);
             peer.send_to(
-                &header(REPORT, &[engine, session, 1, cp, len, 0, 1, 0, len]),
+                &link
+                    .packet(header(REPORT, &[engine, session, 1, cp, len, 0, 1, 0, len]))
+                    .unwrap(),
                 remote,
             )
             .unwrap();
@@ -1336,12 +1371,15 @@ mod tests {
                 let (n, source) = peer.recv_from(&mut buf).unwrap();
                 assert_eq!(source, remote);
                 if buf[..n] != checkpoint {
-                    assert_eq!(&buf[..n], header(ACK, &[engine, session, 1]));
+                    assert_eq!(
+                        &buf[..n],
+                        link.packet(header(ACK, &[engine, session, 1])).unwrap()
+                    );
                     break;
                 }
             }
         });
-        let mut sender = Outduct::new(addr, 1, false, Options::default()).unwrap();
+        let mut sender = Outduct::new(addr, 1, wrapped, Options::default()).unwrap();
         let mut starts = 0;
         sender
             .transfer_started(b"block", || Availability::Open, || starts += 1)

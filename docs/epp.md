@@ -45,6 +45,50 @@ neither AOS/USLP framing nor a raw BP UDP convergence layer. A connected
 socket filters direct EPP traffic by address and port. Addresses and LTP
 engine IDs provide no cryptographic authentication. Use isolated lab links.
 
+## Event-driven packet reception
+
+On Unix, direct EPP uses one connected UDP datagram per packet.
+`Channel::send` submits the header and borrowed payload with a single
+native `writev`. LTP/EPP data uses separate EPP header, LTP header and
+payload slices including repairs and repeated checkpoints. The EPP
+framing and payload remain byte-compatible with the contiguous encoder.
+The caller retains ownership until synchronous submission returns. Errors
+and short writes fail the handoff. The non-Unix path assembles one packet
+before calling send. Neither path confers delivery or custody.
+
+`Channel::wait_readable` and `wait_readable_pair` support one owner of
+one or two sockets on Unix. A timeout or interruption returns false.
+Check timers and stop requests after waking. `Channel::drain` takes a
+reusable buffer and a limit of 1–32 datagrams, including idle packets.
+Each non-idle packet goes through size and protocol checks before the
+callback. Empty input ends the turn. The first error, including a
+rejected admission, stops the drain. Earlier callbacks remain committed.
+Set the budget no higher than the admission credits you can honor.
+
+For the cFS host packet worker set `RUST_BPNODE_RX_BUDGET` at startup.
+Invalid or out-of-range values fail startup. The default direct EPP
+budget is four packets. Explicit `BPNODE_WORKER_SLEEP_MS` keeps the
+paced single-packet direct receive policy. Protected direct contacts
+and the mixed peer also allow only one admission per induct per turn
+so a backlog cannot starve the return path. LTP defaults to 32
+datagrams and stops at the first completed admission. The mixed peer
+retains its separate `BPLTP_RX_BUDGET` for LTP. For smaller targets
+start with one and measure CPU, storage latency and ingress loss.
+
+Automatic Unix worker waits are capped at 10 ms to revisit stop and
+contact state. LTP also wakes for earlier protocol deadlines. Shared
+protected workers check the reverse path first. Errors and closed
+contacts retain pacing. No busy-wait loop, new receiver thread or
+unbounded application queue is required.
+
+Run `cargo test --locked --release --features epp,ltp --lib` for packet
+boundaries, vectored wire equivalence, idle frames, paired readiness,
+admission failure, receive limits and checkpoint replay, then
+`cargo test --locked --release --features epp,ltp --example cfs_bpnode_app`
+for the host worker tests. See the [AlmaLinux uncapped comparison](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma-readiness.md)
+for throughput and resource measurements. New work is available under
+Apache-2.0.
+
 ## Configure contacts
 
 Both compile switches default off. Build with the desired capabilities

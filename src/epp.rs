@@ -87,6 +87,53 @@ pub fn decapsulate(packet: &[u8], expected: Protocol) -> io::Result<Option<&[u8]
     Ok(Some(&packet[h..]))
 }
 
+/// Submit one datagram with a stack header and borrowed data. A short
+/// write must never be retried as a second packet.
+pub(crate) fn send_packet(
+    socket: &UdpSocket,
+    protocol: Protocol,
+    prefix: &[u8],
+    data: &[u8],
+) -> io::Result<()> {
+    let mut bytes = [0; 8];
+    let size = prefix
+        .len()
+        .checked_add(data.len())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let n = header(protocol, size, &mut bytes)?;
+    let parts = [&bytes[..n], prefix, data];
+    #[cfg(unix)]
+    let sent = {
+        use std::os::fd::AsRawFd;
+        let vectors = parts.map(|slice| libc::iovec {
+            iov_base: slice.as_ptr().cast_mut().cast(),
+            iov_len: slice.len(),
+        });
+        // SAFETY: writev reads these three live, immutable slices synchronously
+        // on a borrowed connected UDP socket. No pointers escape the call.
+        let result = unsafe { libc::writev(socket.as_raw_fd(), vectors.as_ptr(), 3) };
+        if result < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        result as usize
+    };
+    #[cfg(not(unix))]
+    let sent = {
+        let mut packet = Vec::new();
+        packet
+            .try_reserve_exact(n + size)
+            .map_err(io::Error::other)?;
+        for part in parts {
+            packet.extend_from_slice(part);
+        }
+        socket.send(&packet)?
+    };
+    if sent != n + size {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    Ok(())
+}
+
 /// A connected IPv4 UDP socket represents a single managed packet channel.
 /// Both directions share the endpoint. No port or channel ID is added on wire.
 pub struct Channel(UdpSocket);
@@ -108,11 +155,74 @@ impl Channel {
         if wire.len() > MAX_BUNDLE {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let packet = encapsulate(Protocol::Bundle, wire)?;
-        if self.0.send(&packet)? != packet.len() {
-            return Err(io::ErrorKind::WriteZero.into());
+        send_packet(&self.0, Protocol::Bundle, &[], wire)
+    }
+
+    /// Wait without consuming either channel. On timeout or interruption
+    /// return false so the owner can check its timers and shutdown signal.
+    #[cfg(unix)]
+    pub fn wait_readable_pair(
+        &self,
+        other: Option<&Self>,
+        wait: std::time::Duration,
+    ) -> io::Result<bool> {
+        use std::os::fd::AsRawFd;
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        }; 2];
+        fds[0].fd = self.0.as_raw_fd();
+        if let Some(peer) = other {
+            fds[1].fd = peer.0.as_raw_fd();
         }
-        Ok(())
+        let ms = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+        // SAFETY: poll borrows the initialized array and valid socket descriptors
+        // only until it returns. Negative descriptors are ignored.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) } < 0 {
+            let e = io::Error::last_os_error();
+            return if e.kind() == io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
+        if fds
+            .iter()
+            .any(|fd| fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0)
+        {
+            return Err(io::Error::other("EPP socket poll error"));
+        }
+        Ok(fds.iter().any(|fd| fd.revents & libc::POLLIN != 0))
+    }
+
+    /// Wait for a single channel without consuming a packet.
+    #[cfg(unix)]
+    pub fn wait_readable(&self, wait: std::time::Duration) -> io::Result<bool> {
+        self.wait_readable_pair(None, wait)
+    }
+
+    /// Handle at most 1..=32 datagrams, including idle packets, in order.
+    /// Stop on empty input or first error. Earlier admissions remain valid.
+    /// Recheck contact, local credits and shutdown between bounded turns.
+    pub fn drain(
+        &self,
+        buf: &mut [u8; MAX_BUNDLE + 9],
+        budget: usize,
+        mut admit: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<usize> {
+        if !(1..=32).contains(&budget) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut count = 0;
+        for _ in 0..budget {
+            let Some(data) = self.next(buf)? else { break };
+            if !data.is_empty() {
+                admit(data)?;
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// Poll a single packet. The spare byte detects truncated oversized UDP
@@ -122,24 +232,121 @@ impl Channel {
         buf: &mut [u8; MAX_BUNDLE + 9],
         admit: impl FnOnce(&[u8]) -> io::Result<()>,
     ) -> io::Result<bool> {
+        match self.next(buf)? {
+            Some(data) if !data.is_empty() => {
+                admit(data)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    // None is an empty socket. An empty slice denotes an EPP idle packet.
+    fn next<'a>(&self, buf: &'a mut [u8; MAX_BUNDLE + 9]) -> io::Result<Option<&'a [u8]>> {
         let n = match self.0.recv(buf) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
             other => other?,
         };
-        let Some(data) = decapsulate(&buf[..n], Protocol::Bundle)? else {
-            return Ok(false);
-        };
+        let data = decapsulate(&buf[..n], Protocol::Bundle)?.unwrap_or_default();
         if data.len() > MAX_BUNDLE {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        admit(data)?;
-        Ok(true)
+        Ok(Some(data))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    fn pair() -> (Channel, Channel) {
+        let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+        a.connect(b.local_addr().unwrap()).unwrap();
+        b.connect(a.local_addr().unwrap()).unwrap();
+        a.set_nonblocking(true).unwrap();
+        b.set_nonblocking(true).unwrap();
+        (Channel(a), Channel(b))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vectored_packets_match_reference() {
+        use std::time::Duration;
+        let (tx, rx) = pair();
+        let mut buf = [0; MAX_BUNDLE + 9];
+        for n in [1, 253, 254, 4096, MAX_BUNDLE] {
+            let wire = vec![0x5a; n];
+            tx.send(&wire).unwrap();
+            assert!(rx.wait_readable(Duration::from_secs(1)).unwrap());
+            let len = rx.0.recv(&mut buf).unwrap();
+            assert_eq!(&buf[..len], encapsulate(Protocol::Bundle, &wire).unwrap());
+            send_packet(&tx.0, Protocol::Ltp, &wire[..1], &wire[1..]).unwrap();
+            let len = rx.0.recv(&mut buf).unwrap();
+            assert_eq!(&buf[..len], encapsulate(Protocol::Ltp, &wire).unwrap());
+        }
+        assert!(tx.send(&[]).is_err());
+        assert!(tx.send(&[0; MAX_BUNDLE + 1]).is_err());
+        assert!(!rx.wait_readable(Duration::ZERO).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_receive_preserves_credits_and_errors() {
+        use std::time::Duration;
+        let (tx, rx) = pair();
+        let (_, other) = pair();
+        let mut buf = [0; MAX_BUNDLE + 9];
+        assert!(!rx
+            .wait_readable_pair(Some(&other), Duration::from_millis(1))
+            .unwrap());
+        tx.0.send(&[0xe0]).unwrap();
+        for n in 1..=3 {
+            tx.send(&[n]).unwrap();
+        }
+        for budget in [0, 33] {
+            assert!(rx.drain(&mut buf, budget, |_| panic!()).is_err());
+        }
+        assert!(other.wait_readable_pair(Some(&rx), Duration::ZERO).unwrap());
+        assert_eq!(rx.drain(&mut buf, 1, |_| panic!()).unwrap(), 0);
+        let mut seen = vec![];
+        assert_eq!(
+            rx.drain(&mut buf, 2, |data| {
+                seen.push(data[0]);
+                Ok(())
+            })
+            .unwrap(),
+            2
+        );
+        assert_eq!(seen, [1, 2]);
+        assert!(rx.wait_readable(Duration::ZERO).unwrap());
+        tx.send(&[4]).unwrap();
+        assert_eq!(
+            rx.drain(&mut buf, 32, |_| Err(io::ErrorKind::WouldBlock.into()))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(rx
+            .poll(&mut buf, |data| {
+                assert_eq!(data, [4]);
+                Ok(())
+            })
+            .unwrap());
+        assert_eq!(rx.drain(&mut buf, 32, |_| panic!()).unwrap(), 0);
+        for bad in [
+            vec![0xf1, 4, 1],
+            encapsulate(Protocol::Ltp, &[1]).unwrap(),
+            encapsulate(Protocol::Bundle, &[0; MAX_BUNDLE + 1]).unwrap(),
+        ] {
+            tx.0.send(&bad).unwrap();
+            assert_eq!(
+                rx.drain(&mut buf, 32, |_| panic!()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
     /// Exercise both header transitions and the full 32-bit field without
     /// allocating a multi-gigabyte packet.
     #[test]
