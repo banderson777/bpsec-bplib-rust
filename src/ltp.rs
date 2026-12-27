@@ -431,6 +431,163 @@ fn cancel_sender(
     Ok(())
 }
 
+/// Maximum number of simultaneously outstanding one-segment sessions.
+pub const WINDOW_MAX: usize = 16;
+
+/// Keep the test port adapter shared by serial and windowed senders.
+fn bind_sender(peer: SocketAddrV4) -> io::Result<UdpSocket> {
+    let _ = peer;
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    Ok(socket)
+}
+
+struct Pending {
+    id: u64,
+    checkpoint: u64,
+    deadline: Instant,
+    attempts: u32,
+    complete: bool,
+}
+
+impl Outduct {
+    /// Send a bounded window of single-segment blocks on one connected socket.
+    /// Frames stay borrowed until all reports validate. Errors can leave partial
+    /// delivery. A report is never an authenticated BP custody release.
+    /// Returns the number of checkpoint retransmissions across this window.
+    pub fn send_window(&mut self, frames: &[&[u8]]) -> io::Result<usize> {
+        let Self {
+            link,
+            peer,
+            engine,
+            options,
+            ..
+        } = *self;
+        if engine == 0
+            || peer.port() == 0
+            || peer.ip().is_unspecified()
+            || !(1..=WINDOW_MAX).contains(&frames.len())
+            || frames
+                .iter()
+                .any(|wire| !(1..=options.segment_bytes).contains(&wire.len()))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut sessions: Vec<Pending> = Vec::with_capacity(frames.len());
+        for _ in frames {
+            let id = random_id()?;
+            if sessions.iter().any(|s| s.id == id) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            sessions.push(Pending {
+                id,
+                checkpoint: random_id()?,
+                deadline: Instant::now(),
+                attempts: 0,
+                complete: false,
+            });
+        }
+        let socket = match self.socket.take() {
+            Some(socket) => socket,
+            None => {
+                let socket = bind_sender(peer)?;
+                socket.connect(peer)?;
+                socket.set_write_timeout(Some(Duration::from_millis(25)))?;
+                socket
+            }
+        };
+        let timeout = Duration::from_millis(options.checkpoint_ms.into());
+        let mut reply = [0; CONTROL + 1];
+        let mut repeats = 0;
+        let mut left = sessions.len();
+        while left > 0 {
+            let mut next = Instant::now() + timeout;
+            for (s, wire) in sessions.iter_mut().zip(frames) {
+                if s.complete {
+                    continue;
+                }
+                if Instant::now() >= s.deadline {
+                    if s.attempts > options.max_retries {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    let mut data = header(
+                        RED,
+                        &[engine, s.id, 1, 0, wire.len() as u64, s.checkpoint, 0],
+                    );
+                    data.extend_from_slice(wire);
+                    socket.send(&link.packet(data)?)?;
+                    repeats += usize::from(s.attempts > 0);
+                    s.attempts += 1;
+                    s.deadline = Instant::now() + timeout;
+                }
+                next = next.min(s.deadline);
+            }
+            let wait = next.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                continue;
+            }
+            socket.set_read_timeout(Some(wait))?;
+            let n = match socket.recv(&mut reply) {
+                Ok(n) if n <= CONTROL => n,
+                Ok(_) => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e),
+            };
+            let Some(raw) = link.segment(&reply[..n]) else {
+                continue;
+            };
+            if let Some(([id, session], [_])) = parse::<2>(raw, CR) {
+                if id == engine && sessions.iter().any(|s| s.id == session && !s.complete) {
+                    socket.send(&link.packet(header(CAR, &[engine, session]))?)?;
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+                continue;
+            }
+            let Some(([id, session], _)) = parse::<2>(raw, REPORT) else {
+                continue;
+            };
+            if id != engine {
+                continue;
+            }
+            let Some((s, wire)) = sessions
+                .iter_mut()
+                .zip(frames)
+                .find(|(s, _)| s.id == session)
+            else {
+                continue;
+            };
+            let Some((serial, gaps)) = missing(
+                raw,
+                engine,
+                s.id,
+                s.checkpoint,
+                wire.len(),
+                &(0..wire.len()),
+            ) else {
+                continue;
+            };
+            if !gaps.is_empty() {
+                continue;
+            }
+            socket.send(&link.packet(header(ACK, &[engine, s.id, serial]))?)?;
+            if !s.complete {
+                left -= 1;
+            }
+            s.complete = true;
+        }
+        self.socket = Some(socket);
+        Ok(repeats)
+    }
+}
+
 /// Emit each gap once. On timeout, repeat only the most recent checkpoint.
 /// A secondary checkpoint references the report that caused the repair.
 fn exchange(
@@ -459,7 +616,7 @@ fn exchange(
     let socket = if let Some(socket) = sender.socket.take() {
         socket
     } else {
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        let socket = bind_sender(peer)?;
         socket.connect(peer)?;
         socket.set_write_timeout(Some(Duration::from_millis(25)))?;
         socket

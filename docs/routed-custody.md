@@ -86,3 +86,33 @@ The `timed` and `reverse` test modes print arrival and forwarding timestamps
 and a final capacity and stall count. Use the integration repository's
 `demo/test_forward_queue.py` with both port-bound binaries to check FIFO
 order, wraparound, invalid configurations and failure with a full queue.
+
+### Concurrent single-segment sessions
+
+Set `BPLTP_TX_SESSIONS` on the mixed peer to select a window of 1–16
+sessions per LTP or LTP/EPP outduct. The default 1 retains the behavior
+above. For larger values set `BPLTP_FORWARD_SLOTS` at least as large and
+configure the neighbor's `BPLTP_RX_SESSIONS` to cover the window. Disable
+the independent lab socket reuse and ION alternate report-port options.
+The [orbital driver](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/alma-session-windows.md)
+accepts `--routed --forward-slots 16 --tx-sessions 4 --rx-sessions 4`.
+
+The forwarding worker first sends one record to confirm contact, then
+takes up to the configured width without waiting for more frames. One
+connected socket carries the window, with independent random session IDs,
+checkpoints, retry budgets and deadlines. Reports may return out of order.
+The worker acknowledges duplicate valid reports without counting them
+twice and retires the group in FIFO order after every report validates.
+Only pending sessions repeat. Cancellation or retry exhaustion fails the
+window and some frames may already have arrived. LTP cannot guarantee
+application arrival order under arbitrary packet loss. The lab checks
+actual arrival order and every signed custody release.
+
+`ltp::Outduct::send_window` borrows up to `WINDOW_MAX` nonempty blocks
+of at most `Options::segment_bytes` each. It uses a single owner, retains
+only bounded session metadata and builds one outgoing packet at a time.
+A successful call returns the number of checkpoint repeats and permits
+socket reuse. The mixed peer creates a fresh outduct per group for the
+matched C comparison. Use `transfer_started` for segmented blocks or a
+contact gate. The public API checks run with
+`cargo test --locked --features ltp,epp --test ltp_window`.

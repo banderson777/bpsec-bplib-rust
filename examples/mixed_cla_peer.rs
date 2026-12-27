@@ -290,6 +290,7 @@ fn relay_queued(
     make_outduct: impl FnOnce() -> io::Result<Link> + Send,
     count: usize,
     capacity: usize,
+    width: usize,
     timed: bool,
     capture: bool,
 ) -> io::Result<()> {
@@ -304,14 +305,47 @@ fn relay_queued(
             .name("ltp-forward".into())
             .spawn_scoped(scope, move || -> io::Result<()> {
                 let mut out = make_outduct()?;
-                for (i, wire) in jobs.into_iter().enumerate() {
-                    let start = if timed { realtime_ns()? } else { 0 };
-                    out.send(i, &wire)?;
-                    if timed {
-                        println!("forward {i} {start} {}", realtime_ns()?);
+                let mut batch = Vec::with_capacity(width);
+                let mut i = 0;
+                while let Ok(first) = jobs.recv() {
+                    batch.push(first);
+                    // Probe once, then take only work already available.
+                    while i > 0 && batch.len() < width {
+                        let Ok(frame) = jobs.try_recv() else { break };
+                        batch.push(frame);
                     }
-                    drop(wire);
-                    recycle.send(()).map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    let start = if timed { realtime_ns()? } else { 0 };
+                    if width == 1 {
+                        out.send(i, &batch[0])?;
+                    } else {
+                        let frames: Vec<_> = batch.iter().map(Vec::as_slice).collect();
+                        let Link::Sender(peer, engine, wrapped) = &out else {
+                            return Err(io::ErrorKind::InvalidInput.into());
+                        };
+                        let mut sender = ltp::Outduct::new(
+                            *peer,
+                            *engine,
+                            *wrapped,
+                            ltp::Options {
+                                segment_bytes: ltp::MAX_BLOCK,
+                                checkpoint_ms: 1000,
+                                ..Default::default()
+                            },
+                        )?;
+                        let repeats = sender.send_window(&frames)?;
+                        if timed {
+                            println!("sessions {i} {width} {} {repeats}", batch.len());
+                        }
+                    }
+                    let end = if timed { realtime_ns()? } else { 0 };
+                    for wire in batch.drain(..) {
+                        if timed {
+                            println!("forward {i} {start} {end}");
+                        }
+                        drop(wire);
+                        recycle.send(()).map_err(|_| io::ErrorKind::BrokenPipe)?;
+                        i += 1;
+                    }
                 }
                 Ok(())
             })?;
@@ -395,6 +429,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(v) if v == "0" => 0,
         _ => setting("BPLTP_FORWARD_SLOTS", 0, 64)?,
     };
+    let width = setting("BPLTP_TX_SESSIONS", 1, ltp::WINDOW_MAX)?;
+    if width > 1
+        && (width > slots
+            || env::var_os("LAB_ION_REPORT_PORT").is_some()
+            || env::var_os("LAB_LTP_REUSE").is_some_and(|v| v != "0"))
+    {
+        return Err("concurrent sessions need enough slots and a dedicated peer socket".into());
+    }
     let mut incoming = open(input, node, base, false, reverse)?;
     if slots > 0 && profile.is_none() && matches!(output.as_str(), "ltp" | "ltpepp") {
         relay_queued(
@@ -402,6 +444,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || open(output, node, base, true, reverse),
             count,
             slots,
+            width,
             timed,
             service != "relay",
         )?;
