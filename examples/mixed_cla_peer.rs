@@ -30,7 +30,7 @@ fn setting(name: &str, fallback: usize, limit: usize) -> io::Result<usize> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, name.to_owned()))
 }
 
-/// Restrict this single-threaded Linux peer to one already permitted CPU.
+/// Restrict this Linux peer and any subsequently spawned worker to one already permitted CPU.
 fn place_peer() -> io::Result<()> {
     let Some(raw) = env::var_os("BPLTP_CPU") else {
         return Ok(());
@@ -274,6 +274,81 @@ impl Link {
     }
 }
 
+/// Return the isolated peer's timestamp on the same clock as SO_TIMESTAMPNS.
+fn realtime_ns() -> io::Result<u128> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .map_err(io::Error::other)
+}
+
+/// Reserve space *before* receiving, including the active transfer in the bound.
+/// Only the forwarding thread creates and touches the LTP outduct. The inbound
+/// link can own a non-Send TLS session and stays on the original thread.
+fn relay_queued(
+    incoming: &mut Link,
+    make_outduct: impl FnOnce() -> io::Result<Link> + Send,
+    count: usize,
+    capacity: usize,
+    timed: bool,
+    capture: bool,
+) -> io::Result<()> {
+    use std::sync::mpsc::{sync_channel, TryRecvError};
+    let (submit, jobs) = sync_channel::<Vec<u8>>(capacity);
+    let (recycle, credits) = sync_channel(capacity);
+    for _ in 0..capacity {
+        recycle.send(()).unwrap();
+    }
+    thread::scope(|scope| {
+        let worker = thread::Builder::new()
+            .name("ltp-forward".into())
+            .spawn_scoped(scope, move || -> io::Result<()> {
+                let mut out = make_outduct()?;
+                for (i, wire) in jobs.into_iter().enumerate() {
+                    let start = if timed { realtime_ns()? } else { 0 };
+                    out.send(i, &wire)?;
+                    if timed {
+                        println!("forward {i} {start} {}", realtime_ns()?);
+                    }
+                    drop(wire);
+                    recycle.send(()).map_err(|_| io::ErrorKind::BrokenPipe)?;
+                }
+                Ok(())
+            })?;
+        let mut stalls = 0;
+        let received = (|| -> io::Result<()> {
+            for i in 0..count {
+                match credits.try_recv() {
+                    Ok(()) => (),
+                    Err(TryRecvError::Empty) => {
+                        stalls += 1;
+                        credits.recv().map_err(|_| io::ErrorKind::BrokenPipe)?;
+                    }
+                    Err(TryRecvError::Disconnected) => return Err(io::ErrorKind::BrokenPipe.into()),
+                }
+                let wire = incoming.receive(i)?;
+                if timed {
+                    println!("arrival {i} {}", realtime_ns()?);
+                }
+                if capture {
+                    fs::write(format!("wire-{i}"), &wire)?;
+                }
+                submit.send(wire).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            }
+            Ok(())
+        })();
+        drop(submit);
+        worker
+            .join()
+            .map_err(|_| io::Error::other("LTP worker panicked"))??;
+        received?;
+        if timed {
+            println!("queue {capacity} {stalls}");
+        }
+        Ok(())
+    })
+}
+
 /// Only the endpoint processes load a payload key. Relay bytes stay protected.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
@@ -315,13 +390,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if timed && !(11..=28).contains(&node) {
         return Err("timed relay outside orbital route".into());
     }
+    let slots = match env::var_os("BPLTP_FORWARD_SLOTS").as_deref() {
+        None => 0,
+        Some(v) if v == "0" => 0,
+        _ => setting("BPLTP_FORWARD_SLOTS", 0, 64)?,
+    };
     let mut incoming = open(input, node, base, false, reverse)?;
+    if slots > 0 && profile.is_none() && matches!(output.as_str(), "ltp" | "ltpepp") {
+        relay_queued(
+            &mut incoming,
+            || open(output, node, base, true, reverse),
+            count,
+            slots,
+            timed,
+            service != "relay",
+        )?;
+        return Ok(());
+    }
     let mut outgoing = open(output, node, base, true, reverse)?;
     for i in 0..count {
         let mut wire = incoming.receive(i)?;
         if timed {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-            println!("arrival {i} {}", now.as_nanos());
+            println!("arrival {i} {}", realtime_ns()?);
         }
         if let Some(p) = &profile {
             if node == 10 {
