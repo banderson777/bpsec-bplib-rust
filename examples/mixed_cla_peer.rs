@@ -83,9 +83,16 @@ fn ready() {
 }
 
 /// Use consecutive test IPN nodes 10 through 28, then the fixed lab receiver 50.
-fn open(mode: &str, node: u16, base: u16, active: bool) -> io::Result<Link> {
-    let next = if node == 28 { 50 } else { node + 1 };
-    let peer = if active { next } else { node - 1 };
+fn open(mode: &str, node: u16, base: u16, active: bool, reverse: bool) -> io::Result<Link> {
+    let higher = if node == 28 { 50 } else { node + 1 };
+    let next = if reverse { node - 1 } else { higher };
+    let peer = if active {
+        next
+    } else if reverse {
+        higher
+    } else {
+        node - 1
+    };
     let port = base + 2 * if active { next } else { node };
     let addr = |p| SocketAddrV4::new(Ipv4Addr::LOCALHOST, p);
     let link = match mode {
@@ -153,7 +160,7 @@ fn open(mode: &str, node: u16, base: u16, active: bool) -> io::Result<Link> {
             stream.set_write_timeout(Some(WAIT))?;
             stream.set_nodelay(true)?;
             if mode == "stcp" {
-                return Ok(if !active && node == 17 {
+                return Ok(if !active && node == (if reverse { 12 } else { 17 }) {
                     Link::Ion(stream)
                 } else {
                     Link::Stcp(stream)
@@ -303,10 +310,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if matches!(input.as_str(), "ltp" | "ltpepp") || matches!(output.as_str(), "ltp" | "ltpepp") {
         place_peer()?;
     }
-    let mut incoming = open(input, node, base, false)?;
-    let mut outgoing = open(output, node, base, true)?;
+    let reverse = service == "reverse";
+    let timed = reverse || service == "timed";
+    if timed && !(11..=28).contains(&node) {
+        return Err("timed relay outside orbital route".into());
+    }
+    let mut incoming = open(input, node, base, false, reverse)?;
+    let mut outgoing = open(output, node, base, true, reverse)?;
     for i in 0..count {
         let mut wire = incoming.receive(i)?;
+        if timed {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+            println!("arrival {i} {}", now.as_nanos());
+        }
         if let Some(p) = &profile {
             if node == 10 {
                 wire = p.protect(&wire)?;

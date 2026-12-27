@@ -123,7 +123,27 @@ pub fn encode_acceptance(
         admin_sequence,
         1,
         None,
-        false,
+        SignalProfile::Direct,
+    )
+}
+
+/// Encode a durable acceptance for an IPN route through ION. Choose dtn:none
+/// before signing so a transit node need not translate a null report-to EID.
+/// As with encode_acceptance, call only after durable receipt.
+pub fn encode_routed_acceptance(
+    relay: Ipn,
+    transfer: CustodyTransfer,
+    creation_time_ms: u64,
+    admin_sequence: u64,
+) -> Result<Vec<u8>, &'static str> {
+    encode_disposition(
+        relay,
+        transfer,
+        creation_time_ms,
+        admin_sequence,
+        1,
+        None,
+        SignalProfile::Routed,
     )
 }
 
@@ -142,7 +162,7 @@ pub fn encode_refusal(
         admin_sequence,
         0x20,
         None,
-        false,
+        SignalProfile::Direct,
     )
 }
 
@@ -163,7 +183,7 @@ pub fn encode_ccsds_signal(
         admin_sequence,
         if accepted { 1 } else { 0x20 },
         Some(destination),
-        false,
+        SignalProfile::Direct,
     )
 }
 
@@ -183,8 +203,16 @@ pub fn encode_legacy_signal(
         admin_sequence,
         if accepted { 1 } else { 0x20 },
         None,
-        true,
+        SignalProfile::Legacy,
     )
+}
+
+/// Select the CCS payload layout and null report-to form at the origin.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SignalProfile {
+    Direct,
+    Routed,
+    Legacy,
 }
 
 /// Encode one disposition. Select the format by policy, never by trial decoding.
@@ -195,13 +223,13 @@ fn encode_disposition(
     admin_sequence: u64,
     disposition: u8,
     destination: Option<Ipn>,
-    legacy: bool,
+    profile: SignalProfile,
 ) -> Result<Vec<u8>, &'static str> {
     if creation_time_ms == 0 {
         return Err("CCS encoder requires a nonzero creation timestamp");
     }
     let mut payload = vec![0x82, 13, 0xa1, disposition];
-    if !legacy {
+    if profile != SignalProfile::Legacy {
         payload.push(0x81);
     }
     payload.push(0x83);
@@ -220,7 +248,7 @@ fn encode_disposition(
     Ok(Bundle {
         destination: transfer.admin,
         source: relay,
-        report_to: Some(Ipn(0, 0)),
+        report_to: (profile != SignalProfile::Routed).then_some(Ipn(0, 0)),
         creation_time_ms,
         sequence: admin_sequence,
         lifetime_ms: ACCEPTANCE_LIFETIME_MS,

@@ -936,14 +936,14 @@ pub(crate) fn ion_previous(wire: &mut &[u8], number: u8) -> Result<(), &'static 
 }
 
 /// ION sends a single unsigned age in replicated block 4.
-pub(crate) fn ion_age(wire: &mut &[u8]) -> Result<(), &'static str> {
+pub(crate) fn ion_age(wire: &mut &[u8]) -> Result<u64, &'static str> {
     expect(wire, &[0x85, 7, 4, 1, 0])?;
     let mut data = bytes(wire)?;
-    decode_uint(&mut data, 0)?;
+    let age = decode_uint(&mut data, 0)?;
     if !data.is_empty() {
         return Err("trailing ION Bundle Age data");
     }
-    Ok(())
+    Ok(age)
 }
 
 /// Limit the new layout to the three observed metadata blocks. Type 193

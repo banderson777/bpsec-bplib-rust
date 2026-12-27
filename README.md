@@ -34,6 +34,9 @@ core Flight System (cFS). The host examples run independently of cFS.
   mixed C/Rust transfer scenarios. See the [conformance review](CONFORMANCE.md)
   for supported profiles and remaining verification work.
 
+See [routed custody](docs/routed-custody.md) for signed CCS return through ION
+and the confined 20-node orbital qualification.
+
 ## Quick start — trace a transfer and check bundle security
 
 Use a current stable Rust toolchain with Cargo and a native C compiler for

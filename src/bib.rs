@@ -205,14 +205,16 @@ pub(crate) fn verify_payload_bib_header(
     }
     // ION forwards an existing BIB #2 ahead of two mutable hop blocks.
     // Consume exactly this pair for local delivery, never a security block.
+    // The same pair occurs on routed administrative records. The primary
+    // was checked above. Never translate a report-to EID on the verifier.
+    let mut relay_age = None;
     if header == HEADER
-        && matches!(primary[3], 0 | 4)
         && required_scope == IntegrityScope::FULL
         && variant == ShaVariant::Sha512
         && payload.starts_with(&[0x85, 6])
     {
         crate::bpsec::ion_previous(&mut payload, 3)?;
-        crate::bpsec::ion_age(&mut payload)?;
+        relay_age = Some(crate::bpsec::ion_age(&mut payload)?);
         if !payload.starts_with(&[0x85, 1, 1, 0, 0]) {
             return Err("invalid ION relay payload layout");
         }
@@ -238,6 +240,9 @@ pub(crate) fn verify_payload_bib_header(
         plain.extend(payload);
     }
     let bundle = decode_signable(&plain, primary)?;
+    if matches!(primary[3], 2 | 6) && relay_age.is_some_and(|age| age >= bundle.lifetime_ms) {
+        return Err("expired relayed administrative bundle");
+    }
     let input = scoped_input(&bundle, primary, crc, required_scope, header)?;
     if key.verify_variant(variant, &input, received_mac).is_err() {
         return Err("BIB payload authentication failed");
@@ -568,6 +573,66 @@ mod tests {
         assert_eq!(verify(&sign(&aged).unwrap()).unwrap(), aged);
         age[2] = 3; // collides with the BIB
         assert!(sign(&[primary, &age, payload].concat()).is_err());
+    }
+
+    /// Transit metadata never substitutes for an authenticated CCS or primary.
+    #[test]
+    fn routed_ccs_binds_null_form_and_checks_ion_metadata() {
+        use crate::custody::{self, CustodyTransfer};
+        let source = Ipn(50, 0);
+        let transfer = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 501,
+            sequence_number: 17,
+        };
+        let key = bpsec_crypto::SoftwareCryptoProvider::full_scope_vector();
+        let plain = custody::encode_routed_acceptance(source, transfer, 500, 17).unwrap();
+        let direct = custody::encode_acceptance(source, transfer, 500, 17).unwrap();
+        assert_eq!(Bundle::decode_legacy_admin(&plain).unwrap().report_to, None);
+        assert_eq!(
+            Bundle::decode_legacy_admin(&direct).unwrap().report_to,
+            Some(Ipn(0, 0))
+        );
+        let sign = |wire: &[u8]| {
+            add_payload_bib_with_scope(wire, &key, source, IntegrityScope::FULL).unwrap()
+        };
+        let verify =
+            |wire: &[u8]| verify_payload_bib_with_scope(wire, &key, source, IntegrityScope::FULL);
+        let signed = sign(&plain);
+        let (primary, blocks, _) = split_signable_primary(&signed).unwrap();
+        let mut rest = &blocks[HEADER.len()..];
+        crate::bpsec::bytes(&mut rest).unwrap();
+        let bib = &blocks[..blocks.len() - rest.len()];
+        let previous = [0x85, 6, 3, 16, 0, 0x45, 0x82, 2, 0x82, 13, 0];
+        let age = [0x85, 7, 4, 1, 0, 0x41, 5];
+        let via = [primary, bib, &previous, &age, rest].concat();
+        assert_eq!(verify(&via).unwrap(), plain);
+        let signals = custody::decode_ccs_bundle(&plain, source, transfer.admin).unwrap();
+        assert!(custody::confirms_acceptance_at(&signals, transfer, None));
+        let other = split_signable_primary(&direct).unwrap().0;
+        assert!(verify(&[other, bib, &previous, &age, rest].concat()).is_err());
+        for bad in [&previous[..], &age[..]] {
+            assert!(verify(&[primary, bib, &previous, bad, &age, rest].concat()).is_err());
+        }
+        let expired = [0x85, 7, 4, 1, 0, 0x43, 0x19, 0xea, 0x60];
+        assert!(verify(&[primary, bib, &previous, &expired, rest].concat()).is_err());
+        assert!(verify(&[primary, bib, &previous, rest].concat()).is_err());
+        let invalid = [
+            primary.len() + bib.len() + 2,
+            primary.len() + bib.len() + 10,
+            primary.len() + bib.len() + previous.len() + 2,
+            via.len() - 2,
+            primary.len() + bib.len() - 1,
+        ];
+        for pos in invalid {
+            let mut damaged = via.clone();
+            damaged[pos] ^= 1;
+            assert!(verify(&damaged).is_err());
+        }
+        assert!(
+            verify_payload_bib_with_scope(&via, &key, Ipn(51, 0), IntegrityScope::FULL).is_err()
+        );
+        assert!(verify_payload_bib(&via, &key, source).is_err());
     }
 
     /// Exercises every defined mask and rejects a primary change under full scope.
