@@ -1,0 +1,48 @@
+# Standalone Space Packet Protocol CLA
+
+Enable the optional `spp` feature. The [library](../src/spp.rs) works without
+allocating packet storage. Use `Channel::new` to configure a direction,
+prefix the bytes returned by `header` on transmit and use `receive` to
+obtain a sequence count and a borrowed bundle slice on receive.
+
+```bash
+cargo test --locked --no-default-features --features spp --lib
+cargo build --locked --release --no-default-features --features spp --example spp_peer
+peer=target/release/examples/spp_peer
+python3 ../bpsec-bplib-integration/demo/check_spp.py --peer "$peer"
+```
+
+The channel uses the six-byte [CCSDS Space Packet Protocol primary header](https://ccsds.org/Pubs/133x0b2e2.pdf)
+and a single serialized BP bundle as its entire data field. Configure the same
+APID (0–2046) and packet type (0 telemetry, 1 telecommand) at both ends.
+Version is zero, secondary header absent, sequence flags 11 (unsegmented).
+The 16-bit length encodes data bytes minus one. The adapter accepts 1–65,536
+data bytes. The tested ION FIFO supports at most 65,536 bytes **including**
+the header, so limit the serialized bundle to 65,530 bytes with that peer.
+Account for BP headers and security blocks before choosing application sizes.
+
+Run one stream per channel. Both sides of the executable use a four-byte
+big-endian record size followed by exactly that many bytes. The size prefix
+belongs to the stream provider and stays outside the space packet.
+
+```text
+spp_peer tx APID TYPE INITIAL_SEQUENCE   bundle records -> packet records
+spp_peer rx APID TYPE INITIAL_SEQUENCE   packet records -> bundle records
+```
+
+Transmit increments the 14-bit count modulo 16,384 within the process.
+Manage restart state externally. The receiver checks the configuration and
+packet layout, but does not enforce continuity or suppress duplicates.
+Invalid records terminate the peer with nonzero status before releasing the
+bad record. The adapters leave BP parsing, CRC checks, BPSec, replay policy
+and custody to the bundle agent. They do not segment bundles, drive a radio
+or change any existing flight contact table.
+
+## AlmaLinux 10.3 results
+
+The [stream peer](../examples/spp_peer.rs) passed 18 packet round trips
+and 34 rejection cases. All five directed combinations involving Rust passed
+with four BPv7 payload sizes each, including both directions with ION.
+The [complete matrix and reproduction steps](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/spp.md)
+describe the ION provider and validation boundaries. The test used APID 123
+and type 0 with ION. Type 1 was exercised by packet vectors only.

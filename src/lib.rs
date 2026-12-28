@@ -11,6 +11,8 @@ pub mod contact;
 pub mod custody;
 #[cfg(feature = "epp")]
 pub mod epp;
+#[cfg(feature = "spp")]
+pub mod spp;
 #[path = "combined.rs"]
 pub mod experimental_combined;
 pub mod flight_ingress;

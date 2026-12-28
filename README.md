@@ -88,6 +88,7 @@ For the next step, see the [BPNode user manual](docs/user-manual.md) or the
 [Mixed C and Rust protected LTP tests](docs/ltp-interop.md) · [Lunar LTP timers, segmentation and outage tests](docs/ltp-lunar.md) and [native Rust protected LTP custody](docs/ltp-custody.md)
 
 [EPP for BP or LTP](docs/epp.md) and [LTP/UDP](docs/ltp.md) are disabled by default.
+See the [optional standalone SPP adapter and ION results](docs/spp.md).
 See the [protected C and Rust EPP test guide](docs/epp-interop.md) for mixed five-node deployments.
 For protected source, relay and MOC deployments, see [Rust EPP custody and BPSec](docs/epp-custody.md).
 See [LunaNet v5 service coverage and remaining tests](docs/lunanet-v5.md).
