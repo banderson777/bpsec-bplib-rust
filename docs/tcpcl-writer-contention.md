@@ -22,4 +22,25 @@ cargo test --offline --locked --no-default-features --features software,tcpcl --
 
 `tests::rolling_relay_survives_a_busy_writer` holds an actual SQLite writer while confirming transfer 1, checks that only its custody binding exists, releases the writer and requires transfer 2 on the original connection before returning custody acceptance. Both durable offers must exist before acceptance. The test also checks that a busy arm was observed and the queue drains. The original code at `aa7f850` with this test timed out waiting for transfer 2. The revised test passed five repeated runs and the example suite passed 74 tests with two driver-only tests ignored.
 
+## Fair TCPCL inbox admission
+
+`RUST_BPNODE_TCPCL_FAIR_INBOX=1` enables an ordered local writer queue for keyless TCPCL transit and the inbound half of native handoff retirement. Omit it or set it to `0` for the previous behavior. A TCPCL build rejects other values at ingress startup. This can help when several connected senders contend with the handoff worker for the same SQLite inbox. It is independent of the outgoing custody window and the optional `handoff-batching` build feature.
+
+### What is ordered
+
+* After receipt on the negotiated connection, a transit candidate enters the FIFO, then reads the validation time, verifies the transfer and performs the existing durable admission. The turn ends before a TCPCL acknowledgment or custody reply can be sent. Local endpoint decryption and incoming custody signal handling remain outside this turn.
+* The handoff worker first commits the outbox copy using the existing durable handoff logic. Only inbox retirement takes the same turn. A failed retirement leaves replayable work. Empty polls do not queue for a turn. The batching feature still determines the prefix size.
+* Each waiting writer occupies one thread identifier, without placing another copy of any frame in the queue. One thread cannot enter recursively. A timed-out waiter withdraws from the queue. The turn wait is bounded to ten seconds and is separate from SQLite's own busy timeout. It does not extend contact deadlines or custody timers. This only orders cooperating in-process callers. External SQLite writers, maintenance and slow storage can still cause delays. Keep the number of ingress workers within the deployment's memory and scheduling budget.
+
+The implementation factors the existing protected EPP/LTP writer arbitration into `examples/support/writer_queue.rs`. TCPCL has its own static queue. The EPP/LTP stores keep separate queues. The regression `tcpcl_transit_and_retirement_share_fifo` holds a turn, observes both kinds of worker waiting in succession, releases each turn and checks the durable outbox and drained inbox. `source_writes_stay_ordered_after_timeout` checks timeout removal, recursive refusal and FIFO order.
+
+```bash
+cargo test --offline --locked --no-default-features --features software,tcpcl,epp,ltp,handoff-batching --example cfs_bpnode_app
+RUST_BPNODE_TCPCL_FAIR_INBOX=1 cargo test --offline --locked --release --no-default-features --features software,pq,tcpcl,handoff-batching --example cfs_bpnode_app
+```
+
+### Lunar test case
+
+The camera 2 maximum suit-to-rover TCPCL confirmation time in a three-camera 30 fps UHD run without BP custody was 1,331 ms. It fell to 430 ms with the FIFO enabled. The maximum interval between camera 2 publications fell from 349.4 to 91.3 ms in those two runs. Traffic, queue conditions and host contention vary on the shared VM. No acknowledgment was simulated or accepted early. The [full experiment](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/lunar13-fps.md) records both native builds and the complete 20 and 30 fps matrix.
+
 SPDX-License-Identifier: Apache-2.0

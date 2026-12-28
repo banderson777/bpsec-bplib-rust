@@ -2666,10 +2666,38 @@ fn wait_for_worker_cycle(stop: &mpsc::Receiver<()>, mut delay: Duration) -> bool
     }
 }
 
+#[cfg(any(feature = "tcpcl", feature = "epp", feature = "ltp"))]
+#[path = "support/writer_queue.rs"]
+mod writer_queue;
+
+#[cfg(feature = "tcpcl")]
+static TCPCL_INBOX: writer_queue::WriteQueue = writer_queue::WriteQueue::new();
+
+/// Serialize only keyless TCPCL transit admission and inbox retirement.
+/// Independent stores and other processes still rely on SQLite locking.
+#[cfg(feature = "tcpcl")]
+fn fair_tcpcl_inbox() -> std::io::Result<bool> {
+    match std::env::var("RUST_BPNODE_TCPCL_FAIR_INBOX").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("0") => Ok(false),
+        Ok("1") => Ok(true),
+        _ => Err(std::io::ErrorKind::InvalidInput.into()),
+    }
+}
+
 /// Drain one handoff by default. A backlog can benefit from shared commits,
 /// but longer writer occupancy can compete with receiving time-limited traffic.
 /// Signal the senders only after a complete copy and retirement.
 fn flush_native_handoffs(input: &Store, output: &Store) -> std::io::Result<bool> {
+    #[cfg(feature = "tcpcl")]
+    if fair_tcpcl_inbox()? {
+        let count = input.flush_coordinated_handoffs(
+            output,
+            cfg!(feature = "handoff-batching"),
+            || Ok(()),
+            || TCPCL_INBOX.enter(Duration::from_secs(10)),
+        )?;
+        return Ok(count != 0);
+    }
     if cfg!(feature = "handoff-batching") {
         Ok(input.flush_ready_handoffs(output)? != 0)
     } else {
@@ -3511,6 +3539,11 @@ fn admit_tcpcl_wire(
     }
     if key.is_none() {
         if let Some(destination) = configured_transit(wire)? {
+            // All streams use the same inbox. Take a FIFO turn before reading
+            // the validation clock, release before any socket ACK or reply.
+            let _turn = fair_tcpcl_inbox()?
+                .then(|| TCPCL_INBOX.enter(Duration::from_secs(10)))
+                .transpose()?;
             let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
             if transit_custody_enabled()
                 && bpsec_bplib_rust::bpsec::custody_transfer(wire)
@@ -3861,7 +3894,7 @@ pub extern "C" fn RustBpNode_StartIngress() -> bool {
         return false;
     }
     #[cfg(feature = "tcpcl")]
-    if tcpcl_tls_context().is_err() || ingress_limits().is_err() {
+    if tcpcl_tls_context().is_err() || ingress_limits().is_err() || fair_tcpcl_inbox().is_err() {
         return false;
     }
     if tcpcl_session_bundles().is_err()
@@ -4194,6 +4227,64 @@ fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize
 #[cfg(all(test, feature = "tcpcl"))]
 mod tests {
     use super::*;
+
+    /// The TCPCL reader and handoff worker must use the same turn. The
+    /// outbox copy commits before inbox retirement, even with another turn held.
+    #[test]
+    fn tcpcl_transit_and_retirement_share_fifo() {
+        if std::env::var_os("BPNODE_FIFO_TEST_CHILD").is_none() {
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::tcpcl_transit_and_retirement_share_fifo"])
+                .env("BPNODE_FIFO_TEST_CHILD", "1")
+                .env("RUST_BPNODE_TCPCL_FAIR_INBOX", "1")
+                .env("RUST_BPNODE_RELAY_NODE", "50")
+                .env("RUST_BPNODE_ACCEPT_TRANSIT_CUSTODY", "0")
+                .env_remove("RUST_BPNODE_INDEPENDENT")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let wait_for_worker = || {
+            let limit = Instant::now() + Duration::from_secs(3);
+            while TCPCL_INBOX.depth() != 2 {
+                assert!(Instant::now() < limit, "worker bypassed the inbox queue");
+                thread::yield_now();
+            }
+        };
+        let hold = TCPCL_INBOX.enter(Duration::ZERO).unwrap();
+        let wire = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"fair transit",
+        }
+        .encode_with_crc32c();
+        let reader = thread::spawn(move || {
+            let inbox = Store::open(":memory:".as_ref()).unwrap();
+            admit_tcpcl_wire(&inbox, &wire, None, None, "ipn:20.0", "ipn:10.0", &mut None).unwrap();
+            let frame = inbox.oldest().unwrap().unwrap();
+            inbox.stage_transit_handoff(&frame).unwrap();
+            (inbox, frame)
+        });
+        wait_for_worker();
+        drop(hold);
+        let (inbox, frame) = reader.join().unwrap();
+        let hold = TCPCL_INBOX.enter(Duration::ZERO).unwrap();
+        let worker = thread::spawn(move || {
+            let output = Store::open(":memory:".as_ref()).unwrap();
+            assert!(flush_native_handoffs(&inbox, &output).unwrap());
+            assert!(output.is_pending(&frame).unwrap());
+            assert!(!flush_native_handoffs(&inbox, &output).unwrap());
+        });
+        wait_for_worker();
+        drop(hold);
+        worker.join().unwrap();
+        assert_eq!(TCPCL_INBOX.depth(), 0);
+    }
 
     /// Both builds deliver the same two items and report an empty pass once
     /// drained. Only the opt-in worker is allowed to coalesce them.

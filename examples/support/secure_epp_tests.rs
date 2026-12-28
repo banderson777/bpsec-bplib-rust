@@ -665,7 +665,7 @@ fn source_writes_stay_ordered_after_timeout() {
                 tx.send(n).unwrap();
             });
             let until = Instant::now() + Duration::from_secs(3);
-            while gate.turns.lock().unwrap().len() != n + 1 {
+            while gate.depth() != n + 1 {
                 assert!(Instant::now() < until);
                 thread::yield_now();
             }
@@ -674,7 +674,7 @@ fn source_writes_stay_ordered_after_timeout() {
         drop(tx);
         assert_eq!(rx.iter().collect::<Vec<_>>(), [1, 2]);
     });
-    assert!(gate.turns.lock().unwrap().is_empty());
+    assert_eq!(gate.depth(), 0);
 }
 
 /// A fresh in-memory connection starts at one. Reuse preserves the sequence,
