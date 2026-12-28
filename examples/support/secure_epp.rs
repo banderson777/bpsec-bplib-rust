@@ -230,7 +230,7 @@ pub(super) fn validate() -> io::Result<()> {
             refused_interval(p.role)?;
             native_packet::ltp_options()?;
         }
-    } else if env::var("RUST_BPNODE_EPP").as_deref() != Ok("1")
+    } else if (!spp_requested() && env::var("RUST_BPNODE_EPP").as_deref() != Ok("1"))
         || ["ENGINE_ID", "PEER_ID", "PEER_IP"]
             .iter()
             .any(|n| env::var_os(format!("RUST_BPNODE_LTP_{n}")).is_some())
@@ -1636,7 +1636,7 @@ fn data_induct(
     #[cfg(feature = "epp")]
     {
         let link = if relay {
-            std::sync::Arc::new(Channel::open(local, peer)?)
+            std::sync::Arc::new(native_packet::open_direct(1, local, peer)?)
         } else {
             native_packet::channel()?
         };
@@ -1755,6 +1755,9 @@ fn start_induct(
             failed = true;
             let Some(now) = dtn_now_ms() else { continue };
             failed = false;
+            if spp_requested() && !contact_open(PRIMARY_CONTACT) {
+                continue;
+            }
             if let Some((primary, mac, output)) = &mut returning {
                 if let Err(e) = primary.poll(budget, |wire| {
                     let _lease = Budget::node()?.reserve(3 * wire.len() + 512)?;
@@ -1765,6 +1768,9 @@ fn start_induct(
                     failed = true;
                     eprintln!("packet custody response: {e}")
                 }
+            }
+            if spp_requested() && p.role == Role::Relay && !contact_open(2) {
+                continue;
             }
             if let Some((channel, tx, inbox, secret)) = &mut incoming {
                 if let Err(e) = channel.poll(budget, |wire| {

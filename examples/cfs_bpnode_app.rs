@@ -268,7 +268,7 @@ pub unsafe extern "C" fn RustBpNode_AdmitWithIdentity(
         max_wire
     };
     #[cfg(feature = "epp")]
-    let max_wire = if std::env::var_os("RUST_BPNODE_EPP").is_some() {
+    let max_wire = if spp_requested() || std::env::var_os("RUST_BPNODE_EPP").is_some() {
         bpsec_bplib_rust::epp::MAX_BUNDLE
     } else {
         max_wire
@@ -672,6 +672,13 @@ mod events;
 // The cFE ABI still exposes contact configuration when no CGR senders exist.
 #[cfg_attr(not(feature = "tcpcl"), allow(dead_code))]
 mod native_routes;
+#[cfg(all(feature = "spp", feature = "epp"))]
+#[path = "support/spp_contacts.rs"]
+mod spp_contacts;
+
+fn spp_requested() -> bool {
+    std::env::var_os("RUST_BPNODE_SPP_CONTACTS").is_some()
+}
 
 /// Return the provisioned contact mask, or zero on a configuration error.
 #[no_mangle]
@@ -1217,6 +1224,21 @@ fn custody_reply(
     accepted: bool,
 ) -> std::io::Result<Vec<u8>> {
     use bpsec_bplib_rust::custody::{encode_ccsds_signal, encode_legacy_signal};
+    #[cfg(all(feature = "spp", feature = "epp"))]
+    if spp_contacts::routed() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // The primary count is independent of the full custody sequence in the payload.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        return bpsec_bplib_rust::custody::encode_routed_ccsds_signal(
+            local,
+            transfer,
+            destination,
+            now,
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            accepted,
+        )
+        .map_err(std::io::Error::other);
+    }
     if legacy_ccs()? == Some(transfer.admin) {
         encode_legacy_signal(local, transfer, now, sequence, accepted)
     } else {
@@ -2655,6 +2677,13 @@ pub extern "C" fn RustBpNode_PacketRoute(local: u64, destination: u64) -> bool {
 /// Only these transport settings are meaningful without a custody role.
 /// An orphan key, misspelled role or missing feature must never select plaintext.
 fn packet_mode() -> Result<bool, ()> {
+    if spp_requested()
+        && (!cfg!(all(feature = "spp", feature = "epp"))
+            || std::env::var_os("RUST_BPNODE_EPP").is_some()
+            || !protected_packet())
+    {
+        return Err(());
+    }
     let epp = match std::env::var("RUST_BPNODE_EPP") {
         Ok(v) if v == "1" && cfg!(feature = "epp") => true,
         Err(std::env::VarError::NotPresent) => false,
@@ -2714,7 +2743,7 @@ fn packet_mode() -> Result<bool, ()> {
         #[cfg(any(feature = "ltp", feature = "epp"))]
         secure_epp::validate().map_err(|e| eprintln!("BPNode packet security: {e}"))?;
     }
-    Ok(epp)
+    Ok(epp || spp_requested())
 }
 
 /// Disallow a silent downgrade from TCPCL security or routing to plaintext UDP.

@@ -187,6 +187,28 @@ pub fn encode_ccsds_signal(
     )
 }
 
+/// Encode for a transit node that canonicalizes the null report-to EID.
+/// Choose dtn:none before computing the BIB. Use a 32-bit administrative
+/// count to preserve the signed primary across ION serialization.
+pub fn encode_routed_ccsds_signal(
+    relay: Ipn,
+    transfer: CustodyTransfer,
+    destination: Ipn,
+    creation_time_ms: u64,
+    admin_sequence: u32,
+    accepted: bool,
+) -> Result<Vec<u8>, &'static str> {
+    encode_disposition(
+        relay,
+        transfer,
+        creation_time_ms,
+        u64::from(admin_sequence),
+        if accepted { 1 } else { 0x20 },
+        Some(destination),
+        SignalProfile::Routed,
+    )
+}
+
 /// Historical direct triple for an explicitly configured numeric-stream peer.
 /// BSID zero cannot be represented safely by this compatibility profile.
 pub fn encode_legacy_signal(

@@ -291,6 +291,12 @@ fn read_plan(path: &std::path::Path) -> io::Result<String> {
 }
 /// Load the table before registering cFE contacts or starting network workers.
 pub fn load() -> io::Result<u32> {
+    if let Some(_path) = std::env::var_os("RUST_BPNODE_SPP_CONTACTS") {
+        #[cfg(all(feature = "spp", feature = "epp"))]
+        return super::spp_contacts::load(_path);
+        #[cfg(not(all(feature = "spp", feature = "epp")))]
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let mut guard = ACTIVE.write().unwrap_or_else(|e| e.into_inner());
     if let Some(routes) = guard.as_ref() {
         return Ok(routes.mask());

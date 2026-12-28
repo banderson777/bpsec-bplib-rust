@@ -101,7 +101,10 @@ pub(crate) fn send_packet(
         .checked_add(data.len())
         .ok_or(io::ErrorKind::InvalidInput)?;
     let n = header(protocol, size, &mut bytes)?;
-    let parts = [&bytes[..n], prefix, data];
+    send_slices(socket, [&bytes[..n], prefix, data], n + size)
+}
+
+fn send_slices(socket: &UdpSocket, parts: [&[u8]; 3], expected: usize) -> io::Result<()> {
     #[cfg(unix)]
     let sent = {
         use std::os::fd::AsRawFd;
@@ -121,14 +124,14 @@ pub(crate) fn send_packet(
     let sent = {
         let mut packet = Vec::new();
         packet
-            .try_reserve_exact(n + size)
+            .try_reserve_exact(expected)
             .map_err(io::Error::other)?;
         for part in parts {
             packet.extend_from_slice(part);
         }
         socket.send(&packet)?
     };
-    if sent != n + size {
+    if sent != expected {
         return Err(io::ErrorKind::WriteZero.into());
     }
     Ok(())
@@ -136,7 +139,10 @@ pub(crate) fn send_packet(
 
 /// A connected IPv4 UDP socket represents a single managed packet channel.
 /// Both directions share the endpoint. No port or channel ID is added on wire.
-pub struct Channel(UdpSocket);
+pub struct Channel(
+    UdpSocket,
+    #[cfg(feature = "spp")] Option<(crate::spp::Channel, std::sync::Mutex<u16>)>,
+);
 
 impl Channel {
     /// Bind one local endpoint and accept packets from the selected neighbor.
@@ -147,13 +153,43 @@ impl Channel {
         let socket = UdpSocket::bind(local)?;
         socket.connect(peer)?;
         socket.set_nonblocking(true)?;
-        Ok(Self(socket))
+        Ok(Self::direct(socket))
+    }
+
+    fn direct(socket: UdpSocket) -> Self {
+        Self(
+            socket,
+            #[cfg(feature = "spp")]
+            None,
+        )
+    }
+
+    /// Use only managed SPP framing on this connected packet service.
+    #[cfg(feature = "spp")]
+    pub fn open_spp(
+        local: SocketAddrV4,
+        peer: SocketAddrV4,
+        channel: crate::spp::Channel,
+    ) -> io::Result<Self> {
+        let mut link = Self::open(local, peer)?;
+        link.1 = Some((channel, std::sync::Mutex::new(0)));
+        Ok(link)
     }
 
     /// Submit one complete BP bundle within the native mission limit.
     pub fn send(&self, wire: &[u8]) -> io::Result<()> {
         if wire.len() > MAX_BUNDLE {
             return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(feature = "spp")]
+        if let Some((channel, seq)) = &self.1 {
+            let mut count = seq.lock().map_err(|_| io::Error::other("SPP counter"))?;
+            let header = channel
+                .header(*count, wire.len())
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            send_slices(&self.0, [&header, &[], wire], header.len() + wire.len())?;
+            *count = (*count + 1) & 16383;
+            return Ok(());
         }
         send_packet(&self.0, Protocol::Bundle, &[], wire)
     }
@@ -247,6 +283,14 @@ impl Channel {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
             other => other?,
         };
+        #[cfg(feature = "spp")]
+        if let Some((channel, _)) = &self.1 {
+            let (_, body) = channel
+                .receive(&buf[..n])
+                .filter(|(_, b)| b.len() <= MAX_BUNDLE)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            return Ok(Some(body));
+        }
         let data = decapsulate(&buf[..n], Protocol::Bundle)?.unwrap_or_default();
         if data.len() > MAX_BUNDLE {
             return Err(io::ErrorKind::InvalidData.into());
@@ -266,7 +310,37 @@ mod tests {
         b.connect(a.local_addr().unwrap()).unwrap();
         a.set_nonblocking(true).unwrap();
         b.set_nonblocking(true).unwrap();
-        (Channel(a), Channel(b))
+        (Channel::direct(a), Channel::direct(b))
+    }
+
+    #[cfg(all(unix, feature = "spp"))]
+    #[test]
+    fn spp_contact_rejects_wrong_channel_and_epp() {
+        let (mut tx, mut rx) = pair();
+        let channel = crate::spp::Channel::new(123, 0).unwrap();
+        for link in [&mut tx, &mut rx] {
+            link.1 = Some((channel, std::sync::Mutex::new(16383)));
+        }
+        let mut buf = [0; MAX_BUNDLE + 9];
+        for seq in [16383, 0] {
+            tx.send(b"adu").unwrap();
+            let n = rx.0.recv(&mut buf).unwrap();
+            assert_eq!(channel.receive(&buf[..n]), Some((seq, &b"adu"[..])));
+        }
+        for malformed in [
+            vec![0, 124, 192, 0, 0, 0, 1],
+            encapsulate(Protocol::Bundle, b"x").unwrap(),
+        ] {
+            tx.0.send(&malformed).unwrap();
+            assert!(rx.poll(&mut buf, |_| panic!("bad handoff")).is_err());
+        }
+        tx.send(b"ok").unwrap();
+        assert!(rx
+            .poll(&mut buf, |wire| {
+                assert_eq!(wire, b"ok");
+                Ok(())
+            })
+            .unwrap());
     }
 
     #[cfg(unix)]

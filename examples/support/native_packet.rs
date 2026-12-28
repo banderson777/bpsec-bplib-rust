@@ -11,6 +11,22 @@ use bpsec_bplib_rust::ltp;
 use std::sync::{Arc, Weak};
 use std::{io, net::SocketAddrV4};
 
+/// Both directions must share the same framing and connected peer.
+#[cfg(feature = "epp")]
+pub(super) fn open_direct(
+    _id: usize,
+    local: SocketAddrV4,
+    peer: SocketAddrV4,
+) -> io::Result<epp::Channel> {
+    if spp_requested() {
+        #[cfg(feature = "spp")]
+        return epp::Channel::open_spp(local, peer, spp_contacts::get(_id, local, peer)?);
+        #[cfg(not(feature = "spp"))]
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    epp::Channel::open(local, peer)
+}
+
 /// Direct EPP has a single bidirectional packet channel. Keep the socket
 /// alive until both worker owners stop. Reconfiguration requires a restart.
 #[cfg(feature = "epp")]
@@ -26,7 +42,8 @@ pub(super) fn channel() -> io::Result<Arc<epp::Channel>> {
             .parse::<SocketAddrV4>()
             .map_err(io::Error::other)
     };
-    let link = Arc::new(epp::Channel::open(
+    let link = Arc::new(open_direct(
+        0,
         endpoint("RUST_BPNODE_LISTEN")?,
         endpoint("RUST_BPNODE_PEER")?,
     )?);

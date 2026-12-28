@@ -46,3 +46,40 @@ with four BPv7 payload sizes each, including both directions with ION.
 The [complete matrix and reproduction steps](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/spp.md)
 describe the ION provider and validation boundaries. The test used APID 123
 and type 0 with ION. Type 1 was exercised by packet vectors only.
+
+## Native cFE contacts
+
+The flight adapter shares the connected UDP packet service and bounded
+direct workers with EPP. Select `BPNODE_SPP=1` in
+[Makefile.cfs](../examples/Makefile.cfs). This compiles both framing
+implementations. Setting `RUST_BPNODE_SPP_CONTACTS` selects SPP alone.
+Leave `RUST_BPNODE_EPP` unset. Explicit EPP framing, LTP options and
+a stream routing table conflict with this packet profile.
+
+The [contact loader](../examples/support/spp_contacts.rs) reads a private
+file of at most 4,096 bytes. Rows give contact ID, local IPv4 socket, peer
+IPv4 socket, APID, packet type and optional `ion` on the return link.
+For example, the tested ipn:40 relay used these bindings.
+
+```text
+0 127.0.0.1:36115 127.0.0.1:36105 123 0
+1 127.0.0.1:36104 127.0.0.1:36114 123 0 ion
+```
+
+Contact 0 is the primary service. Relays require contact 1 for the upstream
+link. The table provisions the native cFE Contacts mask. The primary enables
+forwarding and the upstream bit gates relay offers and replies. Use the
+existing direct security settings `RUST_BPNODE_EPP_ROLE`, key files and
+custodian IDs. Set LISTEN and PEER and, on relays, EPP_UPSTREAM_LISTEN and
+EPP_UPSTREAM_PEER under the RUST_BPNODE_ prefix to match the table exactly.
+Mismatches, duplicate IDs, idle APID and missing roles fail startup.
+Restart to replace socket bindings. Each channel resets its unsegmented
+14-bit count on open. Maximum serialized BP length is 17,000 bytes.
+
+The optional `ion` profile chooses dtn:none and a process-local 32-bit
+administrative count **before** full-scope BIB signing. ION preserves these
+primary fields when forwarding. The full custody sequence and durable
+receipt identity remain independent. Use a reliable DTN clock on restart.
+The [AlmaLinux five-node test](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/spp-flight.md)
+uses C nodes 10 and 20, forwarding-only ION 30, Rust 40 and the live
+C COSMOS MOC 50. Only endpoints receive payload keys.
