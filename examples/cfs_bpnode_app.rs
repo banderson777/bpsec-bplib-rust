@@ -1877,6 +1877,10 @@ fn send_connected_frame(
             .map_err(|_| io::Error::other("exchange clock poisoned"))? = deadline;
         Ok(deadline)
     };
+    // A failed BEGIN IMMEDIATE has not armed or transmitted the subject.
+    // Give a rolling relay up to two further turns on this connection, servicing
+    // readable duplex traffic between attempts. Never move the contact deadline.
+    let mut writer_retries = 0;
     'send: loop {
         if let Some(w) = rolling {
             if w.stopping.load(Ordering::Acquire) || !contact_open(contact) {
@@ -1969,10 +1973,41 @@ fn send_connected_frame(
                     if e.kind() == io::ErrorKind::WouldBlock
                         && !outstanding.borrow().is_empty() =>
                 {
-                    break
+                    // Preserve the drain behavior of fixed batches, local
+                    // encryption, and routed contacts with dispatch claims.
+                    let Some(probe) = probe.as_ref() else { break };
+                    if writer_retries >= 2
+                        || transit.is_none()
+                        || !claims.is_empty()
+                        || native_routes::active().is_some()
+                    {
+                        break;
+                    }
+                    let left =
+                        renew(Instant::now() + timeout)?.saturating_duration_since(Instant::now());
+                    if left <= Duration::from_millis(1) {
+                        break;
+                    }
+                    if session.buffered() || wait_duplex(probe, Duration::from_millis(1))? {
+                        trace_tcpcl("arm_duplex", || {
+                            duplex.receive_with_commit(&mut session.stream(), &local, &mut commit)
+                        })?;
+                    }
+                    if refused.get()
+                        || !replies.borrow().is_empty()
+                        || outstanding.borrow().is_empty()
+                        || !store.is_pending(frame)?
+                    {
+                        break;
+                    }
+                    writer_retries += 1;
+                    // Rebuild the transit image and recheck all deadlines and
+                    // authorization. No write may precede a successful commit.
+                    continue 'send;
                 }
                 other => other?,
             };
+            writer_retries = 0;
             if rolling.is_some() {
                 offer.claim = claims.pop();
             }
@@ -5520,6 +5555,133 @@ mod tests {
         ] {
             assert!(parse(slots, ms).is_err());
         }
+    }
+
+    /// Pin the writer across the first transfer ACK. A rolling relay must retry
+    /// the second durable admission before the peer accepts the first offer.
+    #[cfg(feature = "tcpcl")]
+    #[test]
+    fn rolling_relay_survives_a_busy_writer() {
+        use bpsec_bplib_rust::{
+            custody::{encode_acceptance, CustodyTransfer},
+            tcpcl::{
+                handshake, receive_bundle, receive_bundle_with_commit, send_bundle, SessionInit,
+            },
+        };
+        use std::net::{TcpListener, TcpStream};
+
+        if std::env::var_os("BPNODE_WRITER_CHILD").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::rolling_relay_survives_a_busy_writer",
+                    "--nocapture",
+                ])
+                .env("BPNODE_WRITER_CHILD", "1")
+                .env("RUST_BPNODE_RELAY_NODE", "43")
+                .env("RUST_BPNODE_TCPCL_TRACE", "1")
+                .output()
+                .unwrap();
+            let trace = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                result.status.success() && trace.contains("TCPCL_TIME arm error"),
+                "{result:?}"
+            );
+            assert_eq!(trace.matches("TCPCL_TIME arm ok").count(), 2);
+            assert_eq!(trace.matches("TCPCL_TIME egress_negotiate ok").count(), 1);
+            return;
+        }
+        let now = dtn_now_ms().unwrap();
+        let path = std::env::temp_dir().join(format!("arm-{}-{now}.db", std::process::id()));
+        let db = path.clone();
+        let store = Store::open(&path).unwrap();
+        let transfer = |n| CustodyTransfer {
+            admin: Ipn(42, 0),
+            sequence_id: 7,
+            sequence_number: n,
+        };
+        let frames = [0, 1].map(|n| {
+            let wire = Bundle {
+                source: Ipn(41, 1),
+                destination: Ipn(43, 1),
+                report_to: Some(Ipn(0, 0)),
+                creation_time_ms: now,
+                sequence: n,
+                lifetime_ms: 60000,
+                payload: b"writer contention",
+            }
+            .encode_with_custody_crc32c(transfer(n));
+            let frame = incoming_frame(&wire);
+            store.accept(&frame).unwrap();
+            frame
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            let lock = rusqlite::Connection::open(db).unwrap();
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let local = SessionInit {
+                keepalive_seconds: 0,
+                segment_mru: 65536,
+                transfer_mru: 65536,
+                node_id: "ipn:43.0".into(),
+            };
+            let remote = handshake(&mut socket, false, &local).unwrap();
+            let (id, _) = receive_bundle_with_commit(&mut socket, &local, 65536, |_| {
+                lock.execute_batch("BEGIN IMMEDIATE")
+                    .map_err(std::io::Error::other)
+            })
+            .unwrap();
+            assert_eq!(id, 1);
+            thread::sleep(Duration::from_millis(40));
+            assert_eq!(
+                lock.query_row("SELECT count(*) FROM custody_retry", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+            lock.execute_batch("ROLLBACK").unwrap();
+            let (id, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
+            assert_eq!(id, 2);
+            assert_eq!(
+                bpsec_bplib_rust::bpsec::custody_transfer(&wire).unwrap(),
+                Some(transfer(1))
+            );
+            assert_eq!(
+                lock.query_row("SELECT count(*) FROM custody_retry", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                2
+            );
+            for n in 0..2 {
+                let ccs = encode_acceptance(Ipn(43, 0), transfer(n), now, n + 1).unwrap();
+                send_bundle(&mut socket, &remote, n + 1, 4096, &ccs).unwrap();
+            }
+            socket.shutdown(std::net::Shutdown::Write).unwrap();
+        });
+        let policy = RollingWindow::parse(Some(2), None, Default::default()).unwrap();
+        let result = send_connected_frame(
+            &store,
+            &frames[0],
+            TcpStream::connect(addr).unwrap(),
+            Duration::from_secs(3),
+            "ipn:42.0",
+            "ipn:43.0",
+            None,
+            1,
+            None,
+            PRIMARY_CONTACT,
+            None,
+            policy.as_ref(),
+        );
+        peer.join().unwrap();
+        result.unwrap();
+        assert!(frames.iter().all(|frame| !store.is_pending(frame).unwrap()));
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// Hold the first acceptance while returning later ones. An unrelated
