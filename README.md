@@ -18,6 +18,9 @@ third-party components retain their own authorship, licenses and notices.
 [Review NPR 7150.2D evidence, line coverage, scoped MC/DC, complexity and traceability](docs/npr7150/README.md).
 On a provisioned AlmaLinux host, run `bash docs/npr7150/qualify.sh /var/tmp/rust-next`
 from a fresh checkout to produce new measurements in a separate directory.
+The [fault tests](docs/npr7150/README.md#automated-interruption-and-storage-tests)
+exercise LTP contact interruptions, lost data and reports, and SQLite rollback
+and recovery. The qualification driver also runs each case three times in isolation.
 The Class A/B views are engineering review aids. Mission approval remains open.
 
 `bpsec-bplib-rust` is a Rust implementation of selected Bundle Protocol

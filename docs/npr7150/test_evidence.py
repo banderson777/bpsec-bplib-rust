@@ -59,6 +59,8 @@ class EvidenceTests(unittest.TestCase):
             ('traces','test_source','src/lib.rs:1'),
             ('traces','behavior',''),
             ('tests','result','ignored'),
+            ('faults','LTP15','0'),
+            ('faults','DB20','0'),
             ('mcdc_vectors','result','1'),
             ('complexity','disposition','screened'),
             ('coverage','covered','999999'),

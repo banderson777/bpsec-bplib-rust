@@ -26,3 +26,4 @@ cargo test --offline --locked --features epp,ltp,spp,pq --lib --example cfs_bpno
 python3 "$here/mcdc.py" "$out"
 bash "$here/extra.sh" "$out"
 bash "$here/analyze.sh" "$out"
+python3 "$here/faults.py" "$out"

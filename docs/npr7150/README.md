@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Rust evidence for NASA NPR 7150.2D
 
-**Review status on 29 December 2026 — engineering evidence only.** The package covers Rust commit [202324b](https://github.com/banderson777/bpsec-bplib-rust/tree/202324b1df850c4f39c24ba95688a6c6d66d989d) on AlmaLinux 10.3. It makes no determination of software class, safety criticality, tailoring, acceptance, flight readiness or NASA approval. A process requirement cannot be closed solely by a passing implementation test.
+**Review status on 29 December 2026 — engineering evidence only.** The package covers Rust commit [bb038fd](https://github.com/banderson777/bpsec-bplib-rust/tree/bb038fd8e622f50d891e6eb9fc03da674f4c8141) on AlmaLinux 10.3. It makes no determination of software class, safety criticality, tailoring, acceptance, flight readiness or NASA approval. A process requirement cannot be closed solely by a passing implementation test.
 
 Start with [the 100-row mapping](matrix.csv). Filter the class columns only after assigning the system and subsystem under review. Follow the space-separated record keys into the [evidence index](records.csv). Inspect [selected trace links](traces.csv) and [test results](tests.csv) by package, target and test name. Records that start with `source/` refer to paths inside the tested source archive. Preserve the frozen evidence. Put project decisions, justifications and signed approval references into a controlled working copy of the mapping.
 
@@ -26,11 +26,11 @@ We compared the set of 100 distinct Appendix C identifiers with the bracketed SW
 
 The [baseline](baseline.json) pins the tested source, lockfile, features and archive. The [environment](toolchain.txt) records Rust 1.100.1, AlmaLinux 10.3 x86-64, OpenSSL 3.5.10, SELinux enforcing and kernel FIPS mode enabled. The account was unconfined_t. This is a host CPU test build. The FIPS flag provides no assurance that every provider or operation was validated. GPU, physical token, confined flight execution and production hardware were outside this test.
 
-* Two standard workspace runs from a fresh archive each passed **333 distinct tests** with five ignored. A separate LLVM-instrumented build returned the same named outcomes and multiplicities. [Runs](runs.csv) count 338 successful events per standard run because five nested invocations repeat a name. Three documentation tests and 34 minimal library tests passed separately. See the [test ledger](tests.csv), [20 changes](changes.csv) and [84 resolved dependencies](dependencies.csv). The latter includes three local packages and omits system dependencies.
-* [Clippy](clippy.csv) found no diagnostics in the final run with warnings denied. A preliminary build failed on three redundant Boolean returns in worker startup. Those were simplified before testing this source revision. The BPK1 regression, key policy and TLS identity controls remain in the suite.
+* Two standard workspace runs from a fresh archive each passed **341 distinct tests** with five ignored. A separate LLVM-instrumented build returned the same named outcomes and multiplicities. [Runs](runs.csv) count 346 successful events per standard run because five nested invocations repeat a name. Three documentation tests and 34 minimal library tests passed separately. See the [test ledger](tests.csv), [20 changes](changes.csv) and [84 resolved dependencies](dependencies.csv). The latter includes three local packages and omits system dependencies.
+* [Clippy](clippy.csv) found no diagnostics in the final run with warnings denied. The BPK1 regression, key policy and TLS identity controls remain in the suite.
 * The ignored tests require HDTN, migration, constellation and mixed EPP drivers. [Previous driver testing](https://github.com/banderson777/bpsec-bplib-integration/blob/252da1840aa160edae7e3086ee9cd2a11ebf9c61/docs/alma-packet-qualification.md), [41 Rust routes](routes.csv) from the earlier [114-case matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/b8137bb016b171442178a053588df37739d9ba41/docs/alma-tcpcl-latency.md) and [mutual TLS controls](mtls.txt) are historical context. None of these external drivers or routes are credited as fresh runs against this revision.
 
-## Receiver and transmission changes
+## Earlier receiver and transmission changes
 
 The [previous screen](https://github.com/banderson777/bpsec-bplib-rust/blob/e5d4126/docs/npr7150/complexity.csv) and this run use the same counting rules. Scores belong to individual bodies. The smaller entry points delegate work, and their scores do not describe the aggregate path.
 
@@ -43,16 +43,59 @@ The [previous screen](https://github.com/banderson777/bpsec-bplib-rust/blob/e5d4
 
 The LTP induct validates the packet before reserving a bounded session. Overflow checks include an offset at the block ceiling and u64::MAX. Replayed checkpoints may reproduce reports but cannot readmit data. Report retries retain the original deadlines. The native contact worker owns mutable reply and custody state directly. It commits a custody offer before writing, checks the active route at first write and releases the payload lease before refill. A transmission ACK alone cannot retire a custodial offer. Existing regressions cover redial, busy writers, interrupted contacts, identity validation, refusal and recovery.
 
-The new [TCPCL contact module](https://github.com/banderson777/bpsec-bplib-rust/blob/202324b/examples/support/transmission.rs) and [worker startup module](https://github.com/banderson777/bpsec-bplib-rust/blob/202324b/examples/support/egress.rs) have no screened body above 15. Check the complete ranked inventory before allocating safety-critical functionality. Remaining LTP scores include exchange_block (53), send_window (50) and report accumulation in add (31).
+The [TCPCL contact module](https://github.com/banderson777/bpsec-bplib-rust/blob/bb038fd/examples/support/transmission.rs) and [worker startup module](https://github.com/banderson777/bpsec-bplib-rust/blob/bb038fd/examples/support/egress.rs) have no screened body above 15. Check the complete ranked inventory before allocating safety-critical functionality.
+
+## LTP sending and report processing
+
+The [sender](https://github.com/banderson777/bpsec-bplib-rust/blob/bb038fd/src/ltp.rs) now separates checkpoint and repair cycles from socket ownership, per-session scheduling and report validation. The [prior screen](https://github.com/banderson777/bpsec-bplib-rust/blob/d4accc1/docs/npr7150/complexity.csv) used the same source counting rules. The table compares individual function bodies, including the entry points after delegation.
+
+| Function | Prior score | Current score | Work separated |
+|---|---:|---:|---|
+| exchange_block | 53 | 7 | Segment emission, one-shot start callback, gate, retry and cancellation |
+| Outduct::send_window | 50 | 6 | Framing, independent deadlines, pending sessions and report dispatch |
+| Reports::add | 31 | 6 | Identity, bounds, claim decoding and scope merging |
+
+All 136 bodies screened in src/ltp.rs score at most 15. The highest score is in cancel_sender. The [line inventory](coverage.csv) shows 1,195 of 1,456 mapped LTP lines hit (82.07%), up from 1,037 of 1,314 (78.92%). Both the code and the tests changed. The score of a wrapper alone cannot establish the complexity of the entire path. A successful send returns the connected socket for reuse after clearing the traffic mark. Errors during the exchange discard that socket. The default checkpoint interval remains one second. A declared pause suspends the serial timer. Unanswered windows retry individual checkpoints. None of the LTP reports authorizes a BP custody release.
+
+**NC-04.** Previously a report bearing the current checkpoint and the previous repair trigger's serial could contribute a partial scope before the serial was rejected. A later report covering the complementary range could then make the block appear complete. The sender now checks the serial against the trigger before decoding claims or changing accumulated state. In the 12-byte regression, the valid second half alone must remain partial. Only a fresh first half completes the report.
+
+We also ran a negative control on AlmaLinux using a disposable copy of d4accc1. We appended only the LTP15 test, adapting it to the old six-argument add method and applying the caller’s serial filter after add returned. That version failed the assertion that the second scope was partial. The committed regression passed on bb038fd. This intentional failure is separate from the qualification counts.
+
+### Automated interruption and storage tests
+
+The [LTP unit tests](https://github.com/banderson777/bpsec-bplib-rust/blob/bb038fd/src/ltp.rs#L2671) and [integration tests](https://github.com/banderson777/bpsec-bplib-rust/blob/bb038fd/tests/fault_injection.rs) are part of every full qualification. All seven passed in both ordinary runs and in the instrumented build. The [fault driver](faults.py) also repeats them serially three times. All [21 additional checks](faults.csv) passed. A one in a case column means one named passing execution in that log. Missing, extra, failed or ignored cases fail the driver. Follow the IDs into [traces.csv](traces.csv) for exact names and procedure locations.
+
+| Trace | Injected event | Required observation |
+|---|---|---|
+| LTP15 | Previous trigger reused on a split report | Reject it without counting its bytes |
+| LTP16 | Peer discards the first 64 bytes of a 128-byte block | Repair just that gap with the next checkpoint and correct report number. Notify the application once |
+| LTP17 | Withhold one of two reports, then send a stale cancellation for the completed neighbor | Only the unanswered checkpoint repeats, byte for byte, once |
+| LTP18 | Close the contact gate for at least 1.15 s after transmission with zero retries allowed | Resume and complete on the original checkpoint |
+| DB18 | Limit a disposable SQLite store to 128 pages and exceed capacity on the second insertion | Observe SQLITE_FULL. Reopen with prior data intact and no partial batch, lift the cap and retry |
+| DB19 | Abort the second custody release update with a test trigger | Both records survive reopening. Removing the trigger allows the whole release |
+| DB20 | Abort receiver admission before commit | Observe no report during the 100 ms check and no record. Replay after recovery yields a report and one persisted frame |
+
+From the repository root, use the following commands for a focused rerun of three unit cases and four integration cases. Use a provisioned Cargo cache for offline runs. Leave the LTP service at its default.
+
+```bash
+cargo test --offline --locked --features epp,ltp,spp,pq --lib ltp::fault_ -- --test-threads=1
+cargo test --offline --locked --features epp,ltp,spp,pq --test fault_injection -- --test-threads=1
+```
+
+These tests use in-memory report state, private loopback UDP endpoints and temporary WAL databases. No network interface or system disk is disabled or filled. A controlled contact gate and SQLite errors exercise specific application recovery paths. Power cuts, physical media faults, failed device flushes and flight radio outages still require separate testing.
 
 ## Decision coverage
 
 [Measured vectors](mcdc_vectors.csv) · [Independence pairs](mcdc.csv) · [Measurement and validation](mcdc.py)
 
-**24 of 24 Boolean inputs demonstrated independent effects across six selected production predicates.** Each row below covers four inputs in declaration order. The qualification job runs the real predicate for every four-bit input and compares its result against a separately specified expected set. It then derives a pair for each input from the observations. The vectors in a pair differ in exactly that input and produce opposite decisions. For example, can_start returns true for 1100 and false for 1110. Adding the routing requirement changes the decision when permission is absent.
+**40 of 40 Boolean inputs demonstrated independent effects across ten selected production predicates.** The four added LTP decisions increase the measured scope from 96 to 160 vectors and from 24 to 40 independence pairs. Each row below covers four inputs in declaration order. The qualification job runs the real predicate for every four-bit input and compares its result against a separately specified expected set. It then derives a pair for each input from the observations. The vectors in a pair differ in exactly that input and produce opposite decisions. For example, can_start returns true for 1100 and false for 1110. Adding the routing requirement changes the decision when permission is absent.
 
 | Predicate | Conditions in bit order, left to right | Independent inputs |
 |---|---|---:|
+| sender_ready | engine set, port set, address specified, size allowed | 4/4 |
+| report_matches | engine, session and checkpoint match, serial differs from trigger | 4/4 |
+| report_bounds | nonzero serial, upper bound in block, ordered scope, allowed claim count | 4/4 |
+| claim_fits | ordered, separated, nonempty, fits in scope | 4/4 |
 | valid_extent | start in range, nonempty, fits, exact byte count | 4/4 |
 | valid_checkpoint | service matches, nonzero number, final red, triggered | 4/4 |
 | batch_allowed | relay, rolling, scheduled, multiple | 4/4 |
@@ -66,7 +109,7 @@ The [driver](qualify.sh) captures a separate serial test log. Missing or duplica
 
 ## Standalone executable integration
 
-The [CLI driver](https://github.com/banderson777/bpsec-bplib-rust/blob/202324b/tests/standalone.rs) runs the actual Cargo binaries with isolated stores, temporary loopback addresses and a 15-second polling deadline per step. It stops only the child processes it starts and reopens the stores to verify durability.
+The [CLI driver](https://github.com/banderson777/bpsec-bplib-rust/blob/bb038fd/tests/standalone.rs) runs the actual Cargo binaries with isolated stores, temporary loopback addresses and a 15-second polling deadline per step. It stops only the child processes it starts and reopens the stores to verify durability.
 
 * custody_node rejects an invalid identity before database creation, accepts the same file twice with one identity and drains a single pending frame to the sink. The test verifies all identity and payload bytes.
 * lunar_node rejects an invalid window, injects a CRC-32C bundle and forwards during a repeating contact. The test verifies the recovered payload and endpoint metadata and rejects a damaged frame before creating an output file.
@@ -83,11 +126,11 @@ The initial LCOV import encountered two relative module paths for the shared MC/
 
 | Scope | Hit / mapped lines | Line coverage | Bodies above 15 / screened |
 |---|---:|---:|---:|
-| Libraries | 7,513 / 8,316 | 90.34% | 30 / 900 |
+| Libraries | 7,671 / 8,458 | 90.70% | 27 / 933 |
 | Binaries | 65 / 201 | 32.34% | 3 / 18 |
-| Applications | 4,545 / 8,577 | 52.99% | 48 / 906 |
+| Applications | 4,544 / 8,577 | 52.98% | 48 / 906 |
 | GPU | 0 / 0 | unmeasured | 1 / 37 |
-| All | 12,123 / 17,094 | 70.92% | 82 / 1,861 |
+| All | 12,280 / 17,236 | 71.25% | 79 / 1,894 |
 
 Only LLVM LCOV DA records in the selected source directories contribute to the physical line counts. Linked code without a hit counts as missed. Files without measurements remain visible and contribute no denominator. The library row includes the Rust libraries under src, crypto/src and bpsec-kem/src. Binaries are src/bin. Applications include native adapters, flight-facing examples, demonstrations and benchmark programs, so the pooled figure is not a flight metric. Separate tests, dependencies, build artifacts, documentation and this analysis tool are outside the denominator. The optional CUDA library was screened statically only.
 
@@ -95,13 +138,13 @@ The analyzer drops spans of test functions and test-only modules, functions and 
 
 The [Rust syntax analyzer](complexity/src/main.rs) parses the source with pinned syn. Each function, method with a body and closure starts at one. It adds one for if, while, for, let-else, each short-circuit operator, question-mark propagation and match guards, plus the number of extra match arms. Nested closures and functions receive separate scores. Plain loop has no conditional test. This conservative source screen includes optional configurations. It does not expand macros, build a compiler control-flow graph, count all pattern alternatives or model unwinding. The macro column counts unexpanded invocations. A low result cannot exclude hidden decisions.
 
-**82 of 1,861 bodies exceed 15** and remain flagged for review. No exceedance has an inferred waiver. The largest remains the full_endpoint lab main (169).
+**79 of 1,894 bodies exceed 15** and remain flagged for review. No exceedance has an inferred waiver. The largest remains the full_endpoint lab main (169).
 
 Under [§3.7](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_7150_002D_&page_name=Chapter3), safety-critical applicability is a component decision. SWE-219 has limited decision evidence. Full safety-critical MC/DC remains open. SWE-220 has screening evidence only. Obtain approved component boundaries, tool validation, independent review of the counting convention, and a decision on each applicable exceedance. SWE-190 now includes measured coverage. The project still has to select and approve criteria, evaluate gaps and establish test adequacy. No waivers are assumed.
 
 ## Bidirectional traceability
 
-The [99 selected behaviors](traces.csv) map to 99 named passing tests, 32 implementation files and [11 proposed allocations](allocations.csv). Each allocation records a local higher-level objective, design responsibility and candidate hazardous event. The [three issues](findings.csv) are local engineering records linked to changes and regressions. Pending indicates that a nonconformance link still needs review. There is no inference that the remaining requirements are defect-free.
+The [107 selected behaviors](traces.csv) map to 107 named passing tests, 32 implementation files and [11 proposed allocations](allocations.csv). Each allocation records a local higher-level objective, design responsibility and candidate hazardous event. The [four issues](findings.csv) are local engineering records linked to changes and regressions. Pending indicates that a nonconformance link still needs review. There is no inference that the remaining requirements are defect-free.
 
 Follow P-SPP to SPP01, D-SPP, src/epp.rs and the reopen test. Starting from the test or NC-02 in the [reverse index](reverse.csv) returns SPP01. The index also includes procedure source lines, design components, proposed hazards, code files and related SWE identifiers. It explicitly lists 239 unmapped tests (234 passing, five ignored) and 42 unmapped non-test source files. A file hit cannot prove which test exercised which line. The links are curated engineering associations.
 

@@ -1,4 +1,6 @@
 commit,author_date,subject
+bb038fd8e622f50d891e6eb9fc03da674f4c8141,2026-12-29T15:07:40-05:00,"Split LTP sender and report processing, reject stale repair scopes and exercise contact and storage faults"
+d4accc138e327b976610506f6f49986b0b492ab8,2026-12-29T14:04:27-05:00,"Record AlmaLinux standalone transfers, scoped MC/DC and reduced LTP and TCPCL complexity"
 202324b1df850c4f39c24ba95688a6c6d66d989d,2026-12-29T13:59:26-05:00,Report unique-cause decision witnesses in qualification and simplify worker start results
 4633773c423ac2b2791e3025461316b3078ec647,2026-12-29T13:57:15-05:00,"Separate LTP reception and TCPCL contact state, exercise decision vectors and both node executables"
 e5d4126a1e50d6650fe7f38b752863328634c7e8,2026-12-29T13:37:05-05:00,Automate AlmaLinux coverage and complexity screening and extend NPR 7150.2D trace evidence
@@ -17,5 +19,3 @@ ee7238eadd63f3aa08bfc022eff11ea9dc53b293,2026-12-26T23:06:41-05:00,Prioritize LT
 8bc86ab89a471110d6bf738a25d7a5f89f7f139c,2026-12-26T21:51:16-05:00,Bound LTP forwarding in the mixed relay with a scoped FIFO worker
 437c71505d84b5fd737d43225e8f5133fc188d0b,2026-12-26T21:33:14-05:00,Sign stable routed custody acceptances and validate ION administrative hop metadata
 a0a9977565524235e80b85439cadb3be603b164b,2026-12-26T15:33:54-05:00,Sync destination files before grouped exact inbox retirement and replay partial publication
-cd1dab8f6dd23c1f0eb8ebebddb8f07e9483a6d2,2026-12-26T15:09:37-05:00,Commit bounded encrypted offers and exact authenticated releases atomically
-abef36195ca50fbdcf28e64b199d3b39cce16480,2026-12-26T14:08:00-05:00,Add bounded TCPCL segmentation and reusable LTP outduct options to the Rust relay lab

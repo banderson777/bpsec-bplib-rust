@@ -176,7 +176,11 @@ bpsec-bplib-rust,src/lib.rs,host_custody::tests::sequenced_groups_bound_and_roll
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::source_group_wal_recovery,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::staged_ltp_is_atomic_and_not_release_authority_after_restart,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::fault_dropped_data_requests_only_missing_range,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::fault_stale_trigger_cannot_supply_missing_scope,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::fault_window_loses_one_report,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::mcdc_receive_decisions,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::mcdc_sender_decisions,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::priority::tests::bound_bypass_under_saturation,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::red_data_boundaries_before_reservation,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::tests::aggregate_limits_and_trailing_bytes,ok,1,1
@@ -244,6 +248,10 @@ bpsec-bplib-rust,tests/custody.rs,encodes_a_crc_checked_acceptance_addressed_to_
 bpsec-bplib-rust,tests/custody.rs,keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication,ok,1,1
 bpsec-bplib-rust,tests/custody.rs,rejects_duplicate_dispositions_and_range_overflow,ok,1,1
 bpsec-bplib-rust,tests/custody.rs,signed_sparse_acceptances_preserve_holes_and_oldest_creation,ok,1,1
+bpsec-bplib-rust,tests/fault_injection.rs,fault_admission_aborts_before_report_then_recovers,ok,1,1
+bpsec-bplib-rust,tests/fault_injection.rs,fault_blackout_freezes_checkpoint_budget,ok,1,1
+bpsec-bplib-rust,tests/fault_injection.rs,fault_full_store_rolls_back_group_then_reopens,ok,1,1
+bpsec-bplib-rust,tests/fault_injection.rs,fault_release_statement_preserves_whole_batch,ok,1,1
 bpsec-bplib-rust,tests/hdtn_native_custody.rs,hdtn_through_native_custody,ignored,1,1
 bpsec-bplib-rust,tests/host_custody.rs,accepted_frame_is_not_replaced_by_a_late_expiration_report,ok,1,1
 bpsec-bplib-rust,tests/host_custody.rs,aggregate_custody_release_survives_abort_and_reopen,ok,1,1
