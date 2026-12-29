@@ -3013,8 +3013,11 @@ fn ingress_settings_valid() -> bool {
 }
 struct IngressPlan {
     pacing: Duration,
+    #[cfg(any(feature = "ltp", feature = "epp"))]
     epp: bool,
+    #[cfg(any(feature = "ltp", feature = "epp"))]
     ltp_peer: Option<u64>,
+    #[cfg(any(feature = "tcpcl", feature = "stcp"))]
     tcpcl: Option<(String, String)>,
     #[cfg(feature = "tcpcl")]
     key: Option<std::sync::Arc<bpsec_crypto::KeyHandle>>,
@@ -3041,12 +3044,15 @@ fn ingress_plan(epp: bool, ltp_peer: Option<u64>, pacing: Duration) -> Option<In
     }
     Some(IngressPlan {
         pacing,
+        #[cfg(any(feature = "ltp", feature = "epp"))]
         epp,
+        #[cfg(any(feature = "ltp", feature = "epp"))]
         ltp_peer,
         #[cfg(feature = "tcpcl")]
         archive: inbound_archive(tcpcl.is_some()).ok()?,
         #[cfg(feature = "tcpcl")]
         key: key.map(std::sync::Arc::new),
+        #[cfg(any(feature = "tcpcl", feature = "stcp"))]
         tcpcl,
     })
 }
