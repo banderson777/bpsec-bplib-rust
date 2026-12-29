@@ -90,12 +90,16 @@ impl Lab {
 
     fn pending(&self, db: &str) -> Vec<Vec<u8>> {
         let store = Store::open(&self.0.join(db)).unwrap();
+        // The service can release a sequence between two separate queries.
+        // Observe up to three frames in one ordered SQLite read snapshot.
+        let mut frames = Vec::new();
         store
-            .pending_sequences(-1, 3)
-            .unwrap()
-            .into_iter()
-            .map(|seq| store.pending_frame(seq).unwrap().unwrap())
-            .collect()
+            .oldest_matching(|frame| {
+                frames.push(frame.to_vec());
+                frames.len() == 3
+            })
+            .unwrap();
+        frames
     }
 
     fn deliver(
