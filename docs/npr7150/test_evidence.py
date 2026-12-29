@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import mcdc
 import decisions
+import condition_delta
+import isolate
 import verify
 from measure import ranges, lcov
 from pathlib import Path
@@ -58,6 +60,23 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 decisions.render([site],[event],{'src/x.rs':b'a&&b'})
 
+    def test_delta_distinguishes_loss_and_gain(self):
+        site = dict(zip(decisions.HEADER, ('0','src/x.rs','1','1','0','4','if','&xx')))
+        site.update(scope='candidate', expression_sha256='same', conditions='2',
+                    status='partial', demonstrated='1', witnesses='1:0-/11')
+        other = dict(site,witnesses='2:10/11')
+        result = condition_delta.compare([site],[other])
+        self.assertIn(',lost,',result)
+        self.assertIn(',gained,',result)
+        for mutant in [dict(other,expression_sha256='different'),
+                       dict(other,witnesses='3:10/11'),dict(other,shape='|xx')]:
+            with self.assertRaises(ValueError):
+                condition_delta.compare([site],[mutant])
+
+    def test_no_credit_for_missing_replay(self):
+        with self.assertRaisesRegex(ValueError,'isolated case inventory'):
+            isolate.summarize([],verify.rows('traces.csv'),[])
+
     def test_shared_module_paths(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -82,6 +101,8 @@ class EvidenceTests(unittest.TestCase):
             ('traces','hazard_links','unreviewed'),
             ('traces','SWE_links','SWE-999'),
             ('traces','result','ignored'),
+            ('condition_delta','change','fabricated'),
+            ('isolated','trace','absent'),
             ('decisions','shape','|xx'),
             ('decisions','paths','0=0'),
             ('decisions','witnesses','1:1/1'),

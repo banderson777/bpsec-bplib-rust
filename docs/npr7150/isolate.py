@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Collect supplemental per-procedure paths after the main decision run."""
+import csv
+import gzip
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from collect import check
+from decisions import evaluate, witnesses
+
+ROOT = Path(__file__).resolve().parent
+
+
+def cases(traces):
+    ids = [f'T{i}' for i in range(370,394)]
+    items = {r['id']:r for r in traces}
+    return [(key,items[key]['target'],items[key]['name']) for key in ids] + [
+        ('ENDPOINT','full_endpoint','serial + pipeline + pq-restart')]
+
+
+def summarize(sites, traces, events):
+    """Recheck isolated observations independently of pooled witness selection."""
+    counts = {}
+    seen = {}
+    for key, index, bits, outcome in events:
+        i, bits = int(index), int(bits)
+        check(0 <= i < len(sites) and bits >= 0, 'unknown isolated observation')
+        shape = sites[i]['shape']
+        n = shape.count('x')
+        check(n and not bits >> (2*n), 'invalid isolated vector size')
+        v = ''.join('-01?'[(bits >> (2*j)) & 3] for j in range(n))
+        check(evaluate(shape,v)==int(outcome), 'isolated result')
+        seen.setdefault(key,{}).setdefault(i,set()).add(v)
+        counts[key] = counts.get(key,0)+1
+    out = io.StringIO()
+    writer = csv.writer(out,lineterminator='\n')
+    writer.writerow('trace target procedure events candidate_sites independent_conditions site_operands'.split())
+    expected = cases(traces)
+    check(set(seen)=={case[0] for case in expected}, 'isolated case inventory')
+    for key,target,name in expected:
+        candidate = [i for i in sorted(seen[key]) if sites[i]['scope']=='candidate']
+        pairs = [f'{i}.{j+1}' for i in candidate
+                 for j in sorted(witnesses(sites[i]['shape'],seen[key][i]))]
+        writer.writerow([key,target,name,counts[key],len(candidate),len(pairs),' '.join(pairs)])
+    return out.getvalue()
+
+
+def run(out):
+    work = out/'isolated'
+    work.mkdir()
+    probe = out/'probe'
+    raw = work/'events'
+    env = dict(os.environ, DECISION_FILE=str(raw), CARGO_TARGET_DIR=str(work/'target'),
+               CARGO_BUILD_JOBS='2', RUSTFLAGS='-A unused-parens')
+    flags = ['--locked','--offline','--features','epp,ltp,spp,pq','--message-format=json']
+    def build(*args):
+        result = subprocess.run(['cargo',*args,*flags],cwd=probe,env=env,check=True,
+                                stdout=subprocess.PIPE,text=True)
+        paths = {}
+        for line in result.stdout.splitlines():
+            obj = json.loads(line)
+            if obj.get('executable'):
+                path = Path(obj['target']['src_path']).relative_to(probe)
+                paths[str(path)] = obj['executable']
+        return paths
+
+    targets = build('test','--no-run','--lib','--example','full_endpoint','--example','cfs_bpnode_app')
+    app = build('build','--example','full_endpoint')['examples/full_endpoint.rs']
+    with (ROOT/'traces.csv').open() as f:
+        traces = list(csv.DictReader(f))
+    with (out/'summary/decisions.csv').open() as f:
+        sites = list(csv.DictReader(f))
+    output = io.StringIO()
+    writer = csv.writer(output,lineterminator='\n')
+    raw.touch(exist_ok=False)
+    with raw.open() as stream:
+        for key,target,name in cases(traces):
+            if key == 'ENDPOINT':
+                command = [sys.executable,str(ROOT/'endpoint.py'),app,str(work/'endpoint.csv')]
+            else:
+                command = [targets[target],'--exact',name,'--test-threads=1']
+            log = work/(key+'.log')
+            with log.open('x') as f:
+                subprocess.run(command,cwd=probe,env=env,stdout=f,stderr=subprocess.STDOUT,
+                               check=True,timeout=150)
+            if key == 'ENDPOINT':
+                check((work/'endpoint.csv').read_bytes()==(out/'summary/endpoint.csv').read_bytes(),key)
+            else:
+                check('test result: ok. 1 passed; 0 failed; 0 ignored;' in log.read_text(),key)
+            # All subprocesses for this case have stopped before reading its suffix.
+            for event in csv.reader(stream):
+                writer.writerow([key,*event])
+            print('passed',key,flush=True)
+    data = output.getvalue()
+    result = summarize(sites,traces,csv.reader(io.StringIO(data)))
+    (work/'isolated.csv').write_text(result)
+    (work/'isolated.gz').write_bytes(gzip.compress(data.encode('ascii'),mtime=0))
+
+
+if __name__ == '__main__':
+    run(Path(sys.argv[1]).resolve())

@@ -11,10 +11,10 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar 7d9a853473d681750d5faadb3700814aa0350fe2 >"$out/source.tar"
+    git -C "../.." archive --format=tar 21da2986b9ed7384d94f1ac323aad31ac47ca8b5 >"$out/source.tar"
 fi
 cd "$out"
-echo 'a9b233addd365dae5bdd88ed88ab0249a459c8252e589877006ea54358076c39  source.tar' | sha256sum -c -
+echo '00e8d0f924c8e5db4ba7899193e16b8b7f8c69908166fb5a6e1fb360a9d91954  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
@@ -32,5 +32,10 @@ cut -d, -f1-11 "$out/summary/decisions.csv" >"$out/new-sites"
 cmp "$out/expected-sites" "$out/new-sites"
 if ! diff -u "$here/decisions.csv" "$out/summary/decisions.csv" >"$out/decisions.diff"; then
     echo "Review decision coverage changes in $out/decisions.diff" >&2
+fi
+python3 "$here/condition_delta.py" "$here/decisions.csv" "$out/summary/decisions.csv" >"$out/replay_delta.csv"
+python3 "$here/isolate.py" "$out"
+if ! diff -u "$here/isolated.csv" "$out/isolated/isolated.csv" >"$out/isolated.diff"; then
+    echo "Review per-procedure path changes in $out/isolated.diff" >&2
 fi
 echo "Review $out/summary and retain the private logs."
