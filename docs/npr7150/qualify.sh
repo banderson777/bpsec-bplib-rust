@@ -21,4 +21,7 @@ cargo clippy "${args[@]}" --all-targets --message-format=json -- -D warnings >"$
 cargo test "${args[@]}" --doc >"$out/doc.log" 2>&1
 cargo test --locked --offline --no-default-features --lib >"$out/minimal.log" 2>&1
 python3 "$here/collect.py" "$out" "$out/summary"
+cargo test --offline --locked --features epp,ltp,spp,pq --lib --example cfs_bpnode_app \
+    mcdc_ -- --nocapture --test-threads=1 >"$out/mcdc.log" 2>&1
+python3 "$here/mcdc.py" "$out"
 bash "$here/analyze.sh" "$out"

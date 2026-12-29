@@ -357,7 +357,7 @@ fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u6
     let Ok(output) = Store::open(outbox) else {
         return false;
     };
-    if workers
+    workers
         .start("bpnode-handoff".into(), move |stop| {
             let mut inbox = None;
             let mut route = RouteMaintenance::new();
@@ -415,12 +415,7 @@ fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u6
                 }
             }
         })
-        .is_err()
-    {
-        return false;
-    }
-
-    true
+        .is_ok()
 }
 
 #[cfg(any(feature = "ltp", feature = "epp"))]
@@ -444,11 +439,7 @@ fn start_packet(
 
         return true;
     }
-    if native_packet::sender(workers, store, peer, ltp_engine, epp, report_node, pacing).is_err() {
-        return false;
-    }
-
-    true
+    native_packet::sender(workers, store, peer, ltp_engine, epp, report_node, pacing).is_ok()
 }
 
 #[cfg(feature = "tcpcl")]
@@ -634,7 +625,7 @@ fn start_stream(
     report_node: Option<u64>,
 ) -> bool {
     #[cfg(feature = "stcp")]
-    if workers
+    workers
         .start("bpnode-egress".into(), move |stop| {
             let mut seen = 0;
             let mut idle = Duration::ZERO;
@@ -669,11 +660,7 @@ fn start_stream(
                 note_forward(result);
             }
         })
-        .is_err()
-    {
-        return false;
-    }
-    true
+        .is_ok()
 }
 
 pub(super) fn start() -> bool {
