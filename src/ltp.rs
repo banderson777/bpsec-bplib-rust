@@ -3143,3 +3143,274 @@ mod assurance {
         assert_eq!(receive(&remote), header(CAR, &[1, 4]));
     }
 }
+
+#[cfg(test)]
+mod recovery {
+    use super::*;
+    fn local() -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
+    }
+    fn pair() -> (UdpSocket, SenderIo) {
+        let remote = UdpSocket::bind(local()).unwrap();
+        remote
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let SocketAddr::V4(addr) = remote.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut out = Outduct::new(addr, 1, false, Options::default()).unwrap();
+        let io = SenderIo::take(&mut out).unwrap();
+        remote.connect(io.socket.local_addr().unwrap()).unwrap();
+        (remote, io)
+    }
+    fn recv(sock: &UdpSocket) -> Vec<u8> {
+        let mut buf = [0; CONTROL];
+        let n = sock.recv(&mut buf).unwrap();
+        buf[..n].to_vec()
+    }
+    #[test]
+    fn cancellation_gates_and_unrelated_acknowledgments() {
+        let (peer, io) = pair();
+        let run = |mut gate: &mut dyn FnMut() -> Availability| {
+            cancel_sender(&io.socket, Link::Raw, [1, 9], 2, &io.options, &mut gate).unwrap();
+        };
+        run(&mut || Availability::Stop);
+        peer.set_nonblocking(true).unwrap();
+        assert_eq!(
+            peer.recv(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        peer.set_nonblocking(false).unwrap();
+        let mut gate = [Availability::Open, Availability::Stop].into_iter();
+        run(&mut || gate.next().unwrap());
+        assert_eq!(recv(&peer), header(CS, &[1, 9, 2]));
+        for bytes in [
+            vec![0; HEADER + 1],
+            header(CAS, &[1, 8]),
+            header(CAS, &[1, 9]),
+        ] {
+            peer.send(&bytes).unwrap();
+        }
+        let mut checks = 0;
+        run(&mut || {
+            checks += 1;
+            Availability::Open
+        });
+        assert!(checks >= 4);
+        assert_eq!(recv(&peer), header(CS, &[1, 9, 2]));
+        let mut buf = [0; CONTROL + 1];
+        peer.send(&[0; CONTROL + 1]).unwrap();
+        peer.send(&header(CAS, &[1, 9])).unwrap();
+        for wait in [Duration::ZERO, Duration::from_secs(1)] {
+            assert!(io.receive(wait, &mut buf).unwrap().is_none());
+        }
+        assert_eq!(
+            io.receive(Duration::from_secs(1), &mut buf)
+                .unwrap()
+                .unwrap(),
+            header(CAS, &[1, 9])
+        );
+    }
+    #[test]
+    fn split_window_and_session_scoped_cancellation() {
+        let (peer, io) = pair();
+        let mut w = Window {
+            frames: &[b"abcdef"],
+            sessions: Pending::window(1).unwrap(),
+            repeats: 0,
+        };
+        let (id, cp) = (w.sessions[0].id, w.sessions[0].checkpoint);
+        let cancel = header(CR, &[1, id, 2]);
+        w.incoming(&io, &header(CR, &[1, id + 1, 2])).unwrap();
+        assert_eq!(
+            w.incoming(&io, &cancel).unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        assert_eq!(recv(&peer), header(CAR, &[1, id]));
+        for (engine, serial, hi, lo) in [(2, 1, 6, 0), (1, 2, 6, 3), (1, 3, 3, 0)] {
+            w.incoming(
+                &io,
+                &header(REPORT, &[engine, id, serial, cp, hi, lo, 1, 0, hi - lo]),
+            )
+            .unwrap();
+            assert_eq!(w.sessions[0].complete, serial == 3);
+            if engine == 1 {
+                assert_eq!(recv(&peer), header(ACK, &[1, id, serial]));
+            }
+        }
+        w.incoming(&io, &cancel).unwrap();
+        assert!(w.sessions[0].complete);
+    }
+    #[test]
+    fn serial_repair_offsets_and_shutdown() {
+        let (peer, mut io) = pair();
+        io.options.segment_bytes = 2;
+        let mut s = Serial {
+            io: &io,
+            wire: b"abcdefgh",
+            session: 9,
+            checkpoint: 4,
+            trigger: 3,
+            cancel: false,
+            packet: Vec::new(),
+            cp: 0..0,
+        };
+        assert!(s.check(&mut || Availability::Stop).is_err());
+        s.send_ranges(&[0..1, 3..8], &mut || Availability::Open, &mut Some(|| {}))
+            .unwrap();
+        for (offset, bytes) in [(0, b"a".as_slice()), (3, b"de"), (5, b"fg"), (7, b"h")] {
+            let mut expected = if offset == 7 {
+                header(REPAIR, &[1, 9, 1, 7, 1, 4, 3])
+            } else {
+                header(DATA, &[1, 9, 1, offset, bytes.len() as u64])
+            };
+            expected.extend(bytes);
+            assert_eq!(recv(&peer), expected);
+        }
+        let mut reports = Reports::default();
+        assert!(s
+            .on_report(&header(CR, &[1, 10, 2]), &mut reports)
+            .unwrap()
+            .is_none());
+        assert!(
+            matches!(s.on_report(&header(CR,&[1,9,2]),&mut reports),Err(e) if e.kind()==io::ErrorKind::ConnectionAborted)
+        );
+        assert_eq!(recv(&peer), header(CAR, &[1, 9]));
+    }
+    #[test]
+    fn incomplete_checkpoint_and_report_exhaustion() {
+        let (peer, _io) = pair();
+        let src = peer.local_addr().unwrap();
+        let mut rx = Receiver::bind(local(), Ipv4Addr::LOCALHOST, 1).unwrap();
+        peer.connect(rx.local_addr().unwrap()).unwrap();
+        assert!(reserve_block(&mut rx.blocks, 1, src, 2, 9).is_none());
+        let mut b = Block::new(src, 2);
+        let data = |kind, cp, trigger| RedData {
+            kind,
+            extent: 2..4,
+            bytes: b"cd",
+            cp,
+            trigger,
+        };
+        assert!(b.accept_segment(&data(REPAIR, 7, 0), &rx.socket).unwrap());
+        let receipt = b
+            .checkpoint(data(REPAIR, 7, 0), 1, Link::Raw)
+            .unwrap()
+            .unwrap();
+        assert!(!receipt.final_cp);
+        rx.blocks.push(b);
+        assert!(!rx.respond(0, receipt, |_| panic!("premature")).unwrap());
+        assert_eq!(recv(&peer)[0], REPORT);
+        let b = &mut rx.blocks[0];
+        assert!(b.accept_segment(&data(RED, 8, 0), &rx.socket).unwrap());
+        let r = b
+            .checkpoint(data(RED, 8, 0), 1, Link::Raw)
+            .unwrap()
+            .unwrap();
+        assert!(!rx.respond(0, r, |_| panic!("missing prefix")).unwrap());
+        assert_eq!(recv(&peer)[0], REPORT);
+        let b = &mut rx.blocks[0];
+        let r = b.reply.as_mut().unwrap();
+        r.sent -= Duration::from_millis(u64::from(rx.options.report_ms) + 1);
+        r.remaining = 0;
+        rx.maintain().unwrap();
+        assert_eq!(recv(&peer), header(CR, &[1, 2, 2]));
+        rx.control(Control::CancelAck, Some(0), 2, src).unwrap();
+        assert!(rx.blocks.is_empty());
+    }
+    #[test]
+    fn conflict_and_repair_identity() {
+        let (peer, io) = pair();
+        let mut b = Block::new(peer.local_addr().unwrap(), 2);
+        let d = |bytes: &'static [u8], cp| RedData {
+            kind: RED,
+            extent: 0..bytes.len(),
+            bytes,
+            cp,
+            trigger: 0,
+        };
+        assert!(b.accept_segment(&d(b"ab", 7), &io.socket).unwrap());
+        b.reply = b.checkpoint(d(b"ab", 7), 1, Link::Raw).unwrap();
+        assert!(!b.accept_segment(&d(b"ax", 7), &io.socket).unwrap());
+        let mut repair = d(b"ax", 8);
+        repair.kind = REPAIR;
+        repair.trigger = b.reply.as_ref().unwrap().serial;
+        assert!(!b.accept_segment(&repair, &io.socket).unwrap());
+        assert_eq!(b.bytes, b"ab");
+        b.reply.as_mut().unwrap().second = Some(vec![1]);
+        b.reply.as_mut().unwrap().serial = 42;
+        repair.trigger = 41;
+        assert!(b.allows_new_segment(&repair));
+        let mut partial = Block::new(peer.local_addr().unwrap(), 3);
+        partial.insert(0, b"ab");
+        partial.size = 4;
+        assert!(!partial.allows_extent(&d(b"abc", 1)));
+        assert!(partial.allows_extent(&d(b"abcd", 1)));
+        assert!(
+            RedData::decode(&[header(DATA, &[1, 2, 4, 0, 1]), vec![1]].concat(), DATA, 1).is_none()
+        );
+        let mut rx = Receiver::bind(local(), Ipv4Addr::LOCALHOST, 1).unwrap();
+        rx.options.suspend = false;
+        rx.set_available(false);
+        rx.set_available(true);
+        assert!(rx.paused.is_none());
+    }
+    #[test]
+    fn service_selection_and_aggregate_boundaries() {
+        if let Ok(value) = std::env::var("QUAL_SERVICE") {
+            assert_eq!(
+                client_service().ok(),
+                value.parse::<u64>().ok().filter(|v| matches!(v, 1 | 4))
+            );
+            return;
+        }
+        for value in ["1", "4", "2", "x"] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ltp::recovery::service_selection_and_aggregate_boundaries",
+                ])
+                .env("QUAL_SERVICE", value)
+                .env("BPNODE_LTP_CLIENT_SERVICE", value)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed")
+            );
+        }
+        assert!(aggregate(&[&[]]).is_err());
+        assert!(next_item(&[0x59, 0, 1, 1], 0).is_none());
+        let (peer, _io) = pair();
+        let SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut out = Outduct::new(addr, 1, false, Options::default()).unwrap();
+        out.service = 4;
+        assert_eq!(
+            out.transfer_bundles(&[b"abc"], || Availability::Stop)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert!(out
+            .transfer_started(b"abc", || Availability::Stop, || panic!())
+            .is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn traffic_marks_are_scoped_to_owner() {
+        std::thread::spawn(|| {
+            let (peer, io) = pair();
+            for class in [Traffic::Data, Traffic::Custody, Traffic::Unmarked] {
+                set_thread_traffic(class);
+                mark(&io.socket, false).unwrap();
+                mark(&io.socket, true).unwrap();
+                clear_mark(&io.socket).unwrap();
+                io.control(ACK, &[1, 2, 3]).unwrap();
+                assert_eq!(recv(&peer), header(ACK, &[1, 2, 3]));
+            }
+        })
+        .join()
+        .unwrap();
+    }
+}

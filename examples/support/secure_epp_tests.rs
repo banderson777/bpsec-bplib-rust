@@ -1079,13 +1079,18 @@ mod assurance {
     }
     #[test]
     fn signed_ltp_chain() {
+        chain("secure_epp::tests::assurance::signed_ltp_chain", true);
+    }
+    pub(super) fn chain(name: &str, window: bool) {
         if env::var_os("QUAL_LTP_NODE").is_some() {
             node();
             return;
         }
         for encapsulated in [false, true] {
-            let root =
-                env::temp_dir().join(format!("ltp-qual-{}-{encapsulated}", std::process::id()));
+            let root = env::temp_dir().join(format!(
+                "ltp-qual-{}-{encapsulated}-{window}",
+                std::process::id()
+            ));
             fs::create_dir(&root).unwrap();
             for (file, key) in [
                 ("payload", vec![17; 32]),
@@ -1115,7 +1120,7 @@ mod assurance {
                     }
                 }
                 cmd.arg("--exact")
-                    .arg("secure_epp::tests::assurance::signed_ltp_chain")
+                    .arg(name)
                     .arg("--nocapture")
                     .current_dir(&dir)
                     .stdout(fs::File::create(dir.join("worker.log")).unwrap())
@@ -1141,16 +1146,18 @@ mod assurance {
                 } else {
                     cmd.env("RUST_BPNODE_LTP_BCB_KEY_FILE", root.join("payload"));
                 }
-                if i == 0 {
+                if window && i == 0 {
                     cmd.env("RUST_BPNODE_LTP_TX_WINDOW", "2");
                 }
                 if i != 0 {
                     cmd.env(
                         "RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE",
                         root.join(if i == 1 { "first" } else { "second" }),
-                    )
-                    .env("RUST_BPNODE_LTP_REPLY_BATCH", "2")
-                    .env("RUST_BPNODE_LTP_REPLY_WAIT_MS", "4");
+                    );
+                    if window {
+                        cmd.env("RUST_BPNODE_LTP_REPLY_BATCH", "2")
+                            .env("RUST_BPNODE_LTP_REPLY_WAIT_MS", "4");
+                    }
                 }
                 if i != 2 {
                     cmd.env(
@@ -1198,5 +1205,260 @@ mod assurance {
             assert!(!root.join("destination/duplicate").exists());
             fs::remove_dir_all(root).unwrap();
         }
+    }
+}
+
+#[cfg(all(feature = "tcpcl", feature = "spp", feature = "ltp"))]
+mod recovery {
+    use super::*;
+    use crate::assurance::cases;
+    fn plan() -> Plan {
+        Plan {
+            role: Role::Source,
+            source: Ipn(10, 1),
+            dest: Ipn(50, 1),
+            local: Ipn(10, 0),
+            upstream: None,
+            downstream: Some(Ipn(50, 0)),
+        }
+    }
+    fn frame(seq: u64, admin: Ipn, dest: Ipn, time: u64) -> Vec<u8> {
+        let ct = CustodyTransfer {
+            admin,
+            sequence_id: 1,
+            sequence_number: seq,
+        };
+        let b = Bundle {
+            destination: dest,
+            source: Ipn(10, 1),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: time,
+            sequence: seq,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        };
+        incoming_frame(&b.encode_with_custody_crc32c(ct))
+    }
+    #[test]
+    fn release_slot_cannot_change_owner_or_destination() {
+        let p = plan();
+        let slot = RelayRelease::default();
+        for (local, dest) in [(Ipn(11, 0), p.dest), (p.local, Ipn(51, 1))] {
+            *slot.state.lock().unwrap() = ReleaseState::Pending {
+                ccs: vec![1],
+                local,
+                peer: p.downstream.unwrap(),
+                dest,
+            };
+            assert_eq!(slot.submit(vec![2], &p).unwrap(), Some(vec![2]));
+            assert_eq!(slot.try_pair(&p, 1, |_| panic!()).unwrap(), None);
+            assert!(
+                matches!(&*slot.state.lock().unwrap(),ReleaseState::Pending{ccs,..} if ccs==&[1])
+            );
+        }
+    }
+    #[test]
+    fn failed_prefix_leaves_no_dispatch_authority() {
+        cases(
+            "secure_epp::tests::recovery::failed_prefix_leaves_no_dispatch_authority",
+            &[("profile", "LTP_ROLE=source")],
+            |_| {
+                let p = plan();
+                let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+                let now = dtn_now_ms().unwrap();
+                for case in ["admin", "dest", "expired", "aged", "closed"] {
+                    let db = Store::open(":memory:".as_ref()).unwrap();
+                    db.enable_ltp_staging().unwrap();
+                    let first = frame(
+                        1,
+                        if case == "admin" { Ipn(11, 0) } else { p.local },
+                        if case == "dest" { Ipn(51, 1) } else { p.dest },
+                        if matches!(case, "expired" | "aged") {
+                            now - 90000
+                        } else {
+                            now
+                        },
+                    );
+                    let second = frame(2, p.local, p.dest, now);
+                    db.accept(&first).unwrap();
+                    db.accept(&second).unwrap();
+                    let dispatched = Dispatches::default();
+                    let burst = SourceBurst {
+                        store: &db,
+                        plan: &p,
+                        secret: &key,
+                        dispatched: &dispatched,
+                        retry: 1000,
+                    };
+                    if case == "closed" {
+                        RustBpNode_SetContacts(0);
+                    }
+                    if case != "aged" {
+                        assert_eq!(burst.send(now, 2, None, |_, _| panic!()).unwrap(), 0);
+                    }
+                    let result = offer(
+                        &db,
+                        |_| panic!(),
+                        &p,
+                        Some(&key),
+                        if case == "aged" { now - 90000 } else { now },
+                        1000,
+                        None,
+                    );
+                    if matches!(case, "admin" | "dest") {
+                        assert!(result.is_err());
+                    } else {
+                        assert!(!result.unwrap());
+                    }
+                    assert_eq!(
+                        db.is_pending(&first).unwrap(),
+                        !matches!(case, "expired" | "aged")
+                    );
+                    assert!(db.is_pending(&second).unwrap());
+                    assert!(db.protected_retry(&second).unwrap().is_none());
+                    RustBpNode_SetContacts(PRIMARY_CONTACT);
+                }
+            },
+        );
+    }
+    #[test]
+    fn closed_contact_recovers_pinned_tail() {
+        cases(
+            "secure_epp::tests::recovery::closed_contact_recovers_pinned_tail",
+            &[("restart", "LTP_ROLE=source")],
+            |_| {
+                let p = plan();
+                let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+                let now = dtn_now_ms().unwrap();
+                let path = Path::new("restart.db");
+                let a = frame(1, p.local, p.dest, now);
+                let b = frame(2, p.local, p.dest, now);
+                let dispatched = Dispatches::default();
+                let pinned = {
+                    let store = Store::open(path).unwrap();
+                    store.enable_ltp_staging().unwrap();
+                    store.accept(&a).unwrap();
+                    store.accept(&b).unwrap();
+                    let burst = SourceBurst {
+                        store: &store,
+                        plan: &p,
+                        secret: &key,
+                        dispatched: &dispatched,
+                        retry: 1000,
+                    };
+                    let n = burst
+                        .send(now, 2, None, |_, entry| {
+                            dispatched.0.lock().unwrap().push(entry);
+                            RustBpNode_SetContacts(0);
+                            Ok(None)
+                        })
+                        .unwrap();
+                    assert_eq!(n, 1);
+                    store.protected_retry(&b).unwrap().unwrap()
+                };
+                RustBpNode_SetContacts(PRIMARY_CONTACT);
+                let db = Store::open(path).unwrap();
+                db.enable_ltp_staging().unwrap();
+                assert!(db.is_pending(&a).unwrap() && db.is_pending(&b).unwrap());
+                let later = now + 5000;
+                let burst = SourceBurst {
+                    store: &db,
+                    plan: &p,
+                    secret: &key,
+                    dispatched: &dispatched,
+                    retry: 1000,
+                };
+                assert_eq!(burst.send(later, 2, None, |_, _| panic!()).unwrap(), 0);
+                assert_eq!(
+                    protected_source_image(&db, &b, &b[16..], &key, true).unwrap(),
+                    pinned
+                );
+                // Only the published prefix may be released before its retry.
+                let peer = p.downstream.unwrap();
+                let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+                let accept = |sequence_number| {
+                    let ct = CustodyTransfer { admin: p.local, sequence_id: 1, sequence_number };
+                    let ack = custody_reply(peer, ct, p.dest, now, sequence_number, true).unwrap();
+                    let signed = add_payload_bib_with_scope(&ack, &mac, peer, IntegrityScope::FULL).unwrap();
+                    signal(&db, &p, &mac, &signed, now).unwrap();
+                };
+                accept(1);
+                accept(2);
+                assert!(!db.is_pending(&a).unwrap() && db.is_pending(&b).unwrap());
+                // The pinned suffix still has a durable one-second retry deadline.
+                let start = Instant::now();
+                while db.first_eligible(dtn_now_ms().unwrap()).unwrap().is_none() {
+                    assert!(start.elapsed() < Duration::from_secs(5));
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert!(offer(
+                    &db,
+                    |wire| {
+                        assert_eq!(wire, pinned);
+                        Ok(())
+                    },
+                    &p,
+                    Some(&key),
+                    dtn_now_ms().unwrap(),
+                    1000,
+                    None
+                )
+                .unwrap());
+                assert!(db.is_pending(&b).unwrap());
+                accept(2);
+                assert!(!db.is_pending(&b).unwrap());
+            },
+        );
+    }
+    #[test]
+    fn role_and_aggregation_limits_before_launch() {
+        cases(
+            "secure_epp::tests::recovery::role_and_aggregation_limits_before_launch",
+            &[
+                ("dest", "LTP_ROLE=destination"),
+                ("wait", "LTP_ROLE=source LTP_REPLY_WAIT_MS=0"),
+                ("relay", "LTP_ROLE=relay LTP_RELAY_NODE=20 LTP_TX_WINDOW=2"),
+                ("direct", "EPP_ROLE=source LTP_TX_WINDOW=2"),
+                ("direct", "EPP_ROLE=source"),
+                (
+                    "handoff",
+                    "LTP_ROLE=relay LTP_HANDOFF_MS=0 LTP_RELEASE_WAIT_US=1",
+                ),
+                ("single", "LTP_ROLE=source SQL_ADMIT_GROUP=1"),
+            ],
+            |case| {
+                let mut workers = Workers::default();
+                let db = || Store::open(":memory:".as_ref()).unwrap();
+                match case {
+                    "dest" => {
+                        assert!(admit_group(&mut []).is_err());
+                        assert_eq!(relay_handoff(&db(), &db(), false).unwrap(), (false, false));
+                    }
+                    "wait" => assert!(ReplyPolicy::read(Role::Source).is_err()),
+                    "handoff" => assert!(release_wait(true).is_err()),
+                    "single" => {
+                        let mut b = Bundle {
+                            source: Ipn(10, 1),
+                            destination: Ipn(50, 1),
+                            report_to: Some(Ipn(0, 0)),
+                            creation_time_ms: 0,
+                            sequence: 0,
+                            lifetime_ms: 10,
+                            payload: b"a",
+                        };
+                        assert!(Plan::read().unwrap().check(&b).is_err());
+                        b.creation_time_ms = 1;
+                        let mut pair = [Bundle { ..b }, b];
+                        assert!(admit_group(&mut pair).is_err());
+                    }
+                    _ => assert!(sender(&mut workers, db(), Duration::ZERO).is_err()),
+                }
+                assert!(workers.threads.is_empty());
+            },
+        );
+    }
+    #[test]
+    fn single_session_chain() {
+        super::assurance::chain("secure_epp::tests::recovery::single_session_chain", false);
     }
 }

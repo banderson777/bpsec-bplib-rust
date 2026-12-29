@@ -39,12 +39,53 @@ def provision(source, sink, session, pq):
     return env
 
 
+def frame(link):
+    def read(n):
+        data = link.recv(n, socket.MSG_WAITALL)
+        if len(data) != n:
+            raise EOFError('short STCP transfer')
+        return data
+
+    header = read(4)
+    size, = struct.unpack('>I', header)
+    if not 16 <= size <= 65536:
+        raise ValueError('unexpected STCP length')
+    return header + read(size)
+
+
+def lose_first_ack(proxy, target, wait, sink, count):
+    # The source sends serially. Reset both legs after durable publication,
+    # then forward only real sink replies, checking the exact retry image.
+    proxy.settimeout(15)
+    original = None
+    for attempt in range(count + 1):
+        with proxy.accept()[0] as upstream, socket.create_connection(target, timeout=10) as link:
+            upstream.settimeout(10)
+            data = frame(upstream)
+            if attempt == 1 and data != original:
+                raise ValueError('retry changed the sealed frame')
+            link.sendall(data)
+            if attempt == 0:
+                wait(sink/'reset-ready')
+                if not (sink/'output/ground-000000.ts').is_file():
+                    raise ValueError('reset before publication')
+                original = data
+                for leg in link, upstream:
+                    leg.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                continue
+            reply = frame(link)
+            if reply != struct.pack('>I', 20) + b'ACK1' + data[4:20]:
+                raise ValueError('uncorrelated ACK')
+            upstream.sendall(reply)
+
+
 @contextmanager
-def transfer(executable, env, source, sink, count):
+def transfer(executable, env, source, sink, count, reset=False):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         address = '127.0.0.1:'+str(sock.getsockname()[1])
     children = []
+    proxy = None
 
     def wait(path):
         end = time.monotonic()+20
@@ -53,14 +94,28 @@ def transfer(executable, env, source, sink, count):
                 raise RuntimeError(f'endpoint stopped or timed out waiting for {path.name}')
             time.sleep(0.02)
     try:
+        if reset:
+            proxy = socket.socket()
+            proxy.bind(('127.0.0.1', 0))
+            proxy.listen()
         for node in sink, source:
             (node/'ready').unlink(missing_ok=True)
-            children.append(subprocess.Popen([executable,node.name,address,str(count)],
-                                              cwd=node,env=env))
+            settings, peer = env.copy(), address
+            if reset and node == sink:
+                settings.update(BPNODE_STCP_WINDOW='16', BPNODE_STCP_PIPELINE='1',
+                                BPNODE_TEST_RESET_FIRST_ACK='1')
+            if reset and node == source:
+                peer = '127.0.0.1:'+str(proxy.getsockname()[1])
+            children.append(subprocess.Popen([executable,node.name,peer,str(count)],
+                                              cwd=node,env=settings))
             wait(node/'ready')
         (source/'input/release').touch()
+        if reset:
+            lose_first_ack(proxy, ('127.0.0.1', int(address.split(':')[1])), wait, sink, count)
         yield wait
     finally:
+        if proxy is not None:
+            proxy.close()
         for child in reversed(children):
             if child.poll() is None:
                 child.terminate()
@@ -103,7 +158,7 @@ def exercise(executable, mode):
                 raise ValueError('empty installed key package')
         for i in range(first,len(records)):
             (incoming/f'{i:08}.adu').write_bytes(records[i])
-        with transfer(executable,env,source,sink,len(records)) as wait:
+        with transfer(executable,env,source,sink,len(records),mode == 'ack-reset') as wait:
             wait(sink/'output/complete')
             if pq and (sink/'pq.package').read_bytes() != package:
                 raise ValueError('installed package changed across restart')
@@ -150,7 +205,7 @@ def reject_invalid(executable):
 if __name__ == '__main__':
     binary = Path(sys.argv[1]).resolve(strict=True)
     reject_invalid(binary)
-    results = [exercise(binary, mode) for mode in ('serial','pipeline','pq-restart')]
+    results = [exercise(binary, mode) for mode in ('serial','pipeline','pq-restart','ack-reset')]
     with Path(sys.argv[2]).open('x',newline='') as f:
         writer = csv.writer(f,lineterminator='\n')
         writer.writerow('mode records bytes_each payload_bytes receipts eof result'.split())

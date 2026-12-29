@@ -7237,3 +7237,246 @@ mod assurance {
  });
     }
 }
+
+// SPDX-License-Identifier: Apache-2.0
+#[cfg(all(
+    test,
+    unix,
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp",
+    feature = "tcpcl",
+    feature = "stcp"
+))]
+mod recovery {
+    use super::assurance::cases;
+    use super::*;
+    use bpsec_bplib_rust::{bpsec::protect, custody::CustodyTransfer};
+    use std::{
+        io::ErrorKind,
+        net::{TcpListener, TcpStream},
+        path::Path,
+    };
+    fn db() -> Store {
+        Store::open(Path::new(":memory:")).unwrap()
+    }
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(20, 0)),
+            creation_time_ms: 1000,
+            sequence: 1,
+            lifetime_ms: 100,
+            payload: b"age",
+        }
+    }
+
+    #[test]
+    fn ingress_shutdown_and_rebind() {
+        cases(
+            "recovery::ingress_shutdown_and_rebind",
+            &[("listener", "INGRESS_WORKERS=2")],
+            |_| {
+                let plan = || ingress_plan(false, None, Duration::ZERO).unwrap();
+                let held = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = held.local_addr().unwrap();
+                assert!(!start_ingress(plan(), addr.to_string()));
+                drop(held);
+                for _ in 0..2 {
+                    assert!(start_ingress(plan(), addr.to_string()));
+                    assert!(!start_ingress(plan(), addr.to_string()));
+                    let mut active = INGRESS.lock().unwrap().take().unwrap();
+                    let workers = &mut active._workers;
+                    assert_eq!(workers.threads.len(), 2);
+                    // Close just the wakeup socket. Keep every stop sender alive until join.
+                    // Even a late starter must leave through the readiness guard.
+                    drop(workers.listener_shutdown.take().unwrap());
+                    for (stop, handle) in workers.threads.drain(..) {
+                        let (tx, rx) = mpsc::channel();
+                        thread::spawn(move || tx.send(handle.join().is_ok()).unwrap());
+                        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+                        assert!(stop.send(()).is_err());
+                    }
+                    drop(active);
+                }
+                assert!(start_ingress(plan(), addr.to_string()));
+                RustBpNode_StopIngress();
+                assert!(TcpListener::bind(addr).is_ok());
+            },
+        );
+    }
+    #[test]
+    fn contact_deadlines_and_busy_reader() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        assert!(!wait_duplex(&socket, Duration::ZERO).unwrap());
+        drop(peer);
+        assert_eq!(
+            wait_duplex(&socket, Duration::from_secs(1))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnexpectedEof
+        );
+        let (tx, rx) = mpsc::channel();
+        assert!(wait_for_worker_cycle(&rx, Duration::from_millis(101)));
+        drop(tx);
+        assert!(!wait_for_worker_cycle(&rx, Duration::ZERO));
+        for kind in [ErrorKind::WouldBlock, ErrorKind::InvalidData] {
+            let err = rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Blob,
+                Box::new(std::io::Error::from(kind)),
+            );
+            match kind {
+                ErrorKind::WouldBlock => assert!(burst_candidate(Err(err)).unwrap().is_none()),
+                _ => assert!(burst_candidate(Err(err)).is_err()),
+            }
+        }
+    }
+    #[test]
+    fn expiry_requires_authorized_inbound_pair() {
+        cases(
+            "recovery::expiry_requires_authorized_inbound_pair",
+            &[("expire", "")],
+            |_| {
+                for (local, source, report) in [(51, 10, 20), (50, 11, 20), (50, 10, 21)] {
+                    let store = db();
+                    let output = db();
+                    bpsec_bplib_rust::flight_ingress::admit(&store, &sample()).unwrap();
+                    let frame = store.oldest().unwrap().unwrap();
+                    assert!(discard_expired(
+                        &store,
+                        &frame,
+                        1101,
+                        Some(report),
+                        Some((local, source, &output))
+                    )
+                    .unwrap());
+                    assert!(!store.is_pending(&frame).unwrap());
+                    assert!(output.oldest().unwrap().is_none());
+                    assert!(store.oldest().unwrap().is_none());
+                }
+                let scan = ExpiryScan {
+                    cursor: 0,
+                    deadlines: vec![([0; 32], 0)],
+                };
+                assert!(!scan.current(0, &[0; 32], 0));
+            },
+        );
+    }
+    #[test]
+    fn local_acceptance_and_return_policy() {
+        cases(
+            "recovery::local_acceptance_and_return_policy",
+            &[
+                ("deny", "ACCEPT_LOCAL_CUSTODY=0"),
+                ("no-route", "ACCEPT_LOCAL_CUSTODY=1 TRANSIT_DUPLEX_CCS=0"),
+                ("duplex", "ACCEPT_LOCAL_CUSTODY=1 TRANSIT_DUPLEX_CCS=1"),
+                ("transit", "ACCEPT_TRANSIT_CUSTODY=1"),
+            ],
+            |case| {
+                let store = db();
+                let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                let request = CustodyTransfer {
+                    admin: Ipn(10, 0),
+                    sequence_id: 7,
+                    sequence_number: 1,
+                };
+                let mut b = sample();
+                b.report_to = Some(Ipn(0, 0));
+                b.creation_time_ms = dtn_now_ms().unwrap();
+                b.lifetime_ms = 60000;
+                let plain = b.encode_with_custody_crc32c(request);
+                let protected = protect(&key, &plain).unwrap();
+                assert_eq!(source_batch_destination(&plain, Ipn(11, 0)), None);
+                assert_eq!(source_batch_destination(&plain, Ipn(10, 1)), None);
+                let mut reply = None;
+                if case == "transit" {
+                    for dest in [10, 20, 50] {
+                        assert!(admit_transit(
+                            &store, &plain, dest, "ipn:20.0", "ipn:10.0", &mut reply
+                        )
+                        .is_err());
+                    }
+                    assert!(!packet_allowed(false, Some(1)));
+                } else {
+                    for (wire, keys, local) in [
+                        (&plain, None, "ipn:50.0"),
+                        (&protected, Some(&key), "ipn:51.0"),
+                        (&protected, Some(&key), "ipn:50.0"),
+                    ] {
+                        let allowed = case == "duplex" && keys.is_some() && local == "ipn:50.0";
+                        assert_eq!(
+                            admit_tcpcl_wire(
+                                &store, wire, keys, None, local, "ipn:10.0", &mut reply
+                            )
+                            .is_ok(),
+                            allowed
+                        );
+                        assert_eq!(reply.is_some(), allowed);
+                        assert_eq!(store.oldest().unwrap().is_some(), allowed);
+                    }
+                }
+            },
+        );
+    }
+    #[test]
+    fn rejected_settings_precede_worker_start() {
+        cases(
+            "recovery::rejected_settings_precede_worker_start",
+            &[
+                ("invalid", "TCPCL_SESSION_BUNDLES=34"),
+                ("invalid", "CCS_FORMAT=legacy"),
+                ("invalid", "TCPCL_TIMEOUT_MS=4294967296"),
+                ("archive", "REPORT_ARCHIVE_NODE=20"),
+                (
+                    "alternate",
+                    "ALT_NEXT_DESTINATION=10 ALT_PEER=127.0.0.1:1 TCPCL_ALT_PEER_EID=",
+                ),
+                ("mode", "EPP=0"),
+                ("tcpcl", ""),
+            ],
+            |case| match case {
+                "invalid" => assert!(!ingress_settings_valid()),
+                "archive" => assert!(inbound_archive(false).is_err()),
+                "alternate" => assert!(alternate_peer().is_err()),
+                "mode" => assert!(packet_mode().is_err()),
+                _ => assert!(!packet_allowed(true, None)),
+            },
+        );
+    }
+    #[test]
+    fn stalled_dispatch_retains_ownership() {
+        cases(
+            "recovery::stalled_dispatch_retains_ownership",
+            &[("graph", "")],
+            |_| {
+                let plan=native_routes::Routes::parse("cgr 40\nipn:70.0 127.0.0.1:4570 send 50\nlink 40 70 1000 2000 10000000 0\nlink 70 50 2100 3000 10000000 0").unwrap();
+                let store = db();
+                let mut b = sample();
+                b.lifetime_ms = 5000;
+                let frame = incoming_frame(&b.encode_with_crc32c());
+                store.accept(&frame).unwrap();
+                let (sender, rx) = mpsc::sync_channel(1);
+                let slots = [DispatchSlot {
+                    sender,
+                    ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                }];
+                let visit = || dispatch_graph(&store, &plan, 1000, None, &slots, 2).unwrap();
+                let claim = DispatchClaim::take(&frame).unwrap();
+                assert_eq!(visit(), 1);
+                assert!(rx.try_recv().is_err());
+                drop(claim);
+                slots[0].sender.try_send(Default::default()).unwrap();
+                assert_eq!(visit(), 1);
+                assert!(slots[0].ready.load(Ordering::Acquire));
+                assert!(rx.try_recv().unwrap().is_empty());
+                assert_eq!(visit(), 1);
+                assert_eq!(rx.try_recv().unwrap().len(), 1);
+                assert!(store.is_pending(&frame).unwrap());
+            },
+        );
+    }
+}

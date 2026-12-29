@@ -1613,3 +1613,228 @@ mod assurance {
         }
     }
 }
+
+#[cfg(all(test, feature = "pq"))]
+mod recovery {
+    use super::*;
+    fn endpoint() -> Endpoint {
+        Endpoint {
+            address: "127.0.0.1:0".into(),
+            count: 2,
+            use_pq: true,
+            window: false,
+            pipeline: false,
+            cuda: false,
+            batched: false,
+            #[cfg(feature = "gpu-gcm")]
+            streams: 1,
+            segment_bytes: 4,
+            batch_size: 16,
+            session: [0; 16],
+            db: Store::open(Path::new(":memory:")).unwrap(),
+            timeout: Duration::from_secs(2),
+            sec: Ipn(10, 0),
+        }
+    }
+    #[test]
+    fn resume_requires_exact_control_and_contiguous_ids() {
+        let saved = pq::Source {
+            packet: b"cached packet".to_vec(),
+            timestamp: 12345,
+            keys: bpsec_crypto::SoftwareCryptoProvider::relay_vectors(),
+        };
+        let session = [3; 16];
+        for case in ["ok", "missing", "id", "digest", "limit", "session", "gap"] {
+            let db = endpoint().db;
+            let mut control = package_frame(&session, &saved);
+            if case == "id" {
+                control[0] ^= 1;
+            }
+            if case == "digest" {
+                control[20] ^= 1;
+            }
+            db.accept(&control).unwrap();
+            let mut data = session[..8].to_vec();
+            data.extend_from_slice(&u64::from(case == "gap").to_be_bytes());
+            if case == "session" {
+                data[5] ^= 1;
+            }
+            data.push(1);
+            db.accept(&data).unwrap();
+            let result = resume_index(
+                &db,
+                &session,
+                (case != "missing").then_some(&saved),
+                usize::from(case != "limit"),
+            );
+            if case == "ok" {
+                assert_eq!(result.unwrap(), 1);
+            } else {
+                assert_eq!(
+                    result.unwrap_err().kind(),
+                    std::io::ErrorKind::InvalidData,
+                    "{case}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn control_envelope_binding_before_install() {
+        let ep = endpoint();
+        let listener = TcpListener::bind(&ep.address).unwrap();
+        let cfg = ReceiveConfig {
+            frame_limit: MAX_FRAME,
+            timeout: ep.timeout,
+            batched: false,
+            batch_size: 16,
+            sec: ep.sec,
+        };
+        let mut handles = None;
+        for field in 0..5 {
+            let mut b = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: Some(ep.sec),
+                sequence: u64::MAX,
+                creation_time_ms: 12345,
+                lifetime_ms: 60000,
+                payload: b"not a package",
+            };
+            let mut frame = ep.session[..8].to_vec();
+            frame.extend(u64::MAX.to_be_bytes());
+            match field {
+                0 => frame[0] ^= 1,
+                1 => b.source = Ipn(11, 1),
+                2 => b.destination = Ipn(51, 1),
+                3 => b.sequence = 7,
+                _ => {}
+            }
+            frame.extend(b.encode_with_block_crcs());
+            let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut link = StcpConnection::new(peer, MAX_FRAME, ep.timeout).unwrap();
+            link.send(&frame).unwrap();
+            assert!(ep
+                .receive_group(&listener, &mut handles, cfg, false, &mut None)
+                .unwrap()
+                .is_none());
+            assert!(handles.is_none() && ep.db.oldest().unwrap().is_none());
+        }
+    }
+    #[test]
+    fn conflicting_receipt_preserves_first_frame() {
+        let ep = endpoint();
+        let mut frame = vec![1u8; 30];
+        assert!(ep.accept_record(&frame).unwrap());
+        assert!(ep.accept_record(&frame).unwrap());
+        frame[19] ^= 1;
+        assert!(!ep.accept_record(&frame).unwrap());
+        assert_ne!(ep.db.oldest().unwrap().unwrap(), frame);
+        frame[19] ^= 1;
+        assert_eq!(ep.db.oldest().unwrap().unwrap(), frame);
+    }
+    fn eof() -> Opened {
+        let mut data = vec![0; 40];
+        data[..4].copy_from_slice(b"BPE1");
+        let plain = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            sequence: 0,
+            creation_time_ms: 12345,
+            lifetime_ms: 60000,
+            payload: &data,
+        }
+        .encode_with_primary_crc();
+        Opened {
+            links: vec![],
+            frames: vec![vec![0; 17]],
+            plaintext: vec![plain],
+        }
+    }
+    #[test]
+    fn stager_terminates_on_peer_loss_or_inconsistent_group() {
+        let timeout = Duration::from_secs(3);
+        for case in ["invalid", "publisher", "link", "admit"] {
+            let (send, recv) = mpsc::sync_channel(0);
+            let staged = Stager::start(recv, 1, 4).unwrap();
+            let mut group = eof();
+            if case == "invalid" {
+                group.plaintext.clear();
+            }
+            if case == "publisher" {
+                drop(staged);
+                send.send(Ok(group)).unwrap();
+            } else {
+                send.send(Ok(group)).unwrap();
+                let result = staged.rx.recv_timeout(timeout).unwrap();
+                if case == "invalid" {
+                    assert!(result.is_err());
+                } else {
+                    let (_, files) = result.unwrap();
+                    assert!(files.0.is_empty());
+                    if case == "admit" {
+                        staged.linked.send(()).unwrap();
+                        drop(send);
+                    } else {
+                        drop(staged.linked);
+                    }
+                }
+                assert!(matches!(
+                    staged.rx.recv_timeout(timeout),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ));
+                continue;
+            }
+            let (ack, done) = mpsc::channel();
+            thread::spawn(move || ack.send(send.send(Ok(eof())).is_err()).unwrap());
+            assert_eq!(done.recv_timeout(timeout), Ok(true));
+        }
+        let (send, recv) = mpsc::sync_channel(0);
+        let worker = start_admission(recv, endpoint().db, 1, 4).unwrap();
+        drop(worker);
+        send.send(Ok(eof())).unwrap();
+        let (ack, done) = mpsc::channel();
+        thread::spawn(move || ack.send(send.send(Ok(eof())).is_err()).unwrap());
+        assert_eq!(done.recv_timeout(timeout), Ok(true));
+        sync_publication(Path::new("absent"), &[(0, &[])], 1).unwrap();
+    }
+    #[test]
+    fn source_rejects_wrong_session_before_enqueue() {
+        if std::env::var_os("DTN_INPUT_TEST").is_none() {
+            let root = std::env::temp_dir().join(format!("source-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "recovery::source_rejects_wrong_session_before_enqueue",
+                    "--nocapture",
+                ])
+                .current_dir(&root)
+                .env("DTN_INPUT_TEST", "1")
+                .output()
+                .unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let ep = endpoint();
+        fs::create_dir("input").unwrap();
+        let mut data = vec![0; 44];
+        data[..4].copy_from_slice(b"BPD1");
+        data[31] = 1;
+        data[35] = 1;
+        data[39] = 4;
+        for i in [0, 19, 40] {
+            data[i] ^= 1;
+            fs::write("input/00000000.adu", &data).unwrap();
+            assert_eq!(ep.input_frame(0).is_ok(), i == 40);
+            data[i] ^= 1;
+        }
+        assert!(ep.db.oldest().unwrap().is_none());
+    }
+}
