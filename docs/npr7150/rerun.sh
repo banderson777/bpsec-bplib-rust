@@ -11,15 +11,15 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar bb038fd8e622f50d891e6eb9fc03da674f4c8141 >"$out/source.tar"
+    git -C "../.." archive --format=tar 8ab9623ccfbf101d7cbd10154cd2c105f46ec712 >"$out/source.tar"
 fi
 cd "$out"
-echo '3327bceab4faa1b009f64422d3eb217cc3c1467403123e5ddb67d59901e1f25b  source.tar' | sha256sum -c -
+echo '0f59913d164bd02e9a8b0a2aa34a6a08630cabcf0f6aa2bf941a776cca76f1c1  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
 bash "$here/qualify.sh" "$out"
-for file in tests.csv dependencies.csv clippy.csv complexity.csv mcdc.csv mcdc_vectors.csv; do
+for file in tests.csv dependencies.csv clippy.csv complexity.csv mcdc.csv mcdc_vectors.csv endpoint.csv; do
     diff -u "$here/$file" "$out/summary/$file"
 done
 # Scheduling can change which lines run. Report any differences for review.

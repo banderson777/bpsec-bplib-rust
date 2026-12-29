@@ -32,6 +32,14 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mcdc.evaluate(invalid, {})
 
+    def test_reject_bad_width(self):
+        rows = verify.rows('mcdc_vectors.csv')
+        self.assertEqual({len(r['inputs']) for r in rows}, {3, 4, 5, 6})
+        for width in range(3, 7):
+            row = next(r for r in rows if len(r['inputs']) == width)
+            with self.subTest(width=width), self.assertRaisesRegex(ValueError, 'width'):
+                mcdc.evaluate([dict(row, inputs='0'+row['inputs'])], {})
+
     def test_shared_module_paths(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -59,10 +67,13 @@ class EvidenceTests(unittest.TestCase):
             ('traces','test_source','src/lib.rs:1'),
             ('traces','behavior',''),
             ('tests','result','ignored'),
+            ('endpoint','receipts','17'),
             ('faults','LTP15','0'),
             ('faults','DB20','0'),
             ('mcdc_vectors','result','1'),
-            ('complexity','disposition','screened'),
+            ('complexity','disposition','review'),
+            ('complexity','score','16'),
+            ('complexity','score','2'),
             ('coverage','covered','999999'),
             ('matrix','approval_reference','self-certified'),
         ]:

@@ -3,6 +3,7 @@
 from reverse import reverse, key as test_key
 import mcdc
 import faults
+from comparison import compare
 import argparse
 import csv
 import hashlib
@@ -20,7 +21,7 @@ FILES = """README.md baseline.json matrix.csv roles.csv traces.csv records.csv c
 dependencies.csv runs.csv tests.csv clippy.csv routes.csv mtls.txt toolchain.txt
 collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py mcdc.py mcdc.csv mcdc_vectors.csv
 complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.csv coverage.csv
-instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 faults.py faults.csv""".split()
+instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 faults.py faults.csv comparison.py comparison.csv endpoint.py endpoint.csv""".split()
 
 
 def require(valid, detail):
@@ -71,6 +72,7 @@ def verify(args):
     if tar.is_file():
         require((ROOT/'SHA256SUMS').read_text() == sums, 'package content changed')
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tf:
+        previous = tf.extractfile('docs/npr7150/complexity.csv').read().decode()
         files = {f.name for f in tf if f.isfile()}
         source = {p: tf.extractfile(p).read().decode().splitlines() for p in files if p.endswith('.rs')}
         require(digest(tf.extractfile('Cargo.lock').read()) == base['lock_sha256'], 'Cargo.lock')
@@ -102,19 +104,26 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 346 and len(observed) == 341 and
+    require(len(tests) == 357 and len(observed) == 352 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
                 sum(int(t['executions_run1']) for t in tests if t['result']=='ok') and
                 run['ignored_events'] == '5', 'run counts')
     traces = rows('traces.csv')
-    require(len(traces) == len({r['id'] for r in traces}) == 107, 'trace inventory')
+    require(len(traces) == len({r['id'] for r in traces}) == 118, 'trace inventory')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
                 (r['package'], r['target'], r['name']) in observed, r['id'])
+    decision_traces = [t for t in traces if 'SWE-219' in t['SWE_links'].split()]
+    require(len(decision_traces) == 14 and
+            {t['implementation'] for t in decision_traces} == mcdc.SOURCES and
+            all(t['name'].split('::')[-1].startswith('mcdc_') for t in decision_traces),
+            'MC/DC trace inventory')
+    require(len(rows('mcdc_vectors.csv')) == 480 and len(rows('mcdc.csv')) == 106,
+            'MC/DC measurement inventory')
     require(mcdc.evaluate(rows('mcdc_vectors.csv'),
-                          {p:'\n'.join(source[p]) for p in (mcdc.LTP, mcdc.TCP)}).encode()
+                          {p:'\n'.join(source[p]) for p in mcdc.SOURCES}).encode()
             == bundle['mcdc.csv'], 'MC/DC witnesses do not match executions')
     injected = {t['id']:t['name'] for t in traces if t['name'].split('::')[-1].startswith('fault_')}
     require(injected == faults.CASES, 'fault regression inventory')
@@ -129,8 +138,8 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','346','5'),('test2.log','346','5'),('doc.log','3','0'),
-             ('minimal.log','34','0')], 'unexpected run totals')
+            [('test1.log','357','5'),('test2.log','357','5'),('doc.log','3','0'),
+             ('minimal.log','39','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
     parents = {r['parent']: r for r in allocations}
@@ -161,9 +170,16 @@ def verify(args):
              if re.fullmatch(r'[a-f0-9]{64}  [a-z0-9.-]+',line)] ==
             ['check-stcp.log','check-tcpcl.log','check-epp.log','check-ltp.log','standalone-plain.log'],
             'missing extra run')
+    require(rows('endpoint.csv') == [
+        dict(mode=mode, records='18', bytes_each='4096', payload_bytes='73728',
+             receipts='18', eof='1', result='ok') for mode in ('serial','pipeline')],
+            'missing full endpoint delivery')
     scores = rows('complexity.csv')
-    require(len(scores) == 1894 and sum(int(r['score'])>15 for r in scores) == 79,
+    require(len(scores) == 2122 and max(int(r['score']) for r in scores) == 15,
             'complexity inventory')
+    prior = list(csv.DictReader(io.StringIO(previous)))
+    require(sum(int(r['score'])>15 for r in prior) == 79 and
+            compare(prior, scores).encode() == bundle['comparison.csv'], 'complexity comparison')
     ltp = [r for r in scores if r['file']=='src/ltp.rs']
     require(ltp and max(int(r['score']) for r in ltp) <= 15, 'LTP complexity')
     for r in scores:
@@ -192,7 +208,7 @@ def verify(args):
     count = sum(bool(r['records']) for r in selected)
     print(f'{len(selected)} rows in view, {count} supporting, {len(selected)-count} open. '
           'No approvals inferred.')
-    print('Verified snapshot links and counts. 341 distinct passes, 5 ignored, 107 traces, 40 scoped MC/DC witnesses, 41 historical Rust routes.')
+    print('Verified snapshot links and counts. 352 distinct passes, 5 ignored, 118 traces, 106 scoped MC/DC witnesses, 41 historical Rust routes.')
     if args.output:
         with ZipFile(args.output, 'x', compression=ZIP_DEFLATED) as z:
             for name, data in sorted(bundle.items()):

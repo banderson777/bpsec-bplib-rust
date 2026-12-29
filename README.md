@@ -21,6 +21,9 @@ from a fresh checkout to produce new measurements in a separate directory.
 The [fault tests](docs/npr7150/README.md#automated-interruption-and-storage-tests)
 exercise LTP contact interruptions, lost data and reports, and SQLite rollback
 and recovery. The qualification driver also runs each case three times in isolation.
+The [complexity comparison](docs/npr7150/comparison.csv) records the prior
+findings and current scores by file. The [MC/DC ledger](docs/npr7150/mcdc.csv)
+links each selected condition to two measured inputs and opposite outcomes.
 The Class A/B views are engineering review aids. Mission approval remains open.
 
 `bpsec-bplib-rust` is a Rust implementation of selected Bundle Protocol
