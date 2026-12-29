@@ -35,3 +35,8 @@ fn check_framing() -> io::Result<()> {
     )?;
     stdout.flush()
 }
+
+#[test]
+fn cfe_library_probe_reports_success() {
+    assert_eq!(RustStcp_LibInit(0), 0);
+}

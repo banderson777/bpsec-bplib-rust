@@ -27,5 +27,9 @@ python3 "$here/mcdc.py" "$out"
 bash "$here/extra.sh" "$out"
 bash "$here/analyze.sh" "$out"
 python3 "$here/faults.py" "$out"
-cargo build --offline --locked --features epp,ltp,spp,pq --example full_endpoint >"$out/endpoint-build.log" 2>&1
-python3 "$here/endpoint.py" "$out/cargo/debug/examples/full_endpoint" "$out/summary/endpoint.csv" >"$out/endpoint.log" 2>&1
+cargo build --offline --locked --features epp,ltp,spp,pq --example full_endpoint --example stcp_chain >"$out/endpoint-build.log" 2>&1
+bash "$here/apps.sh" "$out/cargo/debug/examples" "$out" >"$out/endpoint.log" 2>&1
+cmp "$out/endpoint.csv" "$out/instrumented/endpoint.csv"
+cp "$out/endpoint.csv" "$out/summary/"
+bash "$here/probe.sh" "$out" >"$out/decisions.log" 2>&1
+(cd "$out"; sha256sum probe.log sites.csv observations.log chain.csv instrumented/chain.csv probe/chain.csv >summary/decision.sha256)

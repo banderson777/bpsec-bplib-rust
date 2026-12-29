@@ -7019,3 +7019,21 @@ fn mcdc_cfs_bpnode_app_policy() {
         &[0, 1, 2, 3, 4, 5, 6, 7, 13],
     );
 }
+
+#[test]
+fn mission_epoch_rejects_invalid_calendar_boundaries() {
+    assert_eq!(epoch_offset_ms(2000, 1, 0), Some(0));
+    assert!(epoch_offset_ms(2000, 366, 86_399_999).is_some());
+    assert!(epoch_offset_ms(2004, 366, 0).is_some());
+    for (y, d, t) in [
+        (1900, 366, 0),
+        (2001, 366, 0),
+        (0, 1, 0),
+        (10000, 1, 0),
+        (2000, 0, 0),
+        (2000, 1, -1),
+        (2000, 1, 86_400_000),
+    ] {
+        assert_eq!(epoch_offset_ms(y, d, t), None);
+    }
+}

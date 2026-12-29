@@ -185,3 +185,19 @@ fn mcdc_contact_graph_policy() {
         &[7],
     );
 }
+
+#[test]
+fn invalid_edges_never_enter_dispatch() {
+    let mut g = Graph::new(1);
+    let link = ["1", "2", "5", "10", "128", "0"];
+    for (field, value) in [(0, "0"), (1, "0"), (1, "1"), (2, "10"), (4, "0")] {
+        let mut invalid = link;
+        invalid[field] = value;
+        assert!(g.add(&invalid).is_err());
+        assert_eq!(g.boundaries().count(), 0);
+    }
+    g.add(&link).unwrap();
+    for (now, n) in [(4, 0), (5, 1), (9, 1), (10, 0)] {
+        assert_eq!(g.open_neighbors(now).count(), n);
+    }
+}

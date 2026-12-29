@@ -242,3 +242,37 @@ mod tests {
         }
     }
 }
+
+#[test]
+fn administrative_report_requires_routable_subject() {
+    let emit = |reporter, source, report_to, creation| {
+        encode_status_report(
+            reporter,
+            StatusSubject {
+                source,
+                report_to,
+                creation_time_ms: 1,
+                sequence: 1,
+            },
+            creation,
+            2,
+            60000,
+            None,
+            StatusEvent::Delivery,
+        )
+    };
+    let r = Ipn(1, 0);
+    let s = Ipn(2, 1);
+    let t = Ipn(3, 1);
+    let null = Ipn(0, 0);
+    assert!(emit(r, s, t, 1).is_ok());
+    for (reporter, source, target, time) in [
+        (null, s, t, 1),
+        (s, s, t, 1),
+        (r, null, t, 1),
+        (r, s, null, 1),
+        (r, s, t, 0),
+    ] {
+        assert!(emit(reporter, source, target, time).is_err());
+    }
+}

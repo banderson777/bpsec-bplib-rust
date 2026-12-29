@@ -368,3 +368,38 @@ fn check_relay_task() -> Result<(), Box<dyn std::error::Error>> {
     check_connection()?;
     Ok(())
 }
+
+#[test]
+fn native_exchange_validates_each_reply_field() {
+    let reply = include_bytes!("../tests/fixtures/bpv7-reply-crc16.cbor");
+    for case in 0..=7 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let timeout = Duration::from_secs(5);
+        let worker = std::thread::spawn(move || exchange(client, timeout));
+        let mut server = StcpConnection::new(peer, 1024, timeout).unwrap();
+        assert_eq!(
+            server.receive().unwrap(),
+            include_bytes!("../tests/fixtures/bpv7-block-crc16.cbor")
+        );
+        let mut b = Bundle::decode(reply).unwrap();
+        match case {
+            0 => (),
+            1 => b.destination = Ipn(3, 1),
+            2 => b.source = Ipn(3, 2),
+            3 => b.report_to = Some(Ipn(3, 3)),
+            4 => b.sequence += 1,
+            5 => b.creation_time_ms += 1,
+            6 => b.lifetime_ms += 1,
+            _ => b.payload = b"different",
+        }
+        server.send(&b.encode_with_block_crcs()).unwrap();
+        let result = worker.join().unwrap();
+        if case == 0 {
+            result.unwrap()
+        } else {
+            assert_eq!(result.unwrap_err().to_string(), "unexpected BPv7 bundle")
+        }
+    }
+}

@@ -79,3 +79,34 @@ mod tests {
         assert!(state.select(heads, policy).is_err());
     }
 }
+
+#[test]
+fn invalid_dispatch_preserves_service_debt() {
+    let mut service = Service([4, 5, 6]);
+    let policy = Policy {
+        weights: [1, 100, 1],
+        reserve: 95,
+    };
+    let h = Heads([65535, 0, 0]);
+    for (heads, p) in [
+        (
+            h,
+            Policy {
+                reserve: 96,
+                ..policy
+            },
+        ),
+        (
+            h,
+            Policy {
+                weights: [1, 0, 1],
+                ..policy
+            },
+        ),
+        (Heads([65536, 0, 0]), policy),
+    ] {
+        assert!(service.select(heads, p).is_err());
+        assert_eq!(service.0, [4, 5, 6]);
+    }
+    assert_eq!(service.select(h, policy), Ok(Some(0)));
+}

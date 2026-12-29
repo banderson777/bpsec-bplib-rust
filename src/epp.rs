@@ -517,3 +517,17 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn managed_channel_requires_fixed_peer_endpoints() {
+    let addr = |ip, port| SocketAddrV4::new(ip, port);
+    let local = std::net::Ipv4Addr::LOCALHOST;
+    let a = addr(local, 12000);
+    for (from, to) in [
+        (addr(local, 0), a),
+        (a, addr(local, 0)),
+        (a, addr(std::net::Ipv4Addr::UNSPECIFIED, 12001)),
+    ] {
+        assert!(matches!(Channel::open(from,to),Err(e) if e.kind()==io::ErrorKind::InvalidInput));
+    }
+}

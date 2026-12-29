@@ -7,6 +7,18 @@ use bpsec_crypto::{
 struct TestToken;
 impl Session for TestToken {
     fn attributes(&self, id: u64) -> Result<Attributes> {
+        if (256..512).contains(&id) {
+            return Ok(Attributes {
+                usage: if id & 16 != 0 { Confidentiality } else { Integrity },
+                bytes: if id & 32 != 0 { 32 } else { 64 },
+                sensitive: id & 64 != 0,
+                extractable: id & 128 != 0,
+                sign: id & 8 != 0,
+                verify: id & 4 != 0,
+                encrypt: id & 2 != 0,
+                decrypt: id & 1 != 0,
+            });
+        }
         if id > 6 {
             return Err("object missing");
         }
@@ -160,5 +172,24 @@ mod software {
                 .decrypt(b"header", &sealed.iv, &sealed.ciphertext, &sealed.tag)
                 .is_err());
         }
+    }
+}
+
+// The fixture encodes declared role, size, permissions and object flags separately.
+#[test]
+fn token_object_attribute_matrix() {
+    let token = Pkcs11CryptoProvider::new(TestToken);
+    for bits in 0..=255 {
+        let permissions = bits & 15;
+        let safe = bits & 0xc0 == 0x40;
+        let aes = matches!(permissions, 1..=3) && bits & 0x30 == 0x30;
+        let mac = matches!(permissions, 4 | 8 | 12) && bits & 0x30 == 0;
+        let id = 256 + bits;
+        assert_eq!(token.bind(id, Integrity).is_ok(), safe && mac, "{bits}");
+        assert_eq!(
+            token.bind(id, Confidentiality).is_ok(),
+            safe && aes,
+            "{bits}"
+        );
     }
 }

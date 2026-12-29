@@ -13,5 +13,5 @@ for mode in stcp tcpcl epp ltp; do
     fi
 done
 cargo test "${flags[@]}" --features software,stcp --test standalone >"$out/standalone-plain.log" 2>&1
-grep -q 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$out/standalone-plain.log"
+grep -q 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$out/standalone-plain.log"
 (cd "$out"; sha256sum check-{stcp,tcpcl,epp,ltp}.log standalone-plain.log >summary/extra.sha256)

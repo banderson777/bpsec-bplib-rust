@@ -108,7 +108,12 @@ impl<'ast> Visit<'ast> for Scan {
     }
 }
 
+mod decisions;
+
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--probe") {
+        return decisions::run(env::args().skip(2));
+    }
     println!("file,start,column,end,symbol,score,macros");
     for path in env::args().skip(1) {
         assert!(!path.contains([',', '"', '\n']));

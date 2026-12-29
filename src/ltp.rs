@@ -2784,3 +2784,58 @@ fn fault_window_loses_one_report() {
     assert_eq!(&buf[..n], header(ACK, &[7, a, 4]));
     assert_eq!(worker.join().unwrap(), 1);
 }
+
+#[test]
+fn independent_session_budget_limits() {
+    let good = Options {
+        one_way_ms: 0,
+        margin_ms: 1,
+        checkpoint_ms: 1,
+        report_ms: 86_400_000,
+        sessions: 16,
+        max_retries: 32,
+        segment_bytes: 64,
+        suspend: true,
+    };
+    assert!(good.resolve().is_ok());
+    for bad in [
+        Options {
+            margin_ms: 86_400_001,
+            ..good
+        },
+        Options {
+            checkpoint_ms: 86_400_001,
+            ..good
+        },
+        Options {
+            report_ms: 86_400_001,
+            ..good
+        },
+        Options {
+            segment_bytes: 63,
+            ..good
+        },
+        Options {
+            sessions: 17,
+            ..good
+        },
+        Options {
+            max_retries: 33,
+            ..good
+        },
+        Options {
+            one_way_ms: u32::MAX,
+            ..good
+        },
+        Options {
+            margin_ms: 0,
+            report_ms: 0,
+            ..good
+        },
+    ] {
+        assert_eq!(
+            bad.resolve().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}

@@ -79,12 +79,13 @@ impl Lab {
 
     fn service(&self, bin: &str, args: &[&str]) -> Worker {
         // These are externally supervised services. SIGKILL won't flush LLVM counters.
-        Worker(
-            self.command(bin, args)
-                .env("LLVM_PROFILE_FILE", self.0.join("service-%p.profraw"))
-                .spawn()
-                .unwrap(),
-        )
+        let mut cmd = self.command(bin, args);
+        if let Some(path) = env::var_os("DTN_CONTINUOUS_PROFILE") {
+            cmd.env("LLVM_PROFILE_FILE", path);
+        } else {
+            cmd.env("LLVM_PROFILE_FILE", self.0.join("service-%p.profraw"));
+        }
+        Worker(cmd.spawn().unwrap())
     }
 
     fn pending(&self, db: &str) -> Vec<Vec<u8>> {
@@ -183,4 +184,24 @@ fn lunar_cli_delivers_over_contact_and_checks_crc() {
     fs::write(lab.0.join("received"), frame).unwrap();
     lab.cli(LUNAR, &["extract", "received", "bad"], false);
     assert!(!lab.0.join("bad").exists());
+}
+
+#[test]
+fn invalid_node_configuration_fails_before_service() {
+    let lab = Lab::new("invalid-config");
+    let invalid = "z".repeat(32);
+    for args in [
+        &["enqueue", "store", &invalid, "absent"][..],
+        &["run", "store", "127.0.0.1:0", "bad"],
+        &["run", "store", "invalid", "sink", "extra", "extra"],
+        &["other"],
+    ] {
+        lab.cli(CUSTODY, args, false);
+        assert!(!lab.0.join("store").exists());
+    }
+    lab.cli(LUNAR, &["other"], false);
+    fs::write(lab.0.join("short"), [0; 15]).unwrap();
+    let out = lab.cli(LUNAR, &["extract", "short", "output"], false);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("short frame"));
+    assert!(!lab.0.join("output").exists());
 }

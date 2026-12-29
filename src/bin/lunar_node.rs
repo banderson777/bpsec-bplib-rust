@@ -302,3 +302,11 @@ mod tests {
         assert_eq!(source.len(), 67);
     }
 }
+
+#[test]
+fn window_phase_and_period_boundaries() {
+    for fields in [&["0", "0"][..], &["3", "0"], &["2", "2"], &["2"]] {
+        assert!(windows(fields).is_err());
+    }
+    assert_eq!(windows(&["2", "1", "4", "0"]).unwrap(), [(2, 1), (4, 0)]);
+}

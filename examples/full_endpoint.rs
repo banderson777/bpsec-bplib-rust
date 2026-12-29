@@ -1436,3 +1436,23 @@ fn arguments() -> EndpointResult<(Vec<String>, usize, bool)> {
     }
     Ok((args, count, use_pq))
 }
+
+#[test]
+fn every_record_header_field_is_required_before_admission() {
+    let mut record = [0; 44];
+    record[..4].copy_from_slice(b"BPD1");
+    record[31] = 1;
+    record[35] = 1;
+    record[39] = 4;
+    assert!(valid_record(&record, 0, 2, 4));
+    for byte in [0, 23, 27, 31, 35, 39] {
+        let mut invalid = record;
+        invalid[byte] ^= 1;
+        assert!(!valid_record(&invalid, 0, 2, 4));
+    }
+    assert!(!valid_record(&record[..43], 0, 2, 4));
+    assert!(!valid_record(&record, 2, 2, 4));
+    if let Some(too_many) = (u32::MAX as usize).checked_add(2) {
+        assert!(!valid_record(&record, 0, too_many, 4));
+    }
+}

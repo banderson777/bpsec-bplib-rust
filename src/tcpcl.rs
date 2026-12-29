@@ -758,3 +758,28 @@ fn mcdc_tcpcl_policy() {
         &[28, 29, 31],
     );
 }
+
+#[test]
+fn negotiation_and_segmentation_boundaries() {
+    use std::io::Cursor;
+    let mut fixed = [0; 25];
+    fixed[0] = 7;
+    fixed[10] = 1;
+    fixed[18] = 2;
+    let peer = read_init(&mut Cursor::new(fixed)).unwrap();
+    for field in [0, 10, 18] {
+        let mut invalid = fixed;
+        invalid[field] = 0;
+        assert_eq!(
+            read_init(&mut Cursor::new(invalid)).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    assert_eq!(segment_size(&peer, 2, b"ab").unwrap(), 1);
+    for (cap, data) in [(0, &b"a"[..]), (1, b""), (1, b"abc")] {
+        assert_eq!(
+            segment_size(&peer, cap, data).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
