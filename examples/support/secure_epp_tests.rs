@@ -117,6 +117,8 @@ impl Nodes {
                 assert!(start.elapsed() < Duration::from_secs(10));
                 thread::sleep(Duration::from_millis(10));
             }
+            let log = fs::read_to_string(dir.join("worker.log")).unwrap();
+            assert!(log.contains("test result: ok. 1 passed; 0 failed;"), "{log}");
             fs::remove_file(dir.join("stop")).unwrap();
             fs::remove_file(dir.join("ready")).unwrap();
         }
@@ -174,6 +176,8 @@ fn protected_chain() {
             let dir = root.join(role);
             cmd.arg("--exact")
                 .arg("secure_epp::tests::protected_chain")
+                // Concurrent libtest writers can interleave even individual result lines.
+                .stdout(fs::File::create(dir.join("worker.log")).unwrap())
                 .arg("--nocapture")
                 .current_dir(&dir)
                 .env("TEST_EPP_NODE", "1")
