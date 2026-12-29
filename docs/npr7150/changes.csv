@@ -1,4 +1,8 @@
 commit,author_date,subject
+1b6f8845b0521725c92538501e41c3148beb4a8d,2026-12-29T13:33:09-05:00,Exercise the signed BPK1 endpoint and private restart cache with temporary OpenSSL keys
+6e6931bfd06ea19fd442614e197f0af128c04159,2026-12-29T13:26:12-05:00,Separate and check each protected-chain subprocess result before counting the parent
+1e735c3ca138ddd95047a81cf7875c0d6c9a61d3,2026-12-29T13:22:47-05:00,Resolve LTP and endpoint Clippy findings without suppressions
+9d453cc9440e4c548a738964a79b5842f1d6583d,2026-12-29T13:20:27-05:00,Map NPR 7150.2D requirements to the Rust baseline and package reproducible AlmaLinux evidence
 e9ff774c3ee01f8f6074dc06fd36b5d21d9d71cf,2026-12-29T08:59:48-05:00,"Correct LTP checkpoint, report and cancel handling, support BP service 4 and retain SPP counts per APID"
 b9af18a919aeddf19a8446d776de1180e9146ee7,2026-12-28T12:50:08-05:00,Share FIFO SQLite writer turns across TCPCL transit workers and inbox retirement
 c2cff0bfe8e5f243537a4a02ca88a97defe119e4,2026-12-28T12:14:09-05:00,Keep rolling TCPCL relays connected across bounded SQLite contention
@@ -15,7 +19,3 @@ abef36195ca50fbdcf28e64b199d3b39cce16480,2026-12-26T14:08:00-05:00,Add bounded T
 8ba15389e185b4d4ffbbc57f222d1c169673a683,2026-12-26T10:50:28-05:00,Pace protected LTP session launches without extending retry timers
 0c6bfac44ea5d1f37f76b28de1e2a4c547c73589,2026-12-26T10:33:35-05:00,Add AI disclaimer and Apache 2.0 attribution guidance
 2514b9b94bb234fbb19d81ee10b1b494eb84ee3f,2026-12-26T10:27:11-05:00,Document Rust DTN capabilities and host quick start
-5310b03ee9ce7ed76e0748c35c9c184b81c54858,2026-12-26T10:03:38-05:00,Drain ready signed custody responses after delayed LTP reports without extending timers
-2360f6ab40c716946711b0be1352d88751c0ff95,2026-12-26T08:25:26-05:00,Pipeline staged protected LTP offers through bounded independent outducts
-a9ea3887ae47230e6101d0393109c1e5fe95e14c,2026-12-25T14:56:38-05:00,Schedule shared LTP radio service by byte weight with a command reservation
-b81b401a4954a5088c58ddfbd775653bb3735e99,2026-12-25T14:29:26-05:00,Add directional BPSec pairs and protected LTP worker roles for concurrent rover traffic

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# From a clean checkout or an extracted archive on AlmaLinux.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(realpath -m "${1:?provide an empty or new external results directory}")
+mkdir -p "$out"
+test ! -e "$out/cargo" && test ! -e "$out/summary" || exit 1
+test -f Cargo.lock
+set -C  # never overwrite existing log files
+export CARGO_TARGET_DIR="$out/cargo" CARGO_BUILD_JOBS=2 CARGO_NET_OFFLINE=true
+( rustc -Vv; cargo -V; cargo clippy --version; uname -rm; cat /etc/almalinux-release
+  getenforce; cat /proc/sys/crypto/fips_enabled; openssl version; sha256sum Cargo.lock ) >"$out/toolchain.txt"
+args=(--offline --locked --workspace --features epp,ltp,spp,pq)
+cargo metadata --locked --offline --format-version 1 --features epp,ltp,spp,pq >"$out/meta.json"
+for i in 1 2; do
+    cargo test "${args[@]}" --all-targets --no-fail-fast >"$out/test$i.log" 2>&1
+done
+cargo clippy "${args[@]}" --all-targets --message-format=json -- -D warnings >"$out/clippy.jsonl" 2>"$out/clippy.log"
+cargo test "${args[@]}" --doc >"$out/doc.log" 2>&1
+cargo test --locked --offline --no-default-features --lib >"$out/minimal.log" 2>&1
+python3 "$here/collect.py" "$out" "$out/summary"
+bash "$here/analyze.sh" "$out"

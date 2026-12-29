@@ -1,0 +1,12 @@
+parent,engineering_objective,reference,design,allocation,hazard,postulated_event,review
+P-BP,Reject malformed bundles and preserve valid delivery semantics,RFC 9171,D-BP,Wire decoder and forwarding policy,H-BP,Invalid or stale input reaches an application,Proposed
+P-SEC,Authenticate peers and protected content under configured key policy,RFC 9172 and RFC 9173 and local key policy,D-SEC,Key roles and authenticated wire processing,H-SEC,Unauthorized command or falsified data accepted,Proposed
+P-TCP,Bound reliable contact framing and progress,RFC 9174 and local transport policy,D-TCP,TCPCL session and transfer state machines,H-TCP,Partial input consumes contact time or authorizes false progress,Proposed
+P-LTP,Recover missing red data without premature completion,RFC 5326 and local scheduling policy,D-LTP,Checkpoint timer and session state,H-LTP,Data loss or unbounded recovery after interrupted reception,Proposed
+P-EPP,Preserve encapsulation and bound packet service,Local EPP contact profile,D-EPP,Packet codec and receive budget,H-EPP,Incorrect payload dispatched or control work starved,Proposed
+P-SPP,Keep packet identity and sequence per managed channel,Local SPP contact profile,D-SPP,Space packet codec and APID state,H-SPP,Misrouted or misordered space packet accepted,Proposed
+P-DB,Preserve custody until authorized transfer survives restart,Local persistent custody profile,D-DB,Transaction boundaries and persisted replay state,H-DB,Only durable copy is lost or released early,Proposed
+P-MEM,Enforce resource bounds while allowing progress,Local constrained host budget,D-MEM,Shared admission reservations and wakeups,H-MEM,Payload allocation starves control traffic,Proposed
+P-OPS,Honor contact availability and protect command capacity,Local flight contact policy,D-OPS,Time windows and contact dispatch,H-OPS,Commands delayed beyond available contact,Proposed
+P-REP,Preserve report identity and validity,RFC 9171 and local report policy,D-REP,Report validation and construction,H-REP,Operator receives a misleading status,Proposed
+P-LINK,Keep stream transfers within deadline and frame bounds,Local stream profile,D-LINK,Bounded connection reader and deadlines,H-LINK,Stalled stream prevents timely recovery,Proposed

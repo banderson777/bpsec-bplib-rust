@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Rust evidence for NASA NPR 7150.2D
 
-**Review status on 29 December 2026 — engineering evidence only.** The package covers Rust commit [e9ff774](https://github.com/banderson777/bpsec-bplib-rust/tree/e9ff774c3ee01f8f6074dc06fd36b5d21d9d71cf) on AlmaLinux 10.3. It makes no determination of software class, safety criticality, tailoring, acceptance, flight readiness or NASA approval. A process requirement cannot be closed solely by a passing implementation test.
+**Review status on 29 December 2026 — engineering evidence only.** The package covers Rust commit [1b6f884](https://github.com/banderson777/bpsec-bplib-rust/tree/1b6f8845b0521725c92538501e41c3148beb4a8d) on AlmaLinux 10.3. It makes no determination of software class, safety criticality, tailoring, acceptance, flight readiness or NASA approval. A process requirement cannot be closed solely by a passing implementation test.
 
 Start with [the 100-row mapping](matrix.csv). Filter the class columns only after assigning the system and subsystem under review. Follow the space-separated record keys into the [evidence index](records.csv). Inspect [selected trace links](traces.csv) and [test results](tests.csv) by package, target and test name. Records that start with `source/` refer to paths inside the tested source archive. Preserve the frozen evidence. Put project decisions, justifications and signed approval references into a controlled working copy of the mapping.
 
@@ -13,10 +13,10 @@ We compared the set of 100 distinct Appendix C identifiers with the bracketed SW
 
 | Appendix C view | Marked X | Supporting records | Open |
 |---|---:|---:|---:|
-| A | 100 | 47 | 53 |
-| B | 100 | 47 | 53 |
-| C | 92 | 47 | 45 |
-| D | 64 | 33 | 31 |
+| A | 100 | 49 | 51 |
+| B | 100 | 49 | 51 |
+| C | 92 | 49 | 43 |
+| D | 64 | 34 | 30 |
 | E | 12 | 3 | 9 |
 | F | 65 | 35 | 30 |
 
@@ -24,17 +24,49 @@ We compared the set of 100 distinct Appendix C identifiers with the bracketed SW
 
 ## What was measured
 
-* [Baseline](baseline.json), [environment](toolchain.txt), [20 recent changes](changes.csv) and [84 resolved Cargo packages](dependencies.csv). The lockfile fixes dependency resolution. This list includes three local packages. It does not cover every system dependency or constitute a supply-chain approval. The environment records SELinux status and the kernel FIPS flag on consecutive lines. The account ran in `unconfined_t`. Host FIPS mode does not validate every crypto implementation.
-* Two sequential Cargo test passes used a fresh source archive and a shared target cache. Each produced **327 distinct passes** and five ignored tests. The [run ledger](runs.csv) counts 338 pass events per run because nested tests repeated 11 observations. The [test ledger](tests.csv) preserves the counts for each target. Three documentation tests and 34 minimal library tests also passed. Five ignored tests require HDTN, SQLite migration, constellation and mixed EPP drivers. See the [separate prior driver evidence](https://github.com/banderson777/bpsec-bplib-integration/blob/252da1840aa160edae7e3086ee9cd2a11ebf9c61/docs/alma-packet-qualification.md). They are not credited to these two runs.
-* The [analysis ledger](clippy.csv) contains eight warning events at six unique rule and location combinations. Review the two large enum variants for stack and queue footprint, the LTP range initialization for intended semantics, and the redundant borrow, chunking and literal unwrap findings. All remain open. Clippy alone does not satisfy SWE-135. No structural coverage, complexity, hardware token, GPU or target flight configuration qualification is claimed.
-* [41 Rust routes](routes.csv) were selected from the [114-case interoperability run](https://github.com/banderson777/bpsec-bplib-integration/blob/b8137bb016b171442178a053588df37739d9ba41/docs/alma-tcpcl-latency.md). Each includes 48 timed payload CRCs and one warm-up. The [HDTN/Rust mutual TLS record](mtls.txt) includes three successful trials and nine expected rejections. Cleartext delivery and CRC checks cannot establish authentication. The integration and unit builds are separate configurations.
-* [28 trace examples](traces.csv) pair a bounded engineering behavior with its implementation and a passing test. The identifiers are local review aids. Filter by either side for reverse lookup. For example, SEC06 leads to the TLS identity rejection test and LTP01 to the test that separates link acknowledgment from custody release. The SWE columns identify related engineering obligations. The tests do not independently verify those obligations. Parent requirements, design allocation, hazard links and defect decisions still need the project baseline.
+The [baseline](baseline.json) pins the tested source, lockfile, features and archive. The [environment](toolchain.txt) records Rust 1.100.1, AlmaLinux 10.3 x86-64, OpenSSL 3.5.10, SELinux enforcing and kernel FIPS mode enabled. The account was unconfined_t. This is a host CPU test build. The FIPS flag provides no assurance that every provider or operation was validated. GPU, physical token, confined flight execution and production hardware were outside this test.
+
+* Two standard workspace runs from a fresh archive each passed **328 distinct tests** with five ignored. A separate LLVM-instrumented build returned the same named outcomes and multiplicities. [Runs](runs.csv) count 333 successful events per standard run because five nested invocations repeat a name. Three documentation tests and 34 minimal library tests passed separately. See the [test ledger](tests.csv), [20 changes](changes.csv) and [84 resolved dependencies](dependencies.csv). The latter includes three local packages and omits system dependencies.
+* A preliminary run found that concurrent EPP subprocesses could print overlapping success records. The collector rejected that log. Each protected-chain worker now writes its own result file, checked by the parent before its success is recorded. Six child events are no longer double-counted. No failed parsing was converted to a pass.
+* The initial instrumented build missed all 161 reported BPK1 lines. A new integration test uses fresh disposable OpenSSL ML-DSA-65 and ML-KEM-768 keys in a private directory. It verifies endpoint agreement, private cache restoration, packet and timestamp continuity, authenticated operations and rejection of a different session. Final line coverage in crypto/src/bpk1.rs is 153/161. This checks intended operation with provisioned keys. It makes no claim about algorithm strength or independent validation.
+* [Clippy](clippy.csv) now has zero diagnostics with warnings denied on the selected workspace and targets. [The changes](https://github.com/banderson777/bpsec-bplib-rust/commit/1e735c3ca138ddd95047a81cf7875c0d6c9a61d3) resolve eight events at six sites. The two adapter enums store the receiver in a box, trading smaller variants for one allocation per receiver at initialization. LTP removes an extra borrow, reads paired values with fixed-size chunks and checks the single gap without creating a vector. The CPU endpoint uses its decoding closure directly. The conditional GPU path was not exercised.
+* The ignored tests require HDTN, migration, constellation and mixed EPP drivers. [Previous driver testing](https://github.com/banderson777/bpsec-bplib-integration/blob/252da1840aa160edae7e3086ee9cd2a11ebf9c61/docs/alma-packet-qualification.md), [41 Rust routes](routes.csv) from the earlier [114-case matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/b8137bb016b171442178a053588df37739d9ba41/docs/alma-tcpcl-latency.md) and [mutual TLS controls](mtls.txt) are historical context. None of these external drivers or routes are credited as fresh runs against this revision.
+
+## Structural measurements and priorities
+
+[Coverage by file and missed line ranges](coverage.csv) · [Ranked functions and closures](complexity.csv) · [Instrumentation log and artifact hashes](instrumentation.csv)
+
+| Scope | Hit / mapped lines | Line coverage | Bodies above 15 / screened |
+|---|---:|---:|---:|
+| Libraries | 7,415 / 8,216 | 90.25% | 33 / 882 |
+| Binaries | 11 / 201 | 5.47% | 3 / 18 |
+| Applications | 4,276 / 8,322 | 51.38% | 52 / 866 |
+| Gpu | 0 / 0 | unmeasured | 1 / 37 |
+| All | 11,702 / 16,739 | 69.91% | 89 / 1,803 |
+
+Only LLVM LCOV DA records in the selected source directories contribute to the physical line counts. Linked code without a hit counts as missed. Files without measurements remain visible and contribute no denominator. The library row includes the Rust libraries under src, crypto/src and bpsec-kem/src. Binaries are src/bin. Applications include native adapters, flight-facing examples, demonstrations and benchmark programs, so the pooled figure is not a flight metric. Separate tests, dependencies, build artifacts, documentation and this analysis tool are outside the denominator. The optional CUDA library was screened statically only.
+
+The analyzer drops spans of test functions and test-only modules, functions and impls gated by cfg(test) or conjunctive test gates, and the separately included concurrent_contacts, constellation_host and secure_epp_tests modules. Mixed files can still contain helper code. LLVM JSON function and region totals are raw and include mapped tests within a file. LLVM summary lines can count overlapping spans, so use the separate physical line columns. No branch, condition, object-code or MC/DC results are inferred. Concurrent scheduling can vary the lines hit.
+
+The [Rust syntax analyzer](complexity/src/main.rs) parses the source with pinned syn. Each function, method with a body and closure starts at one. It adds one for if, while, for, let-else, each short-circuit operator, question-mark propagation and match guards, plus the number of extra match arms. Nested closures and functions receive separate scores. Plain loop has no conditional test. This conservative source screen includes optional configurations. It does not expand macros, build a compiler control-flow graph, count all pattern alternatives or model unwinding. The macro column counts unexpanded invocations. A low result cannot exclude hidden decisions.
+
+**89 of 1,803 bodies exceed 15** and remain flagged for review. Triage the LTP receiver process_datagram (83), native send_connected_frame (118), and the full_endpoint lab main (169) by deployed role. For the LTP path, exercise reassembly, cancellation and timer decisions before splitting the state machine. For the sender, separate dispatch, timeout and acknowledgment responsibilities under existing custody regressions. For the example, isolate option parsing from experiment control or document its exclusion from the mission build. Investigate unmeasured files and test entry points through their integration drivers before setting thresholds.
+
+Under [§3.7](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_7150_002D_&page_name=Chapter3), safety-critical applicability is a component decision. SWE-219 remains open. SWE-220 has screening evidence only. Obtain approved component boundaries, tool validation, independent review of the counting convention, and a decision on each applicable exceedance. SWE-190 now includes measured coverage. The project still has to select and approve criteria, evaluate gaps and establish test adequacy. No waivers are assumed.
+
+## Bidirectional traceability
+
+The [89 selected behaviors](traces.csv) map to 89 named passing tests, 28 implementation files and [11 proposed allocations](allocations.csv). Each allocation records a local higher-level objective, design responsibility and candidate hazardous event. The [three issues](findings.csv) are local engineering records linked to changes and regressions. Pending indicates that a nonconformance link still needs review. There is no inference that the remaining requirements are defect-free.
+
+Follow P-SPP to SPP01, D-SPP, src/epp.rs and the reopen test. Starting from the test or NC-02 in the [reverse index](reverse.csv) returns SPP01. The index also includes procedure source lines, design components, proposed hazards, code files and related SWE identifiers. It explicitly lists 244 unmapped tests (239 passing, five ignored) and 44 unmapped non-test source files. A file hit cannot prove which test exercised which line. The links are curated engineering associations.
+
+The verifier checks test identities and source anchors in the pinned archive, code inventory, linked records, pending status and agreement with the recomputed inverse. Run `python3 reverse.py` after intentional trace edits. The six relationship types in [§3.12 Table 1](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_7150_002D_&page_name=Chapter3) still require project baselines, system hazard and control identifiers, complete allocations and independent disposition of nonconformances. These local objectives do not create approved requirements.
 
 ## Decisions needed for project use
 
 1. **Project manager and assurance team.** Define the intended use, mission phase, version, hardware, fault containment and component boundaries. Classify each under [Appendix D](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_7150_002D_&page_name=AppendixD), retain independent assessment records and determine safety criticality with SMA. A rover relay, ground test tool and crew command endpoint can have different allocations. No class is inferred from the programming language or simulation.
 2. **Engineering and responsible authorities.** Complete SWE-125, including supplier obligations. For each invoked row enter an owner, evidence revision, status and independent reviewer. Record proposed tailoring, rationale, risk and approval references under Chapter 2. Do not treat an empty record as an exemption. Confirm assurance, safety and IV&V obligations, including the relevant NASA-STD-8739.8 activities.
-3. **Systems and safety teams.** Extend the selective traces to the full class-dependent Table 1 in §3.12.1. Connect allocated requirements to verification and nonconformances, then add applicable parent, design, code and hazard relationships. Include negative and off-nominal tests for each hazard control. For applicable safety-critical components, §3.7 requires 100% MC/DC and complexity at or below 15 with documented review and waiver of complexity exceedances. No such measurements are in this package.
+3. **Systems and safety teams.** Extend the selective traces to the full class-dependent Table 1 in §3.12.1. Connect allocated requirements to verification and nonconformances, then add applicable parent, design, code and hazard relationships. Include negative and off-nominal tests for each hazard control. For applicable safety-critical components, §3.7 requires 100% MC/DC and complexity at or below 15 with documented review and waiver of complexity exceedances. This package includes a preliminary syntax screen. MC/DC and authority review remain open.
 4. **Verification and security teams.** Set acceptance budgets, resolve analysis warnings, assess reused software and security controls, qualify tools and test on the required target or justified surrogate. Review the secure coding baseline, access authorization, key management and security event handling. Preserve rejected cases and defects through closure.
 5. **Configuration and project management.** Supply approved plans, estimates, schedules, training, risk, peer review, audit, version, acceptance, maintenance and retirement records. Retain original logs with access controls. Hashes provide change detection against a trusted copy and do not replace review signatures.
 
@@ -51,4 +83,24 @@ python3 verify.py --output /tmp/rust-npr7150-evidence.zip
 
 The ZIP includes the evaluated Git archive, evidence files and SHA-256 inventory. Extract it and run `python3 verify.py` at its root, without a Git checkout or network. Treat the package as unsigned. The pinned archive digest can depend on Git archive formatting. Use the packaged archive if the local Git version produces different bytes.
 
-For a fresh comparison use a new directory on AlmaLinux 10.3 with the recorded Rust toolchain, Clippy, OpenSSL development files, SQLite build dependencies, a C compiler, Python and cached locked crates. Run `bash rerun.sh /var/tmp/rust-evidence-new`. The [driver](rerun.sh) verifies the source, executes the two CPU workspace runs with default features plus EPP, LTP, SPP and PQ, runs Clippy, documentation and minimal tests, then compares normalized records. The [collector](collect.py) checks repeatability and records original log digests. Toolchain, timing or path changes can alter raw log hashes. Retain and review any differences. Test records do not automatically transfer to another revision or feature set.
+The tested tar archive includes a prior evidence directory from the source revision. Use the **outer** scripts and ledgers to reproduce this assessment. Keep the ZIP and its digest together under configuration control.
+
+### Reproduce on AlmaLinux
+
+Use the recorded host configuration with the matching rustup toolchain, Clippy, LLVM tools, OpenSSL 3.5 development files and CLI with the required PQ algorithms, a C compiler, SQLite build prerequisites, Bash and Python 3.10 or newer. Allow approximately 5 GiB of disposable disk. Provision the components and download the locked target dependencies once in an approved network environment. In a full checkout, from docs/npr7150 run
+
+```bash
+rustup component add clippy llvm-tools-preview
+cargo fetch --manifest-path ../../Cargo.toml --locked --target x86_64-unknown-linux-gnu
+cargo fetch --manifest-path complexity/Cargo.toml --locked --target x86_64-unknown-linux-gnu
+python3 -m unittest test_evidence
+bash rerun.sh /var/tmp/rust-evidence-new
+```
+
+For the offline ZIP, prepopulate the Cargo cache for both manifests first. If Cargo metadata requests packages for additional targets, fetch the full locked graph without the target option. The output directory must be new. The [pinned replay](rerun.sh) verifies the archive, runs [qualification](qualify.sh) and compares the test inventory, dependencies, diagnostics and complexity ledger. Inspect coverage.diff for differences caused by scheduling or instrumentation. The [collector](collect.py) rejects inconsistent outcomes or missing summary counts. Preserve private logs and profile data with the [instrumentation hashes](instrumentation.csv). Toolchain, timing or directory changes can alter raw hashes.
+
+### Measure a new revision
+
+From the project root of a fresh checkout run `bash docs/npr7150/qualify.sh /var/tmp/rust-next`. Use a new external directory for every run. This command generates new records in summary without replacing the reviewed snapshot. Inspect the missed lines and all scores over 15. Review each new or changed finding, trace and unmeasured file before updating any baseline. No thresholds are automatically waived. Run `python3 -m unittest test_evidence` in docs/npr7150 to exercise the verifier, including rejection of broken links, missing evidence and false approval entries.
+
+The original engineering tools and records are offered under Apache-2.0. Dependency licenses and NASA materials retain their respective terms.

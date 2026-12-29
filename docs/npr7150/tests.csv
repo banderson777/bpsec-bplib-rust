@@ -31,7 +31,7 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::only_a_fresh_sign
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::only_default_source_bursts_credit_elapsed_work,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::pacing_cannot_authorize_a_deferred_tail,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::pipeline_pacing_limits_and_shutdown,ok,1,1
-bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::protected_chain,ok,7,7
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::protected_chain,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::session_window_is_bounded,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::source_connection_is_reused_only_after_success,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::source_writes_stay_ordered_after_timeout,ok,1,1
@@ -326,6 +326,7 @@ bpsec-bplib-rust,tests/tcpcl.rs,segmented_sender_checks_cumulative_acknowledgeme
 bpsec-bplib-rust,tests/tcpcl.rs,session_extension_criticality_selects_termination,ok,1,1
 bpsec-bplib-rust,tests/tcpcl.rs,single_segment_checks_ack_id_and_length,ok,1,1
 bpsec-bplib-rust,tests/tcpcl_tls.rs,mutual_tls_binds_node_id_and_rejects_downgrade_or_wrong_trust_anchor,ok,1,1
+bpsec-crypto,tests/bpk1.rs,bpk1_restart_preserves_endpoint_keys_and_session_binding,ok,1,1
 bpsec-crypto,tests/providers.rs,software::generated_keys_reject_modified_aad_ciphertext_and_tags,ok,1,1
 bpsec-crypto,tests/providers.rs,software::load_requires_exact_size_and_handle_outlives_file,ok,1,1
 bpsec-crypto,tests/providers.rs,software::receive_iv_policy_rejects_out_of_range_lengths_before_opening,ok,1,1

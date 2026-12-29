@@ -1,17 +1,22 @@
 key,path,scope,limits
 MAP,matrix.csv,Draft project requirements mapping,"No applicability, delegation or approvals"
-TRACE,traces.csv,"Selected behavior, implementation and named test links","Parent, hazard and nonconformance allocation pending"
+TRACE,traces.csv,"Selected behavior, implementation and named test links",Proposed engineering allocations pending independent mission review
 BASE,baseline.json,"Source version, archive hash and environment","No release approval, tool accreditation or configuration audit"
 CHANGE,changes.csv,Version history of the evaluated source tree,"No contract, change board, review or disposition records"
 LOCK,dependencies.csv,Cargo metadata package graph inventory,"No project reuse analysis, platform libraries or supplier acceptance"
 GEN,source/cuda-gcm/build.rs,Example optional build-time generation,GPU disabled in evaluated configuration
 BOUNDARY,source/CRYPTO_BOUNDARY.md,Key role and provider design,No mission threat analysis or hardware qualification
-TLS,mtls.txt,Three positive and nine negative integration checks,"HDTN and Rust only, no mission control allocation"
-LINT,clippy.csv,Compiler lint results for evaluated targets,"Open findings, no structural coverage or complexity claim"
+TLS,mtls.txt,Three positive and nine negative integration checks,Historical source e9ff774. No rerun for this revision.
+LINT,clippy.csv,Compiler lint results for evaluated targets,Warnings denied for selected targets only
 CI,source/.github/workflows/crypto-pr.yml,Configured PR checks,No execution or human review inferred
 RUN,tests.csv,Repeated target and test results,Limited feature set and five skipped tests
 REQ,source/CONFORMANCE.md,"Protocol claims, known exceptions and references",Historical observations require revalidation against allocated requirements
 DESIGN,source/docs/storage-and-transports.md,Implementation design and interface notes,No formal architecture review
 TEST,source/TEST-CASES.md,"Test procedures, including separate drivers",No approved test plan or acceptance criteria
-MATRIX,routes.csv,Measured directed cases involving Rust,Short laboratory bursts without mission budgets
+MATRIX,routes.csv,Measured directed cases involving Rust,Historical source e9ff774. No rerun for this revision.
 GUIDE,source/docs/user-manual.md,Operations guidance,No customer acceptance or retirement plan
+COV,coverage.csv,LLVM line and raw region inventory,No MC/DC credit or target representativeness
+CC,complexity.csv,Function and closure syntax screen,No classification or approved exception
+INV,reverse.csv,Reverse trace lookup,Includes unmapped items
+ALLOC,allocations.csv,Parent and design and hazard candidates,No approved hazards or design
+NC,findings.csv,Linked engineering observations,Not a complete project defect register

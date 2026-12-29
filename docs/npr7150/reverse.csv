@@ -1,0 +1,538 @@
+kind,item,behaviors,status
+SWE,SWE-052,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+SWE,SWE-060,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+SWE,SWE-062,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+SWE,SWE-066,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+SWE,SWE-157,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
+SWE,SWE-159,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
+SWE,SWE-191,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+code,bpsec-kem/src/lib.rs,,unmapped
+code,crypto/src/bpk1.rs,SEC15,linked
+code,crypto/src/lib.rs,SEC03 SEC10,linked
+code,crypto/src/pkcs11.rs,,unmapped
+code,crypto/src/software.rs,SEC04 SEC11,linked
+code,cuda-gcm/build.rs,,unmapped
+code,cuda-gcm/src/lib.rs,,unmapped
+code,examples/batch_x25.rs,,unmapped
+code,examples/cfs_bpnode_app.rs,OPS04 TCP09 TCP10,linked
+code,examples/cfs_stcp_app.rs,,unmapped
+code,examples/cfs_stcp_peer.rs,,unmapped
+code,examples/cfs_stcp_smoke.rs,,unmapped
+code,examples/codec_cost.rs,,unmapped
+code,examples/full_endpoint.rs,,unmapped
+code,examples/gcm_cost.rs,,unmapped
+code,examples/host_bib.rs,,unmapped
+code,examples/lab_bpsec.rs,,unmapped
+code,examples/legacy_sink_bundle.rs,,unmapped
+code,examples/lunar_ltp_peer.rs,,unmapped
+code,examples/mixed_cla_peer.rs,,unmapped
+code,examples/native_expiration_report.rs,,unmapped
+code,examples/report_collector.rs,,unmapped
+code,examples/spp_peer.rs,,unmapped
+code,examples/stcp_chain.rs,,unmapped
+code,examples/support/bib_exchange.rs,,unmapped
+code,examples/support/contact_graph.rs,,unmapped
+code,examples/support/contact_radio.rs,,unmapped
+code,examples/support/five_node.rs,,unmapped
+code,examples/support/live_relay.rs,,unmapped
+code,examples/support/native_packet.rs,,unmapped
+code,examples/support/native_routes.rs,OPS02 OPS03,linked
+code,examples/support/relay.rs,,unmapped
+code,examples/support/secure_epp.rs,OPS05 SEC13 SEC14,linked
+code,examples/support/spp_contacts.rs,,unmapped
+code,examples/support/video_sink.rs,,unmapped
+code,examples/support/worker_events.rs,,unmapped
+code,examples/support/writer_queue.rs,,unmapped
+code,examples/tcpcl_legacy_source.rs,,unmapped
+code,examples/tcpcl_probe.rs,,unmapped
+code,examples/tcpcl_relay.rs,,unmapped
+code,examples/verify_archived_report.rs,,unmapped
+code,examples/verify_package.rs,,unmapped
+code,examples/x25_node.rs,,unmapped
+code,src/bib.rs,SEC01 SEC08 SEC09,linked
+code,src/bin/custody_node.rs,,unmapped
+code,src/bin/lunar_node.rs,,unmapped
+code,src/bpsec.rs,BP04 BP07 BP08 BP10,linked
+code,src/bundle.rs,BP01 BP02 BP03 BP05 BP06,linked
+code,src/bundle/batch.rs,,unmapped
+code,src/combined.rs,SEC02 SEC12,linked
+code,src/connection.rs,LINK01 LINK02 LINK03 LINK04,linked
+code,src/contact.rs,OPS01,linked
+code,src/custody.rs,SEC05,linked
+code,src/epp.rs,EPP01 EPP02 EPP03 EPP04 SPP01 SPP02,linked
+code,src/flight_ingress.rs,BP09,linked
+code,src/host_custody.rs,DB01 DB02 DB03 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB16,linked
+code,src/host_custody/delivery.rs,DB04 DB05,linked
+code,src/host_custody/retention.rs,DB06,linked
+code,src/lib.rs,,unmapped
+code,src/ltp.rs,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP11 LTP12,linked
+code,src/ltp_priority.rs,LTP10,linked
+code,src/memory.rs,MEM01 MEM02 MEM03 MEM04 MEM05,linked
+code,src/pause.rs,,unmapped
+code,src/relay_store.rs,DB14 DB15,linked
+code,src/report_archive.rs,REP04 SEC07,linked
+code,src/report_body.rs,REP01,linked
+code,src/security_profile.rs,,unmapped
+code,src/spp.rs,SPP03 SPP04,linked
+code,src/status.rs,REP02 REP03,linked
+code,src/stcp.rs,,unmapped
+code,src/tcpcl.rs,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08,linked
+code,src/tcpcl_tls.rs,SEC06,linked
+design,D-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10,linked
+design,D-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16,linked
+design,D-EPP,EPP01 EPP02 EPP03 EPP04,linked
+design,D-LINK,LINK01 LINK02 LINK03 LINK04,linked
+design,D-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12,linked
+design,D-MEM,MEM01 MEM02 MEM03 MEM04 MEM05,linked
+design,D-OPS,OPS01 OPS02 OPS03 OPS04 OPS05,linked
+design,D-REP,REP01 REP02 REP03 REP04,linked
+design,D-SEC,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
+design,D-SPP,SPP01 SPP02 SPP03 SPP04,linked
+design,D-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+finding,NC-01,LTP02 LTP03 LTP04,linked
+finding,NC-02,SPP01,linked
+finding,NC-03,SEC13,linked
+hazard proposal,H-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10,linked
+hazard proposal,H-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16,linked
+hazard proposal,H-EPP,EPP01 EPP02 EPP03 EPP04,linked
+hazard proposal,H-LINK,LINK01 LINK02 LINK03 LINK04,linked
+hazard proposal,H-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12,linked
+hazard proposal,H-MEM,MEM01 MEM02 MEM03 MEM04 MEM05,linked
+hazard proposal,H-OPS,OPS01 OPS02 OPS03 OPS04 OPS05,linked
+hazard proposal,H-REP,REP01 REP02 REP03 REP04,linked
+hazard proposal,H-SEC,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
+hazard proposal,H-SPP,SPP01 SPP02 SPP03 SPP04,linked
+hazard proposal,H-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+parent,P-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10,linked
+parent,P-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16,linked
+parent,P-EPP,EPP01 EPP02 EPP03 EPP04,linked
+parent,P-LINK,LINK01 LINK02 LINK03 LINK04,linked
+parent,P-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12,linked
+parent,P-MEM,MEM01 MEM02 MEM03 MEM04 MEM05,linked
+parent,P-OPS,OPS01 OPS02 OPS03 OPS04 OPS05,linked
+parent,P-REP,REP01 REP02 REP03 REP04,linked
+parent,P-SEC,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
+parent,P-SPP,SPP01 SPP02 SPP03 SPP04,linked
+parent,P-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+procedure,crypto/tests/bpk1.rs:21,SEC15,linked
+procedure,crypto/tests/providers.rs:122,SEC11,linked
+procedure,crypto/tests/providers.rs:140,SEC04,linked
+procedure,examples/cfs_bpnode_app.rs:4813,OPS04,linked
+procedure,examples/cfs_bpnode_app.rs:4956,TCP09,linked
+procedure,examples/cfs_bpnode_app.rs:6260,TCP10,linked
+procedure,examples/support/native_routes.rs:403,OPS03,linked
+procedure,examples/support/native_routes.rs:500,OPS02,linked
+procedure,examples/support/secure_epp.rs:2192,OPS05,linked
+procedure,examples/support/secure_epp_tests.rs:133,SEC13,linked
+procedure,examples/support/secure_epp_tests.rs:356,SEC14,linked
+procedure,src/bib.rs:435,SEC01,linked
+procedure,src/bib.rs:640,SEC08,linked
+procedure,src/bib.rs:788,SEC09,linked
+procedure,src/bpsec.rs:1443,BP04,linked
+procedure,src/bpsec.rs:1596,BP08,linked
+procedure,src/bpsec.rs:1891,BP10,linked
+procedure,src/bundle.rs:767,BP05,linked
+procedure,src/bundle.rs:807,BP06,linked
+procedure,src/combined.rs:524,SEC12,linked
+procedure,src/contact.rs:59,OPS01,linked
+procedure,src/epp.rs:321,SPP01,linked
+procedure,src/epp.rs:349,SPP02,linked
+procedure,src/epp.rs:380,EPP02,linked
+procedure,src/epp.rs:401,EPP03,linked
+procedure,src/epp.rs:459,EPP04,linked
+procedure,src/epp.rs:487,EPP01,linked
+procedure,src/flight_ingress.rs:53,BP09,linked
+procedure,src/host_custody.rs:2496,DB10,linked
+procedure,src/host_custody.rs:2557,DB09,linked
+procedure,src/host_custody.rs:2667,DB03,linked
+procedure,src/host_custody.rs:2773,DB11,linked
+procedure,src/host_custody.rs:2919,DB08,linked
+procedure,src/host_custody.rs:2941,DB07,linked
+procedure,src/host_custody/delivery.rs:100,DB05,linked
+procedure,src/host_custody/delivery.rs:84,DB04,linked
+procedure,src/ltp.rs:1778,LTP06,linked
+procedure,src/ltp.rs:1784,LTP07,linked
+procedure,src/ltp.rs:1900,LTP05,linked
+procedure,src/ltp.rs:1920,LTP02,linked
+procedure,src/ltp.rs:2013,LTP09,linked
+procedure,src/ltp.rs:2061,LTP11,linked
+procedure,src/ltp.rs:2118,LTP12,linked
+procedure,src/ltp.rs:2203,LTP04,linked
+procedure,src/ltp.rs:2238,LTP01,linked
+procedure,src/ltp_priority.rs:24,LTP10,linked
+procedure,src/report_archive.rs:313,REP04,linked
+procedure,src/report_body.rs:151,REP01,linked
+procedure,src/spp.rs:51,SPP03,linked
+procedure,src/spp.rs:63,SPP04,linked
+procedure,src/status.rs:164,REP03,linked
+procedure,src/status.rs:205,REP02,linked
+procedure,tests/bpsec_profile.rs:16,BP07,linked
+procedure,tests/bpv7_receive_vectors.rs:22,BP01,linked
+procedure,tests/bpv7_receive_vectors.rs:40,BP02,linked
+procedure,tests/bpv7_receive_vectors.rs:64,BP03,linked
+procedure,tests/connection.rs:10,LINK04,linked
+procedure,tests/connection.rs:42,LINK03,linked
+procedure,tests/connection.rs:62,LINK02,linked
+procedure,tests/connection.rs:91,LINK01,linked
+procedure,tests/crypto_boundary.rs:110,SEC03,linked
+procedure,tests/crypto_boundary.rs:137,SEC10,linked
+procedure,tests/custody.rs:96,SEC05,linked
+procedure,tests/host_custody.rs:1130,DB13,linked
+procedure,tests/host_custody.rs:49,DB01,linked
+procedure,tests/host_custody.rs:901,DB12,linked
+procedure,tests/host_custody.rs:985,DB16,linked
+procedure,tests/ltp_window.rs:17,LTP08,linked
+procedure,tests/ltp_window.rs:77,LTP03,linked
+procedure,tests/memory.rs:240,MEM05,linked
+procedure,tests/memory.rs:273,MEM03,linked
+procedure,tests/memory.rs:28,MEM01,linked
+procedure,tests/memory.rs:367,MEM04,linked
+procedure,tests/memory.rs:68,MEM02,linked
+procedure,tests/relay_store.rs:323,DB14,linked
+procedure,tests/relay_store.rs:361,DB15,linked
+procedure,tests/report_auth.rs:12,SEC07,linked
+procedure,tests/retention.rs:190,DB06,linked
+procedure,tests/retention.rs:359,DB02,linked
+procedure,tests/standards_profiles.rs:103,SEC02,linked
+procedure,tests/tcpcl.rs:158,TCP01,linked
+procedure,tests/tcpcl.rs:209,TCP02,linked
+procedure,tests/tcpcl.rs:247,TCP08,linked
+procedure,tests/tcpcl.rs:311,TCP07,linked
+procedure,tests/tcpcl.rs:370,TCP03,linked
+procedure,tests/tcpcl.rs:39,TCP04,linked
+procedure,tests/tcpcl.rs:8,TCP06,linked
+procedure,tests/tcpcl.rs:97,TCP05,linked
+procedure,tests/tcpcl_tls.rs:39,SEC06,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|concurrent_contacts::four_mocs_and_timed_handover,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|concurrent_contacts::lost_orbiter_downlink_recomputes_path_and_drains_custody,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|concurrent_contacts::slow_peers_do_not_block_other_contacts,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|constellation_host::run_node,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|events::tests::commit_before_wait_and_stop_while_idle,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|events::tests::graph_shutdown_wakes_receivers_before_joining_dispatcher,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|events::tests::listener_wakes_on_socket_and_shutdown,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|events::tests::notifications_reach_independent_senders_and_expire,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|events::tests::queued_event_obeys_floor_and_stop_interrupts_it,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|events::tests::released_or_already_due_retries_do_not_wake_idle_workers,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::example_and_contact_limit,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::graph_recomputes_after_downlink_loss,OPS03,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::graph_waits_for_earliest_feasible_arrival,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::maps_final_nodes_independently_of_next_hop,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::rejects_ambiguous_or_invalid_routes,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::rejects_invalid_graph_configuration,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::timed_routes_have_exact_boundaries_and_reject_overlaps,OPS02,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|native_routes::tests::timers_follow_all_graph_edges_in_order,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::bounded_reply_collection,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::delayed_report_drains_ready_acceptances,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::paired_response_waits_for_commit,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::protected_ltp_configuration,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::refused_peer_preserves_error_and_pacing,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::saturated_reply_queue_returns_backpressure,OPS05,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::admission_failures_are_atomic,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::failed_window_only_authorizes_started_sessions,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::interrupted_burst_only_authorizes_started_sessions,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::mixed_file_node,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::only_a_fresh_signed_acceptance_for_an_actual_offer_releases,SEC14,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::only_default_source_bursts_credit_elapsed_work,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::pacing_cannot_authorize_a_deferred_tail,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::pipeline_pacing_limits_and_shutdown,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::protected_chain,SEC13,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::session_window_is_bounded,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::source_connection_is_reused_only_after_success,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|secure_epp::tests::source_writes_stay_ordered_after_timeout,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|spp_contacts::managed_contacts,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::aggregate_release_respects_scope_and_conflicting_refusals,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::alternate_peer_drains_its_destination_while_primary_is_down,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::cgr_uses_protected_boundary_for_selection_and_dispatch,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::commands_update_and_reset_state,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_allows_an_in_flight_transfer_to_finish,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_deferral_preserves_custody,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_rechecks_lun3_before_first_segment,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::correlates_valid_clocks_to_the_dtn_epoch,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::deletion_counter_resets_are_independent,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::delivery_reader_sees_concurrent_commits_and_retries_after_restart,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::duplicate_dispatch_preserves_owner,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expiration_report_reaches_archive_over_tcpcl,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expired_local_custody_stages_one_refusal_without_admission,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expiry_atomically_replaces_an_authorized_subject_with_a_report,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expiry_continues_in_a_routing_gap,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expiry_releases_payload_after_the_lifetime_boundary,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::graph_dispatch_waits_for_a_ready_open_first_hop,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::graph_pressure_skips_bulk_without_losing_it,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::inbound_data_commits_while_outbound_ack_is_pending,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::inbound_expiration_reports_as_the_receiving_node_and_hands_off_once,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::independent_redial_deadlines_and_recovery,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::ingress_keeps_committed_prefix_after_invalid_burst_member,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::interrupted_burst_preserves_unaccepted_subjects,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::large_expiry_hints_follow_digest_and_inclusive_lifetime,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::large_fixed_batch_drains_before_deadline,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::large_source_drains_ccs_before_next_session,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::local_custody_reply_survives_restart_and_duplicate_admission,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::malformed_digest_allows_expiry_and_handoff_progress,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::native_clockless_retry_preserves_custody_and_expiry_after_restart,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::native_custody_return_retries_until_tcpcl_ack,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::native_handoff_batching_follows_build_selection,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::native_transit_custody_handoff_and_separate_acceptance_survive_restart,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::native_transit_retries_with_a_fresh_bcb_iv_after_restart,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::old_wal_tcpcl,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::outage_expiry_keeps_up_with_repeated_arrivals,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::passive_contact_renews_after_commit_and_stops_between_transfers,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::passive_limits_inherit_and_validate_independently,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::persisted_residence_contributes_to_zero_timestamp_expiration,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::protected_source_restarts_after_lost_keyless_acceptance,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_refills_only_confirmed_slots_and_survives_loss,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_relay_survives_a_busy_writer,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_window_bounds,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::scheduled_contacts_open_at_start_and_close_at_end,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::shared_selection_scans_one_backlog_for_four_contacts,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::sqlite_offer_wait_reserves_time_for_tcpcl,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_ingress_bounds_total_contact_time,TCP09,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_ion_bcb_admission,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_local_custody_acceptance_and_refusal,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_receiver_commits_valid_bundles_and_rejects_invalid_wire,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_receiver_enforces_advertised_bundle_limit,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_receiver_requires_configured_bcb_and_deduplicates_fresh_ivs,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_releases_only_after_transfer_acknowledgment,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_retains_custody_until_matching_downstream_acceptance,TCP10,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::tcpcl_transit_and_retirement_share_fifo,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::transit_handoff_keeps_the_wire_and_original_receipt_time,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::worker_shutdown_interrupts_maximum_sleep,OPS04,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::worker_sleep_config_accepts_only_supported_milliseconds,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::zero_worker_sleep_still_checks_for_shutdown,,unmapped
+test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|live_relay::tests::recovers_after_downstream_disconnect_before_custody_signal,,unmapped
+test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|live_relay::tests::report_routes_use_only_known_contacts,,unmapped
+test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|live_relay::tests::withdrawn_route_retains_custody_until_a_different_contact_accepts,,unmapped
+test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|plain_delivery_replays_without_replacing_output,,unmapped
+test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|video_sink::tests::completes_only_after_missing_parts_arrive,,unmapped
+test,bpsec-bplib-rust|examples/full_endpoint.rs|publication_failure_drains_submitted_jobs_before_full_group_retry,,unmapped
+test,bpsec-bplib-rust|examples/full_endpoint.rs|publication_replays_and_stale_staging_links_preserve_files,,unmapped
+test,bpsec-bplib-rust|examples/full_endpoint.rs|staging_is_private_and_link_conflicts_never_replace_the_winner,,unmapped
+test,bpsec-bplib-rust|examples/full_endpoint.rs|sync_budget_preserves_the_full_group_at_every_width,,unmapped
+test,bpsec-bplib-rust|examples/full_endpoint.rs|validates_configured_segment_before_custody,,unmapped
+test,bpsec-bplib-rust|examples/full_endpoint.rs|validates_end_record_before_custody,,unmapped
+test,bpsec-bplib-rust|src/bin/lunar_node.rs|tests::bounded_lunar_injection,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bib::algorithm_policy_tests::policy_verifies_rfc_defaults_and_rejects_ambiguous_parameters,SEC09,linked
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::administrative_bib_rejects_unbound_target_flags_and_block_collisions,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::authenticates_explicit_ipn_wire_form,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::binds_primary_and_enforces_the_configured_scope,SEC08,linked
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::full_scope_ippt_matches_rfc9173,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::removes_target_crc_and_matches_independent_hmac,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::routed_ccs_binds_null_form_and_checks_ion_metadata,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::signs_crc32c_bundle_and_rejects_wrong_key_source_and_updated_crc,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bib::tests::verifies_rfc9173_simple_integrity_bundle,SEC01,linked
+test,bpsec-bplib-rust|src/lib.rs|bpsec::boundary_tests::enforces_native_extension_capacity_including_the_bcb,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::boundary_tests::keyless_forwarding_preserves_crc_free_extension_encoding,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::boundary_tests::null_report_destination_survives_protected_forwarding_without_generating_reports,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::boundary_tests::payload_processing_flags_are_preserved_and_authenticated,BP10,linked
+test,bpsec-bplib-rust|src/lib.rs|bpsec::boundary_tests::protects_crc_free_application_data_under_each_encrypted_target_profile,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::boundary_tests::rejects_colliding_numbers_and_duplicate_singletons_before_forwarding,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::forwarding_tests::applies_unsupported_block_flags_without_changing_the_bcb_target,BP08,linked
+test,bpsec-bplib-rust|src/lib.rs|bpsec::forwarding_tests::crc32c_survives_custody_hop_count_and_bcb_processing,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::forwarding_tests::mutable_blocks_update_without_invalidating_bcb,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::parameter_tests::authenticates_bcb_with_implicit_parameters,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::parameter_tests::bcb_reordered_and_implicit_parameters_match_pinned_policy,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::parameter_tests::forwards_complete_bundle_with_fragmentation_prohibited,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::rfc9173_tests::ciphertext_crc_profiles_are_explicit_and_incompatible,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::authentication_rejects_wrong_key_and_modified_ciphertext,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::clockless_local_custody_replay_restores_age_after_restart,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::lunar_policy_binds_source_destination_and_security_source,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::plain_forwarding_applies_age_and_hop_limits,BP04,linked
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::plain_forwarding_applies_unknown_block_flags,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::protected_local_delivery_preserves_age_and_consumes_custody,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::relay_custody_retry_preserves_original_assignment_when_age_advances,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bpsec::tests::rover_flows_are_directional_even_under_a_shared_test_key,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bundle::crc_tests::accepts_ipn_scheme_encoded_as_a_cbor_unsigned_integer,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bundle::crc_tests::both_crc_tables_match_serial_checksums,BP05,linked
+test,bpsec-bplib-rust|src/lib.rs|bundle::crc_tests::checks_administrative_extension_data_before_custody_acceptance,BP06,linked
+test,bpsec-bplib-rust|src/lib.rs|bundle::crc_tests::crc32c_matches_check_value_and_bundle_round_trips,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bundle::crc_tests::large_block_crc_matches_portable_path_for_unaligned_tails,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|bundle::crc_tests::legacy_primary_flag_combinations_match_bplib_reception,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|contact::tests::weighted_bytes_reservation_and_borrowing,OPS01,linked
+test,bpsec-bplib-rust|src/lib.rs|custody::tests::aggregate_exact_scopes_and_extremes,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|custody::tests::reads_bundle_age_from_a_clockless_custody_signal,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|epp::tests::boundaries,EPP04,linked
+test,bpsec-bplib-rust|src/lib.rs|epp::tests::bounded_receive_preserves_credits_and_errors,EPP03,linked
+test,bpsec-bplib-rust|src/lib.rs|epp::tests::fixed_headers_idle_and_protocol_selection,EPP01,linked
+test,bpsec-bplib-rust|src/lib.rs|epp::tests::spp_contact_rejects_wrong_channel_and_epp,SPP02,linked
+test,bpsec-bplib-rust|src/lib.rs|epp::tests::spp_count_survives_reopen,SPP01,linked
+test,bpsec-bplib-rust|src/lib.rs|epp::tests::vectored_packets_match_reference,EPP02,linked
+test,bpsec-bplib-rust|src/lib.rs|experimental_combined::tests::combines_integrity_and_confidentiality_without_iv_reuse,SEC12,linked
+test,bpsec-bplib-rust|src/lib.rs|experimental_combined::tests::validates_hdtn_previous_node_at_delivery,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|flight_ingress::tests::queues_a_decodable_bundle_and_rejects_conflicting_replays,BP09,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::delivery::tests::exact_group_or_rollback,DB04,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::delivery::tests::replay_partial_group_and_refuse_conflicts,DB05,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::concurrent_protected_admissions_are_atomic,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::creation_sizes_preserve_capped_defaults_and_existing_queues,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::dispatch_release_continues_after_full_batch,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::dispatch_release_rolls_back_and_excludes_unsent_rows,DB03,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::failed_local_build_or_insert_does_not_publish_a_sequence,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::group_dispatch_releases_only_matching_dispatched_prefix,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::grouped_release_keeps_other_peers_and_unconfirmed_frames,DB08,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::limited_release_commits_only_complete_verified_chunks,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::ltp_group_respects_bounds_and_publication_rollback,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::malformed_digest_is_a_local_cache_miss,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::paired_release_requires_valid_arm_and_prior_authority,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::paired_release_respects_batch_bound,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::protected_groups_fail_closed_and_keep_retry_images,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::publish_skips_unchanged_deadline_but_updates_later_dispatch,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::release_batch_rolls_back_if_a_member_fails,DB07,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::sequenced_groups_bound_and_rollback_allocations,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,DB09,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::source_group_wal_recovery,DB11,linked
+test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::staged_ltp_is_atomic_and_not_release_authority_after_restart,DB10,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::priority::tests::bound_bypass_under_saturation,LTP10,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::aggregate_limits_and_trailing_bytes,LTP05,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::burst_bounds_work_and_stops_at_each_admission,LTP09,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::lazy_coverage_handles_gaps_and_conflicting_repairs,LTP11,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::limited_readiness_and_retry,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::link_report_cannot_release_a_custody_offer,LTP01,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::lunar_timer_limits,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::missing_report_repeats_the_checkpoint,LTP06,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::missing_report_repeats_the_vectored_checkpoint,LTP07,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::overlap_bound_and_cancel,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::reordered_reports_do_not_retire_uncovered_bytes,LTP02,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::replay_keeps_serial_and_does_not_readmit,LTP04,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::report_gap_bounds,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::retry_after_refusal_at_maximum_size,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::segment_vectors_and_bounds,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::serial_sender_reuses_only_completed_socket,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|ltp::tests::stopped_during_blackout,LTP12,linked
+test,bpsec-bplib-rust|src/lib.rs|pause::tests::resend_interval_defaults_to_configured_lease,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|pause::tests::threshold_identity_and_duration,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|report_archive::tests::classifies_checked_local_report_bundles,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|report_archive::tests::distinguishes_clean_close_from_partial_transfer,REP04,linked
+test,bpsec-bplib-rust|src/lib.rs|report_archive::tests::idle_report_sender_does_not_block_another,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|report_body::tests::rejects_invalid_bodies,REP01,linked
+test,bpsec-bplib-rust|src/lib.rs|spp::tests::limits_and_wire_image,SPP03,linked
+test,bpsec-bplib-rust|src/lib.rs|spp::tests::only_managed_unsegmented_packets,SPP04,linked
+test,bpsec-bplib-rust|src/lib.rs|status::tests::encodes_lifetime_expired_with_optional_status_time,REP02,linked
+test,bpsec-bplib-rust|src/lib.rs|status::tests::movement_assertions_preserve_subject_and_event_time,REP03,linked
+test,bpsec-bplib-rust|src/lib.rs|stcp::ion_stcp_keepalives_are_bounded_and_opt_in,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|stcp::tests::handles_short_writes_across_frame_boundaries,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|stcp::tests::matches_wire_format_and_round_trips,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|stcp::tests::rejects_oversize_empty_and_truncated_frames,,unmapped
+test,bpsec-bplib-rust|src/lib.rs|stcp::tests::reuses_receive_capacity_and_clears_partial_frames,,unmapped
+test,bpsec-bplib-rust|tests/bpsec_profile.rs|checks_lifetime_for_timestamped_and_age_based_bundles,BP07,linked
+test,bpsec-bplib-rust|tests/bpsec_profile.rs|decrypts_independently_encoded_crc_free_bcb_vector,,unmapped
+test,bpsec-bplib-rust|tests/bpsec_profile.rs|opens_independent_combined_bundle,,unmapped
+test,bpsec-bplib-rust|tests/bpv7_receive_vectors.rs|accepts_crc16_primary_and_crc32c_payload,BP01,linked
+test,bpsec-bplib-rust|tests/bpv7_receive_vectors.rs|accepts_crc_free_payload_in_both_data_decoders,,unmapped
+test,bpsec-bplib-rust|tests/bpv7_receive_vectors.rs|local_delivery_honors_unknown_block_action_and_validates_custody,,unmapped
+test,bpsec-bplib-rust|tests/bpv7_receive_vectors.rs|normalizes_ipn_allocator_encodings,BP03,linked
+test,bpsec-bplib-rust|tests/bpv7_receive_vectors.rs|rejects_duplicate_singletons_at_reception_and_transit,BP02,linked
+test,bpsec-bplib-rust|tests/build_features.rs|host_policy_selection_matches_compiled_features,,unmapped
+test,bpsec-bplib-rust|tests/bundle.rs|default_encoder_checksums_the_unprotected_primary,,unmapped
+test,bpsec-bplib-rust|tests/bundle.rs|legacy_payload_crc_is_optional_and_must_match_its_array_length,,unmapped
+test,bpsec-bplib-rust|tests/bundle.rs|null_endpoint_is_distinct_from_ipn_zero_and_only_allowed_for_reports,,unmapped
+test,bpsec-bplib-rust|tests/bundle.rs|payload_crc_matches_fixture_and_rejects_corruption,,unmapped
+test,bpsec-bplib-rust|tests/bundle.rs|primary_crc_matches_fixture_and_rejects_changed_primary_block,,unmapped
+test,bpsec-bplib-rust|tests/bundle.rs|reply_fixture_reverses_endpoints_and_has_its_own_sequence,,unmapped
+test,bpsec-bplib-rust|tests/bundle.rs|validates_legacy_lab_bundle_with_extensions,,unmapped
+test,bpsec-bplib-rust|tests/connection.rs|exchange_deadline_cannot_extend_contact_lifetime,LINK01,linked
+test,bpsec-bplib-rust|tests/connection.rs|exchanges_wire_frames_and_closes_after_truncated_input,LINK04,linked
+test,bpsec-bplib-rust|tests/connection.rs|socket_io_budget_does_not_reset_after_progress,LINK02,linked
+test,bpsec-bplib-rust|tests/connection.rs|stalled_partial_frame_times_out_and_closes,LINK03,linked
+test,bpsec-bplib-rust|tests/crypto_boundary.rs|combined_operations_use_the_bound_session_and_separate_verification,,unmapped
+test,bpsec-bplib-rust|tests/crypto_boundary.rs|device_does_not_fall_back_for_unsupported_hmac_variants,,unmapped
+test,bpsec-bplib-rust|tests/crypto_boundary.rs|endpoint_selection_requires_an_authorized_handle_for_the_selected_role,,unmapped
+test,bpsec-bplib-rust|tests/crypto_boundary.rs|invalid_input_and_malformed_device_output_are_rejected,SEC10,linked
+test,bpsec-bplib-rust|tests/crypto_boundary.rs|software_handles_cannot_be_mixed_with_device_keys,,unmapped
+test,bpsec-bplib-rust|tests/crypto_boundary.rs|wrong_role_mixed_sessions_aliases_and_revocation_fail_closed,SEC03,linked
+test,bpsec-bplib-rust|tests/custody.rs|ccsds_collections_match_only_the_reported_destination_and_runs,,unmapped
+test,bpsec-bplib-rust|tests/custody.rs|checks_the_administrative_flag_crc_and_endpoints_before_decoding,,unmapped
+test,bpsec-bplib-rust|tests/custody.rs|custody_request_preserves_bundle_payload_and_encodes_contact_sequence,,unmapped
+test,bpsec-bplib-rust|tests/custody.rs|decodes_accepted_and_refused_ranges_without_expanding_gaps,,unmapped
+test,bpsec-bplib-rust|tests/custody.rs|encodes_a_crc_checked_acceptance_addressed_to_the_upstream_custodian,,unmapped
+test,bpsec-bplib-rust|tests/custody.rs|keyless_relay_rewrites_hop_custody_without_breaking_endpoint_authentication,SEC05,linked
+test,bpsec-bplib-rust|tests/custody.rs|rejects_duplicate_dispositions_and_range_overflow,,unmapped
+test,bpsec-bplib-rust|tests/custody.rs|signed_sparse_acceptances_preserve_holes_and_oldest_creation,,unmapped
+test,bpsec-bplib-rust|tests/hdtn_native_custody.rs|hdtn_through_native_custody,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|accepted_frame_is_not_replaced_by_a_late_expiration_report,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|aggregate_custody_release_survives_abort_and_reopen,DB12,linked
+test,bpsec-bplib-rust|tests/host_custody.rs|boot_era_advances_across_store_reopen_and_compaction,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|borrowed_selection_respects_retry_and_does_not_pin_released_rows,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|bounded_offer_lock_preserves_eligibility_and_retry_authority,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|cleanup_preserves_pending_data_and_replay_records,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|coordinated_handoff_replays_after_missed_turn,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|custody_offer_peers_survive_restart_until_release,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|custody_sequence_assignment_is_durable_and_transactional,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|eligible_since_time_prevents_head_of_line_starvation,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|five_nodes_resume_after_relay_process_restart,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|handoff_batch_respects_destination_page_ceiling,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|handoff_batch_restarts_between_commits_without_duplicate_delivery,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|handoff_conflict_never_discards_or_blocks_the_valid_head,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|handoff_pass_reports_saturation,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|handoff_preserves_refreshed_signal_during_copy,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|ingress_observer_ignores_invalid_transport_envelopes,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|ingress_observer_reports_accepted_and_rejected_wire_lengths,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|peer_lookup_orders_large_frames_and_skips_retired_rows,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|plain_group_retires_only_matching_prefix_and_resumes_in_order,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|protected_wire_expiry_is_atomic_with_deletion_report,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|ready_window_commits_before_ack_and_rolls_back_conflicts,DB13,linked
+test,bpsec-bplib-rust|tests/host_custody.rs|ready_window_hands_off_at_four_mib_before_the_next_connection,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|ready_window_refills_before_tail_ack_and_replays_after_mismatch,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|recover_backlog_after_outage_restart_and_lost_ack,DB01,linked
+test,bpsec-bplib-rust|tests/host_custody.rs|retained_custody_retry_does_not_block_next_frame,,unmapped
+test,bpsec-bplib-rust|tests/host_custody.rs|source_group_rolls_back_on_conflicting_identity,DB16,linked
+test,bpsec-bplib-rust|tests/host_custody.rs|window_retires_only_confirmed_prefix_and_replays_suffix,,unmapped
+test,bpsec-bplib-rust|tests/ltp_window.rs|full_window_then_reuse,,unmapped
+test,bpsec-bplib-rust|tests/ltp_window.rs|validates_entire_window_before_sending,LTP08,linked
+test,bpsec-bplib-rust|tests/ltp_window.rs|window_exhaustion_retransmits_cancellation,LTP03,linked
+test,bpsec-bplib-rust|tests/memory.rs|bounded_admission_times_out_and_overflow_never_sleeps,,unmapped
+test,bpsec-bplib-rust|tests/memory.rs|budget_boundaries,,unmapped
+test,bpsec-bplib-rust|tests/memory.rs|concurrent_workers_share_one_limit,MEM01,linked
+test,bpsec-bplib-rust|tests/memory.rs|crossed_tcpcl_offers_cannot_wait_for_each_others_memory,MEM04,linked
+test,bpsec-bplib-rust|tests/memory.rs|handoff_batch_stops_at_available_workspace,,unmapped
+test,bpsec-bplib-rust|tests/memory.rs|malformed_setting_fails_closed,MEM02,linked
+test,bpsec-bplib-rust|tests/memory.rs|outgoing_limit_scales_and_preserves_control_space,MEM05,linked
+test,bpsec-bplib-rust|tests/memory.rs|release_wakes_only_eligible_senders,MEM03,linked
+test,bpsec-bplib-rust|tests/memory.rs|staged_handoff_survives_pressure,,unmapped
+test,bpsec-bplib-rust|tests/memory.rs|stcp_no_ack_then_retry,,unmapped
+test,bpsec-bplib-rust|tests/memory.rs|tcpcl_growth_refusal_then_retry,,unmapped
+test,bpsec-bplib-rust|tests/memory.rs|tcpcl_release_during_admission_avoids_refusal,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|acceptance_survives_restart_without_requeuing_upstream_retries,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|downstream_refusal_preserves_custody_across_restart,DB14,linked
+test,bpsec-bplib-rust|tests/relay_store.rs|expired_terminal_record_suppresses_interrupted_pending_cleanup,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|finds_original_assignment_for_pending_and_accepted_retries,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|pending_volume_validates_each_wire_image,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|publish_new_never_replaces_a_committed_record,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|recovers_persisted_forwarding_bytes_and_rejects_conflicting_retries,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|relay_limit_survives_restart_and_expiry,DB15,linked
+test,bpsec-bplib-rust|tests/relay_store.rs|restores_combined_c_bundle_and_releases_matched_custody,,unmapped
+test,bpsec-bplib-rust|tests/relay_store.rs|storage_failure_does_not_return_a_custody_record,,unmapped
+test,bpsec-bplib-rust|tests/report_auth.rs|verifies_report_source_before_publication,SEC07,linked
+test,bpsec-bplib-rust|tests/retention.rs|failed_transit_handoff_rolls_back_all_admission_state,DB02,linked
+test,bpsec-bplib-rust|tests/retention.rs|migrate_and_reclaim_without_touching_pending_or_resetting_replay_early,,unmapped
+test,bpsec-bplib-rust|tests/retention.rs|page_budget_refuses_oversized_admission_and_reuses_space,DB06,linked
+test,bpsec-bplib-rust|tests/retention.rs|paired_transit_cleanup_preserves_sequence_across_restart,,unmapped
+test,bpsec-bplib-rust|tests/retention.rs|reclaim_at_the_page_ceiling,,unmapped
+test,bpsec-bplib-rust|tests/retention.rs|refusal_history_expires_only_after_the_boundary,,unmapped
+test,bpsec-bplib-rust|tests/retention.rs|transit_date_survives_switch_to_indefinite_retention,,unmapped
+test,bpsec-bplib-rust|tests/retention.rs|transit_uses_one_payload_at_the_page_ceiling,,unmapped
+test,bpsec-bplib-rust|tests/retention.rs|upgrade_keyless_retry_history_without_replacing_old_digests,,unmapped
+test,bpsec-bplib-rust|tests/sqlite_upgrade.rs|existing_custody_database,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|combined_gcm_iv_lengths_authenticate_both_targets,SEC02,linked
+test,bpsec-bplib-rust|tests/standards_profiles.rs|gcm_iv_lengths_with_detached_and_appended_tags,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|hdtn_bib_after_previous_node_assignment,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|hdtn_null_report_to_preserves_ccs_authority,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|independent_ccsds_collections,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|independent_rfc9173_scope_seven_vectors,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|ion_bib_library_policy,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|ion_binds_headers_and_rejects_ambiguous_blocks,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|ion_native_and_transit_vectors,,unmapped
+test,bpsec-bplib-rust|tests/standards_profiles.rs|ion_relay_requires_valid_previous_node_and_age,,unmapped
+test,bpsec-bplib-rust|tests/tcpcl.rs|active_and_passive_exchange_parameters,TCP06,linked
+test,bpsec-bplib-rust|tests/tcpcl.rs|control_frames_and_transfer_extensions_preserve_framing,TCP07,linked
+test,bpsec-bplib-rust|tests/tcpcl.rs|duplex_reply_buffers_segments_without_losing_ack_framing,TCP08,linked
+test,bpsec-bplib-rust|tests/tcpcl.rs|forwards_ten_mib_encoded_bundle_and_rejects_one_extra_byte,,unmapped
+test,bpsec-bplib-rust|tests/tcpcl.rs|reassembles_multiple_segments_and_enforces_the_cumulative_limit,TCP02,linked
+test,bpsec-bplib-rust|tests/tcpcl.rs|receives_and_acknowledges_only_a_complete_bounded_segment,TCP05,linked
+test,bpsec-bplib-rust|tests/tcpcl.rs|segmented_sender_checks_cumulative_acknowledgements,TCP01,linked
+test,bpsec-bplib-rust|tests/tcpcl.rs|session_extension_criticality_selects_termination,TCP03,linked
+test,bpsec-bplib-rust|tests/tcpcl.rs|single_segment_checks_ack_id_and_length,TCP04,linked
+test,bpsec-bplib-rust|tests/tcpcl_tls.rs|mutual_tls_binds_node_id_and_rejects_downgrade_or_wrong_trust_anchor,SEC06,linked
+test,bpsec-crypto|tests/bpk1.rs|bpk1_restart_preserves_endpoint_keys_and_session_binding,SEC15,linked
+test,bpsec-crypto|tests/providers.rs|software::generated_keys_reject_modified_aad_ciphertext_and_tags,SEC04,linked
+test,bpsec-crypto|tests/providers.rs|software::load_requires_exact_size_and_handle_outlives_file,,unmapped
+test,bpsec-crypto|tests/providers.rs|software::receive_iv_policy_rejects_out_of_range_lengths_before_opening,SEC11,linked
+test,bpsec-crypto|tests/providers.rs|token_gcm_framing_and_failed_authentication,,unmapped
+test,bpsec-crypto|tests/providers.rs|token_policy_and_verify_only_key,,unmapped

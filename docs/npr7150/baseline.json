@@ -1,10 +1,10 @@
 {
   "date": "2026-12-29",
   "directive": "NPR 7150.2D",
-  "rust_commit": "e9ff774c3ee01f8f6074dc06fd36b5d21d9d71cf",
-  "rust_tree": "d8e82eeddbdfa267f3354f454f73f090ed3693b1",
-  "archive_tar_sha256": "5256d9add745b4e91b00406924960d257092aaf765751cab4c73152481f1c36a",
-  "archive_transport_gzip_sha256": "a76ad25a5bcf916a48493577e568873a970314348483921e363f793c77cae4a5",
+  "rust_commit": "1b6f8845b0521725c92538501e41c3148beb4a8d",
+  "rust_tree": "f36674652d7690e0eac9b8317ab58fe945828d89",
+  "archive_tar_sha256": "2f1456aa6921195f6b95201ccefc815dc6bed184a7413c3f245511bef519b8f1",
+  "archive_transport_gzip_sha256": "823a59d07170b4520f36d63e2ef43fe953eab765b285c2b47e71c5eb5546e0e9",
   "lock_sha256": "58c0ae4b9830649d3f3b003197f6c0595eed6fc85d0fb1acf5819cbcd7cf0ac0",
   "matrix_commit": "b8137bb016b171442178a053588df37739d9ba41",
   "features": "default + epp,ltp,spp,pq",
@@ -12,5 +12,6 @@
   "profile": "Cargo test",
   "classification": "Pending",
   "safety_criticality": "Pending",
-  "approval": "Pending"
+  "approval": "Pending",
+  "historical_route_source": "e9ff774c3ee01f8f6074dc06fd36b5d21d9d71cf"
 }

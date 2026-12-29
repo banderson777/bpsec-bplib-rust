@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check this evidence snapshot. Never assign mission applicability or approval."""
+from reverse import reverse, key as test_key
 import argparse
 import csv
 import hashlib
@@ -15,7 +16,9 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parent
 FILES = """README.md baseline.json matrix.csv roles.csv traces.csv records.csv changes.csv
 dependencies.csv runs.csv tests.csv clippy.csv routes.csv mtls.txt toolchain.txt
-collect.py verify.py rerun.sh""".split()
+collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py
+complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.csv coverage.csv
+instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh""".split()
 
 
 def require(valid, detail):
@@ -67,6 +70,7 @@ def verify(args):
         require((ROOT/'SHA256SUMS').read_text() == sums, 'package content changed')
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tf:
         files = {f.name for f in tf if f.isfile()}
+        source = {p: tf.extractfile(p).read().decode().splitlines() for p in files if p.endswith('.rs')}
         require(digest(tf.extractfile('Cargo.lock').read()) == base['lock_sha256'], 'Cargo.lock')
     matrix = rows('matrix.csv')
     ids = {r['id'] for r in matrix}
@@ -96,17 +100,66 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 332 and len(observed) == 327 and
+    require(len(tests) == 333 and len(observed) == 328 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
                 sum(int(t['executions_run1']) for t in tests if t['result']=='ok') and
                 run['ignored_events'] == '5', 'run counts')
     traces = rows('traces.csv')
-    require(len(traces) == len({r['id'] for r in traces}) == 28, 'trace inventory')
+    require(len(traces) == len({r['id'] for r in traces}) == 89, 'trace inventory')
     for r in traces:
-        require(r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
+        require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
                 (r['package'], r['target'], r['name']) in observed, r['id'])
+    require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
+    require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
+            [('test1.log','333','5'),('test2.log','333','5'),('doc.log','3','0'),
+             ('minimal.log','34','0')], 'unexpected run totals')
+    require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
+    allocations = rows('allocations.csv')
+    parents = {r['parent']: r for r in allocations}
+    findings = rows('findings.csv')
+    defects = {r['id'] for r in findings}
+    commits = {r['commit'][:7] for r in rows('changes.csv')}
+    require(len(parents) == len(allocations) == 11 and len(findings) == len(defects) == 3 and
+            all(r['change'] in commits for r in findings), 'broken allocation or finding')
+    coverage = rows('coverage.csv')
+    covered = {r['file']: int(r['covered']) for r in coverage}
+    require(len(covered) == len(coverage) == 75 and
+            set(covered) == {p for p in files if p.endswith('.rs') and
+                             p.startswith(('src/','crypto/src/','bpsec-kem/src/','examples/','cuda-gcm/'))},
+            'source inventory')
+    for r in coverage:
+        lines = int(r['lines'])
+        missing = set()
+        for run in r['missed_lines'].split():
+            bounds = list(map(int,run.split('-')))
+            require(1 <= bounds[0] <= bounds[-1] <= len(source[r['file']]),run)
+            missing.update(range(bounds[0],bounds[-1]+1))
+        require(0 <= int(r['covered']) == lines-len(missing) and
+                r['status'] == ('mapped' if lines else 'unmeasured'),r['file'])
+    require(len(rows('instrumentation.csv')) == 4 and
+            all(re.fullmatch('[0-9a-f]{64}',r['sha256']) for r in rows('instrumentation.csv')),
+            'instrumentation hashes')
+    scores = rows('complexity.csv')
+    require(len(scores) == 1803 and sum(int(r['score'])>15 for r in scores) == 89,
+            'complexity inventory')
+    for r in scores:
+        require(r['file'] in covered and 1 <= int(r['start']) <= int(r['end']) <= len(source[r['file']])
+                and int(r['score']) > 0 and r['disposition'] ==
+                ('review' if int(r['score'])>15 else 'screened'),r)
+    require(set(parents) == {r['parent_requirement'] for r in traces} and
+            defects == {r['defect_links'] for r in traces} - {'Pending'}, 'orphan finding or parent')
+    for r in traces:
+        require(r['parent_requirement'] in parents, r['id'])
+        a = parents[r['parent_requirement']]
+        path, line = r['test_source'].rsplit(':',1)
+        require(a['review']=='Proposed' and a['hazard']==r['hazard_links'] and
+                a['design']==r['design'] and covered[r['implementation']] > 0 and
+                'SWE-052' in r['SWE_links'].split() and int(line)>0 and
+                re.search(r'\bfn\s+'+re.escape(r['name'].split('::')[-1])+r'\s*\(',
+                          source[path][int(line)-1]), r['id'])
+    require(bundle['reverse.csv'] == reverse(rows).encode(), 'regenerate inverse trace index')
     routes = rows('routes.csv')
     require(len(routes) == len({(r['cla'],r['source'],r['sink']) for r in routes}) == 41 and
             all('Rust' in (r['source'],r['sink']) and r['status']=='pass' and
@@ -117,7 +170,7 @@ def verify(args):
     count = sum(bool(r['records']) for r in selected)
     print(f'{len(selected)} rows in view, {count} supporting, {len(selected)-count} open. '
           'No approvals inferred.')
-    print('Verified snapshot links and counts. 327 distinct passes, 5 ignored, 41 Rust routes.')
+    print('Verified snapshot links and counts. 328 distinct passes, 5 ignored, 89 traces, 41 historical Rust routes.')
     if args.output:
         with ZipFile(args.output, 'x', compression=ZIP_DEFLATED) as z:
             for name, data in sorted(bundle.items()):
