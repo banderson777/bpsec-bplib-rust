@@ -6,8 +6,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import mcdc
 import verify
-from measure import ranges
+from measure import ranges, lcov
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 class EvidenceTests(unittest.TestCase):
@@ -17,6 +20,30 @@ class EvidenceTests(unittest.TestCase):
 
     def test_review_snapshot(self):
         self.validate()
+
+    def test_mcdc_requires_a_single_changed_input_and_changed_result(self):
+        self.assertIsNone(mcdc.witness({0:0, 3:1}, 1))
+        self.assertIsNone(mcdc.witness({0:0, 1:0}, 1))
+        self.assertEqual(mcdc.witness({0:1, 1:0}, 1), (0,1))
+
+    def test_mcdc_rejects_incomplete_and_repeated_vectors(self):
+        rows = verify.rows('mcdc_vectors.csv')
+        for invalid in (rows[1:], rows+[rows[0]]):
+            with self.assertRaises(ValueError):
+                mcdc.evaluate(invalid, {})
+
+    def test_shared_module_paths(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            listing = root / 'lines.info'
+            helper = f'SF:{root}/tests/support/mcdc.rs\nDA:1,1\n'
+            alias = f'SF:{root}/src/../tests/support/mcdc.rs\nDA:1,1\n'
+            measured = f'SF:{root}/src/ltp.rs\nDA:1,2\n'
+            listing.write_text(helper + alias + measured)
+            self.assertEqual(lcov(listing, root, {'src/ltp.rs'}), {'src/ltp.rs':{1:2}})
+            listing.write_text(measured + measured)
+            with self.assertRaises(ValueError):
+                lcov(listing, root, {'src/ltp.rs'})
 
     def test_ranges_include_ends(self):
         self.assertEqual(ranges({9,3,5,1,2,6}), '1-3 5-6 9')
@@ -32,6 +59,7 @@ class EvidenceTests(unittest.TestCase):
             ('traces','test_source','src/lib.rs:1'),
             ('traces','behavior',''),
             ('tests','result','ignored'),
+            ('mcdc_vectors','result','1'),
             ('complexity','disposition','screened'),
             ('coverage','covered','999999'),
             ('matrix','approval_reference','self-certified'),

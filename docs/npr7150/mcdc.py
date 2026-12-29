@@ -47,6 +47,8 @@ def evaluate(rows, source):
         mask = int(row['inputs'],2)
         check(mask not in table[name], 'duplicate vector')
         table[name][mask] = int(row['result'])
+    for name, values in table.items():
+        check(set(values)==set(range(16)), "incomplete execution "+name)
     pairs = []
     for name,(path,terms,expected) in SCOPE.items():
         # Restrict credit to read-once boolean expressions on these exact formals.
@@ -58,7 +60,6 @@ def evaluate(rows, source):
         check(args==terms.split() and sorted(re.findall(r'\w+',match[2]))==sorted(args)
               and re.fullmatch(r'[\s\w()!&|]+',match[2]),'review changed predicate '+name)
         values = table[name]
-        check(set(values)==set(range(16)), 'incomplete execution '+name)
         check({i for i,v in values.items() if v}==expected, 'unexpected result '+name)
         for i,condition in enumerate(args):
             pair = witness(values, 1 << (3-i))

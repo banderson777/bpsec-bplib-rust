@@ -1,4 +1,7 @@
 commit,author_date,subject
+202324b1df850c4f39c24ba95688a6c6d66d989d,2026-12-29T13:59:26-05:00,Report unique-cause decision witnesses in qualification and simplify worker start results
+4633773c423ac2b2791e3025461316b3078ec647,2026-12-29T13:57:15-05:00,"Separate LTP reception and TCPCL contact state, exercise decision vectors and both node executables"
+e5d4126a1e50d6650fe7f38b752863328634c7e8,2026-12-29T13:37:05-05:00,Automate AlmaLinux coverage and complexity screening and extend NPR 7150.2D trace evidence
 1b6f8845b0521725c92538501e41c3148beb4a8d,2026-12-29T13:33:09-05:00,Exercise the signed BPK1 endpoint and private restart cache with temporary OpenSSL keys
 6e6931bfd06ea19fd442614e197f0af128c04159,2026-12-29T13:26:12-05:00,Separate and check each protected-chain subprocess result before counting the parent
 1e735c3ca138ddd95047a81cf7875c0d6c9a61d3,2026-12-29T13:22:47-05:00,Resolve LTP and endpoint Clippy findings without suppressions
@@ -16,6 +19,3 @@ ee7238eadd63f3aa08bfc022eff11ea9dc53b293,2026-12-26T23:06:41-05:00,Prioritize LT
 a0a9977565524235e80b85439cadb3be603b164b,2026-12-26T15:33:54-05:00,Sync destination files before grouped exact inbox retirement and replay partial publication
 cd1dab8f6dd23c1f0eb8ebebddb8f07e9483a6d2,2026-12-26T15:09:37-05:00,Commit bounded encrypted offers and exact authenticated releases atomically
 abef36195ca50fbdcf28e64b199d3b39cce16480,2026-12-26T14:08:00-05:00,Add bounded TCPCL segmentation and reusable LTP outduct options to the Rust relay lab
-8ba15389e185b4d4ffbbc57f222d1c169673a683,2026-12-26T10:50:28-05:00,Pace protected LTP session launches without extending retry timers
-0c6bfac44ea5d1f37f76b28de1e2a4c547c73589,2026-12-26T10:33:35-05:00,Add AI disclaimer and Apache 2.0 attribution guidance
-2514b9b94bb234fbb19d81ee10b1b494eb84ee3f,2026-12-26T10:27:11-05:00,Document Rust DTN capabilities and host quick start

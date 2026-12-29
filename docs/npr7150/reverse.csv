@@ -1,11 +1,12 @@
 kind,item,behaviors,status
-SWE,SWE-052,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
-SWE,SWE-060,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
-SWE,SWE-062,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
-SWE,SWE-066,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+SWE,SWE-052,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 OPS06 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
+SWE,SWE-060,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 OPS06 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
+SWE,SWE-062,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 OPS06 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
+SWE,SWE-066,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 OPS06 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
 SWE,SWE-157,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
 SWE,SWE-159,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
-SWE,SWE-191,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+SWE,SWE-191,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11 DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17 EPP01 EPP02 EPP03 EPP04 LINK01 LINK02 LINK03 LINK04 LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14 MEM01 MEM02 MEM03 MEM04 MEM05 OPS01 OPS02 OPS03 OPS04 OPS05 OPS06 REP01 REP02 REP03 REP04 SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15 SPP01 SPP02 SPP03 SPP04 TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
+SWE,SWE-219,LTP14 TCP11,linked
 code,bpsec-kem/src/lib.rs,,unmapped
 code,crypto/src/bpk1.rs,SEC15,linked
 code,crypto/src/lib.rs,SEC03 SEC10,linked
@@ -33,6 +34,7 @@ code,examples/stcp_chain.rs,,unmapped
 code,examples/support/bib_exchange.rs,,unmapped
 code,examples/support/contact_graph.rs,,unmapped
 code,examples/support/contact_radio.rs,,unmapped
+code,examples/support/egress.rs,OPS06,linked
 code,examples/support/five_node.rs,,unmapped
 code,examples/support/live_relay.rs,,unmapped
 code,examples/support/native_packet.rs,,unmapped
@@ -40,6 +42,7 @@ code,examples/support/native_routes.rs,OPS02 OPS03,linked
 code,examples/support/relay.rs,,unmapped
 code,examples/support/secure_epp.rs,OPS05 SEC13 SEC14,linked
 code,examples/support/spp_contacts.rs,,unmapped
+code,examples/support/transmission.rs,TCP11 TCP12 TCP13 TCP14 TCP15,linked
 code,examples/support/video_sink.rs,,unmapped
 code,examples/support/worker_events.rs,,unmapped
 code,examples/support/writer_queue.rs,,unmapped
@@ -50,8 +53,8 @@ code,examples/verify_archived_report.rs,,unmapped
 code,examples/verify_package.rs,,unmapped
 code,examples/x25_node.rs,,unmapped
 code,src/bib.rs,SEC01 SEC08 SEC09,linked
-code,src/bin/custody_node.rs,,unmapped
-code,src/bin/lunar_node.rs,,unmapped
+code,src/bin/custody_node.rs,DB17,linked
+code,src/bin/lunar_node.rs,BP11,linked
 code,src/bpsec.rs,BP04 BP07 BP08 BP10,linked
 code,src/bundle.rs,BP01 BP02 BP03 BP05 BP06,linked
 code,src/bundle/batch.rs,,unmapped
@@ -65,7 +68,7 @@ code,src/host_custody.rs,DB01 DB02 DB03 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB16,
 code,src/host_custody/delivery.rs,DB04 DB05,linked
 code,src/host_custody/retention.rs,DB06,linked
 code,src/lib.rs,,unmapped
-code,src/ltp.rs,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP11 LTP12,linked
+code,src/ltp.rs,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP11 LTP12 LTP13 LTP14,linked
 code,src/ltp_priority.rs,LTP10,linked
 code,src/memory.rs,MEM01 MEM02 MEM03 MEM04 MEM05,linked
 code,src/pause.rs,,unmapped
@@ -78,53 +81,59 @@ code,src/status.rs,REP02 REP03,linked
 code,src/stcp.rs,,unmapped
 code,src/tcpcl.rs,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08,linked
 code,src/tcpcl_tls.rs,SEC06,linked
-design,D-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10,linked
-design,D-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16,linked
+design,D-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11,linked
+design,D-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17,linked
 design,D-EPP,EPP01 EPP02 EPP03 EPP04,linked
 design,D-LINK,LINK01 LINK02 LINK03 LINK04,linked
-design,D-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12,linked
+design,D-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14,linked
 design,D-MEM,MEM01 MEM02 MEM03 MEM04 MEM05,linked
-design,D-OPS,OPS01 OPS02 OPS03 OPS04 OPS05,linked
+design,D-OPS,OPS01 OPS02 OPS03 OPS04 OPS05 OPS06,linked
 design,D-REP,REP01 REP02 REP03 REP04,linked
 design,D-SEC,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
 design,D-SPP,SPP01 SPP02 SPP03 SPP04,linked
-design,D-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+design,D-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
 finding,NC-01,LTP02 LTP03 LTP04,linked
 finding,NC-02,SPP01,linked
 finding,NC-03,SEC13,linked
-hazard proposal,H-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10,linked
-hazard proposal,H-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16,linked
+hazard proposal,H-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11,linked
+hazard proposal,H-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17,linked
 hazard proposal,H-EPP,EPP01 EPP02 EPP03 EPP04,linked
 hazard proposal,H-LINK,LINK01 LINK02 LINK03 LINK04,linked
-hazard proposal,H-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12,linked
+hazard proposal,H-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14,linked
 hazard proposal,H-MEM,MEM01 MEM02 MEM03 MEM04 MEM05,linked
-hazard proposal,H-OPS,OPS01 OPS02 OPS03 OPS04 OPS05,linked
+hazard proposal,H-OPS,OPS01 OPS02 OPS03 OPS04 OPS05 OPS06,linked
 hazard proposal,H-REP,REP01 REP02 REP03 REP04,linked
 hazard proposal,H-SEC,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
 hazard proposal,H-SPP,SPP01 SPP02 SPP03 SPP04,linked
-hazard proposal,H-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
-parent,P-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10,linked
-parent,P-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16,linked
+hazard proposal,H-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
+parent,P-BP,BP01 BP02 BP03 BP04 BP05 BP06 BP07 BP08 BP09 BP10 BP11,linked
+parent,P-DB,DB01 DB02 DB03 DB04 DB05 DB06 DB07 DB08 DB09 DB10 DB11 DB12 DB13 DB14 DB15 DB16 DB17,linked
 parent,P-EPP,EPP01 EPP02 EPP03 EPP04,linked
 parent,P-LINK,LINK01 LINK02 LINK03 LINK04,linked
-parent,P-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12,linked
+parent,P-LTP,LTP01 LTP02 LTP03 LTP04 LTP05 LTP06 LTP07 LTP08 LTP09 LTP10 LTP11 LTP12 LTP13 LTP14,linked
 parent,P-MEM,MEM01 MEM02 MEM03 MEM04 MEM05,linked
-parent,P-OPS,OPS01 OPS02 OPS03 OPS04 OPS05,linked
+parent,P-OPS,OPS01 OPS02 OPS03 OPS04 OPS05 OPS06,linked
 parent,P-REP,REP01 REP02 REP03 REP04,linked
 parent,P-SEC,SEC01 SEC02 SEC03 SEC04 SEC05 SEC06 SEC07 SEC08 SEC09 SEC10 SEC11 SEC12 SEC13 SEC14 SEC15,linked
 parent,P-SPP,SPP01 SPP02 SPP03 SPP04,linked
-parent,P-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10,linked
+parent,P-TCP,TCP01 TCP02 TCP03 TCP04 TCP05 TCP06 TCP07 TCP08 TCP09 TCP10 TCP11 TCP12 TCP13 TCP14 TCP15,linked
 procedure,crypto/tests/bpk1.rs:21,SEC15,linked
 procedure,crypto/tests/providers.rs:122,SEC11,linked
 procedure,crypto/tests/providers.rs:140,SEC04,linked
-procedure,examples/cfs_bpnode_app.rs:4813,OPS04,linked
-procedure,examples/cfs_bpnode_app.rs:4956,TCP09,linked
-procedure,examples/cfs_bpnode_app.rs:6260,TCP10,linked
+procedure,examples/cfs_bpnode_app.rs:3849,OPS04,linked
+procedure,examples/cfs_bpnode_app.rs:3992,TCP09,linked
+procedure,examples/cfs_bpnode_app.rs:4691,TCP13,linked
+procedure,examples/cfs_bpnode_app.rs:4818,TCP15,linked
+procedure,examples/cfs_bpnode_app.rs:5296,TCP10,linked
+procedure,examples/cfs_bpnode_app.rs:5983,OPS06,linked
+procedure,examples/cfs_bpnode_app.rs:6583,TCP14,linked
+procedure,examples/cfs_bpnode_app.rs:6658,TCP12,linked
 procedure,examples/support/native_routes.rs:403,OPS03,linked
 procedure,examples/support/native_routes.rs:500,OPS02,linked
 procedure,examples/support/secure_epp.rs:2192,OPS05,linked
 procedure,examples/support/secure_epp_tests.rs:133,SEC13,linked
 procedure,examples/support/secure_epp_tests.rs:356,SEC14,linked
+procedure,examples/support/transmission.rs:722,TCP11,linked
 procedure,src/bib.rs:435,SEC01,linked
 procedure,src/bib.rs:640,SEC08,linked
 procedure,src/bib.rs:788,SEC09,linked
@@ -150,15 +159,17 @@ procedure,src/host_custody.rs:2919,DB08,linked
 procedure,src/host_custody.rs:2941,DB07,linked
 procedure,src/host_custody/delivery.rs:100,DB05,linked
 procedure,src/host_custody/delivery.rs:84,DB04,linked
-procedure,src/ltp.rs:1778,LTP06,linked
-procedure,src/ltp.rs:1784,LTP07,linked
-procedure,src/ltp.rs:1900,LTP05,linked
-procedure,src/ltp.rs:1920,LTP02,linked
-procedure,src/ltp.rs:2013,LTP09,linked
-procedure,src/ltp.rs:2061,LTP11,linked
-procedure,src/ltp.rs:2118,LTP12,linked
-procedure,src/ltp.rs:2203,LTP04,linked
-procedure,src/ltp.rs:2238,LTP01,linked
+procedure,src/ltp.rs:1924,LTP06,linked
+procedure,src/ltp.rs:1930,LTP07,linked
+procedure,src/ltp.rs:2046,LTP05,linked
+procedure,src/ltp.rs:2066,LTP02,linked
+procedure,src/ltp.rs:2161,LTP09,linked
+procedure,src/ltp.rs:2209,LTP11,linked
+procedure,src/ltp.rs:2266,LTP12,linked
+procedure,src/ltp.rs:2351,LTP04,linked
+procedure,src/ltp.rs:2386,LTP01,linked
+procedure,src/ltp.rs:2414,LTP14,linked
+procedure,src/ltp.rs:2420,LTP13,linked
 procedure,src/ltp_priority.rs:24,LTP10,linked
 procedure,src/report_archive.rs:313,REP04,linked
 procedure,src/report_body.rs:151,REP01,linked
@@ -193,6 +204,8 @@ procedure,tests/relay_store.rs:361,DB15,linked
 procedure,tests/report_auth.rs:12,SEC07,linked
 procedure,tests/retention.rs:190,DB06,linked
 procedure,tests/retention.rs:359,DB02,linked
+procedure,tests/standalone.rs:137,DB17,linked
+procedure,tests/standalone.rs:157,BP11,linked
 procedure,tests/standards_profiles.rs:103,SEC02,linked
 procedure,tests/tcpcl.rs:158,TCP01,linked
 procedure,tests/tcpcl.rs:209,TCP02,linked
@@ -245,8 +258,8 @@ test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::alternate_peer_drains_it
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::cgr_uses_protected_boundary_for_selection_and_dispatch,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::commands_update_and_reset_state,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_allows_an_in_flight_transfer_to_finish,,unmapped
-test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_deferral_preserves_custody,,unmapped
-test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_rechecks_lun3_before_first_segment,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_deferral_preserves_custody,TCP12,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::contact_start_rechecks_lun3_before_first_segment,TCP14,linked
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::correlates_valid_clocks_to_the_dtn_epoch,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::deletion_counter_resets_are_independent,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::delivery_reader_sees_concurrent_commits_and_retries_after_restart,,unmapped
@@ -256,7 +269,7 @@ test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expired_local_custody_st
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expiry_atomically_replaces_an_authorized_subject_with_a_report,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expiry_continues_in_a_routing_gap,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::expiry_releases_payload_after_the_lifetime_boundary,,unmapped
-test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::graph_dispatch_waits_for_a_ready_open_first_hop,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::graph_dispatch_waits_for_a_ready_open_first_hop,OPS06,linked
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::graph_pressure_skips_bulk_without_losing_it,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::inbound_data_commits_while_outbound_ack_is_pending,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::inbound_expiration_reports_as_the_receiving_node_and_hands_off_once,,unmapped
@@ -279,8 +292,8 @@ test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::passive_contact_renews_a
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::passive_limits_inherit_and_validate_independently,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::persisted_residence_contributes_to_zero_timestamp_expiration,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::protected_source_restarts_after_lost_keyless_acceptance,,unmapped
-test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_refills_only_confirmed_slots_and_survives_loss,,unmapped
-test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_relay_survives_a_busy_writer,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_refills_only_confirmed_slots_and_survives_loss,TCP15,linked
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_relay_survives_a_busy_writer,TCP13,linked
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::rolling_window_bounds,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::scheduled_contacts_open_at_start_and_close_at_end,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::shared_selection_scans_one_backlog_for_four_contacts,,unmapped
@@ -298,6 +311,7 @@ test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::transit_handoff_keeps_th
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::worker_shutdown_interrupts_maximum_sleep,OPS04,linked
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::worker_sleep_config_accepts_only_supported_milliseconds,,unmapped
 test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|tests::zero_worker_sleep_still_checks_for_shutdown,,unmapped
+test,bpsec-bplib-rust|examples/cfs_bpnode_app.rs|transmission::mcdc_contact_decisions,TCP11,linked
 test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|live_relay::tests::recovers_after_downstream_disconnect_before_custody_signal,,unmapped
 test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|live_relay::tests::report_routes_use_only_known_contacts,,unmapped
 test,bpsec-bplib-rust|examples/cfs_stcp_app.rs|live_relay::tests::withdrawn_route_retains_custody_until_a_different_contact_accepts,,unmapped
@@ -379,7 +393,9 @@ test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::sequenced_groups_bound_and
 test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,DB09,linked
 test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::source_group_wal_recovery,DB11,linked
 test,bpsec-bplib-rust|src/lib.rs|host_custody::tests::staged_ltp_is_atomic_and_not_release_authority_after_restart,DB10,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::mcdc_receive_decisions,LTP14,linked
 test,bpsec-bplib-rust|src/lib.rs|ltp::priority::tests::bound_bypass_under_saturation,LTP10,linked
+test,bpsec-bplib-rust|src/lib.rs|ltp::red_data_boundaries_before_reservation,LTP13,linked
 test,bpsec-bplib-rust|src/lib.rs|ltp::tests::aggregate_limits_and_trailing_bytes,LTP05,linked
 test,bpsec-bplib-rust|src/lib.rs|ltp::tests::burst_bounds_work_and_stops_at_each_admission,LTP09,linked
 test,bpsec-bplib-rust|src/lib.rs|ltp::tests::lazy_coverage_handles_gaps_and_conflicting_repairs,LTP11,linked
@@ -510,6 +526,8 @@ test,bpsec-bplib-rust|tests/retention.rs|transit_date_survives_switch_to_indefin
 test,bpsec-bplib-rust|tests/retention.rs|transit_uses_one_payload_at_the_page_ceiling,,unmapped
 test,bpsec-bplib-rust|tests/retention.rs|upgrade_keyless_retry_history_without_replacing_old_digests,,unmapped
 test,bpsec-bplib-rust|tests/sqlite_upgrade.rs|existing_custody_database,,unmapped
+test,bpsec-bplib-rust|tests/standalone.rs|custody_cli_replays_and_drains_to_durable_sink,DB17,linked
+test,bpsec-bplib-rust|tests/standalone.rs|lunar_cli_delivers_over_contact_and_checks_crc,BP11,linked
 test,bpsec-bplib-rust|tests/standards_profiles.rs|combined_gcm_iv_lengths_authenticate_both_targets,SEC02,linked
 test,bpsec-bplib-rust|tests/standards_profiles.rs|gcm_iv_lengths_with_detached_and_appended_tags,,unmapped
 test,bpsec-bplib-rust|tests/standards_profiles.rs|hdtn_bib_after_previous_node_assignment,,unmapped

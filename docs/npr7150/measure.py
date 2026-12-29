@@ -41,13 +41,16 @@ def scope(file):
     return 'libraries'
 
 
-def lcov(path, root):
+def lcov(path, root, files):
     counts = {}
     current = None
     for line in path.read_text().splitlines():
         if line.startswith('SF:'):
             p = Path(line[3:]).resolve()
             current = str(p.relative_to(root)) if p.is_relative_to(root) else None
+            # Test helpers can appear through several relative module paths.
+            if current not in files:
+                current = None
             if current:
                 check(current not in counts, current)
                 counts[current] = {}
@@ -72,8 +75,9 @@ def measure():
     raw = json.loads((cov/'summary.json').read_text())['data'][0]['files']
     totals = {str(p.relative_to(source)): f['summary'] for f in raw
               if (p := Path(f['filename']).resolve()).is_relative_to(source)}
-    hits = lcov(cov/'lines.info',source)
-    check('src/ltp.rs' in hits and 'crypto/src/lib.rs' in hits, 'missing coverage')
+    hits = lcov(cov/'lines.info',source,set(files))
+    for file in ('src/ltp.rs','crypto/src/lib.rs','src/bin/lunar_node.rs','src/bin/custody_node.rs'):
+        check(file in hits and any(hits[file].values()), 'missing coverage for '+file)
     exclusions = defaultdict(set)
     scores = []
     with (out/'screen.csv').open() as stream:

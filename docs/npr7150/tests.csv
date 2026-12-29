@@ -94,6 +94,7 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::transit_handoff_keeps_the_wir
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::worker_shutdown_interrupts_maximum_sleep,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::worker_sleep_config_accepts_only_supported_milliseconds,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::zero_worker_sleep_still_checks_for_shutdown,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mcdc_contact_decisions,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::recovers_after_downstream_disconnect_before_custody_signal,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::report_routes_use_only_known_contacts,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::withdrawn_route_retains_custody_until_a_different_contact_accepts,ok,1,1
@@ -175,7 +176,9 @@ bpsec-bplib-rust,src/lib.rs,host_custody::tests::sequenced_groups_bound_and_roll
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::source_group_wal_recovery,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::staged_ltp_is_atomic_and_not_release_authority_after_restart,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::mcdc_receive_decisions,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::priority::tests::bound_bypass_under_saturation,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::red_data_boundaries_before_reservation,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::tests::aggregate_limits_and_trailing_bytes,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::tests::burst_bounds_work_and_stops_at_each_admission,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::tests::lazy_coverage_handles_gaps_and_conflicting_repairs,ok,1,1
@@ -306,6 +309,8 @@ bpsec-bplib-rust,tests/retention.rs,transit_date_survives_switch_to_indefinite_r
 bpsec-bplib-rust,tests/retention.rs,transit_uses_one_payload_at_the_page_ceiling,ok,1,1
 bpsec-bplib-rust,tests/retention.rs,upgrade_keyless_retry_history_without_replacing_old_digests,ok,1,1
 bpsec-bplib-rust,tests/sqlite_upgrade.rs,existing_custody_database,ignored,1,1
+bpsec-bplib-rust,tests/standalone.rs,custody_cli_replays_and_drains_to_durable_sink,ok,1,1
+bpsec-bplib-rust,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,combined_gcm_iv_lengths_authenticate_both_targets,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,gcm_iv_lengths_with_detached_and_appended_tags,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,hdtn_bib_after_previous_node_assignment,ok,1,1

@@ -15,7 +15,7 @@ attribution notices. See [NOTICE](NOTICE) for credits. The software is provided
 The AI disclaimer applies to this project's original work. NASA and other
 third-party components retain their own authorship, licenses and notices.
 
-[Review NPR 7150.2D evidence, coverage, complexity and traceability](docs/npr7150/README.md).
+[Review NPR 7150.2D evidence, line coverage, scoped MC/DC, complexity and traceability](docs/npr7150/README.md).
 On a provisioned AlmaLinux host, run `bash docs/npr7150/qualify.sh /var/tmp/rust-next`
 from a fresh checkout to produce new measurements in a separate directory.
 The Class A/B views are engineering review aids. Mission approval remains open.

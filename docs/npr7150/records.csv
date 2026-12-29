@@ -20,3 +20,7 @@ CC,complexity.csv,Function and closure syntax screen,No classification or approv
 INV,reverse.csv,Reverse trace lookup,Includes unmapped items
 ALLOC,allocations.csv,Parent and design and hazard candidates,No approved hazards or design
 NC,findings.csv,Linked engineering observations,Not a complete project defect register
+MCDC,mcdc.csv,Independent input effects for six pure decision functions,No component-wide credit or approved safety scope
+VECTORS,mcdc_vectors.csv,96 measured Rust decision vectors,Exhaustive only for four Boolean arguments per function
+CLI,source/tests/standalone.rs,Two executable loopback transfers and restart checks,Externally terminated services do not flush LLVM counters
+EXTRA,extra.sha256,Isolated feature build and standalone STCP test logs,Build checks exclude deployment hardware

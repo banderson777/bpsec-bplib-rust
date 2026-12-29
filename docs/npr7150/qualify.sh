@@ -24,4 +24,5 @@ python3 "$here/collect.py" "$out" "$out/summary"
 cargo test --offline --locked --features epp,ltp,spp,pq --lib --example cfs_bpnode_app \
     mcdc_ -- --nocapture --test-threads=1 >"$out/mcdc.log" 2>&1
 python3 "$here/mcdc.py" "$out"
+bash "$here/extra.sh" "$out"
 bash "$here/analyze.sh" "$out"

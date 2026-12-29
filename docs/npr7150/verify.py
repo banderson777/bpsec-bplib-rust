@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check this evidence snapshot. Never assign mission applicability or approval."""
 from reverse import reverse, key as test_key
+import mcdc
 import argparse
 import csv
 import hashlib
@@ -16,9 +17,9 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parent
 FILES = """README.md baseline.json matrix.csv roles.csv traces.csv records.csv changes.csv
 dependencies.csv runs.csv tests.csv clippy.csv routes.csv mtls.txt toolchain.txt
-collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py
+collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py mcdc.py mcdc.csv mcdc_vectors.csv
 complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.csv coverage.csv
-instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh""".split()
+instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256""".split()
 
 
 def require(valid, detail):
@@ -100,20 +101,27 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 333 and len(observed) == 328 and
+    require(len(tests) == 338 and len(observed) == 333 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
                 sum(int(t['executions_run1']) for t in tests if t['result']=='ok') and
                 run['ignored_events'] == '5', 'run counts')
     traces = rows('traces.csv')
-    require(len(traces) == len({r['id'] for r in traces}) == 89, 'trace inventory')
+    require(len(traces) == len({r['id'] for r in traces}) == 99, 'trace inventory')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
                 (r['package'], r['target'], r['name']) in observed, r['id'])
+    require(mcdc.evaluate(rows('mcdc_vectors.csv'),
+                          {p:'\n'.join(source[p]) for p in (mcdc.LTP, mcdc.TCP)}).encode()
+            == bundle['mcdc.csv'], 'MC/DC witnesses do not match executions')
+    require({'ltp::mcdc_receive_decisions','transmission::mcdc_contact_decisions',
+             'custody_cli_replays_and_drains_to_durable_sink',
+             'lunar_cli_delivers_over_contact_and_checks_crc'} <=
+            {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','333','5'),('test2.log','333','5'),('doc.log','3','0'),
+            [('test1.log','338','5'),('test2.log','338','5'),('doc.log','3','0'),
              ('minimal.log','34','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -125,7 +133,7 @@ def verify(args):
             all(r['change'] in commits for r in findings), 'broken allocation or finding')
     coverage = rows('coverage.csv')
     covered = {r['file']: int(r['covered']) for r in coverage}
-    require(len(covered) == len(coverage) == 75 and
+    require(len(covered) == len(coverage) == 77 and
             set(covered) == {p for p in files if p.endswith('.rs') and
                              p.startswith(('src/','crypto/src/','bpsec-kem/src/','examples/','cuda-gcm/'))},
             'source inventory')
@@ -141,8 +149,12 @@ def verify(args):
     require(len(rows('instrumentation.csv')) == 4 and
             all(re.fullmatch('[0-9a-f]{64}',r['sha256']) for r in rows('instrumentation.csv')),
             'instrumentation hashes')
+    require([line.split()[1] for line in bundle['extra.sha256'].decode().splitlines()
+             if re.fullmatch(r'[a-f0-9]{64}  [a-z0-9.-]+',line)] ==
+            ['check-stcp.log','check-tcpcl.log','check-epp.log','check-ltp.log','standalone-plain.log'],
+            'missing extra run')
     scores = rows('complexity.csv')
-    require(len(scores) == 1803 and sum(int(r['score'])>15 for r in scores) == 89,
+    require(len(scores) == 1861 and sum(int(r['score'])>15 for r in scores) == 82,
             'complexity inventory')
     for r in scores:
         require(r['file'] in covered and 1 <= int(r['start']) <= int(r['end']) <= len(source[r['file']])
@@ -170,7 +182,7 @@ def verify(args):
     count = sum(bool(r['records']) for r in selected)
     print(f'{len(selected)} rows in view, {count} supporting, {len(selected)-count} open. '
           'No approvals inferred.')
-    print('Verified snapshot links and counts. 328 distinct passes, 5 ignored, 89 traces, 41 historical Rust routes.')
+    print('Verified snapshot links and counts. 333 distinct passes, 5 ignored, 99 traces, 24 scoped MC/DC witnesses, 41 historical Rust routes.')
     if args.output:
         with ZipFile(args.output, 'x', compression=ZIP_DEFLATED) as z:
             for name, data in sorted(bundle.items()):
