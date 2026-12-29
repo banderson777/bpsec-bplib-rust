@@ -1,0 +1,17 @@
+key,path,scope,limits
+MAP,matrix.csv,Draft project requirements mapping,"No applicability, delegation or approvals"
+TRACE,traces.csv,"Selected behavior, implementation and named test links","Parent, hazard and nonconformance allocation pending"
+BASE,baseline.json,"Source version, archive hash and environment","No release approval, tool accreditation or configuration audit"
+CHANGE,changes.csv,Version history of the evaluated source tree,"No contract, change board, review or disposition records"
+LOCK,dependencies.csv,Cargo metadata package graph inventory,"No project reuse analysis, platform libraries or supplier acceptance"
+GEN,source/cuda-gcm/build.rs,Example optional build-time generation,GPU disabled in evaluated configuration
+BOUNDARY,source/CRYPTO_BOUNDARY.md,Key role and provider design,No mission threat analysis or hardware qualification
+TLS,mtls.txt,Three positive and nine negative integration checks,"HDTN and Rust only, no mission control allocation"
+LINT,clippy.csv,Compiler lint results for evaluated targets,"Open findings, no structural coverage or complexity claim"
+CI,source/.github/workflows/crypto-pr.yml,Configured PR checks,No execution or human review inferred
+RUN,tests.csv,Repeated target and test results,Limited feature set and five skipped tests
+REQ,source/CONFORMANCE.md,"Protocol claims, known exceptions and references",Historical observations require revalidation against allocated requirements
+DESIGN,source/docs/storage-and-transports.md,Implementation design and interface notes,No formal architecture review
+TEST,source/TEST-CASES.md,"Test procedures, including separate drivers",No approved test plan or acceptance criteria
+MATRIX,routes.csv,Measured directed cases involving Rust,Short laboratory bursts without mission budgets
+GUIDE,source/docs/user-manual.md,Operations guidance,No customer acceptance or retirement plan

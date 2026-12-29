@@ -1,0 +1,9 @@
+level,rule,file,line,finding,disposition
+warning,clippy::chunks_exact_to_as_chunks,src/ltp.rs,1288,using `chunks_exact` with a constant chunk size,open
+warning,clippy::chunks_exact_to_as_chunks,src/ltp.rs,1288,using `chunks_exact` with a constant chunk size,open
+warning,clippy::large_enum_variant,examples/mixed_cla_peer.rs,68,large size difference between variants,open
+warning,clippy::large_enum_variant,examples/support/native_packet.rs,139,large size difference between variants,open
+warning,clippy::needless_borrow,src/ltp.rs,646,this expression creates a reference which is immediately dereferenced by the compiler,open
+warning,clippy::needless_borrow,src/ltp.rs,646,this expression creates a reference which is immediately dereferenced by the compiler,open
+warning,clippy::single_range_in_vec_init,src/ltp.rs,1939,a `Vec` of `Range` that is only one element,open
+warning,clippy::unnecessary_literal_unwrap,examples/full_endpoint.rs,731,used `unwrap_or_else()` on `None` value,open

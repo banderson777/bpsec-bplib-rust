@@ -15,6 +15,8 @@ attribution notices. See [NOTICE](NOTICE) for credits. The software is provided
 The AI disclaimer applies to this project's original work. NASA and other
 third-party components retain their own authorship, licenses and notices.
 
+[Review the NPR 7150.2D evidence, open items and reproduction guide](docs/npr7150/README.md).
+
 `bpsec-bplib-rust` is a Rust implementation of selected Bundle Protocol
 version 7 (BPv7) and Bundle Protocol Security (BPSec) functions for
 delay-tolerant networks. Use it to develop and test nodes on a workstation,
