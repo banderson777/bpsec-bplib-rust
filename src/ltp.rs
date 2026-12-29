@@ -441,61 +441,105 @@ enum Progress {
     Complete(Vec<std::ops::Range<usize>>),
 }
 
-impl Reports {
-    // Track disjoint report scopes independently of receipt order. Never
-    // infer delivery from bytes outside the reported scope.
-    fn add(
-        &mut self,
-        packet: &[u8],
-        engine: u64,
-        session: u64,
-        checkpoint: u64,
-        size: usize,
-        cp: &std::ops::Range<usize>,
-    ) -> Option<(u64, Progress)> {
-        let ([id, s, serial, c, hi, lo, count], mut tail) = parse::<7>(packet, REPORT)?;
-        if (id, s, c) != (engine, session, checkpoint)
-            || serial == 0
-            || hi > size as u64
-            || lo >= hi
-            || !(1..=CLAIMS as u64).contains(&count)
-        {
+/// Correlation and bounds are checked before any scope enters the accumulator.
+struct ReportContext<'a> {
+    engine: u64,
+    session: u64,
+    checkpoint: u64,
+    trigger: u64,
+    size: usize,
+    cp: &'a std::ops::Range<usize>,
+}
+
+fn report_matches(engine_ok: bool, session_ok: bool, checkpoint_ok: bool, fresh: bool) -> bool {
+    engine_ok && session_ok && checkpoint_ok && fresh
+}
+
+fn report_bounds(numbered: bool, in_block: bool, ordered: bool, count_ok: bool) -> bool {
+    numbered && in_block && ordered && count_ok
+}
+
+fn claim_fits(ordered: bool, separated: bool, nonempty: bool, fits: bool) -> bool {
+    ordered && separated && nonempty && fits
+}
+
+fn overlaps(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+/// Offsets are relative to the scope's lower bound. Use checked arithmetic
+/// even for claims that will subsequently fail the block-size test.
+fn report_gaps(
+    mut tail: &[u8],
+    lo: u64,
+    hi: u64,
+    count: u64,
+    cp: &std::ops::Range<usize>,
+) -> Option<Vec<std::ops::Range<usize>>> {
+    let mut gaps = Vec::new();
+    let mut lower = lo;
+    for i in 0..count {
+        let start = lo.checked_add(number(&mut tail)?)?;
+        let length = number(&mut tail)?;
+        if !claim_fits(
+            start >= lower,
+            i == 0 || start != lower,
+            length != 0,
+            length <= hi.saturating_sub(start),
+        ) {
             return None;
         }
-        let mut gaps = Vec::new();
-        let mut lower = lo;
-        for i in 0..count {
-            let start = lo.checked_add(number(&mut tail)?)?;
-            let length = number(&mut tail)?;
-            if start < lower
-                || (i != 0 && start == lower)
-                || start >= hi
-                || length == 0
-                || length > hi - start
-            {
+        if start > lower {
+            let gap = lower as usize..start as usize;
+            if overlaps(&gap, cp) {
                 return None;
             }
-            if start > lower {
-                let gap = lower as usize..start as usize;
-                if gap.start < cp.end && cp.start < gap.end {
-                    return None;
-                }
-                gaps.push(gap);
-            }
-            lower = start + length;
+            gaps.push(gap);
         }
-        if lower != hi || !tail.is_empty() {
+        lower = start + length;
+    }
+    (lower == hi && tail.is_empty()).then_some(gaps)
+}
+
+impl Reports {
+    fn add(&mut self, packet: &[u8], ctx: ReportContext<'_>) -> Option<(u64, Progress)> {
+        let ([id, s, serial, c, hi, lo, count], tail) = parse::<7>(packet, REPORT)?;
+        if !report_matches(
+            id == ctx.engine,
+            s == ctx.session,
+            c == ctx.checkpoint,
+            serial != ctx.trigger,
+        ) || !report_bounds(
+            serial != 0,
+            hi <= ctx.size as u64,
+            lo < hi,
+            (1..=CLAIMS as u64).contains(&count),
+        ) {
             return None;
         }
-        if lo == 0 && hi == size as u64 {
-            return Some((serial, Progress::Complete(gaps)));
-        }
+        let gaps = report_gaps(tail, lo, hi, count, ctx.cp)?;
         let scope = lo as usize..hi as usize;
+        let progress = self.merge(serial, scope, gaps, ctx.size)?;
+        Some((serial, progress))
+    }
+
+    /// Keep duplicate subreports idempotent. Count only disjoint scopes,
+    /// and merge their gaps in wire order after the last scope arrives.
+    fn merge(
+        &mut self,
+        serial: u64,
+        scope: std::ops::Range<usize>,
+        gaps: Vec<std::ops::Range<usize>>,
+        size: usize,
+    ) -> Option<Progress> {
+        if scope.len() == size {
+            return Some(Progress::Complete(gaps));
+        }
         for (number, prev) in &self.parts {
             if *number == serial {
-                return (*prev == scope).then_some((serial, Progress::Partial));
+                return (*prev == scope).then_some(Progress::Partial);
             }
-            if scope.start < prev.end && prev.start < scope.end {
+            if overlaps(&scope, prev) {
                 return None;
             }
         }
@@ -506,10 +550,10 @@ impl Reports {
         self.parts.push((serial, scope));
         self.gaps.extend(gaps);
         if self.covered != size {
-            return Some((serial, Progress::Partial));
+            return Some(Progress::Partial);
         }
         self.gaps.sort_unstable_by_key(|g| g.start);
-        Some((serial, Progress::Complete(std::mem::take(&mut self.gaps))))
+        Some(Progress::Complete(std::mem::take(&mut self.gaps)))
     }
 }
 #[cfg(test)]
@@ -521,8 +565,17 @@ fn missing(
     size: usize,
     cp: &std::ops::Range<usize>,
 ) -> Option<(u64, Vec<std::ops::Range<usize>>)> {
-    let (s, Progress::Complete(gaps)) =
-        Reports::default().add(packet, engine, session, checkpoint, size, cp)?
+    let (s, Progress::Complete(gaps)) = Reports::default().add(
+        packet,
+        ReportContext {
+            engine,
+            session,
+            checkpoint,
+            trigger: 0,
+            size,
+            cp,
+        },
+    )?
     else {
         return None;
     };
@@ -710,52 +763,108 @@ struct Pending {
     complete: bool,
 }
 
-impl Outduct {
-    /// Send a bounded window of single-segment blocks on one connected socket.
-    /// Frames stay borrowed until all reports validate. Errors can leave partial
-    /// delivery. A report is never an authenticated BP custody release.
-    /// Returns the number of checkpoint retransmissions across this window.
-    pub fn send_window(&mut self, frames: &[&[u8]]) -> io::Result<usize> {
-        let Self {
-            link,
-            peer,
-            engine,
-            options,
-            ..
-        } = *self;
-        if engine == 0
-            || peer.port() == 0
-            || peer.ip().is_unspecified()
-            || !(1..=WINDOW_MAX).contains(&frames.len())
-            || frames
-                .iter()
-                .any(|wire| !(1..=options.segment_bytes).contains(&wire.len()))
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let service = self.service;
-        let storage;
-        let refs;
-        let frames = if service == 4 {
-            storage = frames
-                .iter()
-                .map(|item| aggregate(&[*item]))
-                .collect::<io::Result<Vec<_>>>()?;
-            if storage.iter().any(|v| v.len() > options.segment_bytes) {
-                return Err(io::ErrorKind::InvalidInput.into());
+fn sender_ready(engine_set: bool, port_set: bool, addressed: bool, size_ok: bool) -> bool {
+    engine_set && port_set && addressed && size_ok
+}
+
+/// All socket state belongs to one attempt. The caller returns the socket
+/// to the outduct only after success and after clearing its traffic marking.
+struct SenderIo {
+    socket: UdpSocket,
+    link: Link,
+    engine: u64,
+    service: u64,
+    options: Options,
+}
+
+impl SenderIo {
+    fn take(sender: &mut Outduct) -> io::Result<Self> {
+        let socket = match sender.socket.take() {
+            Some(socket) => socket,
+            None => {
+                let socket = bind_sender(sender.peer)?;
+                socket.connect(sender.peer)?;
+                socket.set_write_timeout(Some(Duration::from_millis(25)))?;
+                socket
             }
-            refs = storage.iter().map(Vec::as_slice).collect::<Vec<_>>();
-            &refs[..]
-        } else {
-            frames
         };
-        let mut sessions: Vec<Pending> = Vec::with_capacity(frames.len());
-        for _ in frames {
+        Ok(Self {
+            socket,
+            link: sender.link,
+            engine: sender.engine,
+            service: sender.service,
+            options: sender.options,
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_millis(self.options.checkpoint_ms.into())
+    }
+
+    fn finish(self, sender: &mut Outduct) -> io::Result<()> {
+        clear_mark(&self.socket)?;
+        sender.socket = Some(self.socket);
+        Ok(())
+    }
+
+    fn receive<'a>(
+        &self,
+        wait: Duration,
+        buf: &'a mut [u8; CONTROL + 1],
+    ) -> io::Result<Option<&'a [u8]>> {
+        if wait.is_zero() {
+            return Ok(None);
+        }
+        self.socket.set_read_timeout(Some(wait))?;
+        match self.socket.recv(buf) {
+            Ok(n) if n <= CONTROL => Ok(self.link.segment(&buf[..n])),
+            Ok(_) => Ok(None),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn control(&self, kind: u8, fields: &[u64]) -> io::Result<()> {
+        mark(&self.socket, true)?;
+        self.socket.send(&self.link.packet(header(kind, fields))?)?;
+        Ok(())
+    }
+
+    /// Reject stale cancellation requests from another engine or session.
+    fn check_cancel(&self, raw: &[u8], live: impl FnOnce(u64) -> bool) -> io::Result<()> {
+        if let Some(([id, session], [_])) = parse::<2>(raw, CR) {
+            if id == self.engine && live(session) {
+                self.control(CAR, &[id, session])?;
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn send(&self, packet: &mut Vec<u8>, bytes: &[u8], retry: bool) -> io::Result<()> {
+        mark(&self.socket, false)?;
+        self.link.send_data(&self.socket, packet, bytes, retry)
+    }
+}
+
+impl Pending {
+    fn window(count: usize) -> io::Result<Vec<Self>> {
+        let mut sessions = Vec::<Self>::with_capacity(count);
+        for _ in 0..count {
             let id = session_id()?;
             if sessions.iter().any(|s| s.id == id) {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            sessions.push(Pending {
+            sessions.push(Self {
                 reports: Reports::default(),
                 id,
                 checkpoint: initial(16383)?,
@@ -764,126 +873,182 @@ impl Outduct {
                 complete: false,
             });
         }
-        let socket = match self.socket.take() {
-            Some(socket) => socket,
-            None => {
-                let socket = bind_sender(peer)?;
-                socket.connect(peer)?;
-                socket.set_write_timeout(Some(Duration::from_millis(25)))?;
-                socket
-            }
+        Ok(sessions)
+    }
+
+    fn transmit(&mut self, io: &SenderIo, wire: &[u8]) -> io::Result<usize> {
+        let mut data = header(
+            RED,
+            &[
+                io.engine,
+                self.id,
+                io.service,
+                0,
+                wire.len() as u64,
+                self.checkpoint,
+                0,
+            ],
+        );
+        io.send(&mut data, wire, false)?;
+        self.deadline = Instant::now() + io.timeout();
+        self.attempts += 1;
+        Ok(usize::from(self.attempts > 1))
+    }
+
+    /// A single-segment checkpoint covers the entire block. A partial
+    /// receipt may be acknowledged but cannot free a window slot.
+    fn report(&mut self, io: &SenderIo, raw: &[u8], size: usize) -> io::Result<()> {
+        let ctx = ReportContext {
+            engine: io.engine,
+            session: self.id,
+            checkpoint: self.checkpoint,
+            trigger: 0,
+            size,
+            cp: &(0..size),
         };
-        let timeout = Duration::from_millis(options.checkpoint_ms.into());
-        let mut reply = [0; CONTROL + 1];
-        let mut repeats = 0;
-        let mut left = sessions.len();
-        while left > 0 {
-            let mut next = Instant::now() + timeout;
-            for (s, wire) in sessions.iter_mut().zip(frames) {
-                if s.complete {
-                    continue;
-                }
-                if Instant::now() >= s.deadline {
-                    if s.attempts > options.max_retries {
-                        for pending in sessions.iter().filter(|p| !p.complete) {
-                            let _ = cancel_sender(
-                                &socket,
-                                link,
-                                [engine, pending.id],
-                                2,
-                                &options,
-                                &mut || Availability::Open,
-                            );
-                        }
-                        return Err(io::ErrorKind::TimedOut.into());
-                    }
-                    let mut data = header(
-                        RED,
-                        &[engine, s.id, service, 0, wire.len() as u64, s.checkpoint, 0],
-                    );
-                    mark(&socket, false)?;
-                    link.send_data(&socket, &mut data, wire, false)?;
-                    repeats += usize::from(s.attempts > 0);
-                    s.attempts += 1;
-                    s.deadline = Instant::now() + timeout;
-                }
-                next = next.min(s.deadline);
-            }
-            let wait = next.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                continue;
-            }
-            socket.set_read_timeout(Some(wait))?;
-            let n = match socket.recv(&mut reply) {
-                Ok(n) if n <= CONTROL => n,
-                Ok(_) => continue,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue
-                }
-                Err(e) => return Err(e),
-            };
-            let Some(raw) = link.segment(&reply[..n]) else {
-                continue;
-            };
-            if let Some(([id, session], [_])) = parse::<2>(raw, CR) {
-                if id == engine && sessions.iter().any(|s| s.id == session && !s.complete) {
-                    mark(&socket, true)?;
-                    socket.send(&link.packet(header(CAR, &[engine, session]))?)?;
-                    return Err(io::ErrorKind::ConnectionAborted.into());
-                }
-                continue;
-            }
-            let Some(([id, session], _)) = parse::<2>(raw, REPORT) else {
-                continue;
-            };
-            if id != engine {
-                continue;
-            }
-            let Some((s, wire)) = sessions
-                .iter_mut()
-                .zip(frames)
-                .find(|(s, _)| s.id == session)
-            else {
-                continue;
-            };
-            let Some((serial, progress)) = s.reports.add(
-                raw,
-                engine,
-                s.id,
-                s.checkpoint,
-                wire.len(),
-                &(0..wire.len()),
-            ) else {
-                continue;
-            };
-            if matches!(&progress,Progress::Complete(g) if !g.is_empty()) {
-                continue;
-            }
-            mark(&socket, true)?;
-            socket.send(&link.packet(header(ACK, &[engine, s.id, serial]))?)?;
-            if matches!(progress, Progress::Partial) {
-                continue;
-            }
-            if !s.complete {
-                left -= 1;
-            }
-            s.complete = true;
+        let Some((serial, progress)) = self.reports.add(raw, ctx) else {
+            return Ok(());
+        };
+        if matches!(&progress,Progress::Complete(g) if !g.is_empty()) {
+            return Ok(());
         }
-        clear_mark(&socket)?;
-        self.socket = Some(socket);
+        io.control(ACK, &[io.engine, self.id, serial])?;
+        if matches!(progress, Progress::Complete(_)) {
+            self.complete = true;
+        }
+        Ok(())
+    }
+}
+
+struct Window<'a> {
+    frames: &'a [&'a [u8]],
+    sessions: Vec<Pending>,
+    repeats: usize,
+}
+
+impl Window<'_> {
+    fn cancel_pending(&self, io: &SenderIo) {
+        for pending in self.sessions.iter().filter(|p| !p.complete) {
+            let _ = cancel_sender(
+                &io.socket,
+                io.link,
+                [io.engine, pending.id],
+                2,
+                &io.options,
+                &mut || Availability::Open,
+            );
+        }
+    }
+
+    /// Deadlines belong to individual frames. Progress on a different
+    /// session cannot delay retransmission or replenish its retry budget.
+    fn send_due(&mut self, io: &SenderIo) -> io::Result<Instant> {
+        let mut next = Instant::now() + io.timeout();
+        for (s, wire) in self.sessions.iter_mut().zip(self.frames) {
+            if s.complete {
+                continue;
+            }
+            if Instant::now() >= s.deadline {
+                if s.attempts > io.options.max_retries {
+                    self.cancel_pending(io);
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                self.repeats += s.transmit(io, wire)?;
+            }
+            next = next.min(s.deadline);
+        }
+        Ok(next)
+    }
+
+    fn incoming(&mut self, io: &SenderIo, raw: &[u8]) -> io::Result<()> {
+        io.check_cancel(raw, |id| {
+            self.sessions.iter().any(|s| s.id == id && !s.complete)
+        })?;
+        let Some(([engine, session], _)) = parse::<2>(raw, REPORT) else {
+            return Ok(());
+        };
+        if engine != io.engine {
+            return Ok(());
+        }
+        if let Some((s, wire)) = self
+            .sessions
+            .iter_mut()
+            .zip(self.frames)
+            .find(|(s, _)| s.id == session)
+        {
+            s.report(io, raw, wire.len())?;
+        }
+        Ok(())
+    }
+
+    fn run(mut self, io: &SenderIo) -> io::Result<usize> {
+        let mut reply = [0; CONTROL + 1];
+        while self.sessions.iter().any(|s| !s.complete) {
+            let next = self.send_due(io)?;
+            if let Some(raw) =
+                io.receive(next.saturating_duration_since(Instant::now()), &mut reply)?
+            {
+                self.incoming(io, raw)?;
+            }
+        }
+        Ok(self.repeats)
+    }
+}
+
+impl Outduct {
+    fn validate_sender(&self, size_ok: bool) -> io::Result<()> {
+        if !sender_ready(
+            self.engine != 0,
+            self.peer.port() != 0,
+            !self.peer.ip().is_unspecified(),
+            size_ok,
+        ) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+
+    /// Send a bounded window of single-segment blocks on one connected socket.
+    /// Frames stay borrowed until all reports validate. Errors can leave partial
+    /// delivery. A report is never an authenticated BP custody release.
+    /// Returns the number of checkpoint retransmissions across this window.
+    pub fn send_window(&mut self, frames: &[&[u8]]) -> io::Result<usize> {
+        self.validate_sender((1..=WINDOW_MAX).contains(&frames.len()))?;
+        if frames
+            .iter()
+            .any(|wire| !(1..=self.options.segment_bytes).contains(&wire.len()))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.service == 4 {
+            let storage = frames
+                .iter()
+                .map(|item| aggregate(&[*item]))
+                .collect::<io::Result<Vec<_>>>()?;
+            if storage.iter().any(|v| v.len() > self.options.segment_bytes) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let refs = storage.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            self.send_prepared(&refs)
+        } else {
+            self.send_prepared(frames)
+        }
+    }
+
+    fn send_prepared(&mut self, frames: &[&[u8]]) -> io::Result<usize> {
+        let window = Window {
+            frames,
+            sessions: Pending::window(frames.len())?,
+            repeats: 0,
+        };
+        let io = SenderIo::take(self)?;
+        let repeats = window.run(&io)?;
+        io.finish(self)?;
         Ok(repeats)
     }
 }
 
-/// Emit each gap once. On timeout, repeat only the most recent checkpoint.
-/// A secondary checkpoint references the report that caused the repair.
+/// Read the BP client service selector before opening the session.
 fn client_service() -> io::Result<u64> {
     match std::env::var_os("BPNODE_LTP_CLIENT_SERVICE") {
         None => Ok(1),
@@ -954,161 +1119,214 @@ fn exchange(
     }
 }
 
-fn exchange_block(
-    sender: &mut Outduct,
-    wire: &[u8],
-    mut gate: impl FnMut() -> Availability,
-    mut started: Option<impl FnOnce()>,
-) -> io::Result<()> {
-    let Outduct {
-        link,
-        peer,
-        engine,
-        options,
-        ..
-    } = *sender;
-    let cancel = started.is_some();
-    let o = options.resolve()?;
-    if engine == 0
-        || peer.port() == 0
-        || peer.ip().is_unspecified()
-        || !(1..=MAX_BLOCK).contains(&wire.len())
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    // Drop on every error path, including cancellation and ICMP refusal.
-    let socket = if let Some(socket) = sender.socket.take() {
-        socket
-    } else {
-        let socket = bind_sender(peer)?;
-        socket.connect(peer)?;
-        socket.set_write_timeout(Some(Duration::from_millis(25)))?;
-        socket
-    };
-    let session = session_id()?;
-    let mut checkpoint = initial(16383)?;
-    let mut trigger = 0;
-    let mut ranges = Vec::from_iter(std::iter::once(0..wire.len()));
-    let mut reply = [0; CONTROL + 1];
-    let check = |gate: &mut _| {
-        available(gate, o.suspend).inspect_err(|_| {
-            if cancel {
-                if let Ok(packet) = link.packet(header(CS, &[engine, session, 0])) {
-                    let _ = mark(&socket, true);
-                    let _ = socket.send(&packet);
-                }
+struct Serial<'a> {
+    io: &'a SenderIo,
+    wire: &'a [u8],
+    session: u64,
+    checkpoint: u64,
+    trigger: u64,
+    cancel: bool,
+    packet: Vec<u8>,
+    cp: std::ops::Range<usize>,
+}
+
+struct Repair {
+    serial: u64,
+    gaps: Vec<std::ops::Range<usize>>,
+}
+
+impl Serial<'_> {
+    fn check(&self, gate: &mut impl FnMut() -> Availability) -> io::Result<Duration> {
+        available(gate, self.io.options.suspend).inspect_err(|_| {
+            if self.cancel {
+                let _ = self.io.control(CS, &[self.io.engine, self.session, 0]);
             }
         })
-    };
-    let mut packet = Vec::with_capacity(HEADER + wire.len().min(o.segment_bytes));
-    'cycle: for _ in 0..=o.max_retries {
-        let mut cp = 0..0;
+    }
+
+    fn segment(
+        &mut self,
+        range: std::ops::Range<usize>,
+        last: bool,
+        gate: &mut impl FnMut() -> Availability,
+    ) -> io::Result<()> {
+        let fields = [
+            self.io.engine,
+            self.session,
+            self.io.service,
+            range.start as u64,
+            range.len() as u64,
+            self.checkpoint,
+            self.trigger,
+        ];
+        let kind = if !last {
+            DATA
+        } else if self.trigger == 0 {
+            RED
+        } else {
+            REPAIR
+        };
+        self.packet.clear();
+        encode_header(&mut self.packet, kind, &fields[..if last { 7 } else { 5 }]);
+        self.check(gate)?;
+        self.io
+            .send(&mut self.packet, &self.wire[range.clone()], false)?;
+        self.cp = range;
+        Ok(())
+    }
+
+    /// Emit each requested byte once per repair cycle. Keep the final wire
+    /// image for a timer retry and fire the application callback only once.
+    fn send_ranges(
+        &mut self,
+        ranges: &[std::ops::Range<usize>],
+        gate: &mut impl FnMut() -> Availability,
+        started: &mut Option<impl FnOnce()>,
+    ) -> io::Result<()> {
+        let chunk = self.io.options.segment_bytes;
         for (i, gap) in ranges.iter().enumerate() {
-            for start in gap.clone().step_by(o.segment_bytes) {
-                let end = gap.end.min(start + o.segment_bytes);
-                let last = i + 1 == ranges.len() && end == gap.end;
-                let fields = [
-                    engine,
-                    session,
-                    sender.service,
-                    start as u64,
-                    (end - start) as u64,
-                    checkpoint,
-                    trigger,
-                ];
-                let kind = if !last {
-                    DATA
-                } else if trigger == 0 {
-                    RED
-                } else {
-                    REPAIR
-                };
-                packet.clear();
-                encode_header(&mut packet, kind, &fields[..if last { 7 } else { 5 }]);
-                check(&mut gate)?;
-                mark(&socket, false)?;
-                link.send_data(&socket, &mut packet, &wire[start..end], false)?;
+            for start in gap.clone().step_by(chunk) {
+                let end = gap.end.min(start + chunk);
+                self.segment(start..end, i + 1 == ranges.len() && end == gap.end, gate)?;
                 if let Some(notify) = started.take() {
                     notify();
                 }
-                cp = start..end;
             }
         }
+        Ok(())
+    }
+
+    fn on_report(&self, raw: &[u8], reports: &mut Reports) -> io::Result<Option<Repair>> {
+        self.io.check_cancel(raw, |id| id == self.session)?;
+        let ctx = ReportContext {
+            engine: self.io.engine,
+            session: self.session,
+            checkpoint: self.checkpoint,
+            trigger: self.trigger,
+            size: self.wire.len(),
+            cp: &self.cp,
+        };
+        let Some((serial, progress)) = reports.add(raw, ctx) else {
+            return Ok(None);
+        };
+        self.io
+            .control(ACK, &[self.io.engine, self.session, serial])?;
+        match progress {
+            Progress::Complete(gaps) => Ok(Some(Repair { serial, gaps })),
+            Progress::Partial => Ok(None),
+        }
+    }
+
+    fn wait_report(
+        &self,
+        gate: &mut impl FnMut() -> Availability,
+        reports: &mut Reports,
+    ) -> io::Result<Option<Repair>> {
+        let mut reply = [0; CONTROL + 1];
+        let mut deadline = Instant::now() + self.io.timeout();
+        loop {
+            // A declared contact pause freezes the timer. Invalid traffic does not.
+            deadline += self.check(gate)?;
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                return Ok(None);
+            }
+            if let Some(raw) = self
+                .io
+                .receive(wait.min(Duration::from_millis(25)), &mut reply)?
+            {
+                if let Some(repair) = self.on_report(raw, reports)? {
+                    return Ok(Some(repair));
+                }
+            }
+        }
+    }
+
+    fn await_checkpoint(
+        &mut self,
+        gate: &mut impl FnMut() -> Availability,
+    ) -> io::Result<Option<Repair>> {
         let mut reports = Reports::default();
-        for attempt in 0..=o.max_retries {
+        for attempt in 0..=self.io.options.max_retries {
             if attempt != 0 {
-                check(&mut gate)?;
-                mark(&socket, false)?;
-                link.send_data(&socket, &mut packet, &wire[cp.clone()], true)?;
+                self.check(gate)?;
+                self.io
+                    .send(&mut self.packet, &self.wire[self.cp.clone()], true)?;
             }
-            let mut deadline = Instant::now() + Duration::from_millis(o.checkpoint_ms.into());
-            loop {
-                deadline += check(&mut gate)?;
-                let wait = deadline.saturating_duration_since(Instant::now());
-                if wait.is_zero() {
-                    break;
-                }
-                socket.set_read_timeout(Some(wait.min(Duration::from_millis(25))))?;
-                let n = match socket.recv(&mut reply) {
-                    Ok(n) if n <= CONTROL => n,
-                    Ok(_) => continue,
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock
-                                | io::ErrorKind::TimedOut
-                                | io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        continue
-                    }
-                    Err(e) => return Err(e),
-                };
-                let Some(raw) = link.segment(&reply[..n]) else {
-                    continue;
-                };
-                if let Some(([id, s], [_])) = parse::<2>(raw, CR) {
-                    if (id, s) == (engine, session) {
-                        mark(&socket, true)?;
-                        socket.send(&link.packet(header(CAR, &[engine, session]))?)?;
-                        return Err(io::ErrorKind::ConnectionAborted.into());
-                    }
-                }
-                let Some((serial, progress)) =
-                    reports.add(raw, engine, session, checkpoint, wire.len(), &cp)
-                else {
-                    continue;
-                };
-                if trigger == serial {
-                    continue;
-                }
-                mark(&socket, true)?;
-                socket.send(&link.packet(header(ACK, &[engine, session, serial]))?)?;
-                let Progress::Complete(gaps) = progress else {
-                    continue;
-                };
-                if gaps.is_empty() {
-                    clear_mark(&socket)?;
-                    sender.socket = Some(socket);
-                    return Ok(());
-                }
-                trigger = serial;
-                checkpoint += 1;
-                if checkpoint > 1u64 << 32 {
-                    cancel_sender(&socket, link, [engine, session], 4, &o, &mut gate)?;
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                ranges = gaps;
-                continue 'cycle;
+            if let Some(repair) = self.wait_report(gate, &mut reports)? {
+                return Ok(Some(repair));
             }
         }
-        break;
+        Ok(None)
     }
-    if cancel {
-        let _ = cancel_sender(&socket, link, [engine, session], 2, &o, &mut gate);
+
+    fn cancel_session(
+        &self,
+        reason: u64,
+        gate: &mut impl FnMut() -> Availability,
+    ) -> io::Result<()> {
+        cancel_sender(
+            &self.io.socket,
+            self.io.link,
+            [self.io.engine, self.session],
+            reason,
+            &self.io.options,
+            gate,
+        )
     }
-    Err(io::ErrorKind::TimedOut.into())
+
+    fn run(
+        mut self,
+        mut gate: impl FnMut() -> Availability,
+        mut started: Option<impl FnOnce()>,
+    ) -> io::Result<()> {
+        let mut ranges = Vec::from_iter(std::iter::once(0..self.wire.len()));
+        for _ in 0..=self.io.options.max_retries {
+            self.send_ranges(&ranges, &mut gate, &mut started)?;
+            let Some(repair) = self.await_checkpoint(&mut gate)? else {
+                break;
+            };
+            if repair.gaps.is_empty() {
+                return Ok(());
+            }
+            self.trigger = repair.serial;
+            self.checkpoint += 1;
+            if self.checkpoint > 1u64 << 32 {
+                self.cancel_session(4, &mut gate)?;
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            ranges = repair.gaps;
+        }
+        if self.cancel {
+            let _ = self.cancel_session(2, &mut gate);
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
 }
+
+fn exchange_block(
+    sender: &mut Outduct,
+    wire: &[u8],
+    gate: impl FnMut() -> Availability,
+    started: Option<impl FnOnce()>,
+) -> io::Result<()> {
+    sender.validate_sender((1..=MAX_BLOCK).contains(&wire.len()))?;
+    let mut io = SenderIo::take(sender)?;
+    io.options = io.options.resolve()?;
+    Serial {
+        io: &io,
+        wire,
+        session: session_id()?,
+        checkpoint: initial(16383)?,
+        trigger: 0,
+        cancel: started.is_some(),
+        packet: Vec::with_capacity(HEADER + wire.len().min(io.options.segment_bytes)),
+        cp: 0..0,
+    }
+    .run(gate, started)?;
+    io.finish(sender)
+}
+
 /// Per-session reassembly and last synchronous reply. Storage depends only
 /// on configured session limits and the fixed BP block ceiling.
 struct Block {
@@ -2071,11 +2289,14 @@ mod tests {
                     REPORT,
                     &[7, 8, serial, 10, hi, lo, 1, start, hi - lo - start],
                 ),
-                7,
-                8,
-                10,
-                12,
-                &(9..12),
+                ReportContext {
+                    engine: 7,
+                    session: 8,
+                    checkpoint: 10,
+                    trigger: 0,
+                    size: 12,
+                    cp: &(9..12),
+                },
             )
         };
         assert!(matches!(add(4, 6, 12, 0), Some((4, Progress::Partial))));
@@ -2432,4 +2653,134 @@ fn red_data_boundaries_before_reservation() {
     assert!(!valid(RED, 1, 0, 1, 1, 2));
     assert!(!valid(REPAIR, 1, 0, 1, 0, 0));
     assert!(!valid(REPAIR, 2, 0, 1, 1, 0));
+}
+
+/// Exhaust the actual arguments of the sender and report decisions, including
+/// invalid combinations that a well-behaved peer would never produce.
+#[test]
+fn mcdc_sender_decisions() {
+    mcdc::observe("sender_ready", sender_ready, &[15]);
+    mcdc::observe("report_matches", report_matches, &[15]);
+    mcdc::observe("report_bounds", report_bounds, &[15]);
+    mcdc::observe("claim_fits", claim_fits, &[15]);
+}
+
+/// A stale report with a matching checkpoint must not inject a second scope
+/// into the next repair cycle, even when its claims look internally valid.
+#[test]
+fn fault_stale_trigger_cannot_supply_missing_scope() {
+    let mut reports = Reports::default();
+    let mut part = |serial, lo, hi| {
+        reports.add(
+            &header(REPORT, &[7, 8, serial, 10, hi, lo, 1, 0, hi - lo]),
+            ReportContext {
+                engine: 7,
+                session: 8,
+                checkpoint: 10,
+                trigger: 3,
+                size: 12,
+                cp: &(9..12),
+            },
+        )
+    };
+    assert!(part(3, 0, 6).is_none());
+    assert!(matches!(part(4, 6, 12), Some((4, Progress::Partial))));
+    assert!(matches!(part(5,0,6),Some((5,Progress::Complete(g))) if g.is_empty()));
+}
+
+/// Drop the first data segment. The checkpoint is delivered, so the sender
+/// must repair only the gap and use a fresh checkpoint bound to the report.
+#[test]
+fn fault_dropped_data_requests_only_missing_range() {
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    let SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let mut sender = Outduct::new(
+        addr,
+        7,
+        false,
+        Options {
+            segment_bytes: 64,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    sender.service = 1;
+    let worker = std::thread::spawn(move || {
+        let mut data = [1; 128];
+        data[64..].fill(2);
+        let mut started = 0;
+        sender
+            .transfer_started(&data, || Availability::Open, || started += 1)
+            .unwrap();
+        assert_eq!(started, 1);
+    });
+    let mut buf = [0; 256];
+    let (n, remote) = peer.recv_from(&mut buf).unwrap();
+    let ([7, id, 1, 0, 64], first) = parse::<5>(&buf[..n], DATA).unwrap() else {
+        panic!("first segment")
+    };
+    assert_eq!(first, [1; 64]);
+    peer.connect(remote).unwrap();
+    let n = peer.recv(&mut buf).unwrap();
+    let ([7, session, 1, 64, 64, cp, 0], last) = parse::<7>(&buf[..n], RED).unwrap() else {
+        panic!("checkpoint")
+    };
+    assert_eq!(id, session);
+    assert_eq!(last, [2; 64]);
+    peer.send(&header(REPORT, &[7, id, 4, cp, 128, 0, 1, 64, 64]))
+        .unwrap();
+    let n = peer.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..n], header(ACK, &[7, id, 4]));
+    let n = peer.recv(&mut buf).unwrap();
+    let ([7, s, 1, 0, 64, repair, 4], bytes) = parse::<7>(&buf[..n], REPAIR).unwrap() else {
+        panic!("repair")
+    };
+    assert_eq!((s, repair), (id, cp + 1));
+    assert_eq!(bytes, [1; 64]);
+    peer.send(&header(REPORT, &[7, id, 5, repair, 128, 0, 1, 0, 128]))
+        .unwrap();
+    let n = peer.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..n], header(ACK, &[7, id, 5]));
+    worker.join().unwrap();
+}
+
+/// A missing first report must not retransmit a completed neighbor or close
+/// both sessions on a stale cancellation for that neighbor.
+#[test]
+fn fault_window_loses_one_report() {
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    let SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let mut sender = Outduct::new(addr, 7, false, Options::default()).unwrap();
+    sender.service = 1;
+    let worker = std::thread::spawn(move || sender.send_window(&[b"a", b"b"]).unwrap());
+    let mut buf = [0; 128];
+    let (n, remote) = peer.recv_from(&mut buf).unwrap();
+    let lost = buf[..n].to_vec();
+    let ([7, a, 1, 0, 1, cp_a, 0], [b'a']) = parse::<7>(&lost, RED).unwrap() else {
+        panic!("first")
+    };
+    peer.connect(remote).unwrap();
+    let n = peer.recv(&mut buf).unwrap();
+    let ([7, b, 1, 0, 1, cp_b, 0], [b'b']) = parse::<7>(&buf[..n], RED).unwrap() else {
+        panic!("second")
+    };
+    assert_ne!(a, b);
+    peer.send(&header(REPORT, &[7, b, 3, cp_b, 1, 0, 1, 0, 1]))
+        .unwrap();
+    let n = peer.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..n], header(ACK, &[7, b, 3]));
+    peer.send(&header(CR, &[7, b, 2])).unwrap();
+    let n = peer.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..n], lost);
+    peer.send(&header(REPORT, &[7, a, 4, cp_a, 1, 0, 1, 0, 1]))
+        .unwrap();
+    let n = peer.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..n], header(ACK, &[7, a, 4]));
+    assert_eq!(worker.join().unwrap(), 1);
 }

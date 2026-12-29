@@ -12,6 +12,10 @@ from collect import check
 LTP = 'src/ltp.rs'
 TCP = 'examples/support/transmission.rs'
 SCOPE = {
+    'sender_ready': (LTP, 'engine_set port_set addressed size_ok', {15}),
+    'report_matches': (LTP, 'engine_ok session_ok checkpoint_ok fresh', {15}),
+    'report_bounds': (LTP, 'numbered in_block ordered count_ok', {15}),
+    'claim_fits': (LTP, 'ordered separated nonempty fits', {15}),
     'valid_extent': (LTP, 'start_in_block nonempty fits exact', {15}),
     'valid_checkpoint': (LTP, 'correct_service numbered final_red triggered', {12,13,14}),
     'batch_allowed': (TCP, 'relay rolling scheduled multiple', {3,4,5,6,7}),
@@ -31,8 +35,9 @@ def witness(outcomes, bit):
 
 
 def read_log(text):
-    check(text.count('test result: ok. 1 passed; 0 failed;') == 2, 'decision tests')
-    for test in ('ltp::mcdc_receive_decisions','transmission::mcdc_contact_decisions'):
+    check(text.count('test result: ok. 1 passed; 0 failed;') == 1 and
+          text.count('test result: ok. 2 passed; 0 failed;') == 1, 'decision tests')
+    for test in ('ltp::mcdc_receive_decisions','ltp::mcdc_sender_decisions','transmission::mcdc_contact_decisions'):
         check(text.count('test '+test+' ... ') == 1, test)
     return [dict(decision=name, inputs=bits, result=result)
             for name,bits,result in re.findall(r'\bMCDC (\w+) ([01]{4}) ([01])$',text,re.M)]
