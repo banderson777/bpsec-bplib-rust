@@ -21,6 +21,12 @@ while IFS= read -r exe; do
     objects+=(-object "$exe")
 done < <(sed -nE 's/^ +Running [^(]+\(([^)]+)\)$/\1/p' "$out/test.log" | sort -u)
 test "${#objects[@]}" -gt 0
+# The CLI driver runs normal executables, in addition to Cargo test harnesses.
+for bin in lunar_node custody_node; do
+    path="$out/target/$host/debug/$bin"
+    test -x "$path"
+    objects+=(-object "$path")
+done
 "$tools/llvm-cov" export "${objects[@]}" -instr-profile="$out/all.profdata" \
     -format=lcov -skip-functions >"$out/lines.info" 2>"$out/export.log"
 test ! -s "$out/export.log" || { cat "$out/export.log"; exit 1; }

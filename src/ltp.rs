@@ -258,6 +258,24 @@ fn content(kind: u8, input: &[u8], trailers: u8) -> Option<&[u8]> {
         return Some(input);
     }
     let mut tail = input;
+    let size = content_size(kind, &mut tail)?;
+    tail = tail.get(size..)?;
+    let n = input.len() - tail.len();
+    skip_tlvs(&mut tail, trailers)?;
+    tail.is_empty().then_some(&input[..n])
+}
+
+fn skip_report_claims(tail: &mut &[u8], count: u64) -> Option<()> {
+    if count > CLAIMS as u64 {
+        return None;
+    }
+    for _ in 0..2 * count {
+        number(tail)?;
+    }
+    Some(())
+}
+
+fn content_size(kind: u8, tail: &mut &[u8]) -> Option<usize> {
     let mut size = 0;
     let fields = match kind {
         DATA => 3,
@@ -271,22 +289,14 @@ fn content(kind: u8, input: &[u8], trailers: u8) -> Option<&[u8]> {
         _ => return None,
     };
     for field in 0..fields {
-        let v = number(&mut tail)?;
+        let v = number(tail)?;
         if kind == REPORT && field == 4 {
-            if v > CLAIMS as u64 {
-                return None;
-            }
-            for _ in 0..2 * v {
-                number(&mut tail)?;
-            }
+            skip_report_claims(tail, v)?;
         } else if field == 2 && kind != REPORT {
             size = usize::try_from(v).ok()?;
         }
     }
-    tail = tail.get(size..)?;
-    let n = input.len() - tail.len();
-    skip_tlvs(&mut tail, trailers)?;
-    tail.is_empty().then_some(&input[..n])
+    Some(size)
 }
 
 /// Parse a known segment shape without allocating based on remote lengths.
@@ -1297,6 +1307,227 @@ impl Block {
     }
 }
 
+/// Untrusted bytes are decoded and bounded before allocating or evicting a session.
+enum Control {
+    CancelAck,
+    Cancel,
+    Ack(u64),
+}
+enum Incoming<'a> {
+    Control(Control),
+    Data(RedData<'a>),
+}
+
+struct RedData<'a> {
+    kind: u8,
+    extent: std::ops::Range<usize>,
+    cp: u64,
+    trigger: u64,
+    bytes: &'a [u8],
+}
+
+fn valid_extent(start_in_block: bool, nonempty: bool, fits: bool, exact: bool) -> bool {
+    start_in_block && nonempty && fits && exact
+}
+
+fn valid_checkpoint(
+    correct_service: bool,
+    numbered: bool,
+    final_red: bool,
+    triggered: bool,
+) -> bool {
+    correct_service && numbered && (!final_red || !triggered)
+}
+
+fn decode_inbound(packet: &[u8], engine: u64, service: u64) -> Option<(u64, Incoming<'_>)> {
+    let kind = *packet.first()?;
+    let ([id, session], tail) = parse::<2>(packet, kind)?;
+    if id != engine || session == 0 {
+        return None;
+    }
+    let segment = match kind {
+        CAR if tail.is_empty() => Incoming::Control(Control::CancelAck),
+        CS if tail.len() == 1 => Incoming::Control(Control::Cancel),
+        ACK => {
+            let ([_, _, serial], []) = parse::<3>(packet, ACK)? else {
+                return None;
+            };
+            Incoming::Control(Control::Ack(serial))
+        }
+        DATA | RED | REPAIR => Incoming::Data(RedData::decode(packet, kind, service)?),
+        _ => return None,
+    };
+    Some((session, segment))
+}
+
+impl<'a> RedData<'a> {
+    fn decode(packet: &'a [u8], kind: u8, service: u64) -> Option<Self> {
+        let (start, len, cp, trigger, bytes) = if kind == DATA {
+            let ([_, _, client, start, len], bytes) = parse::<5>(packet, kind)?;
+            if client != service {
+                return None;
+            }
+            (start, len, 0, 0, bytes)
+        } else {
+            let ([_, _, client, start, len, cp, t], bytes) = parse::<7>(packet, kind)?;
+            if !valid_checkpoint(client == service, cp != 0, kind == RED, t != 0) {
+                return None;
+            }
+            (start, len, cp, t, bytes)
+        };
+        let ceiling = MAX_BLOCK as u64;
+        if !valid_extent(
+            start < ceiling,
+            len != 0,
+            len <= ceiling.saturating_sub(start),
+            len == bytes.len() as u64,
+        ) {
+            return None;
+        }
+        Some(Self {
+            kind,
+            extent: start as usize..(start + len) as usize,
+            cp,
+            trigger,
+            bytes,
+        })
+    }
+}
+
+fn reserve_block(
+    blocks: &mut Vec<Block>,
+    capacity: usize,
+    source: SocketAddr,
+    session: u64,
+    trigger: u64,
+) -> Option<usize> {
+    if trigger != 0 {
+        return None;
+    }
+    if blocks.len() >= capacity {
+        let (i, _) = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.admitted)
+            .min_by_key(|(_, b)| b.touched)?;
+        blocks.swap_remove(i);
+    }
+    blocks.push(Block::new(source, session));
+    Some(blocks.len() - 1)
+}
+
+impl Receipt {
+    fn previous_part(&self, serial: u64) -> bool {
+        self.second.is_some() && self.serial - 1 == serial
+    }
+
+    fn acknowledge(&mut self, serial: u64) {
+        if self.serial == serial {
+            self.awaiting &= if self.second.is_some() { !2 } else { !1 };
+        } else if self.previous_part(serial) {
+            self.awaiting &= !1;
+        }
+        if self.awaiting == 0 {
+            self.remaining = 0;
+        }
+    }
+}
+
+impl Block {
+    /// Retry only overdue unacknowledged reports. Exhaustion starts cancellation.
+    fn report_exhausted(&mut self, socket: &UdpSocket, timeout: Duration) -> io::Result<bool> {
+        let Some(r) = &mut self.reply else {
+            return Ok(false);
+        };
+        if r.awaiting == 0 || r.sent.elapsed() < timeout {
+            return Ok(false);
+        }
+        if r.remaining == 0 {
+            return Ok(true);
+        }
+        r.remaining -= 1;
+        r.sent = Instant::now();
+        r.send(socket, self.source)?;
+        Ok(false)
+    }
+
+    fn allows_extent(&self, d: &RedData<'_>) -> bool {
+        let end = d.extent.end;
+        self.cancellation.is_none()
+            && (self.size == 0 || end <= self.size)
+            && (d.kind != RED || (end >= self.bytes.len() && (self.size == 0 || end == self.size)))
+    }
+
+    fn allows_new_segment(&self, d: &RedData<'_>) -> bool {
+        if self.admitted {
+            return false;
+        }
+        if self.size != 0 {
+            if d.kind == RED && self.reply.as_ref().is_some_and(|r| r.final_cp) {
+                return false;
+            }
+            if d.kind == REPAIR && d.trigger == 0 {
+                return false;
+            }
+        }
+        d.trigger == 0
+            || self
+                .reply
+                .as_ref()
+                .is_some_and(|r| r.serial == d.trigger || r.previous_part(d.trigger))
+    }
+
+    /// Replays may resend the prior report, never admit the block a second time.
+    fn accept_segment(&mut self, d: &RedData<'_>, socket: &UdpSocket) -> io::Result<bool> {
+        if !self.allows_extent(d) {
+            return Ok(false);
+        }
+        if let Some(r) = self.reply.as_ref().filter(|r| r.checkpoint == d.cp) {
+            if r.extent == d.extent
+                && r.trigger == d.trigger
+                && &self.bytes[d.extent.clone()] == d.bytes
+            {
+                r.send(socket, self.source)?;
+            }
+            return Ok(false);
+        }
+        if !self.allows_new_segment(d) || !self.insert(d.extent.start, d.bytes) {
+            return Ok(false);
+        }
+        self.touched = Instant::now();
+        if d.kind == RED {
+            self.size = d.extent.end;
+        }
+        Ok(d.kind != DATA)
+    }
+
+    /// A serial ceiling or unrepresentable report cancels the session.
+    fn checkpoint(&self, d: RedData<'_>, engine: u64, link: Link) -> io::Result<Option<Receipt>> {
+        let serial = match &self.reply {
+            Some(r) if r.serial >= 1u64 << 32 => return Ok(None),
+            Some(r) => r.serial + 1,
+            None => initial(16383)?,
+        };
+        let Ok((first, second)) = self.reports(engine, d.cp, serial) else {
+            return Ok(None);
+        };
+        let packet = link.packet(first)?;
+        let second = second.map(|part| link.packet(part)).transpose()?;
+        Ok(Some(Receipt {
+            checkpoint: d.cp,
+            trigger: d.trigger,
+            extent: d.extent,
+            serial: serial + u64::from(second.is_some()),
+            packet,
+            sent: Instant::now(),
+            remaining: 0,
+            awaiting: if second.is_some() { 3 } else { 1 },
+            second,
+            final_cp: d.kind == RED,
+        }))
+    }
+}
+
 /// An IPv4 induct for one authorized source engine, with bounded simultaneous
 /// sessions. Continue polling to service report acknowledgments and retries.
 pub struct Receiver {
@@ -1470,18 +1701,10 @@ impl Receiver {
                         b.cancel(&self.socket, self.link, self.expected.1, reason, left - 1)?;
                     }
                 }
-            } else if !b.admitted && b.touched.elapsed() >= ttl {
+            } else if (!b.admitted && b.touched.elapsed() >= ttl)
+                || b.report_exhausted(&self.socket, timeout)?
+            {
                 b.cancel(&self.socket, self.link, self.expected.1, 2, o.max_retries)?;
-            } else if let Some(r) = &mut b.reply {
-                if r.awaiting != 0 && r.sent.elapsed() >= timeout {
-                    if r.remaining == 0 {
-                        b.cancel(&self.socket, self.link, self.expected.1, 2, o.max_retries)?;
-                    } else {
-                        r.remaining -= 1;
-                        r.sent = Instant::now();
-                        r.send(&self.socket, b.source)?;
-                    }
-                }
             }
             i += 1;
         }
@@ -1555,175 +1778,98 @@ impl Receiver {
         let Some(packet) = self.link.segment(&self.buffer[..n]) else {
             return Ok(false);
         };
-        let Some(&kind) = packet.first() else {
+        let Some((session, segment)) = decode_inbound(packet, engine, self.service) else {
             return Ok(false);
         };
-        let Some(([id, session], tail)) = parse::<2>(packet, kind) else {
-            return Ok(false);
-        };
-        if id != engine || session == 0 {
-            return Ok(false);
-        }
         let index = self.blocks.iter().position(|b| b.session == session);
         if index.is_some_and(|i| self.blocks[i].source != source) {
             return Ok(false);
         }
-        if kind == CAR && tail.is_empty() {
-            if let Some(i) = index {
-                if self.blocks[i].cancellation.take().is_some() && !self.blocks[i].admitted {
-                    self.blocks.swap_remove(i);
-                }
-            }
-            return Ok(false);
-        }
-        if kind == CS && tail.len() == 1 {
-            if let Some(i) = index {
-                self.blocks[i].cancellation = None;
-                if !self.blocks[i].admitted {
-                    self.blocks.swap_remove(i);
-                } else if let Some(r) = &mut self.blocks[i].reply {
-                    r.remaining = 0;
-                    r.awaiting = 0;
-                }
-            }
-            self.socket
-                .send_to(&self.link.packet(header(CAS, &[engine, session]))?, source)?;
-            return Ok(false);
-        }
-        if let Some(([_, _, serial], [])) = parse::<3>(packet, ACK) {
-            if let Some(r) = index.and_then(|i| self.blocks[i].reply.as_mut()) {
-                if r.serial == serial {
-                    r.awaiting &= if r.second.is_some() { !2 } else { !1 };
-                } else if r.second.is_some() && r.serial - 1 == serial {
-                    r.awaiting &= !1;
-                }
-                if r.awaiting == 0 {
-                    r.remaining = 0;
-                }
-            }
-            return Ok(false);
-        }
-        let (start, len, cp, trigger, bytes) = match kind {
-            DATA => {
-                let Some(([_, _, service, start, len], bytes)) = parse::<5>(packet, DATA) else {
-                    return Ok(false);
-                };
-                if service != self.service {
-                    return Ok(false);
-                }
-                (start, len, 0, 0, bytes)
-            }
-            RED | REPAIR => {
-                let Some(([_, _, service, start, len, cp, t], bytes)) = parse::<7>(packet, kind)
-                else {
-                    return Ok(false);
-                };
-                if service != self.service || cp == 0 || (kind == RED && t != 0) {
-                    return Ok(false);
-                }
-                (start, len, cp, t, bytes)
-            }
-            _ => return Ok(false),
-        };
-        if start >= MAX_BLOCK as u64
-            || len == 0
-            || len > MAX_BLOCK as u64 - start
-            || len != bytes.len() as u64
-        {
-            return Ok(false);
-        }
-        let extent = start as usize..(start + len) as usize;
-        let i = if let Some(i) = index {
-            i
-        } else {
-            if trigger != 0 {
+        let data = match segment {
+            Incoming::Data(data) => data,
+            Incoming::Control(control) => {
+                self.control(control, index, session, source)?;
                 return Ok(false);
             }
-            if self.blocks.len() >= self.options.sessions {
-                let Some((i, _)) = self
-                    .blocks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| b.admitted)
-                    .min_by_key(|(_, b)| b.touched)
-                else {
-                    return Ok(false);
-                };
-                self.blocks.swap_remove(i);
-            }
-            self.blocks.push(Block::new(source, session));
-            self.blocks.len() - 1
         };
-        let b = &mut self.blocks[i];
-        if b.cancellation.is_some()
-            || (b.size != 0 && extent.end > b.size)
-            || (kind == RED
-                && (extent.end < b.bytes.len() || (b.size != 0 && extent.end != b.size)))
-        {
-            return Ok(false);
-        }
-        if let Some(r) = &b.reply {
-            if cp == r.checkpoint {
-                if r.extent == extent && r.trigger == trigger && &b.bytes[extent] == bytes {
-                    r.send(&self.socket, source)?;
-                }
-                return Ok(false);
-            }
-        }
-        if b.admitted
-            || (kind == RED && b.size != 0 && b.reply.as_ref().is_some_and(|r| r.final_cp))
-            || (kind == REPAIR && trigger == 0 && b.size != 0)
-            || (trigger != 0
-                && !b.reply.as_ref().is_some_and(|r| {
-                    r.serial == trigger || (r.second.is_some() && r.serial - 1 == trigger)
-                }))
-        {
-            return Ok(false);
-        }
-        if !b.insert(extent.start, bytes) {
-            return Ok(false);
-        }
-        b.touched = Instant::now();
-        if kind == DATA {
-            return Ok(false);
-        }
-        if kind == RED {
-            b.size = extent.end;
-        }
-        let serial = match &b.reply {
-            Some(r) if r.serial >= 1u64 << 32 => {
-                b.cancel(&self.socket, self.link, engine, 4, self.options.max_retries)?;
-                return Ok(false);
-            }
-            Some(r) => r.serial + 1,
-            None => initial(16383)?,
-        };
-        let Ok((first, second)) = b.reports(engine, cp, serial) else {
-            b.cancel(&self.socket, self.link, engine, 4, self.options.max_retries)?;
+        let Some(i) = index.or_else(|| {
+            reserve_block(
+                &mut self.blocks,
+                self.options.sessions,
+                source,
+                session,
+                data.trigger,
+            )
+        }) else {
             return Ok(false);
         };
-        let packet = self.link.packet(first)?;
-        let second = second.map(|part| self.link.packet(part)).transpose()?;
-        let serial = serial + u64::from(second.is_some());
-        let receipt = Receipt {
-            checkpoint: cp,
-            trigger,
-            extent,
-            serial,
-            packet,
-            sent: Instant::now(),
-            remaining: self.options.max_retries,
-            awaiting: if second.is_some() { 3 } else { 1 },
-            second,
-            final_cp: kind == RED,
+        let block = &mut self.blocks[i];
+        if !block.accept_segment(&data, &self.socket)? {
+            return Ok(false);
+        }
+        let Some(receipt) = block.checkpoint(data, engine, self.link)? else {
+            block.cancel(&self.socket, self.link, engine, 4, self.options.max_retries)?;
+            return Ok(false);
         };
-        if b.size != 0 && b.count == b.size {
-            self.queued = Some((i, receipt));
+        self.respond(i, receipt, admit)
+    }
+
+    fn respond(
+        &mut self,
+        index: usize,
+        mut receipt: Receipt,
+        admit: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let block = &mut self.blocks[index];
+        receipt.remaining = self.options.max_retries;
+        if block.size != 0 && block.count == block.size {
+            self.queued = Some((index, receipt));
             return self.deliver(admit);
         }
-        receipt.send(&self.socket, source)?;
-        b.reply = Some(receipt);
+        receipt.send(&self.socket, block.source)?;
+        block.reply = Some(receipt);
         Ok(false)
+    }
+
+    fn control(
+        &mut self,
+        segment: Control,
+        index: Option<usize>,
+        session: u64,
+        source: SocketAddr,
+    ) -> io::Result<()> {
+        match segment {
+            Control::CancelAck => {
+                if let Some(i) = index {
+                    let b = &mut self.blocks[i];
+                    if b.cancellation.take().is_some() && !b.admitted {
+                        self.blocks.swap_remove(i);
+                    }
+                }
+            }
+            Control::Cancel => {
+                if let Some(i) = index {
+                    let b = &mut self.blocks[i];
+                    b.cancellation = None;
+                    if !b.admitted {
+                        self.blocks.swap_remove(i);
+                    } else if let Some(r) = &mut b.reply {
+                        r.remaining = 0;
+                        r.awaiting = 0;
+                    }
+                }
+                self.socket.send_to(
+                    &self.link.packet(header(CAS, &[self.expected.1, session]))?,
+                    source,
+                )?;
+            }
+            Control::Ack(serial) => {
+                if let Some(r) = index.and_then(|i| self.blocks[i].reply.as_mut()) {
+                    r.acknowledge(serial);
+                }
+            }
+        }
+        Ok(())
     }
 
     // Validate the entire CBOR envelope before the first callback. Keep the
@@ -1936,7 +2082,9 @@ mod tests {
         assert!(matches!(add(4, 6, 12, 0), Some((4, Progress::Partial))));
         assert!(add(4, 0, 6, 0).is_none());
         assert!(add(5, 4, 8, 0).is_none());
-        assert!(matches!(add(3,0,6,1),Some((3,Progress::Complete(g))) if matches!(g.as_slice(), [gap] if *gap == (0..1))));
+        assert!(
+            matches!(add(3,0,6,1),Some((3,Progress::Complete(g))) if matches!(g.as_slice(), [gap] if *gap == (0..1)))
+        );
     }
 
     #[test]
@@ -2256,4 +2404,32 @@ mod tests {
         assert!(store.complete_ltp(&frame).is_err());
         assert!(store.is_pending(&frame).unwrap());
     }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mcdc.rs"]
+mod mcdc;
+
+#[test]
+fn mcdc_receive_decisions() {
+    mcdc::observe("valid_extent", valid_extent, &[15]);
+    mcdc::observe("valid_checkpoint", valid_checkpoint, &[12, 13, 14]);
+}
+
+#[test]
+fn red_data_boundaries_before_reservation() {
+    let valid = |kind, service, offset, len, cp, trigger| {
+        let mut packet = header(kind, &[7, 8, service, offset, len, cp, trigger]);
+        packet.push(42);
+        decode_inbound(&packet, 7, 1).is_some()
+    };
+    assert!(valid(RED, 1, MAX_BLOCK as u64 - 1, 1, 1, 0));
+    assert!(valid(REPAIR, 1, 0, 1, 1, 2));
+    assert!(!valid(RED, 1, u64::MAX, 1, 1, 0));
+    assert!(!valid(RED, 1, MAX_BLOCK as u64, 1, 1, 0));
+    assert!(!valid(RED, 1, 0, 0, 1, 0));
+    assert!(!valid(RED, 1, 0, 2, 1, 0));
+    assert!(!valid(RED, 1, 0, 1, 1, 2));
+    assert!(!valid(REPAIR, 1, 0, 1, 0, 0));
+    assert!(!valid(REPAIR, 2, 0, 1, 1, 0));
 }

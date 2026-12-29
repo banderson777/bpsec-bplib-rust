@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise the packaged programs through their CLI and durable stores.
+use bpsec_bplib_rust::host_custody::Store;
+use std::{
+    env, fs,
+    net::TcpListener,
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const CUSTODY: &str = env!("CARGO_BIN_EXE_custody_node");
+const LUNAR: &str = env!("CARGO_BIN_EXE_lunar_node");
+const ID: &str = "00000000000000010000000000000002";
+
+struct Lab(PathBuf);
+struct Worker(Child);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+impl Lab {
+    fn new(name: &str) -> Self {
+        let dir = env::temp_dir().join(format!("dtn-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn command(&self, bin: &str, args: &[&str]) -> Command {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&self.0)
+            .args(args)
+            .env_remove("BPNODE_STCP_PIPELINE")
+            .env_remove("BPNODE_STCP_WINDOW");
+        cmd
+    }
+
+    fn cli(&self, bin: &str, args: &[&str], ok: bool) -> Output {
+        let mut proc = Worker(
+            self.command(bin, args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        wait_until(|| proc.0.try_wait().unwrap().is_some());
+        let mut buf = Vec::new();
+        use std::io::Read;
+        proc.0.stdout.take().unwrap().read_to_end(&mut buf).unwrap();
+        let mut err = Vec::new();
+        proc.0.stderr.take().unwrap().read_to_end(&mut err).unwrap();
+        let status = proc.0.wait().unwrap();
+        assert_eq!(
+            status.success(),
+            ok,
+            "{args:?} {}",
+            String::from_utf8_lossy(&err)
+        );
+        if !ok {
+            assert_eq!(status.code(), Some(1));
+        }
+        Output {
+            stdout: buf,
+            stderr: err,
+            status,
+        }
+    }
+
+    fn service(&self, bin: &str, args: &[&str]) -> Worker {
+        // These are externally supervised services. SIGKILL won't flush LLVM counters.
+        Worker(
+            self.command(bin, args)
+                .env("LLVM_PROFILE_FILE", self.0.join("service-%p.profraw"))
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn pending(&self, db: &str) -> Vec<Vec<u8>> {
+        let store = Store::open(&self.0.join(db)).unwrap();
+        store
+            .pending_sequences(-1, 3)
+            .unwrap()
+            .into_iter()
+            .map(|seq| store.pending_frame(seq).unwrap().unwrap())
+            .collect()
+    }
+
+    fn deliver(
+        &self,
+        source: &str,
+        sink: &str,
+        mut sender: Worker,
+        mut receiver: Worker,
+        expected: &[u8],
+    ) {
+        wait_until(|| {
+            assert!(sender.0.try_wait().unwrap().is_none());
+            assert!(receiver.0.try_wait().unwrap().is_none());
+            self.pending(source).is_empty() && self.pending(sink) == [expected]
+        });
+        drop(sender);
+        drop(receiver);
+        assert_eq!(self.pending(sink), [expected]);
+        assert!(self.pending(source).is_empty());
+    }
+}
+
+fn wait_until(mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !check() {
+        assert!(Instant::now() < deadline, "standalone node timeout");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn loopback() -> String {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn custody_cli_replays_and_drains_to_durable_sink() {
+    let lab = Lab::new("custody");
+    let payload = b"science\0payload";
+    fs::write(lab.0.join("data"), payload).unwrap();
+    lab.cli(CUSTODY, &["enqueue", "src", "bad", "data"], false);
+    assert!(!lab.0.join("src").exists());
+    for _ in 0..2 {
+        lab.cli(CUSTODY, &["enqueue", "src", ID, "data"], true);
+    }
+    let mut frame = 1u64.to_be_bytes().to_vec();
+    frame.extend(2u64.to_be_bytes());
+    frame.extend(payload);
+    assert_eq!(lab.pending("src"), [frame.as_slice()]);
+    let addr = loopback();
+    let sink = lab.service(CUSTODY, &["run", "sink", &addr, "sink"]);
+    let source = lab.service(CUSTODY, &["run", "src", "127.0.0.1:0", &addr]);
+    lab.deliver("src", "sink", source, sink, &frame);
+}
+
+#[test]
+fn lunar_cli_delivers_over_contact_and_checks_crc() {
+    let lab = Lab::new("lunar");
+    for (dir, id, other) in [("src", 1, 10), ("sink", 10, 1)] {
+        fs::create_dir(lab.0.join(dir)).unwrap();
+        #[cfg(feature="pause")]
+        fs::write(lab.0.join(dir).join("pause.conf"),format!("enabled=true\nlocal_node={id}\nupstream_node={other}\ndownstream_node={other}\nstorage_bytes=10000000\ningress_bytes_per_second=10000000\nstorage_percent=90\ningress_percent=90\npause_seconds=1\nmax_pause_seconds=2\n")).unwrap();
+        #[cfg(not(feature = "pause"))]
+        let _ = (id, other);
+    }
+    fs::write(lab.0.join("data"), b"camera\0data").unwrap();
+    lab.cli(LUNAR, &["inject", "src", "1", "9", "2", "data"], true);
+    let mut frame = lab.pending("src/store.db").pop().unwrap();
+    let addr = loopback();
+    fs::write(lab.0.join("src/links"), format!("out 10 {addr} 3 0\n")).unwrap();
+    let bad = lab.cli(LUNAR, &["run", "src", "0"], false);
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid contact window"));
+    fs::write(lab.0.join("src/links"), format!("out 10 {addr} 200 0\n")).unwrap();
+    fs::write(lab.0.join("sink/links"), format!("in 1 {addr}\n")).unwrap();
+    let sink = lab.service(LUNAR, &["run", "sink", "0"]);
+    let source = lab.service(LUNAR, &["run", "src", "0"]);
+    lab.deliver("src/store.db", "sink/store.db", source, sink, &frame);
+    fs::write(lab.0.join("received"), &frame).unwrap();
+    let decoded = lab.cli(LUNAR, &["extract", "received", "out"], true);
+    assert_eq!(decoded.stdout, b"1 9 2\n");
+    assert_eq!(fs::read(lab.0.join("out")).unwrap(), b"camera\0data");
+    *frame.last_mut().unwrap() ^= 1;
+    fs::write(lab.0.join("received"), frame).unwrap();
+    lab.cli(LUNAR, &["extract", "received", "bad"], false);
+    assert!(!lab.0.join("bad").exists());
+}

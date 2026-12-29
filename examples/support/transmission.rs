@@ -1,0 +1,727 @@
+// SPDX-License-Identifier: Apache-2.0
+//! One negotiated outbound contact. Only the worker that owns the socket
+//! mutates this state. Never hold a database transaction across duplex I/O.
+use super::*;
+use bpsec_bplib_rust::{
+    bpsec::custody_transfer,
+    connection::DeadlineStream,
+    host_custody::QueuedFrame,
+    tcpcl::{DuplexInbox, SessionInit},
+    tcpcl_tls::Session,
+};
+use std::{collections::VecDeque, io, net::TcpStream};
+
+fn now_ms() -> io::Result<u64> {
+    dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))
+}
+
+fn batch_allowed(relay: bool, rolling: bool, scheduled: bool, multiple: bool) -> bool {
+    !relay && (rolling || (scheduled && multiple))
+}
+
+fn retry_allowed(budget: bool, transit: bool, claimed: bool, routed: bool) -> bool {
+    budget && transit && !claimed && !routed
+}
+
+fn can_refill(batchable: bool, custodial: bool, refused: bool, open: bool) -> bool {
+    batchable && custodial && !refused && open
+}
+
+fn can_start(unchanged: bool, open: bool, routed: bool, permitted: bool) -> bool {
+    unchanged && open && (!routed || permitted)
+}
+
+#[derive(Default)]
+struct Feedback {
+    outstanding: Vec<CustodyOffer>,
+    replies: VecDeque<Vec<u8>>,
+    refused: bool,
+}
+
+impl Feedback {
+    fn pending(&self) -> bool {
+        !self.outstanding.is_empty() || !self.replies.is_empty()
+    }
+
+    fn commit(
+        &mut self,
+        store: &Store,
+        local_node: &str,
+        expected_peer: &str,
+        incoming: &[u8],
+    ) -> io::Result<()> {
+        if Bundle::decode_legacy_admin(incoming).is_ok_and(|b| b.payload.starts_with(&[0x82, 13])) {
+            let time = now_ms()?;
+            let local_admin = tcpcl_admin_eid(local_node)?;
+            let remote = tcpcl_admin_eid(expected_peer)?;
+            let signals = current_custody_signals(incoming, remote, local_admin, time)?;
+            self.refused |= apply_offer_signals(store, &mut self.outstanding, &signals)?;
+            if transit_custody_enabled() {
+                if let Some(dest) = peer_scope(local_node, expected_peer)? {
+                    apply_transit_ccs(store, incoming, local_admin, remote, dest, time)?;
+                }
+            }
+            return Ok(());
+        }
+        if self.replies.len() >= 8 {
+            return Err(io::Error::other("TCPCL reply queue full"));
+        }
+        let mut reply = None;
+        let result = admit_reverse_transfer(incoming, local_node, expected_peer, &mut reply);
+        record_ingress(incoming.len(), result.is_ok());
+        result?;
+        if let Some(reply) = reply {
+            self.replies.push_back(reply);
+        }
+        Ok(())
+    }
+
+    fn acknowledged(&mut self, frame: &[u8]) {
+        if let Some(i) = self
+            .outstanding
+            .iter()
+            .position(|o| frame.starts_with(&o.id))
+        {
+            let subject = &mut self.outstanding[i];
+            subject.trace("acked");
+            subject.acknowledged = true;
+            if subject.accepted {
+                self.outstanding.swap_remove(i);
+                count_forwarded();
+            }
+        }
+    }
+}
+
+enum Candidate {
+    Ready(QueuedFrame),
+    End,
+    Idle,
+}
+
+enum Step {
+    Retry,
+    Drain,
+    Sent { batchable: bool, custodial: bool },
+}
+
+struct Contact<'a> {
+    store: &'a Store,
+    session: Session<DeadlineStream<'a>>,
+    local: SessionInit,
+    peer: SessionInit,
+    duplex: DuplexInbox,
+    id: u64,
+    contact: u32,
+    key: Option<&'a bpsec_crypto::KeyHandle>,
+    end: Instant,
+    timeout: Duration,
+    exchange: &'a Mutex<Instant>,
+    probe: Option<&'a TcpStream>,
+    rolling: Option<&'a RollingWindow>,
+    burst: usize,
+    report_node: Option<u64>,
+    source_batch: Option<(Ipn, Ipn)>,
+    relay_node: Option<u64>,
+    alternate: Option<u64>,
+    feedback: Feedback,
+    offered: Vec<[u8; 16]>,
+    claims: Vec<DispatchClaim>,
+    writer_retries: usize,
+}
+
+impl Contact<'_> {
+    fn renew(&self, idle: Instant) -> io::Result<Instant> {
+        // The oldest live offer bounds even reverse-channel exchanges.
+        let deadline = self
+            .feedback
+            .outstanding
+            .iter()
+            .map(|o| o.started + self.timeout)
+            .min()
+            .unwrap_or(idle)
+            .min(self.end);
+        *self
+            .exchange
+            .lock()
+            .map_err(|_| io::Error::other("exchange clock poisoned"))? = deadline;
+        Ok(deadline)
+    }
+
+    fn receive(&mut self, phase: &str) -> io::Result<()> {
+        trace_tcpcl(phase, || {
+            self.duplex
+                .receive_with_commit(&mut self.session.stream(), &self.local, &mut |data| {
+                    self.feedback
+                        .commit(self.store, &self.local.node_id, &self.peer.node_id, data)
+                })
+        })
+    }
+
+    fn send_reply(&mut self) -> io::Result<bool> {
+        let Some(reply) = self.feedback.replies.pop_front() else {
+            return Ok(false);
+        };
+        self.id += 1;
+        self.duplex.send_with_commit(
+            &mut self.session.stream(),
+            &self.local,
+            &self.peer,
+            self.id,
+            4096,
+            &reply,
+            &mut |data| {
+                self.feedback
+                    .commit(self.store, &self.local.node_id, &self.peer.node_id, data)
+            },
+        )?;
+        Ok(true)
+    }
+
+    fn drain(&mut self) -> io::Result<()> {
+        while self.feedback.pending() {
+            if !self.send_reply()? {
+                self.receive("egress_wait_ccs")?;
+            }
+        }
+        if self.feedback.refused {
+            return Err(io::Error::other("downstream refused custody"));
+        }
+        Ok(())
+    }
+
+    fn ready(&self, len: usize) -> io::Result<bool> {
+        if let Some(w) = self.rolling {
+            if w.stopping.load(Ordering::Acquire) || !contact_open(self.contact) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            return Ok(Instant::now() < self.renew(Instant::now() + self.timeout)?);
+        }
+        Ok(self.offered.is_empty()
+            || !defer_batch_member(
+                len,
+                self.end.saturating_duration_since(Instant::now()),
+                self.timeout,
+            ))
+    }
+
+    fn claim(&mut self, frame: &[u8], now: u64, len: usize) -> io::Result<bool> {
+        let Some(plan) = native_routes::active() else {
+            return Ok(true);
+        };
+        if wire_dispatch(&plan, self.store, frame, now, len).map(|r| r.contact)
+            != Some(self.contact.trailing_zeros() as usize)
+            || !contact_open(self.contact)
+        {
+            return Ok(false);
+        }
+        let Some(claim) = DispatchClaim::take(frame) else {
+            return Ok(false);
+        };
+        if !self.store.is_pending(frame)? {
+            return Ok(false);
+        }
+        self.claims.push(claim);
+        Ok(true)
+    }
+
+    // A failed BEGIN IMMEDIATE did not arm the offer. Service inbound traffic
+    // before rebuilding the image, without moving any live offer's deadline.
+    fn busy(&mut self, frame: &[u8], transit: bool) -> io::Result<Step> {
+        let Some(probe) = self.probe else {
+            return Ok(Step::Drain);
+        };
+        if !retry_allowed(
+            self.writer_retries < 2,
+            transit,
+            !self.claims.is_empty(),
+            native_routes::active().is_some(),
+        ) {
+            return Ok(Step::Drain);
+        }
+        let left = self
+            .renew(Instant::now() + self.timeout)?
+            .saturating_duration_since(Instant::now());
+        let tick = Duration::from_millis(1);
+        if left <= tick {
+            return Ok(Step::Drain);
+        }
+        if self.session.buffered() || wait_duplex(probe, tick)? {
+            self.receive("arm_duplex")?;
+        }
+        if self.feedback.refused
+            || !self.feedback.replies.is_empty()
+            || self.feedback.outstanding.is_empty()
+            || !self.store.is_pending(frame)?
+        {
+            return Ok(Step::Drain);
+        }
+        self.writer_retries += 1;
+        Ok(Step::Retry)
+    }
+
+    fn arm(
+        &mut self,
+        frame: &[u8],
+        image: &EgressImage<'_>,
+        now: u64,
+        pinned: Option<&[u8]>,
+    ) -> io::Result<Option<Step>> {
+        let Some(transfer) = image.custody else {
+            return Ok(None);
+        };
+        tcpcl_admin_eid(&self.peer.node_id)?;
+        if transfer.admin != tcpcl_admin_eid(&self.local.node_id)? {
+            return Err(io::Error::other(
+                "custody transfer belongs to a different custodian",
+            ));
+        }
+        let remaining = self
+            .exchange
+            .lock()
+            .map_err(|_| io::Error::other("exchange clock poisoned"))?
+            .saturating_duration_since(Instant::now());
+        let wait = offer_writer_wait(self.timeout, remaining, self.feedback.pending());
+        let mut offer = match trace_tcpcl("arm", || {
+            CustodyOffer::arm(
+                self.store,
+                frame,
+                &image.subject,
+                transfer,
+                now,
+                &self.peer.node_id,
+                wait,
+                pinned,
+            )
+        }) {
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    && !self.feedback.outstanding.is_empty() =>
+            {
+                return self.busy(frame, image.transit.is_some()).map(Some)
+            }
+            other => other?,
+        };
+        self.writer_retries = 0;
+        if self.rolling.is_some() {
+            offer.claim = self.claims.pop();
+        }
+        offer.trace("offer");
+        self.feedback.outstanding.push(offer);
+        Ok(None)
+    }
+
+    /// Revalidate after the durable commit and at the first actual write.
+    fn send_wire(&mut self, frame: &[u8], wire: &[u8]) -> io::Result<()> {
+        let plan = native_routes::active();
+        let checked_at = now_ms()?;
+        let dispatch = plan
+            .as_ref()
+            .and_then(|p| wire_dispatch(p, self.store, frame, checked_at, wire.len()));
+        let may_start = || {
+            let same = match (&plan, native_routes::active()) {
+                (Some(old), Some(current)) => std::sync::Arc::ptr_eq(old, &current),
+                (None, None) => true,
+                _ => false,
+            };
+            can_start(
+                same,
+                contact_open(self.contact),
+                plan.is_some(),
+                dispatch.as_ref().is_some_and(|route| {
+                    route.contact == self.contact.trailing_zeros() as usize
+                        && route.permits(checked_at, dtn_now_ms())
+                }),
+            )
+        };
+        let mut writer = ContactWriter {
+            stream: self.session.stream(),
+            may_start: Some(&may_start),
+        };
+        self.id += 1;
+        trace_tcpcl("egress_ack", || {
+            self.duplex.send_with_commit(
+                &mut writer,
+                &self.local,
+                &self.peer,
+                self.id,
+                65536,
+                wire,
+                &mut |data| {
+                    self.feedback
+                        .commit(self.store, &self.local.node_id, &self.peer.node_id, data)
+                },
+            )
+        })
+    }
+
+    fn transmit(&mut self, frame: &[u8]) -> io::Result<Step> {
+        let image = egress_image(self.store, frame, now_ms()?, self.relay_node)?;
+        // Pin only immutable local subjects. Clockless age and transit
+        // metadata must still be rebuilt on each attempt.
+        let pin = image.custody.is_some()
+            && image.transit.is_none()
+            && matches!(image.subject, std::borrow::Cow::Borrowed(_));
+        let protected = self
+            .key
+            .filter(|_| image.apply_bcb)
+            .map(|key| protected_source_image(self.store, frame, &image.subject, key, pin))
+            .transpose()?;
+        let wire = protected.as_deref().unwrap_or(&image.subject);
+        let now = now_ms()?;
+        if !self.claim(frame, now, wire.len())? {
+            return Ok(Step::Drain);
+        }
+        if let Some(step) = self.arm(frame, &image, now, protected.as_deref().filter(|_| pin))? {
+            return Ok(step);
+        }
+        self.transfer(
+            frame,
+            wire,
+            image.custody.is_some(),
+            image.transit.is_some() || self.source_batch.is_some(),
+        )
+    }
+
+    fn transfer(
+        &mut self,
+        frame: &[u8],
+        wire: &[u8],
+        custodial: bool,
+        batchable: bool,
+    ) -> io::Result<Step> {
+        let sent = self.send_wire(frame, wire);
+        if sent.as_ref().is_err_and(contact_deferred) {
+            // No bytes sent. Leave the durable retry but do not wait for a CCS.
+            if custodial {
+                self.feedback.outstanding.pop();
+            }
+            return Ok(Step::Drain);
+        }
+        sent?;
+        count_transfer(&EGRESS_TOTALS, wire.len());
+        if custodial {
+            self.feedback.acknowledged(frame);
+        } else {
+            self.store.release_local(frame)?;
+            count_forwarded();
+        }
+        if self.rolling.is_none() {
+            self.offered.push(frame[..16].try_into().unwrap());
+        }
+        Ok(Step::Sent {
+            batchable,
+            custodial,
+        })
+    }
+
+    fn compatible(&self, candidate: &[u8]) -> bool {
+        let Some(wire) = candidate.get(16..) else {
+            return false;
+        };
+        match self.source_batch {
+            Some((local, dest)) => source_batch_destination(wire, local) == Some(dest),
+            None => {
+                transit_destination(wire, self.relay_node).is_some()
+                    && custody_transfer(wire).is_ok_and(|ct| ct.is_some())
+            }
+        }
+    }
+
+    fn select(
+        &self,
+        scheduled: Option<&mut VecDeque<i64>>,
+        now: u64,
+    ) -> io::Result<Option<QueuedFrame>> {
+        let plan = native_routes::active();
+        if let Some(ids) = scheduled.filter(|q| self.rolling.is_none() || !q.is_empty()) {
+            while let Some(seq) = ids.pop_front() {
+                let candidate = match self.store.reserved_send(Some(seq)) {
+                    Ok(None) => continue,
+                    other => burst_candidate(other)?,
+                };
+                let Some(candidate) = candidate else { break };
+                if self.rolling.is_some() || self.compatible(&candidate) {
+                    return Ok(Some(candidate));
+                }
+            }
+            return Ok(None);
+        }
+        burst_candidate(self.store.reserved_eligible(now, |candidate| {
+            self.eligible(candidate, plan.as_deref(), now)
+        }))
+    }
+
+    fn eligible(&self, candidate: &[u8], plan: Option<&native_routes::Routes>, now: u64) -> bool {
+        if self.offered.iter().any(|id| candidate.starts_with(id))
+            || self
+                .feedback
+                .outstanding
+                .iter()
+                .any(|o| candidate.starts_with(&o.id))
+            || (self.rolling.is_none() && !self.compatible(candidate))
+        {
+            return false;
+        }
+        if let Some(t) = plan {
+            !DispatchClaim::held(candidate)
+                && planned_contact(t, self.store, candidate, now, self.key)
+                    == Some(self.contact.trailing_zeros() as usize)
+        } else {
+            self.rolling.is_none()
+                || self.alternate.is_some_and(|d| uses_alternate(candidate, d))
+                    == (self.contact == ALTERNATE_CONTACT)
+        }
+    }
+
+    fn live(&self, idle: Instant) -> io::Result<bool> {
+        if let Some(w) = self.rolling {
+            if w.stopping.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if Instant::now() >= self.renew(idle)? {
+                if self.feedback.pending() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn poll(&mut self, room: bool, idle: &mut Instant) -> io::Result<bool> {
+        let Some(probe) = self.probe else {
+            return Ok(false);
+        };
+        let before = self.feedback.outstanding.len();
+        if !self.session.buffered() {
+            let phase = if room {
+                "egress_idle"
+            } else {
+                "egress_window_full"
+            };
+            let remaining = self.renew(*idle)?.saturating_duration_since(Instant::now());
+            match trace_tcpcl(phase, || wait_duplex(probe, remaining)) {
+                Ok(false) => return Ok(true),
+                Err(e) if before == 0 && e.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Ok(false)
+                }
+                Err(e) => return Err(e),
+                Ok(true) => {}
+            }
+        }
+        self.receive("egress_wait_ccs")?;
+        if self.feedback.outstanding.len() < before {
+            *idle = Instant::now() + self.timeout;
+        }
+        Ok(true)
+    }
+
+    fn next_candidate(&self, scheduled: Option<&mut VecDeque<i64>>) -> io::Result<Candidate> {
+        let now = now_ms()?;
+        let Some(next) = self.select(scheduled, now)? else {
+            return Ok(Candidate::Idle);
+        };
+        if self.rolling.is_some() && !self.compatible(&next) {
+            return Ok(Candidate::End);
+        }
+        if discard_expired(self.store, &next, now, self.report_node, None)? {
+            return Ok(Candidate::Idle);
+        }
+        Ok(Candidate::Ready(next))
+    }
+
+    fn refill(
+        &mut self,
+        mut scheduled: Option<&mut VecDeque<i64>>,
+        batchable: bool,
+        custodial: bool,
+    ) -> io::Result<Option<QueuedFrame>> {
+        let mut idle = Instant::now() + self.timeout;
+        while self.live(idle)? {
+            if self.send_reply()? {
+                continue;
+            }
+            if !can_refill(
+                batchable,
+                custodial,
+                self.feedback.refused,
+                contact_open(self.contact),
+            ) {
+                break;
+            }
+            let room = self.rolling.map_or_else(
+                || self.offered.len() < self.burst,
+                |w| self.feedback.outstanding.len() < w.slots,
+            );
+            if room {
+                match self.next_candidate(scheduled.as_deref_mut())? {
+                    Candidate::Ready(frame) => return Ok(Some(frame)),
+                    Candidate::End => break,
+                    Candidate::Idle => {}
+                }
+            }
+            if !self.poll(room, &mut idle)? {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    fn run(
+        &mut self,
+        initial: impl AsRef<[u8]>,
+        mut scheduled: Option<&mut VecDeque<i64>>,
+    ) -> io::Result<()> {
+        let mut first = Some(initial);
+        let mut current: Option<QueuedFrame> = None;
+        loop {
+            let frame = current
+                .as_deref()
+                .or_else(|| first.as_ref().map(AsRef::as_ref))
+                .expect("scheduled frame");
+            if !self.ready(frame.len())? {
+                break;
+            }
+            match self.transmit(frame)? {
+                Step::Retry => continue,
+                Step::Drain => break,
+                Step::Sent {
+                    batchable,
+                    custodial,
+                } => {
+                    // Free the sender slot before selecting another frame.
+                    drop(first.take());
+                    drop(current.take());
+                    current = self.refill(scheduled.as_deref_mut(), batchable, custodial)?;
+                    if current.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+        self.drain()
+    }
+}
+
+/// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
+#[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
+pub(super) fn send_connected_frame(
+    store: &Store,
+    initial: impl AsRef<[u8]>,
+    mut socket: std::net::TcpStream,
+    timeout: Duration,
+    local_node: &str,
+    expected_peer: &str,
+    key: Option<&bpsec_crypto::KeyHandle>,
+    burst: usize,
+    report_node: Option<u64>,
+    contact: u32,
+    scheduled: Option<&mut std::collections::VecDeque<i64>>,
+    rolling: Option<&RollingWindow>,
+) -> std::io::Result<()> {
+    // A fixed batch shares one deadline. Rolling sessions also enforce
+    // a renewable idle budget and an absolute contact lifetime.
+    socket.set_nodelay(true)?;
+    let probe = rolling.map(|_| socket.try_clone()).transpose()?;
+    // Winsock can keep a duplicated socket alive past the contact deadline.
+    // Signal EOF even on early return, after the session releases its stream.
+    #[cfg(windows)]
+    struct EndContact<'a>(&'a std::net::TcpStream);
+    #[cfg(windows)]
+    impl Drop for EndContact<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Write);
+        }
+    }
+    #[cfg(windows)]
+    let _end_contact = probe.as_ref().map(EndContact);
+    let lifetime = rolling.map_or(timeout, |w| w.lifetime);
+    let end = Instant::now() + lifetime;
+    let exchange = Mutex::new(Instant::now() + timeout);
+    let socket = bpsec_bplib_rust::connection::DeadlineStream::new(&mut socket, lifetime)?
+        .with_exchange_deadline(&exchange);
+    let limit = Budget::node()?.wire_limit(RustBpNode_TcpclBundleLimit());
+    let local = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: u64::from(limit.min(65536)),
+        transfer_mru: u64::from(limit),
+        node_id: local_node.to_owned(),
+    };
+    let (session, peer) = trace_tcpcl("egress_negotiate", || {
+        bpsec_bplib_rust::tcpcl_tls::negotiate_session(
+            socket,
+            true,
+            &local,
+            tcpcl_tls_context()?.as_ref(),
+        )
+    })?;
+    if peer.node_id != expected_peer {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected TCPCL peer identity",
+        ));
+    }
+    let relay_node = configured_transit(
+        initial
+            .as_ref()
+            .get(16..)
+            .ok_or(io::ErrorKind::InvalidData)?,
+    )?;
+    // Keep active sources on the original destination and service.
+    let alternate = if rolling.is_some() && native_routes::active().is_none() {
+        alternate_peer()?.map(|a| a.destination)
+    } else {
+        None
+    };
+    let source_batch = if batch_allowed(
+        relay_node.is_some(),
+        rolling.is_some(),
+        scheduled.is_some(),
+        burst > 1,
+    ) {
+        tcpcl_admin_eid(local_node).ok().and_then(|local| {
+            source_batch_destination(initial.as_ref().get(16..)?, local).map(|dest| (local, dest))
+        })
+    } else {
+        None
+    };
+
+    let mut state = Contact {
+        store,
+        session,
+        local,
+        peer,
+        duplex: DuplexInbox::with_budget(Budget::node()?),
+        id: 0,
+        contact,
+        key,
+        end,
+        timeout,
+        exchange: &exchange,
+        probe: probe.as_ref(),
+        rolling,
+        burst,
+        report_node,
+        source_batch,
+        relay_node,
+        alternate,
+        feedback: Feedback::default(),
+        offered: Vec::new(),
+        claims: Vec::new(),
+        writer_retries: 0,
+    };
+    state.run(initial, scheduled)
+}
+
+#[cfg(test)]
+#[path = "../../tests/support/mcdc.rs"]
+mod mcdc;
+
+#[test]
+fn mcdc_contact_decisions() {
+    mcdc::observe("batch_allowed", batch_allowed, &[3, 4, 5, 6, 7]);
+    mcdc::observe("retry_allowed", retry_allowed, &[12]);
+    mcdc::observe("can_refill", can_refill, &[13]);
+    mcdc::observe("can_start", can_start, &[12, 13, 15]);
+}

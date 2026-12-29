@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Validate a complete egress plan before installing a worker generation.
+//! Dropping a partially started Workers still stops and joins every lane.
+use super::*;
+use std::{net::SocketAddr, sync::Arc};
+const OUTBOX: &str = "rust-bpnode.db";
+
+struct Plan {
+    peer: SocketAddr,
+    pacing: Duration,
+    report_node: Option<u64>,
+    #[cfg(any(feature = "epp", feature = "ltp"))]
+    epp: bool,
+    #[cfg(any(feature = "epp", feature = "ltp"))]
+    ltp_engine: Option<u64>,
+    #[cfg(feature = "tcpcl")]
+    tcpcl: Option<(String, String)>,
+    #[cfg(feature = "tcpcl")]
+    alternate: Option<AlternatePeer>,
+    #[cfg(feature = "tcpcl")]
+    table: Option<Arc<native_routes::Routes>>,
+    #[cfg(feature = "tcpcl")]
+    key: Option<Arc<bpsec_crypto::KeyHandle>>,
+    #[cfg(feature = "tcpcl")]
+    burst: usize,
+    #[cfg(feature = "tcpcl")]
+    delay: Duration,
+}
+
+fn initial_pacing() -> Option<Duration> {
+    if let Err(error) = Budget::node() {
+        eprintln!("BPNode: {error}");
+        return None;
+    }
+    if legacy_ccs().is_err()
+        || tcpcl_timeout().is_err()
+        || custody_retry_ms().is_err()
+        || lunar_pair().is_err()
+    {
+        return None;
+    }
+    let pacing = worker_sleep()?;
+    if RustBpNode_LoadRoutes() == 0 {
+        return None;
+    }
+
+    Some(pacing)
+}
+
+fn configured_peer(table: Option<&native_routes::Routes>) -> Result<Option<SocketAddr>, ()> {
+    if let Some(t) = table {
+        return Ok(Some(t.contacts[0].address));
+    }
+    match std::env::var("RUST_BPNODE_PEER") {
+        Ok(value) => value.parse().map(Some).map_err(|_| ()),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+fn transport_ok(peer: SocketAddr, epp: bool, engine: Option<u64>, tcp: bool) -> bool {
+    if engine.is_some() || epp {
+        return packet_allowed(tcp, engine)
+            && peer.is_ipv4()
+            && peer.port() != 0
+            && !peer.ip().is_unspecified();
+    }
+    transport_compiled(tcp)
+}
+
+fn return_path(
+    peer: SocketAddr,
+    alternate: Option<&AlternatePeer>,
+    tcp: bool,
+    table: bool,
+) -> bool {
+    if alternate.is_some_and(|a| a.address == peer || !tcp) {
+        return false;
+    }
+    if transit_custody_enabled()
+        && (!tcp || (!transit_duplex_ccs() && alternate.is_none() && !table))
+    {
+        eprintln!("transit custody requires a primary TCPCL route and a configured return path");
+        return false;
+    }
+    true
+}
+
+#[cfg(feature = "tcpcl")]
+fn redial(enabled: bool) -> Option<Duration> {
+    if !enabled {
+        return Some(Duration::ZERO);
+    }
+    let ms = u32::try_from(
+        configured_node("RUST_BPNODE_TCPCL_REDIAL_MS")
+            .ok()?
+            .unwrap_or(1000),
+    )
+    .ok()?;
+    (ms != 0).then_some(Duration::from_millis(ms.into()))
+}
+
+fn endpoint_key(tcp: bool) -> Option<Option<Arc<bpsec_crypto::KeyHandle>>> {
+    let key = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcp).ok()?;
+    if has_transit_routes().ok()? && (key.is_some() || !tcp) {
+        return None;
+    }
+    Some(key.map(Arc::new))
+}
+
+impl Plan {
+    fn load(
+        peer: SocketAddr,
+        pacing: Duration,
+        epp: bool,
+        ltp_engine: Option<u64>,
+        table: Option<Arc<native_routes::Routes>>,
+    ) -> Option<Self> {
+        let tcpcl = tcpcl_identities().ok()?;
+        let tcp = tcpcl.is_some();
+        if !transport_ok(peer, epp, ltp_engine, tcp) {
+            return None;
+        }
+        let alternate = alternate_peer().ok()?;
+        if !return_path(peer, alternate.as_ref(), tcp, table.is_some()) {
+            return None;
+        }
+        let key = endpoint_key(tcp)?;
+        #[cfg(not(feature = "tcpcl"))]
+        let _ = key;
+        Some(Self {
+            peer,
+            pacing,
+            report_node: expiration_report_node().ok()?,
+            #[cfg(any(feature = "ltp", feature = "epp"))]
+            epp,
+            #[cfg(any(feature = "ltp", feature = "epp"))]
+            ltp_engine,
+            #[cfg(feature = "tcpcl")]
+            tcpcl,
+            #[cfg(feature = "tcpcl")]
+            table,
+            #[cfg(feature = "tcpcl")]
+            alternate,
+            #[cfg(feature = "tcpcl")]
+            key,
+            #[cfg(feature = "tcpcl")]
+            burst: tcpcl_session_bundles().ok()?,
+            #[cfg(feature = "tcpcl")]
+            delay: redial(tcp)?,
+        })
+    }
+
+    fn install(self) -> bool {
+        let mut worker = EGRESS.lock().unwrap_or_else(|error| error.into_inner());
+        if worker.is_some() {
+            return false;
+        }
+        let mut workers = Workers::default();
+        if !self.start(&mut workers) {
+            return false;
+        }
+        *worker = Some(workers);
+        true
+    }
+
+    fn start(self, workers: &mut Workers) -> bool {
+        let Self {
+            peer,
+            report_node,
+            pacing,
+            #[cfg(any(feature = "ltp", feature = "epp"))]
+            epp,
+            #[cfg(any(feature = "ltp", feature = "epp"))]
+            ltp_engine,
+            #[cfg(feature = "tcpcl")]
+            tcpcl,
+            #[cfg(feature = "tcpcl")]
+            alternate,
+            #[cfg(feature = "tcpcl")]
+            table,
+            #[cfg(feature = "tcpcl")]
+            key,
+            #[cfg(feature = "tcpcl")]
+            burst,
+            #[cfg(feature = "tcpcl")]
+            delay,
+        } = self;
+        #[cfg(feature = "tcpcl")]
+        let rolling = {
+            let (Ok(slots), Ok(ms)) = (
+                configured_node("RUST_BPNODE_TCPCL_CUSTODY_WINDOW"),
+                configured_node("RUST_BPNODE_TCPCL_EGRESS_TIMEOUT_MS"),
+            ) else {
+                return false;
+            };
+            let Ok(policy) = RollingWindow::parse(slots, ms, workers.stopping.clone()) else {
+                return false;
+            };
+            if policy.is_some() && tcpcl.is_none() {
+                return false;
+            }
+            policy
+        };
+
+        let outbox = std::path::Path::new(OUTBOX);
+        let Ok(store) = Store::open(outbox) else {
+            return false;
+        };
+        if !start_handoff(workers, pacing, report_node) {
+            return false;
+        }
+        #[cfg(any(feature = "ltp", feature = "epp"))]
+        if ltp_engine.is_some() || epp {
+            return start_packet(workers, store, peer, ltp_engine, epp, pacing, report_node);
+        }
+        #[cfg(feature = "tcpcl")]
+        if let Some((local, remote)) = tcpcl {
+            return TcpPlan {
+                local,
+                remote,
+                alternate,
+                table,
+                key,
+                burst,
+                delay,
+                rolling,
+                peer,
+                pacing,
+                report_node,
+            }
+            .start(workers, store);
+        }
+        #[cfg(feature = "stcp")]
+        return start_stream(workers, store, peer, pacing, report_node);
+        #[cfg(not(feature = "stcp"))]
+        true
+    }
+}
+
+struct RouteMaintenance {
+    path: Option<std::path::PathBuf>,
+    last: String,
+    checked: Instant,
+    cursor: ExpiryScan,
+    next_expiry: Instant,
+}
+
+impl RouteMaintenance {
+    fn new() -> Self {
+        Self {
+            path: std::env::var_os("RUST_BPNODE_ROUTING_TABLE").map(std::path::PathBuf::from),
+            last: String::new(),
+            checked: Instant::now(),
+            cursor: ExpiryScan::default(),
+            next_expiry: Instant::now(),
+        }
+    }
+
+    fn update(&mut self, output: &Store, report_node: Option<u64>) -> std::io::Result<bool> {
+        let Some(path) = &self.path else {
+            return Ok(false);
+        };
+        if self.checked.elapsed() >= Duration::from_secs(1) {
+            self.checked = Instant::now();
+            if let Err(e) = native_routes::refresh(path, &mut self.last) {
+                eprintln!("Rust BPNode retaining active routing plan: {e}");
+            }
+        }
+        if Instant::now() < self.next_expiry {
+            return Ok(false);
+        }
+        let (Some(plan), Some(now)) = (native_routes::active(), dtn_now_ms()) else {
+            return Ok(false);
+        };
+        let full = expire_unrouted(output, &plan, now, report_node, &mut self.cursor)?;
+        self.next_expiry = Instant::now()
+            + if full {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(100)
+            };
+        Ok(full)
+    }
+}
+
+#[cfg(feature = "tcpcl")]
+fn resume_lane(
+    stop: &mpsc::Receiver<()>,
+    redial: &mut ContactRedial,
+    ready: &std::sync::atomic::AtomicBool,
+) -> bool {
+    // The graph worker still expires bundles while this peer waits to redial.
+    if let Some(at) = redial.eligible_at.take() {
+        if !wait_for_worker_cycle(stop, at.saturating_duration_since(Instant::now())) {
+            return false;
+        }
+    }
+    ready.store(true, Ordering::Release);
+    events::SEND.notify();
+    true
+}
+
+// The first pass is immediate. Limit the cadence of subsequent passes
+// without waiting for a minimum batch size.
+fn handoff_delay(
+    automatic: bool,
+    moved: bool,
+    limited: bool,
+    pacing: Duration,
+    interval: Duration,
+    started: Instant,
+) -> Duration {
+    if !automatic {
+        return pacing;
+    }
+    if !moved {
+        return Duration::ZERO;
+    }
+    let target = if limited {
+        pacing
+    } else {
+        pacing.max(interval)
+    };
+    target.saturating_sub(started.elapsed())
+}
+
+#[cfg(feature = "tcpcl")]
+fn static_delay(
+    queue: &Store,
+    redial: Option<Instant>,
+    idle: Duration,
+    immediate: bool,
+) -> Duration {
+    if immediate {
+        return Duration::ZERO;
+    }
+    let Some(now) = dtn_now_ms() else { return idle };
+    let delay = events::dispatch_delay(queue, now);
+    redial.map_or(delay, |at| {
+        delay.min(at.saturating_duration_since(Instant::now()))
+    })
+}
+
+fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u64>) -> bool {
+    let outbox = std::path::Path::new(OUTBOX);
+    // A single handoff owner copies committed inbox work to the outbox.
+    let ltp_relay =
+        cfg!(feature = "ltp") && std::env::var("RUST_BPNODE_LTP_ROLE").as_deref() == Ok("relay");
+    let automatic = ltp_relay && std::env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+    #[cfg(feature = "ltp")]
+    let Ok(interval) = secure_epp::handoff_interval(ltp_relay) else {
+        return false;
+    };
+    #[cfg(not(feature = "ltp"))]
+    let interval = Duration::ZERO;
+    let Ok(output) = Store::open(outbox) else {
+        return false;
+    };
+    if workers
+        .start("bpnode-handoff".into(), move |stop| {
+            let mut inbox = None;
+            let mut route = RouteMaintenance::new();
+            let mut next_cleanup = Instant::now();
+            let mut seen = 0;
+            let mut idle = Duration::ZERO;
+            let mut delay = pacing;
+            while events::HANDOFF.wait(&stop, &mut seen, delay, idle) {
+                delay = pacing;
+                idle = events::RESYNC;
+                let result = (|| {
+                    if route.update(&output, report_node)? {
+                        idle = Duration::ZERO;
+                    }
+                    if inbox.is_none() && std::path::Path::new(INBOX).is_file() {
+                        inbox = Some(
+                            Store::open(std::path::Path::new(INBOX))
+                                .map_err(std::io::Error::other)?,
+                        );
+                    }
+                    if let Some(input) = &inbox {
+                        let started = Instant::now();
+                        #[cfg(any(feature = "ltp", feature = "epp"))]
+                        let (moved, limited) = if ltp_relay {
+                            secure_epp::relay_handoff(input, &output, !interval.is_zero())?
+                        } else {
+                            (flush_native_handoffs(input, &output)?, false)
+                        };
+                        #[cfg(not(any(feature = "ltp", feature = "epp")))]
+                        let (moved, limited) = (flush_native_handoffs(input, &output)?, false);
+                        delay = handoff_delay(automatic, moved, limited, pacing, interval, started);
+                        if moved {
+                            events::SEND.notify();
+                            idle = Duration::ZERO;
+                        }
+                        if Instant::now() >= next_cleanup {
+                            next_cleanup = Instant::now() + Duration::from_secs(1);
+                            input
+                                .prune_transit_history(&output)
+                                .map_err(std::io::Error::other)?;
+                        }
+                    }
+                    Ok::<_, std::io::Error>(())
+                })();
+                if let Err(error) = result {
+                    delay = pacing;
+                    if retry_queue_pressure(&error) {
+                        idle = Duration::ZERO;
+                    } else {
+                        eprintln!("Rust BPNode report handoff: {error}");
+                    }
+                }
+                if route.path.is_some() {
+                    idle = idle.min(route.next_expiry.saturating_duration_since(Instant::now()));
+                }
+            }
+        })
+        .is_err()
+    {
+        return false;
+    }
+
+    true
+}
+
+#[cfg(any(feature = "ltp", feature = "epp"))]
+fn start_packet(
+    workers: &mut Workers,
+    store: Store,
+    peer: SocketAddr,
+    ltp_engine: Option<u64>,
+    epp: bool,
+    pacing: Duration,
+    report_node: Option<u64>,
+) -> bool {
+    let std::net::SocketAddr::V4(peer) = peer else {
+        return false;
+    };
+    if protected_packet() {
+        if let Err(e) = secure_epp::sender(workers, store, pacing) {
+            eprintln!("BPNode packet egress: {e}");
+            return false;
+        }
+
+        return true;
+    }
+    if native_packet::sender(workers, store, peer, ltp_engine, epp, report_node, pacing).is_err() {
+        return false;
+    }
+
+    true
+}
+
+#[cfg(feature = "tcpcl")]
+struct TcpPlan {
+    local: String,
+    remote: String,
+    peer: SocketAddr,
+    alternate: Option<AlternatePeer>,
+    table: Option<Arc<native_routes::Routes>>,
+    burst: usize,
+    delay: Duration,
+    rolling: Option<RollingWindow>,
+    key: Option<Arc<bpsec_crypto::KeyHandle>>,
+    report_node: Option<u64>,
+    pacing: Duration,
+}
+#[cfg(feature = "tcpcl")]
+impl TcpPlan {
+    fn start(self, workers: &mut Workers, store: Store) -> bool {
+        let Self {
+            local,
+            remote,
+            peer,
+            alternate,
+            table,
+            burst,
+            delay,
+            rolling,
+            key,
+            report_node,
+            pacing,
+        } = self;
+        let outbox = std::path::Path::new(OUTBOX);
+        let alt_dest = alternate.as_ref().map(|route| route.destination);
+        let mut routes = vec![(PRIMARY_CONTACT, peer, remote, store, burst)];
+        if let Some(t) = &table {
+            for (i, c) in t.contacts.iter().enumerate().skip(1) {
+                let Ok(q) = Store::open(outbox) else {
+                    return false;
+                };
+                routes.push((1u32 << i, c.address, c.peer.clone(), q, burst));
+            }
+        } else if let Some(route) = alternate {
+            let Ok(second) = Store::open(outbox) else {
+                return false;
+            };
+            routes.push((ALTERNATE_CONTACT, route.address, route.eid, second, 1));
+        }
+        let graph_mode = table.as_ref().is_some_and(|t| t.graph_root().is_some());
+        let mut slots = Vec::new();
+        for (contact, address, remote, queue, batch) in routes {
+            let (sender, receiver) = mpsc::sync_channel::<std::collections::VecDeque<i64>>(1);
+            let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            if graph_mode {
+                slots.push(DispatchSlot {
+                    ready: ready.clone(),
+                    sender,
+                });
+            }
+            let local = local.clone();
+
+            let key = key.clone();
+            let rolling = rolling.clone();
+            if workers
+                .start(format!("bpnode-egress-{contact}"), move |stop| {
+                    let mut redial = ContactRedial {
+                        delay,
+                        eligible_at: None,
+                    };
+                    let mut seen = 0;
+                    let mut idle = Duration::ZERO;
+                    loop {
+                        let mut scheduled = std::collections::VecDeque::new();
+                        let frame = if graph_mode {
+                            // The dispatcher owns every sender. Its exit disconnects
+                            // blocked receivers, including during partial startup.
+                            if !wait_for_worker_cycle(&stop, pacing) {
+                                break;
+                            }
+                            let Ok(mut ids) = receiver.recv() else { break };
+                            if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                                break;
+                            }
+                            let Some(seq) = ids.pop_front() else { continue };
+                            scheduled = ids;
+                            queue.reserved_send(Some(seq))
+                        } else {
+                            if !events::SEND.wait(&stop, &mut seen, pacing, idle) {
+                                break;
+                            }
+                            idle = events::RESYNC;
+                            let Some(now) = dtn_now_ms() else {
+                                continue;
+                            };
+                            let snapshot = native_routes::active();
+                            queue.reserved_eligible(now, |frame| {
+                                if let Some(t) = &snapshot {
+                                    return !DispatchClaim::held(frame)
+                                        && planned_contact(t, &queue, frame, now, key.as_deref())
+                                            == Some(contact.trailing_zeros() as usize);
+                                }
+                                alt_dest.is_some_and(|d| uses_alternate(frame, d))
+                                    == (contact == ALTERNATE_CONTACT)
+                            })
+                        };
+
+                        let result = frame.map_err(std::io::Error::other).and_then(|frame| {
+                            forward_tcpcl_route(
+                                &queue,
+                                frame,
+                                address,
+                                &local,
+                                &remote,
+                                key.as_deref(),
+                                report_node,
+                                contact,
+                                &mut redial,
+                                batch,
+                                graph_mode.then_some(&mut scheduled),
+                                rolling.as_ref(),
+                            )
+                        });
+                        let retry = result.as_ref().err().is_some_and(retry_queue_pressure);
+                        if let Err(error) = &result {
+                            if !retry {
+                                eprintln!("Rust BPNode forward: {error}");
+                            }
+                        }
+                        if graph_mode {
+                            if !resume_lane(&stop, &mut redial, &ready) {
+                                break;
+                            }
+                        } else {
+                            idle = static_delay(
+                                &queue,
+                                redial.eligible_at,
+                                idle,
+                                retry || matches!(result, Ok(true)),
+                            );
+                        }
+                    }
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+        if graph_mode {
+            let Ok(queue) = Store::open(outbox) else {
+                return false;
+            };
+            if workers
+                .start("bpnode-graph-dispatch".into(), move |stop| {
+                    let mut seen = 0;
+                    let mut idle = Duration::ZERO;
+                    while events::SEND.wait(&stop, &mut seen, pacing, idle) {
+                        idle = events::RESYNC;
+                        if let (Some(now), Some(plan)) = (dtn_now_ms(), native_routes::active()) {
+                            if let Err(err) = trace_tcpcl("queue_select", || {
+                                dispatch_graph(&queue, &plan, now, key.as_deref(), &slots, burst)
+                            }) {
+                                eprintln!("Rust BPNode graph dispatch: {err}");
+                            }
+                            idle = events::dispatch_delay(&queue, now);
+                        }
+                    }
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(feature = "stcp")]
+fn start_stream(
+    workers: &mut Workers,
+    store: Store,
+    peer: SocketAddr,
+    pacing: Duration,
+    report_node: Option<u64>,
+) -> bool {
+    #[cfg(feature = "stcp")]
+    if workers
+        .start("bpnode-egress".into(), move |stop| {
+            let mut seen = 0;
+            let mut idle = Duration::ZERO;
+            while events::SEND.wait(&stop, &mut seen, pacing, idle) {
+                let result = (|| {
+                    if let (Some(now), Some(frame)) = (
+                        dtn_now_ms(),
+                        store.reserved_frame(None).map_err(std::io::Error::other)?,
+                    ) {
+                        if discard_expired(&store, &frame, now, report_node, None)? {
+                            return Ok(false);
+                        }
+                    }
+                    if !contact_open(PRIMARY_CONTACT) {
+                        return Ok(false);
+                    }
+                    let sent = store.forward_wire_len(peer, Duration::from_secs(1))?;
+                    if let Some(bytes) = sent {
+                        count_transfer(&EGRESS_TOTALS, bytes);
+                    }
+                    Ok(sent.is_some())
+                })();
+                idle = if matches!(result, Ok(true))
+                    || result.as_ref().err().is_some_and(retry_queue_pressure)
+                {
+                    Duration::ZERO
+                } else {
+                    dtn_now_ms()
+                        .map(|now| events::dispatch_delay(&store, now))
+                        .unwrap_or(events::RESYNC)
+                };
+                note_forward(result);
+            }
+        })
+        .is_err()
+    {
+        return false;
+    }
+    true
+}
+
+pub(super) fn start() -> bool {
+    let Some(pacing) = initial_pacing() else {
+        return false;
+    };
+    let Ok(epp) = packet_mode() else { return false };
+    let Ok(engine) = configured_node("RUST_BPNODE_LTP_ENGINE_ID") else {
+        return false;
+    };
+    let table = native_routes::active();
+    match configured_peer(table.as_deref()) {
+        Ok(Some(peer)) => Plan::load(peer, pacing, epp, engine, table).is_some_and(Plan::install),
+        Ok(None) => {
+            (!epp || std::env::var_os("RUST_BPNODE_LTP_PEER_ID").is_some())
+                && engine.is_none()
+                && !transit_custody_enabled()
+        }
+        Err(()) => false,
+    }
+}
