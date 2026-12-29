@@ -10,6 +10,8 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::notifications_reach_i
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::queued_event_obeys_floor_and_stop_interrupts_it,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::released_or_already_due_retries_do_not_wake_idle_workers,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,mcdc_cfs_bpnode_app_policy,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,mission_epoch_rejects_invalid_calendar_boundaries,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::invalid_edges_never_enter_dispatch,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::mcdc_contact_graph_policy,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::tests::example_and_contact_limit,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::tests::graph_recomputes_after_downlink_loss,ok,1,1
@@ -102,8 +104,11 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mcdc_contact_decisions
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::recovers_after_downstream_disconnect_before_custody_signal,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::report_routes_use_only_known_contacts,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::withdrawn_route_retains_custody_until_a_different_contact_accepts,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,native_exchange_validates_each_reply_field,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,plain_delivery_replays_without_replacing_output,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::tests::completes_only_after_missing_parts_arrive,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_smoke.rs,cfe_library_probe_reports_success,ok,1,1
+bpsec-bplib-rust,examples/full_endpoint.rs,every_record_header_field_is_required_before_admission,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,publication_failure_drains_submitted_jobs_before_full_group_retry,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,publication_replays_and_stale_staging_links_preserve_files,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,staging_is_private_and_link_conflicts_never_replace_the_winner,ok,1,1
@@ -111,6 +116,7 @@ bpsec-bplib-rust,examples/full_endpoint.rs,sync_budget_preserves_the_full_group_
 bpsec-bplib-rust,examples/full_endpoint.rs,validates_configured_segment_before_custody,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,validates_end_record_before_custody,ok,1,1
 bpsec-bplib-rust,src/bin/lunar_node.rs,tests::bounded_lunar_injection,ok,1,1
+bpsec-bplib-rust,src/bin/lunar_node.rs,window_phase_and_period_boundaries,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bib::algorithm_policy_tests::policy_verifies_rfc_defaults_and_rejects_ambiguous_parameters,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bib::mcdc_bib_policy,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bib::tests::administrative_bib_rejects_unbound_target_flags_and_block_collisions,ok,1,1
@@ -150,10 +156,12 @@ bpsec-bplib-rust,src/lib.rs,bundle::crc_tests::crc32c_matches_check_value_and_bu
 bpsec-bplib-rust,src/lib.rs,bundle::crc_tests::large_block_crc_matches_portable_path_for_unaligned_tails,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bundle::crc_tests::legacy_primary_flag_combinations_match_bplib_reception,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bundle::mcdc_bundle_policy,ok,1,1
+bpsec-bplib-rust,src/lib.rs,contact::invalid_dispatch_preserves_service_debt,ok,1,1
 bpsec-bplib-rust,src/lib.rs,contact::tests::weighted_bytes_reservation_and_borrowing,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::mcdc_custody_policy,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::tests::aggregate_exact_scopes_and_extremes,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::tests::reads_bundle_age_from_a_clockless_custody_signal,ok,1,1
+bpsec-bplib-rust,src/lib.rs,epp::managed_channel_requires_fixed_peer_endpoints,ok,1,1
 bpsec-bplib-rust,src/lib.rs,epp::tests::boundaries,ok,1,1
 bpsec-bplib-rust,src/lib.rs,epp::tests::bounded_receive_preserves_credits_and_errors,ok,1,1
 bpsec-bplib-rust,src/lib.rs,epp::tests::fixed_headers_idle_and_protocol_selection,ok,1,1
@@ -188,6 +196,7 @@ bpsec-bplib-rust,src/lib.rs,host_custody::tests::staged_ltp_is_atomic_and_not_re
 bpsec-bplib-rust,src/lib.rs,ltp::fault_dropped_data_requests_only_missing_range,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::fault_stale_trigger_cannot_supply_missing_scope,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::fault_window_loses_one_report,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::independent_session_budget_limits,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::mcdc_receive_decisions,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::mcdc_sender_decisions,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::priority::tests::bound_bypass_under_saturation,ok,1,1
@@ -217,6 +226,7 @@ bpsec-bplib-rust,src/lib.rs,report_archive::tests::idle_report_sender_does_not_b
 bpsec-bplib-rust,src/lib.rs,report_body::tests::rejects_invalid_bodies,ok,1,1
 bpsec-bplib-rust,src/lib.rs,spp::tests::limits_and_wire_image,ok,1,1
 bpsec-bplib-rust,src/lib.rs,spp::tests::only_managed_unsegmented_packets,ok,1,1
+bpsec-bplib-rust,src/lib.rs,status::administrative_report_requires_routable_subject,ok,1,1
 bpsec-bplib-rust,src/lib.rs,status::tests::encodes_lifetime_expired_with_optional_status_time,ok,1,1
 bpsec-bplib-rust,src/lib.rs,status::tests::movement_assertions_preserve_subject_and_event_time,ok,1,1
 bpsec-bplib-rust,src/lib.rs,stcp::ion_stcp_keepalives_are_bounded_and_opt_in,ok,1,1
@@ -225,6 +235,7 @@ bpsec-bplib-rust,src/lib.rs,stcp::tests::matches_wire_format_and_round_trips,ok,
 bpsec-bplib-rust,src/lib.rs,stcp::tests::rejects_oversize_empty_and_truncated_frames,ok,1,1
 bpsec-bplib-rust,src/lib.rs,stcp::tests::reuses_receive_capacity_and_clears_partial_frames,ok,1,1
 bpsec-bplib-rust,src/lib.rs,tcpcl::mcdc_tcpcl_policy,ok,1,1
+bpsec-bplib-rust,src/lib.rs,tcpcl::negotiation_and_segmentation_boundaries,ok,1,1
 bpsec-bplib-rust,tests/bpsec_profile.rs,checks_lifetime_for_timestamped_and_age_based_bundles,ok,1,1
 bpsec-bplib-rust,tests/bpsec_profile.rs,decrypts_independently_encoded_crc_free_bcb_vector,ok,1,1
 bpsec-bplib-rust,tests/bpsec_profile.rs,opens_independent_combined_bundle,ok,1,1
@@ -329,6 +340,7 @@ bpsec-bplib-rust,tests/retention.rs,transit_uses_one_payload_at_the_page_ceiling
 bpsec-bplib-rust,tests/retention.rs,upgrade_keyless_retry_history_without_replacing_old_digests,ok,1,1
 bpsec-bplib-rust,tests/sqlite_upgrade.rs,existing_custody_database,ignored,1,1
 bpsec-bplib-rust,tests/standalone.rs,custody_cli_replays_and_drains_to_durable_sink,ok,1,1
+bpsec-bplib-rust,tests/standalone.rs,invalid_node_configuration_fails_before_service,ok,1,1
 bpsec-bplib-rust,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,combined_gcm_iv_lengths_authenticate_both_targets,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,gcm_iv_lengths_with_detached_and_appended_tags,ok,1,1
@@ -355,4 +367,5 @@ bpsec-crypto,tests/providers.rs,software::generated_keys_reject_modified_aad_cip
 bpsec-crypto,tests/providers.rs,software::load_requires_exact_size_and_handle_outlives_file,ok,1,1
 bpsec-crypto,tests/providers.rs,software::receive_iv_policy_rejects_out_of_range_lengths_before_opening,ok,1,1
 bpsec-crypto,tests/providers.rs,token_gcm_framing_and_failed_authentication,ok,1,1
+bpsec-crypto,tests/providers.rs,token_object_attribute_matrix,ok,1,1
 bpsec-crypto,tests/providers.rs,token_policy_and_verify_only_key,ok,1,1

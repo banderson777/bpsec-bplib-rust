@@ -1,74 +1,74 @@
 file,before_over_15,after_over_15,before_max,after_max,before_bodies,after_bodies,before_decisions,after_decisions,prior_review_symbols
 bpsec-kem/src/lib.rs,0,0,7,7,2,2,11,11,
-crypto/src/bpk1.rs,1,0,16,15,13,14,85,86,check_source@125=16
+crypto/src/bpk1.rs,0,0,15,15,14,14,86,86,
 crypto/src/lib.rs,0,0,8,8,20,20,38,38,
 crypto/src/pkcs11.rs,0,0,15,15,10,10,25,25,
 crypto/src/software.rs,0,0,8,8,61,61,60,60,
 cuda-gcm/build.rs,0,0,1,1,2,2,0,0,
-cuda-gcm/src/lib.rs,1,0,18,15,35,36,68,68,transform@158=18
+cuda-gcm/src/lib.rs,0,0,15,15,36,36,68,68,
 examples/batch_x25.rs,0,0,10,10,7,7,10,10,
-examples/cfs_bpnode_app.rs,7,0,52,14,256,277,557,566,RustBpNode_StartIngress@2913=52 admit_tcpcl_wire@2557=48 discard_expired@572=23 packet_mode@2239=22 receive_tcpcl_with_limit@2417=18 expire_unrouted@521=17 stage_custody_reply@2835=16
-examples/cfs_stcp_app.rs,1,0,33,15,21,24,101,101,check_task@44=33
-examples/cfs_stcp_peer.rs,1,0,17,11,1,2,16,17,main@9=17
+examples/cfs_bpnode_app.rs,0,0,14,14,277,277,566,566,
+examples/cfs_stcp_app.rs,0,0,15,15,24,24,101,101,
+examples/cfs_stcp_peer.rs,0,0,11,11,2,2,17,17,
 examples/cfs_stcp_smoke.rs,0,0,6,6,2,2,6,6,
 examples/codec_cost.rs,0,0,3,3,5,5,3,3,
-examples/full_endpoint.rs,1,0,169,15,59,81,286,307,main@98=169
-examples/gcm_cost.rs,2,0,20,13,11,15,39,43,batch_cost@74=20 main@29=16
+examples/full_endpoint.rs,0,0,15,15,81,81,307,307,
+examples/gcm_cost.rs,0,0,13,13,15,15,43,43,
 examples/host_bib.rs,0,0,2,2,1,1,1,1,
-examples/lab_bpsec.rs,1,0,28,15,1,3,27,27,main@6=28
-examples/legacy_sink_bundle.rs,1,0,18,14,2,3,17,18,main@9=18
+examples/lab_bpsec.rs,0,0,15,15,3,3,27,27,
+examples/legacy_sink_bundle.rs,0,0,14,14,3,3,18,18,
 examples/lunar_ltp_peer.rs,0,0,13,13,7,7,16,16,
-examples/mixed_cla_peer.rs,4,0,57,15,34,49,171,180,main@388=57 open@85=50 <closure>@308=19 receive@204=18
-examples/native_expiration_report.rs,2,0,32,15,12,17,89,94,verify_reception@191=32 verify_ingress@156=17
+examples/mixed_cla_peer.rs,0,0,15,15,49,49,180,180,
+examples/native_expiration_report.rs,0,0,15,15,17,17,94,94,
 examples/report_collector.rs,0,0,11,11,3,3,10,10,
-examples/spp_peer.rs,1,0,23,14,6,8,23,24,main@17=23
-examples/stcp_chain.rs,1,0,19,14,9,10,35,36,main@32=19
-examples/support/bib_exchange.rs,2,0,23,12,5,8,47,49,send@41=23 receive@92=18
-examples/support/contact_graph.rs,1,0,16,14,14,15,28,28,next@94=16
+examples/spp_peer.rs,0,0,14,14,8,8,24,24,
+examples/stcp_chain.rs,0,0,14,14,10,10,36,36,
+examples/support/bib_exchange.rs,0,0,12,12,8,8,49,49,
+examples/support/contact_graph.rs,0,0,14,14,15,15,28,28,
 examples/support/contact_radio.rs,0,0,3,3,1,1,2,2,
 examples/support/egress.rs,0,0,14,14,36,36,133,133,
-examples/support/five_node.rs,1,0,50,15,18,27,100,111,send_run@21=50
-examples/support/live_relay.rs,3,0,81,15,26,45,199,217,run_contacts@229=81 run@114=24 forward@660=23
+examples/support/five_node.rs,0,0,15,15,27,27,111,111,
+examples/support/live_relay.rs,0,0,15,15,45,45,217,217,
 examples/support/native_packet.rs,0,0,14,14,25,25,75,75,
-examples/support/native_routes.rs,1,0,36,12,53,58,66,72,parse@58=36
-examples/support/relay.rs,1,0,61,13,3,10,60,67,verify@19=61
-examples/support/secure_epp.rs,11,0,32,15,150,169,447,465,offer@668=32 validate@204=30 sender@1023=30 read@120=27 send@885=26 data_induct@1519=21 accept@1221=20 signal@1279=17 receiver@1610=17 <closure>@1103=16 <closure>@1688=16
-examples/support/spp_contacts.rs,2,0,20,15,17,20,39,40,load@67=20 parse@21=19
+examples/support/native_routes.rs,0,0,12,12,58,58,72,72,
+examples/support/relay.rs,0,0,13,13,10,10,67,67,
+examples/support/secure_epp.rs,0,0,15,15,169,169,465,465,
+examples/support/spp_contacts.rs,0,0,15,15,20,20,40,40,
 examples/support/transmission.rs,0,0,14,14,64,64,165,165,
-examples/support/video_sink.rs,1,0,29,14,18,23,64,65,admit@107=29
+examples/support/video_sink.rs,0,0,14,14,23,23,65,65,
 examples/support/worker_events.rs,0,0,7,7,10,10,13,13,
 examples/support/writer_queue.rs,0,0,5,5,8,8,4,4,
-examples/tcpcl_legacy_source.rs,2,0,29,15,5,10,50,55,main@14=29 verify_custody@87=22
+examples/tcpcl_legacy_source.rs,0,0,15,15,10,10,55,55,
 examples/tcpcl_probe.rs,0,0,15,15,3,3,14,14,
 examples/tcpcl_relay.rs,0,0,4,4,1,1,3,3,
 examples/verify_archived_report.rs,0,0,8,8,1,1,7,7,
 examples/verify_package.rs,0,0,11,11,2,2,10,10,
-examples/x25_node.rs,1,0,42,14,9,13,49,53,run@87=42
-src/bib.rs,1,0,33,15,19,22,101,103,verify_payload_bib_header@181=33
-src/bin/custody_node.rs,1,0,44,13,10,15,53,57,main@37=44
-src/bin/lunar_node.rs,2,0,35,14,8,13,71,74,serve@33=35 main@229=22
-src/bpsec.rs,3,0,57,15,70,80,274,283,parse_blocks@1014=57 rewrite_forwarding_layout@764=35 bcb_fields@397=17
-src/bundle.rs,2,0,58,14,60,67,150,156,parse_profile@455=58 validate_admin_extension@732=16
+examples/x25_node.rs,0,0,14,14,13,13,53,53,
+src/bib.rs,0,0,15,15,22,22,103,103,
+src/bin/custody_node.rs,0,0,13,13,15,15,57,57,
+src/bin/lunar_node.rs,0,0,14,14,13,13,74,74,
+src/bpsec.rs,0,0,15,15,80,80,283,283,
+src/bundle.rs,0,0,14,14,67,67,156,156,
 src/bundle/batch.rs,0,0,12,12,22,22,47,47,
-src/combined.rs,1,0,17,11,31,32,86,88,skip_lab_extensions@400=17
+src/combined.rs,0,0,11,11,32,32,88,88,
 src/connection.rs,0,0,4,4,22,22,23,23,
 src/contact.rs,0,0,6,6,6,6,6,6,
-src/custody.rs,2,0,42,13,28,35,97,101,decode_ccs_for@345=42 aggregate_acceptances@446=22
+src/custody.rs,0,0,13,13,35,35,101,101,
 src/epp.rs,0,0,14,14,20,20,58,58,
 src/flight_ingress.rs,0,0,7,7,2,2,6,6,
-src/host_custody.rs,6,0,35,15,181,196,482,497,publish_ltp_and_release_limited@1031=35 handoff_pass@2038=30 arm_group@887=29 admit_protected_offers@759=24 stage_transit_custody@1921=20 forward_window@1426=18
-src/host_custody/delivery.rs,1,0,18,14,5,6,26,27,publish@33=18
+src/host_custody.rs,0,0,15,15,196,196,497,497,
+src/host_custody/delivery.rs,0,0,14,14,6,6,27,27,
 src/host_custody/retention.rs,0,0,13,13,12,12,28,28,
 src/ltp.rs,0,0,15,15,136,136,433,433,
 src/ltp_priority.rs,0,0,13,13,1,1,12,12,
 src/memory.rs,0,0,7,7,29,29,23,23,
-src/pause.rs,1,0,28,15,23,27,52,55,load@94=28
-src/relay_store.rs,1,0,19,15,62,63,142,143,accept@124=19
-src/report_archive.rs,1,0,17,15,24,25,71,72,<closure>@108=17
-src/report_body.rs,4,0,19,15,8,12,67,70,skip@7=19 sequence@77=19 status@42=17 validate@110=16
+src/pause.rs,0,0,15,15,27,27,55,55,
+src/relay_store.rs,0,0,15,15,63,63,143,143,
+src/report_archive.rs,0,0,15,15,25,25,72,72,
+src/report_body.rs,0,0,15,15,12,12,70,70,
 src/security_profile.rs,0,0,6,6,4,4,14,14,
 src/spp.rs,0,0,3,3,4,4,5,5,
 src/status.rs,0,0,12,12,3,3,11,11,
 src/stcp.rs,0,0,7,7,7,7,17,17,
-src/tcpcl.rs,3,0,29,15,40,45,130,134,read_segment@571=29 send_segments@415=21 transfer_prefix@171=16
+src/tcpcl.rs,0,0,15,15,45,45,134,134,
 src/tcpcl_tls.rs,0,0,15,15,8,8,36,36,

@@ -1,6 +1,6 @@
 key,path,scope,limits
 MAP,matrix.csv,Draft project requirements mapping,"No applicability, delegation or approvals"
-TRACE,traces.csv,"Selected behavior, implementation and named test links",Proposed engineering allocations pending independent mission review
+TRACE,traces.csv,"Each named test with outcome and implementation link",Proposed engineering allocations pending independent mission review
 BASE,baseline.json,"Source version, archive hash and environment","No release approval, tool accreditation or configuration audit"
 CHANGE,changes.csv,Version history of the evaluated source tree,"No contract, change board, review or disposition records"
 LOCK,dependencies.csv,Cargo metadata package graph inventory,"No project reuse analysis, platform libraries or supplier acceptance"
@@ -22,8 +22,10 @@ ALLOC,allocations.csv,Parent and design and hazard candidates,No approved hazard
 NC,findings.csv,Linked engineering observations,Not a complete project defect register
 MCDC,mcdc.csv,Independent input effects for 27 pure decision functions,No component-wide credit or approved safety scope
 VECTORS,mcdc_vectors.csv,480 measured Rust decision vectors,Exhaustive only for three to six input predicates in the declared scope
-CLI,source/tests/standalone.rs,Two executable loopback transfers and restart checks,Externally terminated services do not flush LLVM counters
+CLI,source/tests/standalone.rs,Two executable loopback transfers and restart checks,Service coverage requires continuous LLVM profiles
 EXTRA,extra.sha256,Isolated feature build and standalone STCP test logs,Build checks exclude deployment hardware
 FAULT,faults.csv,Three serial passes per injected fault,Loopback UDP and temporary SQLite stores only
 DELTA,comparison.csv,Previous and current source complexity by file,Counts nested bodies separately and does not model dynamic paths
 ENDPOINT,endpoint.csv,Encrypted full_endpoint source and sink executions,Provisioned ephemeral keys with serial and pipelined STCP on loopback
+PATHS,decisions.csv,Per-expression evaluation paths and condition pairs,Source instrumentation on host with unallocated safety scope
+PROBE,decision.sha256,Probe run and five-node application trace digests,Private raw files and schedule-dependent observations

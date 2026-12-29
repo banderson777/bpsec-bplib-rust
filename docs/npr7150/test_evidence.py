@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import mcdc
+import decisions
 import verify
 from measure import ranges, lcov
 from pathlib import Path
@@ -40,6 +41,23 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(width=width), self.assertRaisesRegex(ValueError, 'width'):
                 mcdc.evaluate([dict(row, inputs='0'+row['inputs'])], {})
 
+    def test_evaluated_conditions_only(self):
+        self.assertEqual(decisions.witnesses('&x|xx', {'0--','100','101','11-'}),
+                         {0:('0--','101'),1:('100','11-'),2:('100','101')})
+        self.assertEqual(decisions.witnesses('|&xx&xx', {'1010','0-11'}), {})
+        self.assertEqual(decisions.evaluate('|&xx!x','0-0'), 1)
+
+    def test_reject_impossible_paths(self):
+        for vector in ('-1','00','1-', '01', '11-', '1?'):
+            with self.subTest(vector=vector), self.assertRaises(ValueError):
+                decisions.evaluate('&xx',vector)
+
+    def test_reject_fabricated_events(self):
+        site = dict(zip(decisions.HEADER, ('0','src/x.rs','1','1','0','4','if','&xx')))
+        for event in ((0, 0, 0), (1, 1, 0), (0, 10, 0), (0, 26, 1), (0, 3, 0)):
+            with self.subTest(event=event), self.assertRaises(ValueError):
+                decisions.render([site],[event],{'src/x.rs':b'a&&b'})
+
     def test_shared_module_paths(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -63,6 +81,10 @@ class EvidenceTests(unittest.TestCase):
             ('traces','parent_requirement','unallocated'),
             ('traces','hazard_links','unreviewed'),
             ('traces','SWE_links','SWE-999'),
+            ('traces','result','ignored'),
+            ('decisions','shape','|xx'),
+            ('decisions','paths','0=0'),
+            ('decisions','witnesses','1:1/1'),
             ('traces','name','no_such_test'),
             ('traces','test_source','src/lib.rs:1'),
             ('traces','behavior',''),

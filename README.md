@@ -15,7 +15,7 @@ attribution notices. See [NOTICE](NOTICE) for credits. The software is provided
 The AI disclaimer applies to this project's original work. NASA and other
 third-party components retain their own authorship, licenses and notices.
 
-[Review NPR 7150.2D evidence, line coverage, scoped MC/DC, complexity and traceability](docs/npr7150/README.md).
+[Review NPR 7150.2D evidence, line coverage, decision witnesses, complexity and the test trace map](docs/npr7150/README.md).
 On a provisioned AlmaLinux host, run `bash docs/npr7150/qualify.sh /var/tmp/rust-next`
 from a fresh checkout to produce new measurements in a separate directory.
 The [fault tests](docs/npr7150/README.md#automated-interruption-and-storage-tests)
@@ -24,6 +24,10 @@ and recovery. The qualification driver also runs each case three times in isolat
 The [complexity comparison](docs/npr7150/comparison.csv) records the prior
 findings and current scores by file. The [MC/DC ledger](docs/npr7150/mcdc.csv)
 links each selected condition to two measured inputs and opposite outcomes.
+The [decision summary](docs/npr7150/decision_summary.csv) shows independent
+effects and unresolved conditions by source file. The [site ledger](docs/npr7150/decisions.csv)
+records evaluated paths, including skipped operands. The [trace index](docs/npr7150/traces.csv)
+links each test to its result, source and proposed engineering objective.
 The Class A/B views are engineering review aids. Mission approval remains open.
 
 `bpsec-bplib-rust` is a Rust implementation of selected Bundle Protocol
