@@ -1,26 +1,37 @@
 trace,target,procedure,events,candidate_sites,independent_conditions,site_operands
-T370,src/lib.rs,ltp::assurance::report_scope_and_identity_before_merge,62,31,30,1621.1 1623.1 1630.1 1634.1 1634.2 1634.3 1634.4 1635.1 1635.2 1635.3 1635.4 1636.2 1638.1 1640.1 1640.2 1643.1 1645.1 1645.2 1646.1 1646.2 1647.1 1648.1 1649.1 1650.1 1651.1 1652.1 1653.1 1654.1 1658.1 1658.2
-T371,src/lib.rs,ltp::assurance::split_report_retries_only_the_outstanding_part,46,28,18,1621.1 1721.1 1721.2 1723.1 1723.2 1725.1 1726.1 1733.1 1734.1 1735.1 1735.2 1736.1 1738.1 1758.2 1759.1 1761.1 1762.1 1764.1
-T372,src/lib.rs,ltp::assurance::replay_and_repair_keep_the_original_extent,36,22,14,1621.1 1765.1 1765.2 1765.3 1765.5 1766.1 1767.1 1768.1 1769.1 1769.2 1770.1 1770.2 1771.1 1772.1
-T373,src/lib.rs,ltp::assurance::cancellation_expiry_retains_only_admitted_sessions,22,13,9,1617.1 1621.1 1783.1 1800.1 1802.1 1803.1 1804.1 1819.1 1819.2
-T374,src/lib.rs,ltp::assurance::service_four_queue_respects_pause_and_ack_boundary,36,29,7,1621.1 1703.1 1704.1 1784.1 1806.2 1808.2 1825.1
-T375,src/lib.rs,ltp::assurance::control_framing_and_authorized_peer,40,29,11,1621.1 1624.1 1630.1 1741.2 1742.1 1782.1 1782.2 1812.1 1812.2 1814.1 1815.1
-T376,src/lib.rs,ltp::assurance::outduct_bounds_and_peer_cancellation,34,25,9,1621.1 1630.1 1669.1 1669.2 1674.1 1674.2 1689.1 1690.1 1691.1
-T377,examples/cfs_bpnode_app.rs,assurance::mission_limits_and_admission,176,35,16,50.1 54.1 54.2 55.1 56.1 57.1 87.1 88.1 89.2 91.1 92.1 1319.1 1320.1 1321.1 1322.1 1474.1
-T378,examples/cfs_bpnode_app.rs,assurance::incompatible_ingress_settings,129,46,16,60.1 96.1 96.2 125.1 126.1 188.1 240.1 240.2 240.3 241.2 241.4 242.1 245.1 258.1 273.1 1319.1
-T379,examples/cfs_bpnode_app.rs,assurance::custody_route_ownership,51,25,10,109.1 109.2 112.1 114.1 122.1 122.2 123.1 123.2 123.3 124.1
-T380,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::profile_roles_and_neighbors,90,9,19,119.1 119.2 799.1 803.1 803.2 804.1 804.2 804.3 806.1 806.2 806.3 806.4 808.1 809.1 809.2 809.3 809.4 810.1 810.2
-T381,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::packet_channel_configuration,137,23,16,798.1 798.2 798.3 798.4 802.1 802.2 818.2 818.3 819.1 819.2 819.3 819.4 825.1 825.2 826.1 826.2
-T382,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::application_pair_and_reporting_rules,10,1,7,811.1 811.2 811.3 811.4 811.5 811.6 811.8
-T383,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::protected_group_admission_is_atomic,118,63,15,842.2 842.3 843.1 844.1 845.2 846.1 847.2 847.3 848.2 848.3 849.1 849.2 1319.1 1320.1 1321.1
-T384,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::signed_ltp_chain,4429,563,114,57.2 146.1 178.1 192.1 261.1 601.1 602.1 605.2 606.1 607.1 609.1 609.2 611.1 612.1 613.1 812.1 812.2 812.3 815.1 816.1 817.1 820.1 821.1 822.1 824.1 827.1 830.1 834.2 839.1 840.1 841.1 851.1 865.1 872.1 884.1 885.1 886.1 889.1 892.1 893.2 896.1 897.1 904.1 905.1 906.1 918.1 919.1 921.1 924.1 926.1 928.1 929.1 932.1 937.1 938.2 940.1 940.2 942.1 949.2 950.2 1068.1 1069.1 1070.1 1070.2 1079.1 1159.1 1262.1 1274.1 1294.1 1304.1 1315.1 1317.1 1319.1 1320.1 1321.1 1322.1 1324.1 1326.1 1329.2 1332.1 1388.3 1470.1 1484.1 1485.1 1491.1 1505.1 1506.1 1535.1 1556.1 1579.1 1580.1 1616.1 1617.1 1620.1 1621.1 1623.1 1629.1 1630.1 1660.1 1707.1 1709.1 1710.2 1744.1 1757.1 1777.1 1778.1 1794.1 1799.1 1800.1 1809.1 1813.1 1816.1 1836.1 1836.2
-T385,examples/full_endpoint.rs,assurance::bind_opened_payload_to_authenticated_envelope,36,26,10,303.2 343.1 343.2 343.3 343.4 343.5 344.1 345.1 1319.1 1320.1
-T386,examples/full_endpoint.rs,assurance::no_partial_commit_on_early_eof_or_conflict,15,10,5,346.1 346.2 347.1 347.2 1479.1
-T387,examples/full_endpoint.rs,assurance::synchronization_limits_and_conflicting_publication,31,21,7,367.1 369.1 372.1 379.1 380.1 385.1 386.1
-T388,examples/full_endpoint.rs,assurance::receipt_and_session_consistency,8,4,4,303.2 403.1 403.2 403.3
-T389,examples/full_endpoint.rs,assurance::truncated_transport_identity_has_no_admission,12,10,2,350.1 1964.1
-T390,src/lib.rs,connection::local_frame_limits_preserve_connection,15,9,6,1376.1 1376.2 1377.1 1377.2 1379.1 1964.1
-T391,src/lib.rs,host_custody::invalid_offer_parameters_leave_custody_untouched,19,13,3,1469.2 1597.1 1597.2
-T392,src/lib.rs,custody::disposition_and_signal_boundaries,78,59,17,1319.1 1320.1 1392.1 1393.1 1394.1 1395.1 1396.1 1398.1 1399.1 1403.1 1404.1 1405.1 1406.1 1417.1 1420.1 1421.1 1433.1
-T393,src/lib.rs,pause::lease_settings_and_control_freshness,53,31,21,1319.1 1320.1 1321.1 1846.1 1848.1 1850.1 1851.1 1852.1 1853.1 1859.1 1859.2 1859.3 1859.4 1859.5 1859.6 1860.1 1860.2 1860.3 1861.1 1861.2 1861.3
-ENDPOINT,full_endpoint,serial + pipeline + pq-restart,1186,216,57,302.1 304.1 307.1 308.1 308.2 309.1 309.2 310.1 314.1 316.1 318.1 319.1 320.1 321.1 322.1 323.1 324.1 328.1 328.2 328.3 330.1 333.1 333.2 335.1 336.1 336.3 352.1 372.1 373.2 376.1 387.1 389.1 399.1 400.1 408.1 408.2 409.1 409.2 1159.1 1308.1 1317.1 1319.1 1320.1 1321.1 1322.1 1340.1 1479.1 1539.1 1540.1 1542.1 1544.1 1546.2 1548.1 1549.1 1836.1 1836.2 1964.1
+T394,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+T395,examples/cfs_bpnode_app.rs,recovery::contact_deadlines_and_busy_reader,10,5,5,130.1 144.1 145.1 178.1 179.1
+T396,examples/cfs_bpnode_app.rs,recovery::rejected_settings_precede_worker_start,16,11,1,240.2
+T397,examples/cfs_bpnode_app.rs,recovery::expiry_requires_authorized_inbound_pair,47,42,4,80.1 1319.1 1320.1 1321.1
+T398,examples/cfs_bpnode_app.rs,recovery::local_acceptance_and_return_policy,397,116,15,219.1 221.1 222.2 222.3 224.1 224.5 226.1 1274.1 1304.1 1317.1 1319.1 1320.1 1321.1 1326.1 1329.2
+T399,examples/cfs_bpnode_app.rs,recovery::stalled_dispatch_retains_ownership,117,105,12,164.1 170.1 171.1 565.1 568.1 573.1 756.1 1293.2 1312.1 1315.1 1319.1 1320.1
+T400,src/lib.rs,ltp::recovery::cancellation_gates_and_unrelated_acknowledgments,26,18,8,1621.1 1630.1 1663.1 1664.1 1666.1 1667.1 1670.1 1671.1
+T401,src/lib.rs,ltp::recovery::split_window_and_session_scoped_cancellation,54,44,10,1621.1 1623.1 1629.1 1630.1 1659.1 1674.2 1679.1 1683.1 1683.2 1684.1
+T402,src/lib.rs,ltp::recovery::serial_repair_offsets_and_shutdown,29,20,9,1621.1 1629.1 1630.1 1674.2 1707.1 1709.1 1710.1 1710.2 1712.1
+T403,src/lib.rs,ltp::recovery::incomplete_checkpoint_and_report_exhaustion,55,41,11,1621.1 1725.1 1729.1 1730.1 1731.1 1733.1 1734.1 1735.1 1777.1 1781.1 1800.1
+T404,src/lib.rs,ltp::recovery::conflict_and_repair_identity,52,39,10,1621.1 1630.1 1726.1 1728.2 1765.4 1765.7 1767.1 1774.1 1776.2 1784.1
+T405,src/lib.rs,ltp::recovery::service_selection_and_aggregate_boundaries,35,25,7,1616.1 1617.1 1620.1 1621.1 1696.1 1697.1 1699.1
+T406,src/lib.rs,ltp::recovery::traffic_marks_are_scoped_to_owner,15,10,5,1611.1 1612.1 1613.1 1615.1 1621.1
+T407,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::release_slot_cannot_change_owner_or_destination,3,2,0,
+T408,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::failed_prefix_leaves_no_dispatch_authority,113,96,14,61.1 88.1 92.1 811.2 856.1 857.1 858.1 871.1 1319.1 1320.1 1321.1 1329.2 1484.1 1535.1
+T409,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::closed_contact_recovers_pinned_tail,245,221,22,92.1 146.1 873.1 876.1 880.2 1159.1 1262.1 1274.1 1294.1 1304.1 1315.1 1317.1 1319.1 1320.1 1321.1 1326.1 1329.2 1484.1 1505.1 1506.1 1535.1 1555.1
+T410,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::role_and_aggregation_limits_before_launch,58,27,4,799.1 883.1 1471.1 1472.2
+T411,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::single_session_chain,4112,553,108,57.2 146.1 178.1 192.1 261.1 601.1 602.1 605.2 606.1 607.1 609.1 609.2 611.1 612.1 613.1 812.1 812.2 812.3 815.1 816.1 817.1 820.1 821.1 822.1 824.1 827.1 830.1 834.2 839.1 840.1 841.1 851.1 872.1 884.1 885.1 886.1 889.1 892.1 893.2 896.1 897.1 904.1 905.1 906.1 918.1 919.1 921.1 928.1 929.1 937.1 938.2 940.1 940.2 942.1 949.2 950.2 1068.1 1069.1 1070.1 1070.2 1079.1 1159.1 1262.1 1274.1 1294.1 1304.1 1315.1 1317.1 1319.1 1320.1 1321.1 1322.1 1324.1 1326.1 1329.2 1332.1 1388.3 1470.1 1485.1 1491.1 1505.1 1506.1 1535.1 1579.1 1580.1 1616.1 1617.1 1620.1 1621.1 1623.1 1629.1 1630.1 1660.1 1707.1 1709.1 1710.2 1744.1 1757.1 1777.1 1778.1 1794.1 1799.1 1800.1 1809.1 1813.1 1816.1 1836.1 1836.2
+T412,examples/full_endpoint.rs,recovery::resume_requires_exact_control_and_contiguous_ids,26,16,10,304.1 305.1 305.2 306.1 306.2 306.3 1319.1 1320.1 1321.1 1322.1
+T413,examples/full_endpoint.rs,recovery::control_envelope_binding_before_install,48,40,8,388.1 391.1 391.2 391.3 1319.1 1320.1 1321.1 1964.1
+T414,examples/full_endpoint.rs,recovery::source_rejects_wrong_session_before_enqueue,23,17,6,303.2 331.1 332.2 1319.1 1320.1 1322.1
+T415,examples/full_endpoint.rs,recovery::conflicting_receipt_preserves_first_frame,10,8,2,1479.1 1480.1
+T416,examples/full_endpoint.rs,recovery::stager_terminates_on_peer_loss_or_inconsistent_group,133,42,6,374.1 375.1 375.2 375.3 1319.1 1320.1
+STOP-2,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-3,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-4,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-5,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-6,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-7,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-8,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-9,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+STOP-10,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,178.1 250.1 255.1
+WINDOW-1,full_endpoint,sixteen queued transfers and EOF,256,159,24,302.1 310.1 319.1 321.1 328.1 328.2 330.1 353.1 399.1 1159.1 1319.1 1320.1 1321.1 1322.1 1542.1 1544.1 1546.2 1548.1 1549.1 1550.1 1556.1 1836.1 1836.2 1964.1
+WINDOW-2,full_endpoint,sixteen queued transfers and EOF,256,159,24,302.1 310.1 319.1 321.1 328.1 328.2 330.1 353.1 399.1 1159.1 1319.1 1320.1 1321.1 1322.1 1542.1 1544.1 1546.2 1548.1 1549.1 1550.1 1556.1 1836.1 1836.2 1964.1
+WINDOW-3,full_endpoint,sixteen queued transfers and EOF,256,159,24,302.1 310.1 319.1 321.1 328.1 328.2 330.1 353.1 399.1 1159.1 1319.1 1320.1 1321.1 1322.1 1542.1 1544.1 1546.2 1548.1 1549.1 1550.1 1556.1 1836.1 1836.2 1964.1
+ENDPOINT,full_endpoint,serial + pipeline + pq-restart + ack-reset,1612,221,65,302.1 304.1 307.1 308.1 308.2 309.1 309.2 310.1 314.1 316.1 318.1 319.1 320.1 321.1 322.1 323.1 324.1 328.1 328.2 328.3 330.1 333.1 333.2 334.1 335.1 336.1 336.2 336.3 340.1 352.1 368.1 372.1 373.2 376.1 380.1 382.1 383.1 387.1 389.1 399.1 400.1 408.1 408.2 409.1 409.2 1159.1 1308.1 1317.1 1319.1 1320.1 1321.1 1322.1 1340.1 1378.1 1479.1 1539.1 1540.1 1542.1 1544.1 1546.2 1548.1 1549.1 1836.1 1836.2 1964.1

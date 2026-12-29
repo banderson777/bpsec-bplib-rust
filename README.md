@@ -28,8 +28,10 @@ The [decision summary](docs/npr7150/decision_summary.csv) shows independent
 effects and unresolved conditions by source file. The [site ledger](docs/npr7150/decisions.csv)
 records evaluated paths, including skipped operands. The [trace index](docs/npr7150/traces.csv)
 links each test to its result, source and proposed engineering objective.
-Compare [condition gains and losses](docs/npr7150/condition_delta.csv)
-and [the individual replays](docs/npr7150/isolated.csv) for the 24 newest tests.
+Review [the 280 original priority gaps](docs/npr7150/priority.csv),
+[all condition gains and losses](docs/npr7150/condition_delta.csv) and
+[the individual replays](docs/npr7150/isolated.csv) for the 23 newest tests.
+The replay includes ten shutdown trials and a lost-ACK endpoint transfer.
 The Class A/B views are engineering review aids. Mission approval remains open.
 
 `bpsec-bplib-rust` is a Rust implementation of selected Bundle Protocol

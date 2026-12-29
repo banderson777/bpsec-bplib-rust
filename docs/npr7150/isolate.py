@@ -16,16 +16,20 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in range(370,394)]
+    ids = [f'T{i}' for i in range(394,417)]
     items = {r['id']:r for r in traces}
-    return [(key,items[key]['target'],items[key]['name']) for key in ids] + [
-        ('ENDPOINT','full_endpoint','serial + pipeline + pq-restart')]
+    selected = [(key,items[key]['target'],items[key]['name']) for key in ids]
+    stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
+    return selected + [(f'STOP-{i}',*stop[1:]) for i in range(2,11)] + [
+        *[(f'WINDOW-{i}','full_endpoint','sixteen queued transfers and EOF') for i in range(1,4)],
+        ('ENDPOINT','full_endpoint','serial + pipeline + pq-restart + ack-reset')]
 
 
 def summarize(sites, traces, events):
     """Recheck isolated observations independently of pooled witness selection."""
     counts = {}
     seen = {}
+    exits = {}
     for key, index, bits, outcome in events:
         i, bits = int(index), int(bits)
         check(0 <= i < len(sites) and bits >= 0, 'unknown isolated observation')
@@ -34,6 +38,8 @@ def summarize(sites, traces, events):
         check(n and not bits >> (2*n), 'invalid isolated vector size')
         v = ''.join('-01?'[(bits >> (2*j)) & 3] for j in range(n))
         check(evaluate(shape,v)==int(outcome), 'isolated result')
+        if i == 251 and v == '0' and outcome == '1':
+            exits[key] = exits.get(key,0) + 1
         seen.setdefault(key,{}).setdefault(i,set()).add(v)
         counts[key] = counts.get(key,0)+1
     out = io.StringIO()
@@ -42,9 +48,18 @@ def summarize(sites, traces, events):
     expected = cases(traces)
     check(set(seen)=={case[0] for case in expected}, 'isolated case inventory')
     for key,target,name in expected:
+        if name == 'recovery::ingress_shutdown_and_rebind':
+            # Each of two generations has two workers. Each branch exits its loop.
+            check(sites[251]['file'] == 'examples/cfs_bpnode_app.rs' and
+                  sites[251]['line'] == '3142' and sites[251]['shape'] == '!x' and
+                  exits.get(key,0) >= 4, 'missing listener shutdown observation')
         candidate = [i for i in sorted(seen[key]) if sites[i]['scope']=='candidate']
         pairs = [f'{i}.{j+1}' for i in candidate
                  for j in sorted(witnesses(sites[i]['shape'],seen[key][i]))]
+        if key.startswith('WINDOW-'):
+            check(sites[353]['file'] == 'examples/full_endpoint.rs' and
+                  sites[353]['line'] == '706' and '353.1' in pairs,
+                  'missing receive window boundary')
         writer.writerow([key,target,name,counts[key],len(candidate),len(pairs),' '.join(pairs)])
     return out.getvalue()
 
@@ -81,6 +96,8 @@ def run(out):
         for key,target,name in cases(traces):
             if key == 'ENDPOINT':
                 command = [sys.executable,str(ROOT/'endpoint.py'),app,str(work/'endpoint.csv')]
+            elif key.startswith('WINDOW-'):
+                command = [sys.executable,str(ROOT/'window.py'),app]
             else:
                 command = [targets[target],'--exact',name,'--test-threads=1']
             log = work/(key+'.log')
@@ -89,6 +106,8 @@ def run(out):
                                check=True,timeout=150)
             if key == 'ENDPOINT':
                 check((work/'endpoint.csv').read_bytes()==(out/'summary/endpoint.csv').read_bytes(),key)
+            elif key.startswith('WINDOW-'):
+                check('Verified full receive window and EOF' in log.read_text(),key)
             else:
                 check('test result: ok. 1 passed; 0 failed; 0 ignored;' in log.read_text(),key)
             # All subprocesses for this case have stopped before reading its suffix.

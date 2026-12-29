@@ -26,8 +26,8 @@ FILES = """README.md baseline.json matrix.csv roles.csv traces.csv records.csv c
 dependencies.csv runs.csv tests.csv clippy.csv routes.csv mtls.txt toolchain.txt
 collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py mcdc.py mcdc.csv mcdc_vectors.csv
 complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.csv coverage.csv
-instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 faults.py faults.csv comparison.py comparison.csv endpoint.py endpoint.csv apps.sh probe.sh decisions.py decisions.csv
-condition_delta.py condition_delta.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
+instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 repeat_cli.sh cli-repeats.sha256 faults.py faults.csv comparison.py comparison.csv endpoint.py endpoint.csv apps.sh probe.sh decisions.py decisions.csv
+condition_delta.py condition_delta.csv priority.csv window.py isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
 
 
 def require(valid, detail):
@@ -115,7 +115,7 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 394 and len(observed) == 389 and
+    require(len(tests) == 417 and len(observed) == 412 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
@@ -125,7 +125,7 @@ def verify(args):
     inventory = {test_key(t):t['result'] for t in tests}
     require(len(traces)==len({r['id'] for r in traces})==len(tests)
             and {test_key(r):r['result'] for r in traces}==inventory
-            and len(prior_tests)==370 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
+            and len(prior_tests)==394 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
             'full trace inventory and outcome consistency')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
@@ -153,7 +153,7 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','394','5'),('test2.log','394','5'),('doc.log','3','0'),
+            [('test1.log','417','5'),('test2.log','417','5'),('doc.log','3','0'),
              ('minimal.log','42','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -161,7 +161,7 @@ def verify(args):
     findings = rows('findings.csv')
     defects = {r['id'] for r in findings}
     commits = {r['commit'][:7] for r in rows('changes.csv')}
-    require(len(parents) == len(allocations) == 11 and len(findings) == len(defects) == 4 and
+    require(len(parents) == len(allocations) == 11 and len(findings) == len(defects) == 5 and
             all(r['change'] in commits for r in findings), 'broken allocation or finding')
     coverage = rows('coverage.csv')
     covered = {r['file']: int(r['covered']) for r in coverage}
@@ -185,9 +185,13 @@ def verify(args):
              if re.fullmatch(r'[a-f0-9]{64}  [a-z0-9.-]+',line)] ==
             ['check-stcp.log','check-tcpcl.log','check-epp.log','check-ltp.log','standalone-plain.log'],
             'missing extra run')
+    repeat_logs = bundle['cli-repeats.sha256'].decode().splitlines()
+    require(len(repeat_logs) == 10 and all(
+        re.fullmatch(r'[0-9a-f]{64}  cli-repeats/pass' + str(i) + r'\.log', line)
+        for i,line in enumerate(repeat_logs,1)), 'standalone CLI repetitions')
     require(rows('endpoint.csv') == [
         dict(mode=mode, records='18', bytes_each='4096', payload_bytes='73728',
-             receipts='18', eof='1', result='ok') for mode in ('serial','pipeline','pq-restart')],
+             receipts='18', eof='1', result='ok') for mode in ('serial','pipeline','pq-restart','ack-reset')],
             'missing full endpoint delivery')
     sites = rows('decisions.csv')
     expected_logs = ['probe.log','sites.csv','observations.log','chain.csv',
@@ -216,13 +220,17 @@ def verify(args):
             list(csv.DictReader(io.StringIO(delta)))==rows('condition_delta.csv'),
             'condition movement')
     moved = rows('condition_delta.csv')
-    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==1256,
+    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==953,
             'candidate baseline')
     events = csv.reader(io.StringIO(gzip.decompress(bundle['isolated.gz']).decode('ascii')))
     replay = isolate.summarize(sites,traces,events)
     require(replay.encode()==bundle['isolated.csv'] and
             list(csv.DictReader(io.StringIO(replay)))==rows('isolated.csv'),
             'isolated case summaries')
+    priority = condition_delta.priority(moved,rows('isolated.csv'))
+    require(priority.encode()==bundle['priority.csv'] and
+            list(csv.DictReader(io.StringIO(priority)))==rows('priority.csv'),
+            'priority condition evidence')
     scores = rows('complexity.csv')
     require(len(scores) == 2122 and max(int(r['score']) for r in scores) == 15,
             'complexity inventory')

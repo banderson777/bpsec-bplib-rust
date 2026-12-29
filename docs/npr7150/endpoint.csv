@@ -2,3 +2,4 @@ mode,records,bytes_each,payload_bytes,receipts,eof,result
 serial,18,4096,73728,18,1,ok
 pipeline,18,4096,73728,18,1,ok
 pq-restart,18,4096,73728,18,1,ok
+ack-reset,18,4096,73728,18,1,ok

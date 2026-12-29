@@ -1,4 +1,7 @@
 commit,author_date,subject
+7167254ff002e9fffe595b1465cad09b06b52f65,2026-12-29T18:26:53-05:00,Read pending CLI frames in one snapshot during concurrent custody drain
+4479c9d83457b573ec60b7f42e75907ef2d3824f,2026-12-29T18:23:50-05:00,"Exercise deterministic listener shutdown, LTP recovery and signed custody and STCP restart boundaries"
+ed629d448b6d7e2f45493944cad65cdbc48fdb0b,2026-12-29T17:44:55-05:00,"Publish matched condition changes, isolated witnesses and AlmaLinux qualification for 21da298"
 21da2986b9ed7384d94f1ac323aad31ac47ca8b5,2026-12-29T17:36:36-05:00,"Exercise flight decisions in cFS ingress, protected LTP and EPP, authenticated restart and custody"
 1ed0abcee5aba9387b77462645cf19293391d230,2026-12-29T16:22:18-05:00,Trace every named Rust test and publish verified AlmaLinux decision and continuous profile evidence
 7d9a853473d681750d5faadb3700814aa0350fe2,2026-12-29T16:13:15-05:00,Measure Rust short-circuit decisions and exercise flight policy boundaries and supervised applications
@@ -16,6 +19,3 @@ e5d4126a1e50d6650fe7f38b752863328634c7e8,2026-12-29T13:37:05-05:00,Automate Alma
 1e735c3ca138ddd95047a81cf7875c0d6c9a61d3,2026-12-29T13:22:47-05:00,Resolve LTP and endpoint Clippy findings without suppressions
 9d453cc9440e4c548a738964a79b5842f1d6583d,2026-12-29T13:20:27-05:00,Map NPR 7150.2D requirements to the Rust baseline and package reproducible AlmaLinux evidence
 e9ff774c3ee01f8f6074dc06fd36b5d21d9d71cf,2026-12-29T08:59:48-05:00,"Correct LTP checkpoint, report and cancel handling, support BP service 4 and retain SPP counts per APID"
-b9af18a919aeddf19a8446d776de1180e9146ee7,2026-12-28T12:50:08-05:00,Share FIFO SQLite writer turns across TCPCL transit workers and inbox retirement
-c2cff0bfe8e5f243537a4a02ca88a97defe119e4,2026-12-28T12:14:09-05:00,Keep rolling TCPCL relays connected across bounded SQLite contention
-aa7f85093eb833892415eb2224fb265c5591a84e,2026-12-27T23:35:25-05:00,Bind cFE SPP packet contacts and sign ION-compatible custody replies

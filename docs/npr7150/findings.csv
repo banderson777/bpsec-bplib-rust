@@ -3,3 +3,4 @@ NC-01,LTP checkpoint and report and cancel progression,e9ff774,Regression eviden
 NC-02,SPP APID sequence continuity on reopen,e9ff774,Regression evidence pending independent review
 NC-03,Parallel EPP workers interleaved pass events in the evidence log,6e6931b,Separate checked child results pending independent review
 NC-04,Stale report serial could contribute a scope to the next LTP repair cycle,bb038fd,Regression evidence pending independent review
+NC-05,CLI monitor fetched a frame after a concurrent custody release,7167254,Single snapshot and repeat runs pending independent review

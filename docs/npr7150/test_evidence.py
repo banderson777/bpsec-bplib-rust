@@ -77,6 +77,22 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'isolated case inventory'):
             isolate.summarize([],verify.rows('traces.csv'),[])
 
+    def test_shutdown_needs_four_exits(self):
+        sites = verify.rows('decisions.csv')
+        traces = verify.rows('traces.csv')
+        observations = [(key, '251', '1', '1') for key,_,_ in isolate.cases(traces)]
+        with self.assertRaisesRegex(ValueError,'listener shutdown'):
+            isolate.summarize(sites,traces,observations)
+
+    def test_window_requires_both_outcomes(self):
+        sites = verify.rows('decisions.csv')
+        traces = verify.rows('traces.csv')
+        observations = [(key, '251', '1', '1') for key,_,_ in isolate.cases(traces)
+                        for _ in range(4)]
+        observations.append(('WINDOW-1', '353', '2', '1'))
+        with self.assertRaisesRegex(ValueError,'receive window boundary'):
+            isolate.summarize(sites,traces,observations)
+
     def test_shared_module_paths(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -101,6 +117,7 @@ class EvidenceTests(unittest.TestCase):
             ('traces','hazard_links','unreviewed'),
             ('traces','SWE_links','SWE-999'),
             ('traces','result','ignored'),
+            ('priority','change','incorrect'),
             ('condition_delta','change','fabricated'),
             ('isolated','trace','absent'),
             ('decisions','shape','|xx'),

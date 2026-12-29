@@ -11,14 +11,15 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar 21da2986b9ed7384d94f1ac323aad31ac47ca8b5 >"$out/source.tar"
+    git -C "../.." archive --format=tar 7167254ff002e9fffe595b1465cad09b06b52f65 >"$out/source.tar"
 fi
 cd "$out"
-echo '00e8d0f924c8e5db4ba7899193e16b8b7f8c69908166fb5a6e1fb360a9d91954  source.tar' | sha256sum -c -
+echo 'f7c357d2f7f1e941deaef4b1e8b8ffd54f05d5c1bdfe163f33cc45680f097257  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
 bash "$here/qualify.sh" "$out"
+bash "$here/repeat_cli.sh" "$out"
 for file in tests.csv dependencies.csv clippy.csv complexity.csv mcdc.csv mcdc_vectors.csv endpoint.csv; do
     diff -u "$here/$file" "$out/summary/$file"
 done

@@ -26,8 +26,10 @@ CLI,source/tests/standalone.rs,Two executable loopback transfers and restart che
 EXTRA,extra.sha256,Isolated feature build and standalone STCP test logs,Build checks exclude deployment hardware
 FAULT,faults.csv,Three serial passes per injected fault,Loopback UDP and temporary SQLite stores only
 DELTA,comparison.csv,Previous and current source complexity by file,Counts nested bodies separately and does not model dynamic paths
-ENDPOINT,endpoint.csv,Encrypted full_endpoint source and sink executions,Pre-provisioned serial and pipeline plus post-quantum restart on loopback
+ENDPOINT,endpoint.csv,Encrypted full_endpoint source and sink executions,Pre-provisioned serial and pipeline plus ACK loss and post-quantum restart on loopback
 PATHS,decisions.csv,Per-expression evaluation paths and condition pairs,Source instrumentation on host with unallocated safety scope
 PROBE,decision.sha256,Probe run and five-node application trace digests,Private raw files and schedule-dependent observations
 PAIRS,condition_delta.csv,Matched candidate condition pairs by expression and operand,Only identical source expressions compared
-ISOLATED,isolated.csv,Independent per-procedure replay of T370 through T393 and the endpoint driver,Additional host observations excluded from full suite totals
+ISOLATED,isolated.csv,Independent per-procedure replay of T394 through T416 including ten listener replays plus the window and endpoint drivers,Additional host observations excluded from full suite totals
+PRIORITY,priority.csv,Every previously open condition in the four priority components,Scoped to identical sites and the host feature set
+REPLAY,cli-repeats.sha256,Ten repeated custody CLI transfers on the plain STCP feature set,Loopback with service shutdown and store reopen
