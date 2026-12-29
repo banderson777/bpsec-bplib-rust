@@ -9,7 +9,14 @@ pub const MAX_PACKET: usize = MAX_DATA + HEADER;
 #[derive(Clone, Copy, Debug)]
 pub struct Channel(u16);
 
+// Contact handles may be replaced while the same application keeps sending.
+static COUNTS: [std::sync::Mutex<u16>; 2047] = [const { std::sync::Mutex::new(0) }; 2047];
+
 impl Channel {
+    pub(crate) fn sequence(self) -> &'static std::sync::Mutex<u16> {
+        &COUNTS[usize::from(self.0 & 0x7ff)]
+    }
+
     /// Packet type is telemetry (0) or telecommand (1). Exclude idle APID.
     pub fn new(apid: u16, kind: u8) -> Option<Self> {
         (apid < 0x7ff && kind <= 1).then_some(Self(apid | (u16::from(kind) << 12)))

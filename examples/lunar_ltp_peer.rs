@@ -31,6 +31,11 @@ fn main() -> io::Result<()> {
     let local = Ipv4Addr::LOCALHOST;
     let address = SocketAddrV4::new(local, port.try_into().unwrap());
     let bytes = payload();
+    let aggregate = env::var("BPNODE_LTP_CLIENT_SERVICE").as_deref() == Ok("4");
+    if port != 0 && aggregate {
+        let mut sender = ltp::Outduct::new(address, 123, epp == 1, options)?;
+        return sender.transfer_bundles(&[&bytes[..24], &bytes[24..280]], || Availability::Open);
+    }
     if port != 0 {
         let start = Instant::now();
         return ltp::transfer(address, 123, &bytes, epp == 1, options, || {
@@ -51,14 +56,19 @@ fn main() -> io::Result<()> {
     println!("{}", rx.local_addr()?.port());
     io::stdout().flush()?;
     let start = Instant::now();
-    let mut accepted = false;
+    let mut accepted = 0;
     while start.elapsed() < Duration::from_secs(40) {
         let elapsed = start.elapsed().as_millis();
         rx.set_available(!(50..50 + u128::from(gap)).contains(&elapsed));
         rx.poll(|block| {
-            assert_eq!(block, bytes);
-            assert!(!accepted, "duplicate block admission");
-            accepted = true;
+            let expected = match (aggregate, accepted) {
+                (false, 0) => &bytes[..],
+                (true, 0) => &bytes[..24],
+                (true, 1) => &bytes[24..280],
+                _ => panic!("duplicate block admission"),
+            };
+            assert_eq!(block, expected);
+            accepted += 1;
             println!("accepted");
             io::stdout().flush()
         })?;

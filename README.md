@@ -85,6 +85,8 @@ For the next step, see the [BPNode user manual](docs/user-manual.md) or the
 
 [AlmaLinux mixed custody restart and regression checks](docs/alma10-restart-2026-12-20.md)
 
+[LTP client services, SPP sequence counts and conformance limits](docs/packet-profile.md)
+
 [Mixed C and Rust protected LTP tests](docs/ltp-interop.md) · [Lunar LTP timers, segmentation and outage tests](docs/ltp-lunar.md) and [native Rust protected LTP custody](docs/ltp-custody.md)
 
 [EPP for BP or LTP](docs/epp.md) and [LTP/UDP](docs/ltp.md) are disabled by default.

@@ -141,7 +141,7 @@ fn send_slices(socket: &UdpSocket, parts: [&[u8]; 3], expected: usize) -> io::Re
 /// Both directions share the endpoint. No port or channel ID is added on wire.
 pub struct Channel(
     UdpSocket,
-    #[cfg(feature = "spp")] Option<(crate::spp::Channel, std::sync::Mutex<u16>)>,
+    #[cfg(feature = "spp")] Option<crate::spp::Channel>,
 );
 
 impl Channel {
@@ -172,7 +172,7 @@ impl Channel {
         channel: crate::spp::Channel,
     ) -> io::Result<Self> {
         let mut link = Self::open(local, peer)?;
-        link.1 = Some((channel, std::sync::Mutex::new(0)));
+        link.1 = Some(channel);
         Ok(link)
     }
 
@@ -182,8 +182,11 @@ impl Channel {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         #[cfg(feature = "spp")]
-        if let Some((channel, seq)) = &self.1 {
-            let mut count = seq.lock().map_err(|_| io::Error::other("SPP counter"))?;
+        if let Some(channel) = &self.1 {
+            let mut count = channel
+                .sequence()
+                .lock()
+                .map_err(|_| io::Error::other("SPP counter"))?;
             let header = channel
                 .header(*count, wire.len())
                 .ok_or(io::ErrorKind::InvalidInput)?;
@@ -284,7 +287,7 @@ impl Channel {
             other => other?,
         };
         #[cfg(feature = "spp")]
-        if let Some((channel, _)) = &self.1 {
+        if let Some(channel) = &self.1 {
             let (_, body) = channel
                 .receive(&buf[..n])
                 .filter(|(_, b)| b.len() <= MAX_BUNDLE)
@@ -315,13 +318,42 @@ mod tests {
 
     #[cfg(all(unix, feature = "spp"))]
     #[test]
+    fn spp_count_survives_reopen() {
+        let local = || SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
+        let peer = UdpSocket::bind(local()).unwrap();
+        let dst = SocketAddrV4::new(
+            std::net::Ipv4Addr::LOCALHOST,
+            peer.local_addr().unwrap().port(),
+        );
+        let mut buf = [0u8; 64];
+        for (apid, expected) in [(761, 0), (761, 1), (762, 0), (761, 2)] {
+            let src = SocketAddrV4::new(
+                std::net::Ipv4Addr::LOCALHOST,
+                UdpSocket::bind(local())
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port(),
+            );
+            let channel = crate::spp::Channel::new(apid, 0).unwrap();
+            let link = Channel::open_spp(src, dst, channel).unwrap();
+            assert!(link.send(&[]).is_err());
+            link.send(b"adu").unwrap();
+            let n = peer.recv(&mut buf).unwrap();
+            assert_eq!(channel.receive(&buf[..n]).unwrap().0, expected);
+        }
+    }
+
+    #[cfg(all(unix, feature = "spp"))]
+    #[test]
     fn spp_contact_rejects_wrong_channel_and_epp() {
         let (mut tx, mut rx) = pair();
         let channel = crate::spp::Channel::new(123, 0).unwrap();
         for link in [&mut tx, &mut rx] {
-            link.1 = Some((channel, std::sync::Mutex::new(16383)));
+            link.1 = Some(channel);
         }
         let mut buf = [0; MAX_BUNDLE + 9];
+        *channel.sequence().lock().unwrap() = 16383;
         for seq in [16383, 0] {
             tx.send(b"adu").unwrap();
             let n = rx.0.recv(&mut buf).unwrap();

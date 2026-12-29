@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Bounded all-red LTP over UDP or EPI 1. One BP block per session.
+//! Bounded all-red LTP over UDP or EPI 1. Raw BP or service-4 CBOR sequences.
 //! Keep report admission independent of BP custody. This profile assumes
 //! a trusted managed channel and one configured engine per induct.
 
@@ -172,11 +172,33 @@ pub enum Availability {
     Stop,
 }
 
-/// Obtain a nonzero identifier without retaining a counter across restarts.
-fn random_id() -> io::Result<u64> {
-    let mut bytes = [0; 8];
-    bpsec_crypto::random(&mut bytes).map_err(io::Error::other)?;
-    Ok((u64::from_ne_bytes(bytes) >> 1) + 1)
+/// Uniform nonzero random start in a power-of-two field.
+fn initial(mask: u32) -> io::Result<u64> {
+    loop {
+        let mut bytes = [0; 4];
+        bpsec_crypto::random(&mut bytes).map_err(io::Error::other)?;
+        let n = u32::from_ne_bytes(bytes) & mask;
+        if n != 0 {
+            return Ok(n.into());
+        }
+    }
+}
+
+fn session_id() -> io::Result<u64> {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let mut current = COUNTER.load(Relaxed);
+    loop {
+        let next = if current == 0 {
+            initial(u32::MAX)? as u32
+        } else {
+            current.wrapping_add(1).max(1)
+        };
+        match COUNTER.compare_exchange_weak(current, next, Relaxed, Relaxed) {
+            Ok(_) => return Ok(next.into()),
+            Err(v) => current = v,
+        }
+    }
 }
 
 /// Encode SDNVs with the most significant group first, omitting leading zeros.
@@ -217,6 +239,56 @@ fn number(input: &mut &[u8]) -> Option<u64> {
     }
 }
 
+fn skip_tlvs(input: &mut &[u8], count: u8) -> Option<()> {
+    for _ in 0..count {
+        let (&tag, tail) = input.split_first()?;
+        // No authentication provider. Never ignore known security extensions.
+        if tag < 2 {
+            return None;
+        }
+        *input = tail;
+        let n = usize::try_from(number(input)?).ok()?;
+        *input = input.get(n..)?;
+    }
+    Some(())
+}
+
+fn content(kind: u8, input: &[u8], trailers: u8) -> Option<&[u8]> {
+    if trailers == 0 {
+        return Some(input);
+    }
+    let mut tail = input;
+    let mut size = 0;
+    let fields = match kind {
+        DATA => 3,
+        RED | REPAIR | REPORT => 5,
+        ACK => 1,
+        CS | CR => {
+            size = 1;
+            0
+        }
+        CAS | CAR => 0,
+        _ => return None,
+    };
+    for field in 0..fields {
+        let v = number(&mut tail)?;
+        if kind == REPORT && field == 4 {
+            if v > CLAIMS as u64 {
+                return None;
+            }
+            for _ in 0..2 * v {
+                number(&mut tail)?;
+            }
+        } else if field == 2 && kind != REPORT {
+            size = usize::try_from(v).ok()?;
+        }
+    }
+    tail = tail.get(size..)?;
+    let n = input.len() - tail.len();
+    skip_tlvs(&mut tail, trailers)?;
+    tail.is_empty().then_some(&input[..n])
+}
+
 /// Parse a known segment shape without allocating based on remote lengths.
 fn parse<const N: usize>(packet: &[u8], kind: u8) -> Option<([u64; N], &[u8])> {
     let (&actual, mut input) = packet.split_first()?;
@@ -227,7 +299,10 @@ fn parse<const N: usize>(packet: &[u8], kind: u8) -> Option<([u64; N], &[u8])> {
     for (index, value) in fields.iter_mut().enumerate() {
         *value = number(&mut input)?;
         if index == 1 {
-            input = input.strip_prefix(&[0])?;
+            let (&ext, tail) = input.split_first()?;
+            input = tail;
+            skip_tlvs(&mut input, ext >> 4)?;
+            input = content(kind, input, ext & 15)?;
         }
     }
     Some((fields, input))
@@ -334,6 +409,7 @@ fn send_via(
             engine,
             options,
             socket: None,
+            service: client_service()?,
         },
         wire,
         || Availability::Open,
@@ -341,9 +417,92 @@ fn send_via(
     )
 }
 
-/// Parse a full-scope synchronous report into missing byte ranges. An
+/// Combine the scopes of one synchronous reception report. An
 /// out-of-bounds, overlapping or truncated claim cannot complete a send.
-/// The positive claims must cover the triggering checkpoint and EOB.
+#[derive(Default)]
+struct Reports {
+    parts: Vec<(u64, std::ops::Range<usize>)>,
+    gaps: Vec<std::ops::Range<usize>>,
+    covered: usize,
+}
+
+enum Progress {
+    Partial,
+    Complete(Vec<std::ops::Range<usize>>),
+}
+
+impl Reports {
+    // Track disjoint report scopes independently of receipt order. Never
+    // infer delivery from bytes outside the reported scope.
+    fn add(
+        &mut self,
+        packet: &[u8],
+        engine: u64,
+        session: u64,
+        checkpoint: u64,
+        size: usize,
+        cp: &std::ops::Range<usize>,
+    ) -> Option<(u64, Progress)> {
+        let ([id, s, serial, c, hi, lo, count], mut tail) = parse::<7>(packet, REPORT)?;
+        if (id, s, c) != (engine, session, checkpoint)
+            || serial == 0
+            || hi > size as u64
+            || lo >= hi
+            || !(1..=CLAIMS as u64).contains(&count)
+        {
+            return None;
+        }
+        let mut gaps = Vec::new();
+        let mut lower = lo;
+        for i in 0..count {
+            let start = lo.checked_add(number(&mut tail)?)?;
+            let length = number(&mut tail)?;
+            if start < lower
+                || (i != 0 && start == lower)
+                || start >= hi
+                || length == 0
+                || length > hi - start
+            {
+                return None;
+            }
+            if start > lower {
+                let gap = lower as usize..start as usize;
+                if gap.start < cp.end && cp.start < gap.end {
+                    return None;
+                }
+                gaps.push(gap);
+            }
+            lower = start + length;
+        }
+        if lower != hi || !tail.is_empty() {
+            return None;
+        }
+        if lo == 0 && hi == size as u64 {
+            return Some((serial, Progress::Complete(gaps)));
+        }
+        let scope = lo as usize..hi as usize;
+        for (number, prev) in &self.parts {
+            if *number == serial {
+                return (*prev == scope).then_some((serial, Progress::Partial));
+            }
+            if scope.start < prev.end && prev.start < scope.end {
+                return None;
+            }
+        }
+        if self.parts.len() >= 32 || self.gaps.len() + gaps.len() > CLAIMS {
+            return None;
+        }
+        self.covered += scope.len();
+        self.parts.push((serial, scope));
+        self.gaps.extend(gaps);
+        if self.covered != size {
+            return Some((serial, Progress::Partial));
+        }
+        self.gaps.sort_unstable_by_key(|g| g.start);
+        Some((serial, Progress::Complete(std::mem::take(&mut self.gaps))))
+    }
+}
+#[cfg(test)]
 fn missing(
     packet: &[u8],
     engine: u64,
@@ -352,33 +511,12 @@ fn missing(
     size: usize,
     cp: &std::ops::Range<usize>,
 ) -> Option<(u64, Vec<std::ops::Range<usize>>)> {
-    let ([id, s, serial, c, upper, 0, count], mut tail) = parse::<7>(packet, REPORT)? else {
+    let (s, Progress::Complete(gaps)) =
+        Reports::default().add(packet, engine, session, checkpoint, size, cp)?
+    else {
         return None;
     };
-    if (id, s, c, upper) != (engine, session, checkpoint, size as u64)
-        || serial == 0
-        || !(1..=CLAIMS as u64).contains(&count)
-    {
-        return None;
-    }
-    let mut gaps = Vec::new();
-    let mut lower = 0;
-    for _ in 0..count {
-        let start = number(&mut tail)?;
-        let length = number(&mut tail)?;
-        if start < lower || start >= upper || length == 0 || length > upper - start {
-            return None;
-        }
-        if start > lower {
-            let gap = lower as usize..start as usize;
-            if gap.start < cp.end && cp.start < gap.end {
-                return None;
-            }
-            gaps.push(gap);
-        }
-        lower = start + length;
-    }
-    (lower == upper && tail.is_empty()).then_some((serial, gaps))
+    Some((s, gaps))
 }
 
 /// Send a bounded red block with optional EPI 1 framing. The gate must
@@ -411,6 +549,7 @@ pub fn transfer_started(
 /// A serial sender bound to one peer. Only completed exchanges can lend
 /// their connected UDP socket to the next independent block.
 pub struct Outduct {
+    service: u64,
     link: Link,
     peer: SocketAddrV4,
     engine: u64,
@@ -438,7 +577,20 @@ impl Outduct {
             engine,
             options: options.resolve()?,
             socket: None,
+            service: client_service()?,
         })
+    }
+
+    /// Send one aggregate containing 1..16 serialized bundles on a service-4 link.
+    pub fn transfer_bundles(
+        &mut self,
+        items: &[&[u8]],
+        gate: impl FnMut() -> Availability,
+    ) -> io::Result<()> {
+        if self.service != 4 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        exchange_block(self, &aggregate(items)?, gate, Some(|| {}))
     }
 
     /// Return the validated timers and resource bounds.
@@ -540,6 +692,7 @@ fn bind_sender(peer: SocketAddrV4) -> io::Result<UdpSocket> {
 }
 
 struct Pending {
+    reports: Reports,
     id: u64,
     checkpoint: u64,
     deadline: Instant,
@@ -570,15 +723,32 @@ impl Outduct {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let service = self.service;
+        let storage;
+        let refs;
+        let frames = if service == 4 {
+            storage = frames
+                .iter()
+                .map(|item| aggregate(&[*item]))
+                .collect::<io::Result<Vec<_>>>()?;
+            if storage.iter().any(|v| v.len() > options.segment_bytes) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            refs = storage.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            &refs[..]
+        } else {
+            frames
+        };
         let mut sessions: Vec<Pending> = Vec::with_capacity(frames.len());
         for _ in frames {
-            let id = random_id()?;
+            let id = session_id()?;
             if sessions.iter().any(|s| s.id == id) {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
             sessions.push(Pending {
+                reports: Reports::default(),
                 id,
-                checkpoint: random_id()?,
+                checkpoint: initial(16383)?,
                 deadline: Instant::now(),
                 attempts: 0,
                 complete: false,
@@ -605,11 +775,21 @@ impl Outduct {
                 }
                 if Instant::now() >= s.deadline {
                     if s.attempts > options.max_retries {
+                        for pending in sessions.iter().filter(|p| !p.complete) {
+                            let _ = cancel_sender(
+                                &socket,
+                                link,
+                                [engine, pending.id],
+                                2,
+                                &options,
+                                &mut || Availability::Open,
+                            );
+                        }
                         return Err(io::ErrorKind::TimedOut.into());
                     }
                     let mut data = header(
                         RED,
-                        &[engine, s.id, 1, 0, wire.len() as u64, s.checkpoint, 0],
+                        &[engine, s.id, service, 0, wire.len() as u64, s.checkpoint, 0],
                     );
                     mark(&socket, false)?;
                     link.send_data(&socket, &mut data, wire, false)?;
@@ -663,7 +843,7 @@ impl Outduct {
             else {
                 continue;
             };
-            let Some((serial, gaps)) = missing(
+            let Some((serial, progress)) = s.reports.add(
                 raw,
                 engine,
                 s.id,
@@ -673,11 +853,14 @@ impl Outduct {
             ) else {
                 continue;
             };
-            if !gaps.is_empty() {
+            if matches!(&progress,Progress::Complete(g) if !g.is_empty()) {
                 continue;
             }
             mark(&socket, true)?;
             socket.send(&link.packet(header(ACK, &[engine, s.id, serial]))?)?;
+            if matches!(progress, Progress::Partial) {
+                continue;
+            }
             if !s.complete {
                 left -= 1;
             }
@@ -691,7 +874,77 @@ impl Outduct {
 
 /// Emit each gap once. On timeout, repeat only the most recent checkpoint.
 /// A secondary checkpoint references the report that caused the repair.
+fn client_service() -> io::Result<u64> {
+    match std::env::var_os("BPNODE_LTP_CLIENT_SERVICE") {
+        None => Ok(1),
+        Some(v) if v == "1" => Ok(1),
+        Some(v) if v == "4" => Ok(4),
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+// CCSDS 734.20 B2.1.4. The managed block ceiling fits a two-byte CBOR length.
+fn aggregate(items: &[&[u8]]) -> io::Result<Vec<u8>> {
+    if !(1..=WINDOW_MAX).contains(&items.len()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut data = Vec::new();
+    for item in items {
+        let n = item.len();
+        if !(1..=MAX_BLOCK).contains(&n) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        match n {
+            1..=23 => data.push(0x40 + n as u8),
+            24..=255 => data.extend_from_slice(&[0x58, n as u8]),
+            _ => data.extend_from_slice(&[0x59, (n >> 8) as u8, n as u8]),
+        }
+        if data.len() + n > MAX_BLOCK {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        data.extend_from_slice(item);
+    }
+    Ok(data)
+}
+
+fn next_item(data: &[u8], offset: usize) -> Option<std::ops::Range<usize>> {
+    let mut pos = 0;
+    let mut next = None;
+    for _ in 0..WINDOW_MAX {
+        let (h, n) = match *data.get(pos)? {
+            v @ 0x41..=0x57 => (1, usize::from(v - 0x40)),
+            0x58 if *data.get(pos + 1)? >= 24 => (2, usize::from(data[pos + 1])),
+            0x59 if *data.get(pos + 1)? != 0 => (
+                3,
+                usize::from(data[pos + 1]) * 256 + usize::from(*data.get(pos + 2)?),
+            ),
+            _ => return None,
+        };
+        if pos == offset {
+            next = Some(pos + h..pos + h + n);
+        }
+        pos += h + n;
+        if pos == data.len() {
+            return next;
+        }
+    }
+    None
+}
+
 fn exchange(
+    sender: &mut Outduct,
+    wire: &[u8],
+    gate: impl FnMut() -> Availability,
+    started: Option<impl FnOnce()>,
+) -> io::Result<()> {
+    if sender.service == 4 {
+        exchange_block(sender, &aggregate(&[wire])?, gate, started)
+    } else {
+        exchange_block(sender, wire, gate, started)
+    }
+}
+
+fn exchange_block(
     sender: &mut Outduct,
     wire: &[u8],
     mut gate: impl FnMut() -> Availability,
@@ -722,8 +975,8 @@ fn exchange(
         socket.set_write_timeout(Some(Duration::from_millis(25)))?;
         socket
     };
-    let session = random_id()?;
-    let mut checkpoint = random_id()?;
+    let session = session_id()?;
+    let mut checkpoint = initial(16383)?;
     let mut trigger = 0;
     let mut ranges = Vec::from_iter(std::iter::once(0..wire.len()));
     let mut reply = [0; CONTROL + 1];
@@ -747,7 +1000,7 @@ fn exchange(
                 let fields = [
                     engine,
                     session,
-                    1,
+                    sender.service,
                     start as u64,
                     (end - start) as u64,
                     checkpoint,
@@ -771,6 +1024,7 @@ fn exchange(
                 cp = start..end;
             }
         }
+        let mut reports = Reports::default();
         for attempt in 0..=o.max_retries {
             if attempt != 0 {
                 check(&mut gate)?;
@@ -810,8 +1064,8 @@ fn exchange(
                         return Err(io::ErrorKind::ConnectionAborted.into());
                     }
                 }
-                let Some((serial, gaps)) =
-                    missing(raw, engine, session, checkpoint, wire.len(), &cp)
+                let Some((serial, progress)) =
+                    reports.add(raw, engine, session, checkpoint, wire.len(), &cp)
                 else {
                     continue;
                 };
@@ -820,6 +1074,9 @@ fn exchange(
                 }
                 mark(&socket, true)?;
                 socket.send(&link.packet(header(ACK, &[engine, session, serial]))?)?;
+                let Progress::Complete(gaps) = progress else {
+                    continue;
+                };
                 if gaps.is_empty() {
                     clear_mark(&socket)?;
                     sender.socket = Some(socket);
@@ -827,6 +1084,10 @@ fn exchange(
                 }
                 trigger = serial;
                 checkpoint += 1;
+                if checkpoint > 1u64 << 32 {
+                    cancel_sender(&socket, link, [engine, session], 4, &o, &mut gate)?;
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
                 ranges = gaps;
                 continue 'cycle;
             }
@@ -850,6 +1111,8 @@ struct Block {
     admitted: bool,
     touched: Instant,
     reply: Option<Receipt>,
+    cancellation: Option<(Instant, u32, u64)>,
+    delivered: usize,
 }
 /// Snapshot of a report. Duplicate checkpoints elicit the same bytes.
 struct Receipt {
@@ -860,6 +1123,23 @@ struct Receipt {
     packet: Vec<u8>,
     sent: Instant,
     remaining: u32,
+    awaiting: u8,
+    second: Option<Vec<u8>>,
+    final_cp: bool,
+}
+
+impl Receipt {
+    fn send(&self, socket: &UdpSocket, source: SocketAddr) -> io::Result<()> {
+        if self.awaiting == 0 || self.awaiting & 1 != 0 {
+            socket.send_to(&self.packet, source)?;
+        }
+        if let Some(second) = &self.second {
+            if self.awaiting == 0 || self.awaiting & 2 != 0 {
+                socket.send_to(second, source)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Block {
@@ -875,7 +1155,28 @@ impl Block {
             admitted: false,
             touched: Instant::now(),
             reply: None,
+            cancellation: None,
+            delivered: 0,
         }
+    }
+
+    fn cancel(
+        &mut self,
+        socket: &UdpSocket,
+        link: Link,
+        engine: u64,
+        reason: u64,
+        retries: u32,
+    ) -> io::Result<()> {
+        if let Some(r) = &mut self.reply {
+            r.awaiting = 0;
+        }
+        self.cancellation = Some((Instant::now(), retries, reason));
+        socket.send_to(
+            &link.packet(header(CR, &[engine, self.session, reason]))?,
+            self.source,
+        )?;
+        Ok(())
     }
 
     /// A validated, in-order prefix needs no coverage map. On a gap or
@@ -912,43 +1213,53 @@ impl Block {
         true
     }
 
-    /// Emit one claim per contiguous run in the full red scope. This
-    /// profile limits claims to fit a single report, including EPI 1.
+    #[cfg(test)]
     fn claims(&self, engine: u64, checkpoint: u64, serial: u64) -> io::Result<Vec<u8>> {
-        if self.count == self.size && self.size != 0 {
-            let size = self.size as u64;
-            return Ok(header(
-                REPORT,
-                &[
-                    engine,
-                    self.session,
-                    serial,
-                    checkpoint,
-                    size,
-                    0,
-                    1,
-                    0,
-                    size,
-                ],
+        Ok(self.reports(engine, checkpoint, serial)?.0)
+    }
+
+    /// Keep the full-block fast path. Split large reports at a claim
+    /// boundary with relative offsets and independent acknowledgments.
+    fn reports(
+        &self,
+        engine: u64,
+        checkpoint: u64,
+        serial: u64,
+    ) -> io::Result<(Vec<u8>, Option<Vec<u8>>)> {
+        let scope = if self.size == 0 {
+            self.bytes.len()
+        } else {
+            self.size
+        };
+        if self.count == scope && scope != 0 {
+            let size = scope as u64;
+            return Ok((
+                header(
+                    REPORT,
+                    &[
+                        engine,
+                        self.session,
+                        serial,
+                        checkpoint,
+                        size,
+                        0,
+                        1,
+                        0,
+                        size,
+                    ],
+                ),
+                None,
             ));
         }
-        let mut fields = vec![
-            engine,
-            self.session,
-            serial,
-            checkpoint,
-            self.size as u64,
-            0,
-            0,
-        ];
+        let mut fields = vec![engine, self.session, serial, checkpoint, scope as u64, 0, 0];
         let mut i = 0;
-        while i < self.size {
+        while i < scope {
             if !self.have[i] {
                 i += 1;
                 continue;
             }
             let start = i;
-            while i < self.size && self.have[i] {
+            while i < scope && self.have[i] {
                 i += 1;
             }
             if fields[6] >= CLAIMS as u64 {
@@ -957,13 +1268,40 @@ impl Block {
             fields[6] += 1;
             fields.extend_from_slice(&[start as u64, (i - start) as u64]);
         }
-        Ok(header(REPORT, &fields))
+        if fields[6] <= (CLAIMS / 2) as u64 {
+            return Ok((header(REPORT, &fields), None));
+        }
+        if serial >= 1u64 << 32 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let split = 7 + CLAIMS;
+        let lo = fields[split - 2] + fields[split - 1];
+        let mut second = vec![
+            engine,
+            self.session,
+            serial + 1,
+            checkpoint,
+            scope as u64,
+            lo,
+            fields[6] - (CLAIMS / 2) as u64,
+        ];
+        for pair in fields[split..].chunks_exact(2) {
+            second.extend_from_slice(&[pair[0] - lo, pair[1]]);
+        }
+        fields[4] = lo;
+        fields[6] = (CLAIMS / 2) as u64;
+        Ok((
+            header(REPORT, &fields[..split]),
+            Some(header(REPORT, &second)),
+        ))
     }
 }
 
 /// An IPv4 induct for one authorized source engine, with bounded simultaneous
 /// sessions. Continue polling to service report acknowledgments and retries.
 pub struct Receiver {
+    service: u64,
+    queued: Option<(usize, Receipt)>,
     link: Link,
     socket: UdpSocket,
     expected: (Ipv4Addr, u64),
@@ -987,6 +1325,8 @@ impl Receiver {
             link: Link::Raw,
             socket,
             expected: (peer, engine),
+            service: client_service()?,
+            queued: None,
             buffer: vec![0; MAX_BLOCK + HEADER + 1],
             options: Options::default().resolve()?,
             blocks: Vec::new(),
@@ -1028,6 +1368,9 @@ impl Receiver {
                 let gap = since.elapsed();
                 for b in &mut self.blocks {
                     b.touched += gap;
+                    if let Some((sent, _, _)) = &mut b.cancellation {
+                        *sent += gap;
+                    }
                     if let Some(r) = &mut b.reply {
                         r.sent += gap;
                     }
@@ -1059,16 +1402,23 @@ impl Receiver {
             if rx.paused.is_some() {
                 return Err(io::ErrorKind::NotConnected.into());
             }
+            if rx.queued.is_some() {
+                return Ok(true);
+            }
             fd.fd = rx.socket.as_raw_fd();
             let o = rx.options;
             let ttl = rx.idle_ttl();
             let retry = Duration::from_millis(o.report_ms.into());
             for b in &rx.blocks {
+                if let Some((sent, _, _)) = b.cancellation {
+                    wait = wait.min(retry.saturating_sub(sent.elapsed()));
+                    continue;
+                }
                 if !b.admitted {
                     wait = wait.min(ttl.saturating_sub(b.touched.elapsed()));
                 }
                 if let Some(r) = &b.reply {
-                    if r.remaining > 0 {
+                    if r.awaiting != 0 {
                         wait = wait.min(retry.saturating_sub(r.sent.elapsed()));
                     }
                 }
@@ -1107,20 +1457,30 @@ impl Receiver {
         let mut i = 0;
         while i < self.blocks.len() {
             let b = &mut self.blocks[i];
-            if !b.admitted && b.touched.elapsed() >= ttl {
-                let block = self.blocks.swap_remove(i);
-                let cancel = self
-                    .link
-                    .packet(header(CR, &[self.expected.1, block.session, 2]))?;
-                let _ = self.socket.send_to(&cancel, block.source);
-                continue;
-            }
-            if let Some(r) = &mut b.reply {
-                if r.remaining > 0 && r.sent.elapsed() >= Duration::from_millis(o.report_ms.into())
-                {
-                    r.remaining -= 1;
-                    r.sent = Instant::now();
-                    self.socket.send_to(&r.packet, b.source)?;
+            let timeout = Duration::from_millis(o.report_ms.into());
+            if let Some((sent, left, reason)) = b.cancellation {
+                if sent.elapsed() >= timeout {
+                    if left == 0 {
+                        b.cancellation = None;
+                        if !b.admitted {
+                            self.blocks.swap_remove(i);
+                            continue;
+                        }
+                    } else {
+                        b.cancel(&self.socket, self.link, self.expected.1, reason, left - 1)?;
+                    }
+                }
+            } else if !b.admitted && b.touched.elapsed() >= ttl {
+                b.cancel(&self.socket, self.link, self.expected.1, 2, o.max_retries)?;
+            } else if let Some(r) = &mut b.reply {
+                if r.awaiting != 0 && r.sent.elapsed() >= timeout {
+                    if r.remaining == 0 {
+                        b.cancel(&self.socket, self.link, self.expected.1, 2, o.max_retries)?;
+                    } else {
+                        r.remaining -= 1;
+                        r.sent = Instant::now();
+                        r.send(&self.socket, b.source)?;
+                    }
                 }
             }
             i += 1;
@@ -1131,6 +1491,9 @@ impl Receiver {
     /// Consume one segment. Only a complete, locally admitted block earns
     /// a full positive report. No admission callback runs on replay.
     pub fn poll(&mut self, admit: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+        if self.queued.is_some() && self.paused.is_none() {
+            return self.deliver(admit);
+        }
         match self.next_datagram()? {
             Some((n, source)) => self.process_datagram(n, source, admit),
             None => Ok(false),
@@ -1153,6 +1516,9 @@ impl Receiver {
     ) -> io::Result<bool> {
         if !(1..=32).contains(&budget) {
             return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.queued.is_some() && self.paused.is_none() {
+            return self.deliver(admit);
         }
         for _ in 0..budget {
             let Some((n, source)) = self.next_datagram()? else {
@@ -1202,12 +1568,22 @@ impl Receiver {
         if index.is_some_and(|i| self.blocks[i].source != source) {
             return Ok(false);
         }
+        if kind == CAR && tail.is_empty() {
+            if let Some(i) = index {
+                if self.blocks[i].cancellation.take().is_some() && !self.blocks[i].admitted {
+                    self.blocks.swap_remove(i);
+                }
+            }
+            return Ok(false);
+        }
         if kind == CS && tail.len() == 1 {
             if let Some(i) = index {
+                self.blocks[i].cancellation = None;
                 if !self.blocks[i].admitted {
                     self.blocks.swap_remove(i);
                 } else if let Some(r) = &mut self.blocks[i].reply {
                     r.remaining = 0;
+                    r.awaiting = 0;
                 }
             }
             self.socket
@@ -1217,6 +1593,11 @@ impl Receiver {
         if let Some(([_, _, serial], [])) = parse::<3>(packet, ACK) {
             if let Some(r) = index.and_then(|i| self.blocks[i].reply.as_mut()) {
                 if r.serial == serial {
+                    r.awaiting &= if r.second.is_some() { !2 } else { !1 };
+                } else if r.second.is_some() && r.serial - 1 == serial {
+                    r.awaiting &= !1;
+                }
+                if r.awaiting == 0 {
                     r.remaining = 0;
                 }
             }
@@ -1224,16 +1605,20 @@ impl Receiver {
         }
         let (start, len, cp, trigger, bytes) = match kind {
             DATA => {
-                let Some(([_, _, 1, start, len], bytes)) = parse::<5>(packet, DATA) else {
+                let Some(([_, _, service, start, len], bytes)) = parse::<5>(packet, DATA) else {
                     return Ok(false);
                 };
+                if service != self.service {
+                    return Ok(false);
+                }
                 (start, len, 0, 0, bytes)
             }
             RED | REPAIR => {
-                let Some(([_, _, 1, start, len, cp, t], bytes)) = parse::<7>(packet, kind) else {
+                let Some(([_, _, service, start, len, cp, t], bytes)) = parse::<7>(packet, kind)
+                else {
                     return Ok(false);
                 };
-                if cp == 0 || (kind == RED) != (t == 0) {
+                if service != self.service || cp == 0 || (kind == RED && t != 0) {
                     return Ok(false);
                 }
                 (start, len, cp, t, bytes)
@@ -1251,7 +1636,7 @@ impl Receiver {
         let i = if let Some(i) = index {
             i
         } else {
-            if kind == REPAIR {
+            if trigger != 0 {
                 return Ok(false);
             }
             if self.blocks.len() >= self.options.sessions {
@@ -1270,7 +1655,8 @@ impl Receiver {
             self.blocks.len() - 1
         };
         let b = &mut self.blocks[i];
-        if (b.size != 0 && extent.end > b.size)
+        if b.cancellation.is_some()
+            || (b.size != 0 && extent.end > b.size)
             || (kind == RED
                 && (extent.end < b.bytes.len() || (b.size != 0 && extent.end != b.size)))
         {
@@ -1279,14 +1665,18 @@ impl Receiver {
         if let Some(r) = &b.reply {
             if cp == r.checkpoint {
                 if r.extent == extent && r.trigger == trigger && &b.bytes[extent] == bytes {
-                    self.socket.send_to(&r.packet, source)?;
+                    r.send(&self.socket, source)?;
                 }
                 return Ok(false);
             }
         }
         if b.admitted
-            || (kind == RED && b.reply.is_some())
-            || (kind == REPAIR && b.reply.as_ref().map(|r| r.serial) != Some(trigger))
+            || (kind == RED && b.size != 0 && b.reply.as_ref().is_some_and(|r| r.final_cp))
+            || (kind == REPAIR && trigger == 0 && b.size != 0)
+            || (trigger != 0
+                && !b.reply.as_ref().is_some_and(|r| {
+                    r.serial == trigger || (r.second.is_some() && r.serial - 1 == trigger)
+                }))
         {
             return Ok(false);
         }
@@ -1300,13 +1690,22 @@ impl Receiver {
         if kind == RED {
             b.size = extent.end;
         }
-        let serial = random_id()?;
-        let packet = self.link.packet(b.claims(engine, cp, serial)?)?;
-        if b.count == b.size {
-            admit(&b.bytes[..b.size])?;
-            b.admitted = true;
-        }
-        let r = b.reply.insert(Receipt {
+        let serial = match &b.reply {
+            Some(r) if r.serial >= 1u64 << 32 => {
+                b.cancel(&self.socket, self.link, engine, 4, self.options.max_retries)?;
+                return Ok(false);
+            }
+            Some(r) => r.serial + 1,
+            None => initial(16383)?,
+        };
+        let Ok((first, second)) = b.reports(engine, cp, serial) else {
+            b.cancel(&self.socket, self.link, engine, 4, self.options.max_retries)?;
+            return Ok(false);
+        };
+        let packet = self.link.packet(first)?;
+        let second = second.map(|part| self.link.packet(part)).transpose()?;
+        let serial = serial + u64::from(second.is_some());
+        let receipt = Receipt {
             checkpoint: cp,
             trigger,
             extent,
@@ -1314,9 +1713,51 @@ impl Receiver {
             packet,
             sent: Instant::now(),
             remaining: self.options.max_retries,
-        });
-        self.socket.send_to(&r.packet, source)?;
-        Ok(b.admitted)
+            awaiting: if second.is_some() { 3 } else { 1 },
+            second,
+            final_cp: kind == RED,
+        };
+        if b.size != 0 && b.count == b.size {
+            self.queued = Some((i, receipt));
+            return self.deliver(admit);
+        }
+        receipt.send(&self.socket, source)?;
+        b.reply = Some(receipt);
+        Ok(false)
+    }
+
+    // Validate the entire CBOR envelope before the first callback. Keep the
+    // admission cursor across a retry, without re-delivering accepted items.
+    fn deliver(&mut self, admit: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<bool> {
+        let (i, mut receipt) = self.queued.take().expect("pending LTP block");
+        let b = &mut self.blocks[i];
+        let range = if self.service == 4 {
+            let Some(range) = next_item(&b.bytes, b.delivered) else {
+                b.cancel(
+                    &self.socket,
+                    self.link,
+                    self.expected.1,
+                    4,
+                    self.options.max_retries,
+                )?;
+                return Ok(false);
+            };
+            range
+        } else {
+            0..b.size
+        };
+        let end = range.end;
+        admit(&b.bytes[range])?;
+        b.delivered = end;
+        if end < b.size {
+            self.queued = Some((i, receipt));
+        } else {
+            b.admitted = true;
+            receipt.sent = Instant::now();
+            let r = b.reply.insert(receipt);
+            r.send(&self.socket, b.source)?;
+        }
+        Ok(true)
     }
 }
 
@@ -1455,6 +1896,49 @@ mod tests {
 
     /// Claims for disjoint data may request repairs but cannot acknowledge
     /// a missing checkpoint, overlap an earlier run or extend beyond EOB.
+    #[test]
+    fn aggregate_limits_and_trailing_bytes() {
+        for n in [1, 23, 24, 255, 256, MAX_BLOCK - 3] {
+            let item = vec![1; n];
+            let block = aggregate(&[&item]).unwrap();
+            assert_eq!(block[next_item(&block, 0).unwrap()], item);
+        }
+        assert!(aggregate(&[&[0; MAX_BLOCK - 2]]).is_err());
+        assert!(aggregate(&[&b"x"[..]; WINDOW_MAX + 1]).is_err());
+        for bad in [
+            &[0x41, 1, 0x42, 0][..],
+            &[0x58, 1, 2],
+            &[0x40],
+            &[0x5f, 0xff],
+            &[0x59, 1],
+        ] {
+            assert_eq!(next_item(bad, 0), None);
+        }
+    }
+
+    #[test]
+    fn reordered_reports_do_not_retire_uncovered_bytes() {
+        let mut state = Reports::default();
+        let mut add = |serial, lo, hi, start| {
+            state.add(
+                &header(
+                    REPORT,
+                    &[7, 8, serial, 10, hi, lo, 1, start, hi - lo - start],
+                ),
+                7,
+                8,
+                10,
+                12,
+                &(9..12),
+            )
+        };
+        assert!(matches!(add(4, 6, 12, 0), Some((4, Progress::Partial))));
+        assert!(matches!(add(4, 6, 12, 0), Some((4, Progress::Partial))));
+        assert!(add(4, 0, 6, 0).is_none());
+        assert!(add(5, 4, 8, 0).is_none());
+        assert!(matches!(add(3,0,6,1),Some((3,Progress::Complete(g))) if g==vec![0..1]));
+    }
+
     #[test]
     fn report_gap_bounds() {
         let packet = |fields: &[u64]| {

@@ -70,3 +70,46 @@ fn full_window_then_reuse() {
     }
     worker.join().unwrap();
 }
+
+/// Lose all reports, then the first cancellation. The peer returns CAS on
+/// the second CS. A cancellation must never count as a completed transfer.
+#[test]
+fn window_exhaustion_retransmits_cancellation() {
+    let sock = std::net::UdpSocket::bind(local()).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let SocketAddr::V4(addr) = sock.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let worker = thread::spawn(move || {
+        let mut sender = Outduct::new(
+            addr,
+            10,
+            false,
+            Options {
+                checkpoint_ms: 50,
+                max_retries: 1,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        sender.send_window(&[b"abc"]).unwrap_err().kind()
+    });
+    let mut buf = [0; 96];
+    let (n, remote) = sock.recv_from(&mut buf).unwrap();
+    let cp = buf[..n].to_vec();
+    assert_eq!(&cp[..2], &[3, 10]);
+    let end = 3 + cp[2..].iter().position(|b| *b < 128).unwrap();
+    let n = sock.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..n], cp);
+    let mut cancel = cp[..=end].to_vec();
+    cancel[0] = 12;
+    cancel.push(2);
+    for _ in 0..2 {
+        let n = sock.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], cancel);
+    }
+    cancel.pop();
+    cancel[0] = 13;
+    sock.send_to(&cancel, remote).unwrap();
+    assert_eq!(worker.join().unwrap(), ErrorKind::TimedOut);
+}

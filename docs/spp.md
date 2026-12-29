@@ -15,6 +15,10 @@ python3 ../bpsec-bplib-integration/demo/check_spp.py --peer "$peer"
 The channel uses the six-byte [CCSDS Space Packet Protocol primary header](https://ccsds.org/Pubs/133x0b2e2.pdf)
 and a single serialized BP bundle as its entire data field. Configure the same
 APID (0–2046) and packet type (0 telemetry, 1 telecommand) at both ends.
+Native contacts share one [sequence counter per sending APID](packet-profile.md#spp-application-identity)
+within a process, including across channel reopens. The standalone tool
+uses its explicit starting value.
+
 Version is zero, secondary header absent, sequence flags 11 (unsegmented).
 The 16-bit length encodes data bytes minus one. The adapter accepts 1–65,536
 data bytes. The tested ION FIFO supports at most 65,536 bytes **including**
@@ -73,8 +77,8 @@ existing direct security settings `RUST_BPNODE_EPP_ROLE`, key files and
 custodian IDs. Set LISTEN and PEER and, on relays, EPP_UPSTREAM_LISTEN and
 EPP_UPSTREAM_PEER under the RUST_BPNODE_ prefix to match the table exactly.
 Mismatches, duplicate IDs, idle APID and missing roles fail startup.
-Restart to replace socket bindings. Each channel resets its unsegmented
-14-bit count on open. Maximum serialized BP length is 17,000 bytes.
+The native channel retains its APID count across contact reopens in
+the same process. Maximum serialized BP length is 17,000 bytes.
 
 The optional `ion` profile chooses dtn:none and a process-local 32-bit
 administrative count **before** full-scope BIB signing. ION preserves these

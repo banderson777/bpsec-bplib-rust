@@ -88,19 +88,17 @@ covers both relay implementations.
 
 ## Wire profile and deployment limits
 
-Both implementations implement the same subset of
-[RFC 5326 sections 3 and 6](https://www.rfc-editor.org/rfc/rfc5326)
-using [BP client service 1](https://www.iana.org/assignments/ltp-parameters/).
-Use one sending engine per receiving port on an isolated IPv4 UDP network.
-Use assigned engine numbers on operational networks. The examples use
-private engine numbers. A sender uses a fresh UDP source port for each
-block. Permit replies to that port.
+See the [LTP and SPP operating profile and conformance statement](packet-profile.md)
+for the tested limits, service selection, per-APID continuity and open requirements.
+Use one sending engine per receiving port on a managed private IPv4 path.
+Allow replies to the source port, which a Rust worker may reuse.
 
-* One encoded bundle (1–17,000 bytes) is one all-red LTP block. BP
-  fragmentation is unchanged. Ordinary segments carry offset and length
-  (type 0). Only the last segment is the end-of-red-part and end-of-block
-  checkpoint (type 3). Each segment, including control traffic, travels in
-  one UDP datagram or one EPI 1 encapsulation packet on the lab channel.
+* The default [BP service 1](https://www.iana.org/assignments/ltp-parameters/)
+  carries one serialized bundle of 1–17,000 bytes. Set
+  `BPNODE_LTP_CLIENT_SERVICE=4` at both ends for the CCSDS BPv7 binding.
+  The 17,000-byte limit includes its CBOR envelopes. Both use all-red data.
+  Each segment, including control traffic, travels in one UDP datagram or
+  one EPI 1 encapsulation packet on the lab channel.
 * Receivers check the engine, source IP, session and source port. The
   byte map accepts reordering and identical overlaps. Inconsistent overlap
   cannot overwrite received data. No wire length selects an allocation.
@@ -114,16 +112,14 @@ block. Permit replies to that port.
   that requested the repair. A timer expiry repeats only the checkpoint.
   The receiver repeats a cached report for a matching duplicate checkpoint.
   Only successful local admission authorizes a complete positive report.
-* Transfers use one synchronous report covering [0, EOB) with up to 136
-  coalesced claims. A 64-byte sender limit needs at most 266 data segments
-  and 133 disjoint runs for this block ceiling. The peers do not implement
-  multi-report partitioning, green data, LTP authentication extensions,
-  aggregation, persistent mid-block recovery or arbitrary external LTP
-  profiles. Control datagrams can exceed a small data segment limit.
-* Checkpoint or repair exhaustion produces a sender cancel (CS, type 12).
-  Its acknowledgment (CAS, type 13) stops cleanup retries. An expired
-  incomplete receive session sends a best-effort receiver cancel (CR,
-  type 14). A live sender returns CAR (type 15). Teardown can interrupt
+* The sender validates full or partitioned report scopes. Receivers split
+  more than 68 disjoint claims across two report segments and retry only
+  unacknowledged parts. A 64-byte segment budget needs at most 266 original
+  data segments and 133 disjoint runs for this block ceiling. Control
+  datagrams can exceed a small data segment limit.
+* On exhaustion, configured transfers and windows cancel at the sender
+  (CS/CAS). The receiver retries CR until CAR or its retry limit after
+  report exhaustion or inactivity. Teardown can interrupt
   cleanup. Application rejection withholds a positive report. A link
   failure leaves the caller responsible for a later fresh session.
   Receiver state is volatile, so BP replay protection remains necessary.

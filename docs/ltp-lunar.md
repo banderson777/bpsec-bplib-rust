@@ -32,7 +32,7 @@ corresponding workers after changing their environment.
 | PROCESSING_MARGIN_MS | 1000 | Added once per round trip |
 | CHECKPOINT_TIMEOUT_MS | 0 | Automatic or 1–86,400,000 ms from checkpoint to report |
 | REPORT_TIMEOUT_MS | 0 | Automatic or 1–86,400,000 ms from report to acknowledgment |
-| MAX_RETRIES | 2 | 0–32 additional attempts per checkpoint, report or sender cancel. Also bounds selective repair cycles |
+| MAX_RETRIES | 2 | 0–32 additional attempts per checkpoint, report or cancellation. Also bounds selective repair cycles |
 | MAX_SEGMENT_BYTES | 1024 | 64–17,000 data bytes per outgoing segment. Excludes headers |
 | MAX_ACTIVE_SESSIONS | 2 | 1–16 receive slots per induct, including cached receipts |
 | SUSPEND_ON_CONTACT_LOSS | 1 | 1 freezes a live session on a known gap. 0 aborts the data sender and charges the receiver elapsed time on resume |
@@ -54,8 +54,9 @@ export RUST_BPNODE_LTP_MAX_SEGMENT_BYTES=1024
 
 For a 1,500-byte IPv4 MTU reserve 20 IP, 8 UDP, up to 96 LTP and 4 EPP
 header bytes. A 1,372-byte data budget is conservative before tunnel
-overhead. A full-scope report can use up to 136 pairs of offsets and
-lengths. Allow 916 bytes including EPP for the largest supported control.
+overhead. A response can carry up to 136 claims across two reports of
+68 claims each. Allow 508 bytes including EPP for each generated report
+and 916 for a supported incoming report with 136 claims.
 On smaller managed links qualify the worst report before deployment.
 Per receive slot, allow roughly 35 KiB for block bytes, coverage, report
 and metadata plus an induct's shared datagram buffer. C preallocates slots.
