@@ -72,7 +72,7 @@ enum Link {
     Ion(TcpStream),
     Tcp(Box<dyn Transport>, SessionInit, usize),
     Packet(epp::Channel),
-    Receiver(ltp::Receiver, usize, Duration),
+    Receiver(Box<ltp::Receiver>, usize, Duration),
     Sender(SocketAddrV4, u64, bool),
     Reusable(ltp::Outduct),
 }
@@ -143,7 +143,7 @@ fn open(mode: &str, node: u16, base: u16, active: bool, reverse: bool) -> io::Re
                 ..Default::default()
             })?;
             Link::Receiver(
-                rx,
+                Box::new(rx),
                 setting("BPLTP_RX_BUDGET", 32, 32)?,
                 Duration::from_millis(setting("BPLTP_RX_WAIT_MS", 1000, 30000)? as u64),
             )

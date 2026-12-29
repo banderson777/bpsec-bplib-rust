@@ -643,7 +643,7 @@ fn cancel_sender(
         if gate() != Availability::Open {
             return Ok(());
         }
-        mark(&socket, true)?;
+        mark(socket, true)?;
         socket.send(&packet)?;
         let deadline = Instant::now() + Duration::from_millis(o.checkpoint_ms.into());
         loop {
@@ -1285,7 +1285,7 @@ impl Block {
             lo,
             fields[6] - (CLAIMS / 2) as u64,
         ];
-        for pair in fields[split..].chunks_exact(2) {
+        for pair in fields[split..].as_chunks::<2>().0 {
             second.extend_from_slice(&[pair[0] - lo, pair[1]]);
         }
         fields[4] = lo;
@@ -1936,7 +1936,7 @@ mod tests {
         assert!(matches!(add(4, 6, 12, 0), Some((4, Progress::Partial))));
         assert!(add(4, 0, 6, 0).is_none());
         assert!(add(5, 4, 8, 0).is_none());
-        assert!(matches!(add(3,0,6,1),Some((3,Progress::Complete(g))) if g==vec![0..1]));
+        assert!(matches!(add(3,0,6,1),Some((3,Progress::Complete(g))) if matches!(g.as_slice(), [gap] if *gap == (0..1))));
     }
 
     #[test]

@@ -1374,7 +1374,7 @@ fn induct(local: SocketAddrV4, peer: SocketAddrV4, remote: u64) -> io::Result<In
         ltp::Receiver::bind(local, *peer.ip(), remote)?
     };
     rx.configure(native_packet::ltp_options()?)?;
-    Ok(Inbound::Reliable(rx))
+    Ok(Inbound::Reliable(Box::new(rx)))
 }
 
 /// Return signals originate a new LTP session using the downstream engine.

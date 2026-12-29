@@ -725,15 +725,17 @@ impl ReceiveConfig {
         } else {
             None
         };
-        #[cfg(not(feature = "gpu-gcm"))]
-        let decrypted: Option<Vec<Vec<u8>>> = None;
         let (links, frames): (Vec<_>, Vec<_>) = group.into_iter().unzip();
-        let plaintext = decrypted.unwrap_or_else(|| {
+        let open_individually = || {
             frames
                 .iter()
                 .map_while(|frame| experimental_combined::open(&frame[16..], bib, key, sec).ok())
                 .collect()
-        });
+        };
+        #[cfg(feature = "gpu-gcm")]
+        let plaintext = decrypted.unwrap_or_else(open_individually);
+        #[cfg(not(feature = "gpu-gcm"))]
+        let plaintext = open_individually();
         Ok(Some(Opened {
             links,
             frames,

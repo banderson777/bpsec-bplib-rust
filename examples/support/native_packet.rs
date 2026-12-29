@@ -140,7 +140,7 @@ pub(super) enum Inbound {
     #[cfg(feature = "epp")]
     Direct(Arc<epp::Channel>, Box<[u8; epp::MAX_BUNDLE + 9]>),
     #[cfg(feature = "ltp")]
-    Reliable(ltp::Receiver),
+    Reliable(Box<ltp::Receiver>),
 }
 
 /// Read the bounded datagram allowance once before starting the owner.
@@ -302,7 +302,7 @@ pub(super) fn receiver(
                 ltp::Receiver::bind(local, ip, engine)?
             };
             induct.configure(ltp_options()?)?;
-            Inbound::Reliable(induct)
+            Inbound::Reliable(Box::new(induct))
         }
         _ => return Err(io::ErrorKind::Unsupported.into()),
     };
