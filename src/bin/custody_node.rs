@@ -38,162 +38,13 @@ fn forward_plain(out: Store, peer: SocketAddr, timeout: Duration, window: bool, 
 /// before creating the database or opening the listener.
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let timeout = Duration::from_secs(10);
+
     match args.as_slice() {
         [cmd, db, key, file] if cmd == "enqueue" => {
-            if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("expected a 32-digit hexadecimal ID".into());
-            }
-            let mut frame = Vec::new();
-            for pos in (0..32).step_by(2) {
-                frame.push(u8::from_str_radix(&key[pos..pos + 2], 16)?);
-            }
-            File::open(file)?
-                .take((MAX_FRAME - 16 + 1) as u64)
-                .read_to_end(&mut frame)?;
-            Store::open(Path::new(db))?.accept(&frame)?;
+            enqueue(db, key, file)?;
         }
         [cmd, db, listen, next, config @ ..] if cmd == "run" && config.len() <= 1 => {
-            #[cfg(not(feature = "pause"))]
-            if !config.is_empty() {
-                return Err("PAUSE_CONFIG requires the Cargo feature `pause`".into());
-            }
-            #[cfg(feature = "pause")]
-            let policy = config
-                .first()
-                .map(|path| bpsec_bplib_rust::pause::Policy::load(Path::new(path)))
-                .transpose()?
-                .flatten();
-            let addr: Option<SocketAddr> = if next == "sink" {
-                None
-            } else {
-                Some(next.parse()?)
-            };
-            #[cfg(not(feature = "pause"))]
-            let window = match env::var_os("BPNODE_STCP_WINDOW") {
-                None => false,
-                Some(v) if v == "16" => true,
-                _ => return Err("invalid BPNODE_STCP_WINDOW".into()),
-            };
-            #[cfg(not(feature = "pause"))]
-            let pipeline = match env::var_os("BPNODE_STCP_PIPELINE") {
-                None => false,
-                Some(v) if v == "1" && window => true,
-                _ => return Err("pipeline requires BPNODE_STCP_WINDOW=16".into()),
-            };
-            #[cfg(feature = "pause")]
-            if env::var_os("BPNODE_STCP_PIPELINE").is_some() {
-                return Err("pipeline is unavailable with PAUSE".into());
-            }
-            #[cfg(not(feature = "pause"))]
-            if pipeline {
-                eprintln!("STCP_PIPELINE=16");
-            }
-            let store = Store::open(Path::new(db))?;
-            let listener = TcpListener::bind(listen)?;
-            #[cfg(not(feature = "pause"))]
-            let mut forwarder = None;
-            if let Some(peer) = addr {
-                #[cfg(feature = "pause")]
-                let out = Store::open(Path::new(db))?;
-                #[cfg(not(feature = "pause"))]
-                let out = store.plain_forwarder()?;
-                #[cfg(not(feature = "pause"))]
-                {
-                    forwarder = Some(thread::spawn(move || {
-                        forward_plain(out, peer, timeout, window, pipeline)
-                    }));
-                }
-                #[cfg(feature = "pause")]
-                {
-                    use std::time::Instant;
-                    let mut routes = vec![(peer, policy.clone(), (Instant::now(), Duration::ZERO))];
-                    if let Some(p) = policy.clone() {
-                        if let Some((other, node)) = p.alternate {
-                            if other == peer || node == p.downstream {
-                                return Err("alternate must be a distinct peer".into());
-                            }
-                            routes.push((
-                                other,
-                                Some(p.for_downstream(node)),
-                                (Instant::now(), Duration::ZERO),
-                            ));
-                        }
-                    }
-                    thread::spawn(move || loop {
-                        if let Some((addr, profile, ready)) = routes
-                            .iter_mut()
-                            .find(|(_, _, (since, delay))| since.elapsed() >= *delay)
-                        {
-                            match out.forward_controlled(*addr, timeout, profile.clone()) {
-                                Ok((true, delay)) => *ready = (Instant::now(), delay),
-                                Ok((false, _)) => thread::sleep(Duration::from_millis(100)),
-                                Err(err) => {
-                                    eprintln!("forward to {addr}: {err}");
-                                    *ready = (Instant::now(), Duration::from_secs(1));
-                                }
-                            }
-                        } else if let Some(deadline) = routes
-                            .iter()
-                            .map(|(_, _, (since, delay))| delay.saturating_sub(since.elapsed()))
-                            .min()
-                        {
-                            thread::sleep(deadline.min(Duration::from_secs(3600)));
-                        }
-                    });
-                }
-            }
-            #[cfg(feature = "pause")]
-            let (mut window, mut limiter, mut ingress, mut sequence) = (
-                std::time::Instant::now(),
-                bpsec_bplib_rust::pause::PauseLimiter::default(),
-                0,
-                0u64,
-            );
-            for stream in listener.incoming() {
-                match stream {
-                    Ok(stream) => {
-                        #[cfg(not(feature = "pause"))]
-                        let wake = || {
-                            if let Some(worker) = &forwarder {
-                                worker.thread().unpark();
-                            }
-                        };
-                        // Wake on durable admission even if the ACK is lost.
-                        #[cfg(not(feature = "pause"))]
-                        let result = if pipeline {
-                            store.receive_plain_window(&listener, stream, timeout, wake)
-                        } else {
-                            store.receive_observed(stream, timeout, |_, committed| {
-                                if committed {
-                                    wake();
-                                }
-                            })
-                        };
-                        #[cfg(feature = "pause")]
-                        let result = {
-                            if window.elapsed() >= Duration::from_secs(1) {
-                                window = std::time::Instant::now();
-                                ingress = 0;
-                            }
-                            sequence = sequence.wrapping_add(1);
-                            store.receive_controlled(
-                                stream,
-                                timeout,
-                                policy.clone(),
-                                &mut ingress,
-                                sequence,
-                                &mut limiter,
-                            )
-                        };
-                        if let Err(err) = result {
-                            eprintln!("receive: {err}");
-                        }
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(err) => return Err(err.into()),
-                }
-            }
+            run(db, listen, next, config)?;
         }
         _ => {
             let option = if cfg!(feature = "pause") {
@@ -204,5 +55,180 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Err(format!("usage: custody_node enqueue DB HEX_ID FILE | run DB LISTEN NEXT_ADDR_OR_sink{option}").into());
         }
     }
+    Ok(())
+}
+
+fn enqueue(db: &str, key: &str, file: &str) -> Result<(), Box<dyn Error>> {
+    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected a 32-digit hexadecimal ID".into());
+    }
+    let mut frame = Vec::new();
+    for pos in (0..32).step_by(2) {
+        frame.push(u8::from_str_radix(&key[pos..pos + 2], 16)?);
+    }
+    File::open(file)?
+        .take((MAX_FRAME - 16 + 1) as u64)
+        .read_to_end(&mut frame)?;
+    Store::open(Path::new(db))?.accept(&frame)?;
+    Ok(())
+}
+#[cfg(not(feature = "pause"))]
+fn pipeline_settings() -> Result<(bool, bool), Box<dyn Error>> {
+    let window = match env::var_os("BPNODE_STCP_WINDOW") {
+        None => false,
+        Some(v) if v == "16" => true,
+        _ => return Err("invalid BPNODE_STCP_WINDOW".into()),
+    };
+    let pipeline = match env::var_os("BPNODE_STCP_PIPELINE") {
+        None => false,
+        Some(v) if v == "1" && window => true,
+        _ => return Err("pipeline requires BPNODE_STCP_WINDOW=16".into()),
+    };
+    if pipeline {
+        eprintln!("STCP_PIPELINE=16");
+    }
+    Ok((window, pipeline))
+}
+fn run(db: &str, listen: &str, next: &str, config: &[String]) -> Result<(), Box<dyn Error>> {
+    let timeout = Duration::from_secs(10);
+    #[cfg(not(feature = "pause"))]
+    if !config.is_empty() {
+        return Err("PAUSE_CONFIG requires the Cargo feature `pause`".into());
+    }
+    #[cfg(feature = "pause")]
+    let policy = config
+        .first()
+        .map(|path| bpsec_bplib_rust::pause::Policy::load(Path::new(path)))
+        .transpose()?
+        .flatten();
+    let addr: Option<SocketAddr> = if next == "sink" {
+        None
+    } else {
+        Some(next.parse()?)
+    };
+    #[cfg(not(feature = "pause"))]
+    let (window, pipeline) = pipeline_settings()?;
+    #[cfg(feature = "pause")]
+    if env::var_os("BPNODE_STCP_PIPELINE").is_some() {
+        return Err("pipeline is unavailable with PAUSE".into());
+    }
+    let store = Store::open(Path::new(db))?;
+    let listener = TcpListener::bind(listen)?;
+    #[cfg(not(feature = "pause"))]
+    let mut forwarder = None;
+    if let Some(peer) = addr {
+        #[cfg(feature = "pause")]
+        let out = Store::open(Path::new(db))?;
+        #[cfg(not(feature = "pause"))]
+        let out = store.plain_forwarder()?;
+        #[cfg(not(feature = "pause"))]
+        {
+            forwarder = Some(thread::spawn(move || {
+                forward_plain(out, peer, timeout, window, pipeline)
+            }));
+        }
+        #[cfg(feature = "pause")]
+        {
+            start_routes(peer, &policy, out, timeout)?;
+        }
+    }
+    let accept_loop = move || -> Result<(), Box<dyn Error>> {
+        #[cfg(feature = "pause")]
+        let (mut window, mut limiter, mut ingress, mut sequence) = (
+            std::time::Instant::now(),
+            bpsec_bplib_rust::pause::PauseLimiter::default(),
+            0,
+            0u64,
+        );
+        for stream in listener.incoming() {
+            match stream {
+                Ok(stream) => {
+                    #[cfg(not(feature = "pause"))]
+                    let wake = || {
+                        if let Some(worker) = &forwarder {
+                            worker.thread().unpark();
+                        }
+                    };
+                    // Wake on durable admission even if the ACK is lost.
+                    #[cfg(not(feature = "pause"))]
+                    let result = if pipeline {
+                        store.receive_plain_window(&listener, stream, timeout, wake)
+                    } else {
+                        store.receive_observed(stream, timeout, |_, committed| {
+                            if committed {
+                                wake();
+                            }
+                        })
+                    };
+                    #[cfg(feature = "pause")]
+                    let result = {
+                        if window.elapsed() >= Duration::from_secs(1) {
+                            window = std::time::Instant::now();
+                            ingress = 0;
+                        }
+                        sequence = sequence.wrapping_add(1);
+                        store.receive_controlled(
+                            stream,
+                            timeout,
+                            policy.clone(),
+                            &mut ingress,
+                            sequence,
+                            &mut limiter,
+                        )
+                    };
+                    if let Err(err) = result {
+                        eprintln!("receive: {err}");
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(())
+    };
+    accept_loop()
+}
+#[cfg(feature = "pause")]
+fn start_routes(
+    peer: SocketAddr,
+    policy: &Option<bpsec_bplib_rust::pause::Policy>,
+    out: Store,
+    timeout: Duration,
+) -> Result<(), Box<dyn Error>> {
+    use std::time::Instant;
+    let mut routes = vec![(peer, policy.clone(), (Instant::now(), Duration::ZERO))];
+    if let Some(p) = policy.clone() {
+        if let Some((other, node)) = p.alternate {
+            if other == peer || node == p.downstream {
+                return Err("alternate must be a distinct peer".into());
+            }
+            routes.push((
+                other,
+                Some(p.for_downstream(node)),
+                (Instant::now(), Duration::ZERO),
+            ));
+        }
+    }
+    thread::spawn(move || loop {
+        if let Some((addr, profile, ready)) = routes
+            .iter_mut()
+            .find(|(_, _, (since, delay))| since.elapsed() >= *delay)
+        {
+            match out.forward_controlled(*addr, timeout, profile.clone()) {
+                Ok((true, delay)) => *ready = (Instant::now(), delay),
+                Ok((false, _)) => thread::sleep(Duration::from_millis(100)),
+                Err(err) => {
+                    eprintln!("forward to {addr}: {err}");
+                    *ready = (Instant::now(), Duration::from_secs(1));
+                }
+            }
+        } else if let Some(deadline) = routes
+            .iter()
+            .map(|(_, _, (since, delay))| delay.saturating_sub(since.elapsed()))
+            .min()
+        {
+            thread::sleep(deadline.min(Duration::from_secs(3600)));
+        }
+    });
     Ok(())
 }

@@ -529,6 +529,21 @@ extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
     len as i32
 }
 
+fn verify_delivery_route(frame: &[u8], node: u64) -> io::Result<()> {
+    if frame.len() <= 16 || configured_transit(&frame[16..])?.is_some_and(|d| d != node) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn delivery_record(frame: &[u8], node: u64) -> io::Result<(u64, &[u8])> {
+    let bundle = decode_local_data(&frame[16..])?;
+    if bundle.destination != Ipn(node, 1) {
+        return Err(invalid());
+    }
+    file_record(bundle.payload)
+}
+
 /// Dedicated single-consumer file fixture. No SQLite cursor or writer permit
 /// spans file I/O. Never mix this path with transit or report handling.
 fn deliver_files(store: &Store, node: u64, limit: u32) -> io::Result<bool> {
@@ -544,9 +559,7 @@ fn deliver_files(store: &Store, node: u64, limit: u32) -> io::Result<bool> {
             .reserved_frame(Some(id))
             .map_err(io::Error::other)?
             .ok_or_else(invalid)?;
-        if frame.len() <= 16 || configured_transit(&frame[16..])?.is_some_and(|d| d != node) {
-            return Err(invalid());
-        }
+        verify_delivery_route(&frame, node)?;
         if discard_expired(store, &frame, dtn_now_ms().ok_or_else(invalid)?, None, None)? {
             continue;
         }
@@ -558,11 +571,7 @@ fn deliver_files(store: &Store, node: u64, limit: u32) -> io::Result<bool> {
     let mut records = Vec::new();
     let mut exact = Vec::new();
     for frame in &frames {
-        let bundle = decode_local_data(&frame[16..])?;
-        if bundle.destination != Ipn(node, 1) {
-            return Err(invalid());
-        }
-        records.push(file_record(bundle.payload)?);
+        records.push(delivery_record(frame, node)?);
         exact.push(&frame[..]);
     }
     bpsec_bplib_rust::host_custody::delivery::publish(Path::new("."), &records)?;

@@ -71,109 +71,134 @@ impl Routes {
                 )
             };
             let fields: Vec<_> = line.split_whitespace().collect();
-            match fields.as_slice() {
-                ["cgr", root] if table.contacts.is_empty() && table.graph.is_none() => {
-                    let root = root
-                        .parse()
+            let mut graph_entry = || -> io::Result<bool> {
+                match fields.as_slice() {
+                    ["cgr", root] if table.contacts.is_empty() && table.graph.is_none() => {
+                        let root = root
+                            .parse()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or_else(|| invalid("invalid graph root"))?;
+                        table.graph = Some(Graph::new(root));
+                        return Ok(true);
+                    }
+                    ["link", rest @ ..] => {
+                        table
+                            .graph
+                            .as_mut()
+                            .ok_or_else(|| invalid("link requires a cgr header"))?
+                            .add(rest)
+                            .map_err(|e| invalid(&e.to_string()))?;
+                        return Ok(true);
+                    }
+                    _ => {}
+                }
+                Ok(false)
+            };
+            if graph_entry()? {
+                continue;
+            }
+            let parse_window = || {
+                let (start, end) = match fields.as_slice() {
+                    [_, _, _, _] => (0, u64::MAX),
+                    [_, _, _, _, a, b] if table.graph.is_none() => (
+                        a.parse().map_err(|_| invalid("invalid DTN start ms"))?,
+                        b.parse().map_err(|_| invalid("invalid DTN end ms"))?,
+                    ),
+                    _ => {
+                        return Err(invalid(
+                            "expected peer-EID address policy destinations [start-ms end-ms]",
+                        ))
+                    }
+                };
+                if start >= end {
+                    return Err(invalid("empty or reversed window"));
+                }
+                Ok::<_, io::Error>((start, end))
+            };
+            let (start, end) = parse_window()?;
+            let parse_peer = || {
+                let peer = fields[0];
+                let node =
+                    super::tcpcl_admin_eid(peer).map_err(|_| invalid("invalid next-hop EID"))?;
+                if node.0 == 0 || peer != format!("ipn:{}.0", node.0) {
+                    return Err(invalid("expected canonical administrative IPN EID"));
+                }
+                let address: SocketAddr = fields[1]
+                    .parse()
+                    .map_err(|_| invalid("invalid TCPCL address"))?;
+                if address.port() == 0 || address.ip().is_unspecified() {
+                    return Err(invalid("unusable TCPCL address"));
+                }
+                let transit = match fields[2] {
+                    "transit" => true,
+                    "send" => false,
+                    _ => return Err(invalid("policy must be transit or send")),
+                };
+                Ok::<_, io::Error>((peer, node, address, transit))
+            };
+            let (peer, node, address, transit) = parse_peer()?;
+            let mut register_contact = || {
+                let id = if let Some(i) = table
+                    .contacts
+                    .iter()
+                    .position(|c| c.peer == peer || c.address == address)
+                {
+                    if table.contacts[i].peer != peer || table.contacts[i].address != address {
+                        return Err(invalid("conflicting next-hop identity or address"));
+                    }
+                    i
+                } else {
+                    let i = table.contacts.len();
+                    if i >= 32 {
+                        return Err(invalid("at most 32 contacts supported"));
+                    }
+                    table.neighbors.insert(node.0, i);
+                    table.contacts.push(Contact {
+                        peer: peer.to_owned(),
+                        address,
+                        destinations: Vec::new(),
+                    });
+                    i
+                };
+                Ok::<_, io::Error>(id)
+            };
+            let id = register_contact()?;
+            let mut add_destinations = || {
+                for item in fields[3].split(',') {
+                    let dest = item
+                        .parse::<u64>()
                         .ok()
                         .filter(|n| *n > 0)
-                        .ok_or_else(|| invalid("invalid graph root"))?;
-                    table.graph = Some(Graph::new(root));
-                    continue;
-                }
-                ["link", rest @ ..] => {
-                    table
-                        .graph
-                        .as_mut()
-                        .ok_or_else(|| invalid("link requires a cgr header"))?
-                        .add(rest)
-                        .map_err(|e| invalid(&e.to_string()))?;
-                    continue;
-                }
-                _ => {}
-            }
-            let (start, end) = match fields.as_slice() {
-                [_, _, _, _] => (0, u64::MAX),
-                [_, _, _, _, a, b] if table.graph.is_none() => (
-                    a.parse().map_err(|_| invalid("invalid DTN start ms"))?,
-                    b.parse().map_err(|_| invalid("invalid DTN end ms"))?,
-                ),
-                _ => {
-                    return Err(invalid(
-                        "expected peer-EID address policy destinations [start-ms end-ms]",
-                    ))
-                }
-            };
-            if start >= end {
-                return Err(invalid("empty or reversed window"));
-            }
-            let peer = fields[0];
-            let node = super::tcpcl_admin_eid(peer).map_err(|_| invalid("invalid next-hop EID"))?;
-            if node.0 == 0 || peer != format!("ipn:{}.0", node.0) {
-                return Err(invalid("expected canonical administrative IPN EID"));
-            }
-            let address: SocketAddr = fields[1]
-                .parse()
-                .map_err(|_| invalid("invalid TCPCL address"))?;
-            if address.port() == 0 || address.ip().is_unspecified() {
-                return Err(invalid("unusable TCPCL address"));
-            }
-            let transit = match fields[2] {
-                "transit" => true,
-                "send" => false,
-                _ => return Err(invalid("policy must be transit or send")),
-            };
-            let id = if let Some(i) = table
-                .contacts
-                .iter()
-                .position(|c| c.peer == peer || c.address == address)
-            {
-                if table.contacts[i].peer != peer || table.contacts[i].address != address {
-                    return Err(invalid("conflicting next-hop identity or address"));
-                }
-                i
-            } else {
-                let i = table.contacts.len();
-                if i >= 32 {
-                    return Err(invalid("at most 32 contacts supported"));
-                }
-                table.neighbors.insert(node.0, i);
-                table.contacts.push(Contact {
-                    peer: peer.to_owned(),
-                    address,
-                    destinations: Vec::new(),
-                });
-                i
-            };
-            for item in fields[3].split(',') {
-                let dest = item
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or_else(|| invalid("expected positive destination node number"))?;
-                let route = table
-                    .destinations
-                    .entry(dest)
-                    .or_insert_with(|| Destination {
-                        transit,
-                        windows: Vec::new(),
+                        .ok_or_else(|| invalid("expected positive destination node number"))?;
+                    let route = table
+                        .destinations
+                        .entry(dest)
+                        .or_insert_with(|| Destination {
+                            transit,
+                            windows: Vec::new(),
+                        });
+                    if route.transit != transit
+                        || route.windows.iter().any(|w| {
+                            (table.graph.is_none() || w.contact == id)
+                                && start < w.end
+                                && w.start < end
+                        })
+                    {
+                        return Err(invalid("overlap or conflicting destination policy"));
+                    }
+                    route.windows.push(Window {
+                        start,
+                        end,
+                        contact: id,
                     });
-                if route.transit != transit
-                    || route.windows.iter().any(|w| {
-                        (table.graph.is_none() || w.contact == id) && start < w.end && w.start < end
-                    })
-                {
-                    return Err(invalid("overlap or conflicting destination policy"));
+                    if !table.contacts[id].destinations.contains(&dest) {
+                        table.contacts[id].destinations.push(dest);
+                    }
                 }
-                route.windows.push(Window {
-                    start,
-                    end,
-                    contact: id,
-                });
-                if !table.contacts[id].destinations.contains(&dest) {
-                    table.contacts[id].destinations.push(dest);
-                }
-            }
+                Ok::<_, io::Error>(())
+            };
+            add_destinations()?;
         }
         if table.contacts.is_empty() {
             return Err(io::Error::new(

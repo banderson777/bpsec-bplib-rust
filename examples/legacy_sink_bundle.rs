@@ -16,12 +16,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [session_path, payload_path, output, options @ ..] = paths else {
         return Err("usage: legacy_sink_bundle SESSION PAYLOAD OUTPUT [--null-report-to]".into());
     };
-    let segment: u32 = match options {
-        [] => 0,
-        [segment] => segment.to_str().ok_or("segment must be UTF-8")?.parse()?,
-        _ => return Err("expected at most one segment index".into()),
+    let parse_segment = || {
+        let segment: u32 = match options {
+            [] => 0,
+            [segment] => segment.to_str().ok_or("segment must be UTF-8")?.parse()?,
+            _ => return Err("expected at most one segment index".into()),
+        };
+        let segment_count = segment.checked_add(1).ok_or("segment index too large")?;
+        Ok::<_, Box<dyn std::error::Error>>((segment, segment_count))
     };
-    let segment_count = segment.checked_add(1).ok_or("segment index too large")?;
+    let (segment, segment_count) = parse_segment()?;
     let session: [u8; 16] = fs::read(session_path)?.try_into().map_err(|_| {
         io::Error::new(io::ErrorKind::InvalidData, "expected a 16-byte lab session")
     })?;

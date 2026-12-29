@@ -48,26 +48,30 @@ fn main() -> Result<(), &'static str> {
         return Ok(());
     }
     println!("bytes,trial,backend,iterations,seal_us,open_us");
-    for (size, iterations) in [(96, 1000), (4136, 1000), (65536, 128), (1048576, 16)] {
-        let bytes = vec![0xa5; size];
-        for trial in 1..=6 {
-            let mut order = [("cpu", &cpu), ("gpu", &gpu)];
-            if trial % 2 == 0 {
-                order.reverse();
-            }
-            for (name, handle) in order {
-                let before = Software::cuda_gcm_launches(&gpu)?;
-                let (seal, open) = measure(handle, &bytes, iterations);
-                let expected = if name == "gpu" {
-                    2 * u64::from(iterations + 1)
-                } else {
-                    0
-                };
-                assert_eq!(Software::cuda_gcm_launches(&gpu)? - before, expected);
-                println!("{size},{trial},{name},{iterations},{seal:.3},{open:.3}");
+    let run_single = || {
+        for (size, iterations) in [(96, 1000), (4136, 1000), (65536, 128), (1048576, 16)] {
+            let bytes = vec![0xa5; size];
+            for trial in 1..=6 {
+                let mut order = [("cpu", &cpu), ("gpu", &gpu)];
+                if trial % 2 == 0 {
+                    order.reverse();
+                }
+                for (name, handle) in order {
+                    let before = Software::cuda_gcm_launches(&gpu)?;
+                    let (seal, open) = measure(handle, &bytes, iterations);
+                    let expected = if name == "gpu" {
+                        2 * u64::from(iterations + 1)
+                    } else {
+                        0
+                    };
+                    assert_eq!(Software::cuda_gcm_launches(&gpu)? - before, expected);
+                    println!("{size},{trial},{name},{iterations},{seal:.3},{open:.3}");
+                }
             }
         }
-    }
+        Ok::<_, &'static str>(())
+    };
+    run_single()?;
     Ok(())
 }
 
@@ -80,25 +84,29 @@ fn batch_cost(
     dual: bool,
 ) -> Result<(), &'static str> {
     use bpsec_crypto::CudaCiphertext;
-    let payload = vec![0xa5; segment + 40];
-    let sweep = segment != 4096;
-    let records = if sweep {
-        (8 * 1024 * 1024 / segment).max(32)
-    } else {
-        256
+    let batch_cases = || {
+        let payload = vec![0xa5; segment + 40];
+        let sweep = segment != 4096;
+        let records = if sweep {
+            (8 * 1024 * 1024 / segment).max(32)
+        } else {
+            256
+        };
+        let bib = [0x5a; 96];
+        let mut cases = vec![
+            ("cpu", 1usize),
+            ("scalar", 1),
+            ("batch", 1),
+            ("batch", 4),
+            ("batch", 8),
+            ("batch", 16),
+        ];
+        if sweep {
+            cases.retain(|&(arm, size)| arm != "scalar" && size != 8);
+        }
+        Ok::<_, &'static str>((payload, sweep, records, bib, cases))
     };
-    let bib = [0x5a; 96];
-    let mut cases = vec![
-        ("cpu", 1usize),
-        ("scalar", 1),
-        ("batch", 1),
-        ("batch", 4),
-        ("batch", 8),
-        ("batch", 16),
-    ];
-    if sweep {
-        cases.retain(|&(arm, size)| arm != "scalar" && size != 8);
-    }
+    let (payload, sweep, records, bib, mut cases) = batch_cases()?;
     for trial in 1..=if sweep { 8 } else { 6 } {
         for &(arm, size) in &cases {
             let key = if arm == "cpu" { cpu } else { gpu };
@@ -137,36 +145,44 @@ fn batch_cost(
                 }
             };
             assert_eq!(open()?, input.iter().map(|(_, d)| *d).collect::<Vec<_>>());
-            let start = Instant::now();
-            for _ in 0..groups {
-                black_box(seal()?);
-            }
-            let tx = start.elapsed().as_secs_f64() * 1e6 / records as f64;
-            let start = Instant::now();
-            for _ in 0..groups {
-                black_box(open()?);
-            }
-            let rx = start.elapsed().as_secs_f64() * 1e6 / records as f64;
-            let calls = 2 * (groups + 1) as u64;
-            let n = if arm == "cpu" { 0 } else { 2 * size as u64 };
-            let extra = if dual
-                && arm == "batch"
-                && size * (payload.len() + bib.len()) >= Software::CUDA_GCM_STREAM_MIN
-            {
-                calls
-            } else {
-                0
-            };
-            assert_eq!(Software::cuda_gcm_splits(gpu)? - splits, extra);
-            assert_eq!(Software::cuda_gcm_targets(gpu)? - targets, calls * n);
-            assert_eq!(
-                Software::cuda_gcm_launches(gpu)? - before,
-                if arm == "batch" {
-                    calls + extra
-                } else {
-                    calls * n
+            let measure_groups = || {
+                let start = Instant::now();
+                for _ in 0..groups {
+                    black_box(seal()?);
                 }
-            );
+                let tx = start.elapsed().as_secs_f64() * 1e6 / records as f64;
+                let start = Instant::now();
+                for _ in 0..groups {
+                    black_box(open()?);
+                }
+                let rx = start.elapsed().as_secs_f64() * 1e6 / records as f64;
+                Ok::<_, &'static str>((tx, rx))
+            };
+            let (tx, rx) = measure_groups()?;
+            let check_counters = || {
+                let calls = 2 * (groups + 1) as u64;
+                let n = if arm == "cpu" { 0 } else { 2 * size as u64 };
+                let extra = if dual
+                    && arm == "batch"
+                    && size * (payload.len() + bib.len()) >= Software::CUDA_GCM_STREAM_MIN
+                {
+                    calls
+                } else {
+                    0
+                };
+                assert_eq!(Software::cuda_gcm_splits(gpu)? - splits, extra);
+                assert_eq!(Software::cuda_gcm_targets(gpu)? - targets, calls * n);
+                assert_eq!(
+                    Software::cuda_gcm_launches(gpu)? - before,
+                    if arm == "batch" {
+                        calls + extra
+                    } else {
+                        calls * n
+                    }
+                );
+                Ok::<_, &'static str>(())
+            };
+            check_counters()?;
             if sweep {
                 print!("{segment},");
             }

@@ -168,6 +168,15 @@ fn read_extensions(stream: &mut impl Read, transfer: bool) -> io::Result<Extensi
     Ok(result)
 }
 
+fn ack_termination(stream: &mut (impl Read + Write)) -> io::Result<()> {
+    let mut term = [0; 2];
+    stream.read_exact(&mut term)?;
+    if term[0] & 1 == 0 {
+        stream.write_all(&[5, 1, term[1]])?;
+        stream.flush()?;
+    }
+    Ok(())
+}
 /// Read a transfer message without consuming the next message after a single-byte
 /// KEEPALIVE. Complete a peer-initiated termination before returning to the caller.
 fn transfer_prefix(stream: &mut (impl Read + Write)) -> io::Result<[u8; 2]> {
@@ -182,12 +191,7 @@ fn transfer_prefix(stream: &mut (impl Read + Write)) -> io::Result<[u8; 2]> {
                 return Ok([kind[0], if kind[0] == 3 { flags[0] } else { flags[0] & 3 }]);
             }
             5 => {
-                let mut term = [0; 2];
-                stream.read_exact(&mut term)?;
-                if term[0] & 1 == 0 {
-                    stream.write_all(&[5, 1, term[1]])?;
-                    stream.flush()?;
-                }
+                ack_termination(stream)?;
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
             6 => {
@@ -412,6 +416,44 @@ impl DuplexInbox {
     }
 }
 
+fn check_segment_ack(
+    stream: &mut impl Read,
+    prefix: [u8; 2],
+    flags: u8,
+    transfer_id: u64,
+    sent: usize,
+) -> io::Result<()> {
+    let id = transfer_id.to_be_bytes();
+    if prefix[0] == 3 {
+        let mut refused = [0; 8];
+        stream.read_exact(&mut refused)?;
+        if refused != id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected refusal transfer ID",
+            ));
+        }
+        return Err(io::Error::other(format!(
+            "peer refused transfer {transfer_id}, reason {}",
+            prefix[1]
+        )));
+    }
+    if prefix != [2, flags] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected segment ACK flags",
+        ));
+    }
+    let mut acknowledged = [0; 16];
+    stream.read_exact(&mut acknowledged)?;
+    if acknowledged[..8] != id || acknowledged[8..] != (sent as u64).to_be_bytes() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "transfer ACK ID or length mismatch",
+        ));
+    }
+    Ok(())
+}
 /// Writes segment headers and checks acknowledgements in transfer order.
 #[allow(clippy::type_complexity)] // One optional duplex callback and its session state.
 fn send_segments(
@@ -466,34 +508,7 @@ fn send_segments(
                 }
             }
         };
-        if prefix[0] == 3 {
-            let mut refused = [0; 8];
-            stream.read_exact(&mut refused)?;
-            if refused != id {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unexpected refusal transfer ID",
-                ));
-            }
-            return Err(io::Error::other(format!(
-                "peer refused transfer {transfer_id}, reason {}",
-                prefix[1]
-            )));
-        }
-        if prefix != [2, flags] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unexpected segment ACK flags",
-            ));
-        }
-        let mut acknowledged = [0; 16];
-        stream.read_exact(&mut acknowledged)?;
-        if acknowledged[..8] != id || acknowledged[8..] != (sent as u64).to_be_bytes() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "transfer ACK ID or length mismatch",
-            ));
-        }
+        check_segment_ack(stream, prefix, flags, transfer_id, sent)?;
     }
     Ok(())
 }
@@ -568,28 +583,12 @@ struct InboundTransfer {
 }
 
 impl InboundTransfer {
-    /// Consume the rest of one segment and acknowledge its cumulative size.
-    fn read_segment(
+    fn read_transfer_id(
         &mut self,
         stream: &mut (impl Read + Write),
-        prefix: [u8; 2],
-        local: &SessionInit,
-        max_bundle_bytes: usize,
-        single_only: bool,
-        commit: &mut dyn FnMut(&[u8]) -> io::Result<()>,
-    ) -> io::Result<Option<Received>> {
-        let flags = prefix[1];
-        let first = self.transfer_id.is_none();
-        if prefix[0] != 1
-            || flags & !3 != 0
-            || (flags & 2 != 0) != first
-            || (single_only && flags != 3)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid transfer segment order",
-            ));
-        }
+        first: bool,
+        ceiling: u64,
+    ) -> io::Result<u64> {
         let mut id_bytes = [0; 8];
         stream.read_exact(&mut id_bytes)?;
         let id = u64::from_be_bytes(id_bytes);
@@ -609,10 +608,7 @@ impl InboundTransfer {
                 ));
             }
             self.declared_length = extensions.length;
-            if extensions
-                .length
-                .is_some_and(|n| n > local.transfer_mru.min(max_bundle_bytes as u64))
-            {
+            if extensions.length.is_some_and(|n| n > ceiling) {
                 refuse(stream, id, 2)?;
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -621,31 +617,16 @@ impl InboundTransfer {
             }
             self.transfer_id = Some(id);
         }
-        let mut length_bytes = [0; 8];
-        stream.read_exact(&mut length_bytes)?;
-        let wire_length = u64::from_be_bytes(length_bytes);
-        let remaining = local.transfer_mru.saturating_sub(self.bundle.len() as u64);
-        let length = usize::try_from(wire_length)
-            .ok()
-            .filter(|length| {
-                *length != 0 && *length <= max_bundle_bytes.saturating_sub(self.bundle.len())
-            })
-            .filter(|_| wire_length <= local.segment_mru.min(remaining))
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "segment exceeds local limits")
-            })?;
-
-        let cumulative = self.bundle.len() as u64 + wire_length;
-        if self
-            .declared_length
-            .is_some_and(|n| cumulative > n || (flags & 1 != 0 && cumulative != n))
-        {
-            refuse(stream, id, 4)?;
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "declared transfer length mismatch",
-            ));
-        }
+        Ok(id)
+    }
+    fn reserve_segment(
+        &mut self,
+        stream: &mut impl Write,
+        id: u64,
+        local: &SessionInit,
+        max_bundle_bytes: usize,
+        length: usize,
+    ) -> io::Result<usize> {
         let offset = self.bundle.len();
         if offset + length > self.bundle.capacity() {
             // Grow geometrically without reserving above the receiver's local cap.
@@ -675,6 +656,64 @@ impl InboundTransfer {
                 .map_err(io::Error::other)?;
         }
         self.bundle.resize(offset + length, 0);
+        Ok(offset)
+    }
+    /// Consume the rest of one segment and acknowledge its cumulative size.
+    fn read_segment(
+        &mut self,
+        stream: &mut (impl Read + Write),
+        prefix: [u8; 2],
+        local: &SessionInit,
+        max_bundle_bytes: usize,
+        single_only: bool,
+        commit: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<Option<Received>> {
+        let flags = prefix[1];
+        let first = self.transfer_id.is_none();
+        if !segment_order(
+            prefix[0] == 1,
+            flags & !3 == 0,
+            (flags & 2 != 0) == first,
+            single_only,
+            flags == 3,
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid transfer segment order",
+            ));
+        }
+        let id = self.read_transfer_id(
+            stream,
+            first,
+            local.transfer_mru.min(max_bundle_bytes as u64),
+        )?;
+        let id_bytes = id.to_be_bytes();
+        let mut length_bytes = [0; 8];
+        stream.read_exact(&mut length_bytes)?;
+        let wire_length = u64::from_be_bytes(length_bytes);
+        let remaining = local.transfer_mru.saturating_sub(self.bundle.len() as u64);
+        let length = usize::try_from(wire_length)
+            .ok()
+            .filter(|length| {
+                *length != 0 && *length <= max_bundle_bytes.saturating_sub(self.bundle.len())
+            })
+            .filter(|_| wire_length <= local.segment_mru.min(remaining))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "segment exceeds local limits")
+            })?;
+
+        let cumulative = self.bundle.len() as u64 + wire_length;
+        if self
+            .declared_length
+            .is_some_and(|n| cumulative > n || (flags & 1 != 0 && cumulative != n))
+        {
+            refuse(stream, id, 4)?;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "declared transfer length mismatch",
+            ));
+        }
+        let offset = self.reserve_segment(stream, id, local, max_bundle_bytes, length)?;
         stream.read_exact(&mut self.bundle[offset..])?;
 
         if flags & 1 != 0 {
@@ -697,4 +736,25 @@ impl InboundTransfer {
         }
         Ok(None)
     }
+}
+
+fn segment_order(
+    data: bool,
+    reserved_clear: bool,
+    start_matches: bool,
+    single: bool,
+    complete: bool,
+) -> bool {
+    data && reserved_clear && start_matches && (!single || complete)
+}
+
+#[test]
+fn mcdc_tcpcl_policy() {
+    crate::decision::observe(
+        "segment_order",
+        |[data, reserved_clear, start_matches, single, complete]| {
+            segment_order(data, reserved_clear, start_matches, single, complete)
+        },
+        &[28, 29, 31],
+    );
 }

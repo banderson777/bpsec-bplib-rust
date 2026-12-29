@@ -59,28 +59,7 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(feature = "tcpcl")]
     if let Some(output) = std::env::var_os("RUST_BPSEC_COMBINED_SINK_OUTPUT") {
-        let port = std::env::var("RUST_BPSEC_COMBINED_SINK_PORT")?.parse()?;
-        let integrity = bpsec_crypto::SoftwareCryptoProvider::load(
-            std::env::var_os("RUST_BPSEC_BIB_KEY_FILE").ok_or("missing BIB key file")?,
-            bpsec_crypto::Usage::Integrity,
-        )?;
-        let encryption = bpsec_crypto::SoftwareCryptoProvider::load(
-            std::env::var_os("RUST_BPSEC_BCB_KEY_FILE").ok_or("missing BCB key file")?,
-            bpsec_crypto::Usage::Confidentiality,
-        )?;
-        let session = std::env::var_os("RUST_BPSEC_COMBINED_VIDEO_SESSION")
-            .map(|path| -> std::io::Result<[u8; 16]> {
-                std::fs::read(path)?
-                    .try_into()
-                    .map_err(|_| std::io::Error::other("invalid session length"))
-            })
-            .transpose()?;
-        return receive_delivery(
-            port,
-            std::path::Path::new(&output),
-            Some((&integrity, &encryption)),
-            session,
-        );
+        return combined_sink(output);
     }
     #[cfg(feature = "tcpcl")]
     if let Some(output) = std::env::var_os("RUST_BPSEC_PLAIN_SINK_OUTPUT") {
@@ -89,35 +68,12 @@ fn check_task() -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(feature = "tcpcl")]
     if let Some(port) = std::env::var_os("RUST_BPSEC_REPORT_PORT") {
-        let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
-        let endpoint = Ipn(50, 0);
-        let archive = ReportArchive::from_environment(endpoint)?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
-        let (mut socket, _) = listener.accept()?;
-        receive_reports(&mut socket, endpoint, archive.as_ref())?;
-        return Ok(());
+        return report_sink(port);
     }
     if let Ok(role) = std::env::var("RUST_BPSEC_BIB_ROLE") {
         return bib_exchange::run(&role);
     }
-    #[cfg(feature = "tcpcl")]
-    if let Some(directory) = std::env::var_os("RUST_BPSEC_RELAY_STORE") {
-        let base = std::env::var("RUST_BPSEC_PORT_BASE")?.parse()?;
-        let count = std::env::var("RUST_BPSEC_RELAY_COUNT")?.parse()?;
-        return live_relay::run(std::path::Path::new(&directory), base, count);
-    }
-    #[cfg(feature = "tcpcl")]
-    if let Some(run) = std::env::var_os("RUST_BPSEC_SOURCE_DIR") {
-        let run = std::path::PathBuf::from(run);
-        let port = std::env::var("RUST_BPSEC_RELAY_PORT")?.parse()?;
-        return five_node::send_run(&run.join("input"), &run.join("video.key"), port);
-    }
-    #[cfg(feature = "tcpcl")]
-    if let Some(base) = std::env::var_os("RUST_TCPCL_RELAY_PORT_BASE") {
-        return relay::verify(base.to_str().ok_or("invalid relay port base")?.parse()?);
-    }
-    check_connection()?;
-    Ok(())
+    check_relay_task()
 }
 
 /// Deliver one verified record or a complete combined-protected video for ipn:50.1.
@@ -354,5 +310,61 @@ fn verify_response(session: &mut StcpConnection) -> io::Result<()> {
             "unexpected STCP response",
         ));
     }
+    Ok(())
+}
+
+#[cfg(feature = "tcpcl")]
+fn combined_sink(output: std::ffi::OsString) -> Result<(), Box<dyn std::error::Error>> {
+    let port = std::env::var("RUST_BPSEC_COMBINED_SINK_PORT")?.parse()?;
+    let integrity = bpsec_crypto::SoftwareCryptoProvider::load(
+        std::env::var_os("RUST_BPSEC_BIB_KEY_FILE").ok_or("missing BIB key file")?,
+        bpsec_crypto::Usage::Integrity,
+    )?;
+    let encryption = bpsec_crypto::SoftwareCryptoProvider::load(
+        std::env::var_os("RUST_BPSEC_BCB_KEY_FILE").ok_or("missing BCB key file")?,
+        bpsec_crypto::Usage::Confidentiality,
+    )?;
+    let session = std::env::var_os("RUST_BPSEC_COMBINED_VIDEO_SESSION")
+        .map(|path| -> std::io::Result<[u8; 16]> {
+            std::fs::read(path)?
+                .try_into()
+                .map_err(|_| std::io::Error::other("invalid session length"))
+        })
+        .transpose()?;
+    receive_delivery(
+        port,
+        std::path::Path::new(&output),
+        Some((&integrity, &encryption)),
+        session,
+    )
+}
+#[cfg(feature = "tcpcl")]
+fn report_sink(port: std::ffi::OsString) -> Result<(), Box<dyn std::error::Error>> {
+    let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
+    let endpoint = Ipn(50, 0);
+    let archive = ReportArchive::from_environment(endpoint)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let (mut socket, _) = listener.accept()?;
+    receive_reports(&mut socket, endpoint, archive.as_ref())?;
+    Ok(())
+}
+fn check_relay_task() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "tcpcl")]
+    if let Some(directory) = std::env::var_os("RUST_BPSEC_RELAY_STORE") {
+        let base = std::env::var("RUST_BPSEC_PORT_BASE")?.parse()?;
+        let count = std::env::var("RUST_BPSEC_RELAY_COUNT")?.parse()?;
+        return live_relay::run(std::path::Path::new(&directory), base, count);
+    }
+    #[cfg(feature = "tcpcl")]
+    if let Some(run) = std::env::var_os("RUST_BPSEC_SOURCE_DIR") {
+        let run = std::path::PathBuf::from(run);
+        let port = std::env::var("RUST_BPSEC_RELAY_PORT")?.parse()?;
+        return five_node::send_run(&run.join("input"), &run.join("video.key"), port);
+    }
+    #[cfg(feature = "tcpcl")]
+    if let Some(base) = std::env::var_os("RUST_TCPCL_RELAY_PORT_BASE") {
+        return relay::verify(base.to_str().ok_or("invalid relay port base")?.parse()?);
+    }
+    check_connection()?;
     Ok(())
 }

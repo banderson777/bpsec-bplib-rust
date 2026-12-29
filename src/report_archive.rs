@@ -107,21 +107,7 @@ impl ReportArchive {
         let mut file = options.open(&temporary)?;
         let result = (|| {
             if suffix.ends_with(".gz") {
-                let mut child = Command::new("gzip")
-                    .arg("-n")
-                    .stdin(Stdio::piped())
-                    .stdout(file.try_clone()?)
-                    .spawn()?;
-                let input = child
-                    .stdin
-                    .take()
-                    .expect("gzip was started with piped stdin")
-                    .write_all(wire);
-                let status = child.wait()?;
-                input?;
-                if !status.success() {
-                    return Err(io::Error::other("gzip compression failed"));
-                }
+                compress_report(&file, wire)?;
             } else {
                 file.write_all(wire)?;
             }
@@ -301,6 +287,25 @@ fn load_report_key(path: &Path) -> io::Result<bpsec_crypto::KeyHandle> {
         let _ = path;
         Err(invalid("report key files require software provider"))
     }
+}
+
+fn compress_report(file: &File, wire: &[u8]) -> io::Result<()> {
+    let mut child = Command::new("gzip")
+        .arg("-n")
+        .stdin(Stdio::piped())
+        .stdout(file.try_clone()?)
+        .spawn()?;
+    let input = child
+        .stdin
+        .take()
+        .expect("gzip was started with piped stdin")
+        .write_all(wire);
+    let status = child.wait()?;
+    input?;
+    if !status.success() {
+        return Err(io::Error::other("gzip compression failed"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

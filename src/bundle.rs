@@ -452,14 +452,10 @@ impl<'a> Bundle<'a> {
         Self::parse_profile(wire, profile, custody, local)?.verify(block_crc16)
     }
 
-    fn parse_profile(
+    fn parse_primary(
         mut wire: &'a [u8],
         profile: DecodeProfile,
-        custody: &mut Option<crate::custody::CustodyTransfer>,
-        local: bool,
-    ) -> Result<ParsedBundle<'a>, &'static str> {
-        let legacy = profile != DecodeProfile::TwoBlock;
-        let admin = profile == DecodeProfile::LegacyAdministrative;
+    ) -> Result<(Self, &'a [u8]), &'static str> {
         expect(&mut wire, &[0x9f])?;
         let primary = wire;
         let with_crc = wire.starts_with(&[0x89]);
@@ -477,65 +473,43 @@ impl<'a> Bundle<'a> {
         if !with_crc {
             return Err("payload-only bundle requires a primary CRC");
         }
-        let destination = decode_ipn(&mut wire)?;
-        let source = decode_ipn(&mut wire)?;
-        let report_to = decode_report_to(&mut wire)?;
-        expect(&mut wire, &[0x82])?;
-        let creation_time_ms = decode_uint(&mut wire, 0)?;
-        let sequence = decode_uint(&mut wire, 0)?;
-        let lifetime_ms = decode_uint(&mut wire, 0)?;
-        primary_crc.check_with_legacy_error(primary, &mut wire, "invalid primary CRC-16")?;
+        let mut identity = || {
+            let destination = decode_ipn(&mut wire)?;
+            let source = decode_ipn(&mut wire)?;
+            let report_to = decode_report_to(&mut wire)?;
+            expect(&mut wire, &[0x82])?;
+            let creation_time_ms = decode_uint(&mut wire, 0)?;
+            let sequence = decode_uint(&mut wire, 0)?;
+            let lifetime_ms = decode_uint(&mut wire, 0)?;
+            primary_crc.check_with_legacy_error(primary, &mut wire, "invalid primary CRC-16")?;
+            Ok::<_, &'static str>(Self {
+                destination,
+                source,
+                report_to,
+                creation_time_ms,
+                sequence,
+                lifetime_ms,
+                payload: &[],
+            })
+        };
+        Ok((identity()?, wire))
+    }
+    fn parse_profile(
+        mut wire: &'a [u8],
+        profile: DecodeProfile,
+        custody: &mut Option<crate::custody::CustodyTransfer>,
+        local: bool,
+    ) -> Result<ParsedBundle<'a>, &'static str> {
+        let legacy = profile != DecodeProfile::TwoBlock;
+        let admin = profile == DecodeProfile::LegacyAdministrative;
+        let (mut bundle, rest) = Self::parse_primary(wire, profile)?;
+        wire = rest;
         if legacy {
-            let mut numbers = std::collections::HashSet::new();
-            let mut singleton_types = 0;
-            while matches!(wire.first(), Some(0x85 | 0x86)) && wire.get(1) != Some(&1) {
-                if numbers.len() >= MAX_EXTENSIONS {
-                    return Err("too many extension blocks");
-                }
-                let block = wire;
-                let with_crc = wire[0] == 0x86;
-                wire = &wire[1..];
-                let kind = decode_uint(&mut wire, 0)?;
-                let number = decode_uint(&mut wire, 0)?;
-                if kind <= 1 || number <= 1 || !numbers.insert(number) {
-                    return Err("invalid extension block type or number");
-                }
-                record_singleton(&mut singleton_types, kind)?;
-                if matches!(kind, 11 | 12) {
-                    return Err("security block requires BPSec processing");
-                }
-                let block_flags = decode_uint(&mut wire, 0)?;
-
-                let crc = Crc::decode(&mut wire, with_crc)?;
-                let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
-                    .map_err(|_| "extension length does not fit this platform")?;
-                let (data, rest) = wire
-                    .split_at_checked(length)
-                    .ok_or("truncated extension payload")?;
-                if admin {
-                    validate_admin_extension(kind, block_flags, data)?;
-                }
-                if kind == 13 {
-                    *custody = Some(crate::custody::CustodyTransfer::decode(data)?);
-                } else if local && !matches!(kind, 6 | 7 | 10) && block_flags & 4 != 0 {
-                    return Err("unprocessed block requires bundle deletion");
-                }
-                wire = rest;
-                crc.check_with_legacy_error(block, &mut wire, "invalid extension CRC-16")?;
-            }
+            wire = skip_extensions(wire, admin, local, custody)?;
         }
         let payload_block = wire;
-        let has_crc = wire.starts_with(&[0x86]);
-        expect(&mut wire, &[if has_crc { 0x86 } else { 0x85 }])?;
-        if decode_uint(&mut wire, 0)? != 1 || decode_uint(&mut wire, 0)? != 1 {
-            return Err("invalid payload block type or number");
-        }
-        let payload_flags = decode_uint(&mut wire, 0)?;
-        if !legacy && payload_flags != 0 {
-            return Err("unsupported payload flags");
-        }
-
-        let payload_crc = Crc::decode(&mut wire, has_crc)?;
+        let (payload_crc, rest) = payload_header(wire, legacy)?;
+        wire = rest;
         let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
             .map_err(|_| "payload length does not fit this platform")?;
         let (payload, mut trailer) = wire.split_at_checked(length).ok_or("truncated payload")?;
@@ -548,18 +522,11 @@ impl<'a> Bundle<'a> {
             payload_crc.check(payload_block, &mut trailer)?;
             None
         };
+        bundle.payload = payload;
         Ok(ParsedBundle {
             x25,
             trailer,
-            bundle: Self {
-                destination,
-                source,
-                report_to,
-                creation_time_ms,
-                sequence,
-                lifetime_ms,
-                payload,
-            },
+            bundle,
         })
     }
 }
@@ -739,12 +706,7 @@ fn validate_admin_extension(kind: u64, flags: u64, mut data: &[u8]) -> Result<()
             decode_uint(&mut data, 0)?;
         }
         10 => {
-            expect(&mut data, &[0x82])?;
-            let limit = decode_uint(&mut data, 0)?;
-            let count = decode_uint(&mut data, 0)?;
-            if !(1..=255).contains(&limit) || count > limit {
-                return Err("invalid administrative hop count");
-            }
+            data = check_admin_hops(data)?;
         }
         13 => return crate::custody::CustodyTransfer::decode(data).map(|_| ()),
         11 | 12 => return Err("security block requires BPSec processing"),
@@ -755,6 +717,93 @@ fn validate_admin_extension(kind: u64, flags: u64, mut data: &[u8]) -> Result<()
         return Err("trailing administrative extension data");
     }
     Ok(())
+}
+
+fn skip_extensions<'a>(
+    mut wire: &'a [u8],
+    admin: bool,
+    local: bool,
+    custody: &mut Option<crate::custody::CustodyTransfer>,
+) -> Result<&'a [u8], &'static str> {
+    let mut numbers = std::collections::HashSet::new();
+    let mut singleton_types = 0;
+    while matches!(wire.first(), Some(0x85 | 0x86)) && wire.get(1) != Some(&1) {
+        if numbers.len() >= MAX_EXTENSIONS {
+            return Err("too many extension blocks");
+        }
+        let block = wire;
+
+        wire = &wire[1..];
+        let kind = decode_uint(&mut wire, 0)?;
+        let number = decode_uint(&mut wire, 0)?;
+        if kind <= 1 || number <= 1 || !numbers.insert(number) {
+            return Err("invalid extension block type or number");
+        }
+        record_singleton(&mut singleton_types, kind)?;
+        if matches!(kind, 11 | 12) {
+            return Err("security block requires BPSec processing");
+        }
+        wire = extension_data(block, wire, kind, admin, local, custody)?;
+    }
+    Ok(wire)
+}
+fn extension_data<'a>(
+    block: &'a [u8],
+    mut wire: &'a [u8],
+    kind: u64,
+    admin: bool,
+    local: bool,
+    custody: &mut Option<crate::custody::CustodyTransfer>,
+) -> Result<&'a [u8], &'static str> {
+    let with_crc = block[0] == 0x86;
+    let block_flags = decode_uint(&mut wire, 0)?;
+
+    let crc = Crc::decode(&mut wire, with_crc)?;
+    let length = usize::try_from(decode_uint(&mut wire, 0x40)?)
+        .map_err(|_| "extension length does not fit this platform")?;
+    let (data, rest) = wire
+        .split_at_checked(length)
+        .ok_or("truncated extension payload")?;
+    if admin {
+        validate_admin_extension(kind, block_flags, data)?;
+    }
+    if kind == 13 {
+        *custody = Some(crate::custody::CustodyTransfer::decode(data)?);
+    } else if delete_unprocessed(local, matches!(kind, 6 | 7 | 10), block_flags & 4 != 0) {
+        return Err("unprocessed block requires bundle deletion");
+    }
+    wire = rest;
+    crc.check_with_legacy_error(block, &mut wire, "invalid extension CRC-16")?;
+    Ok(wire)
+}
+
+fn delete_unprocessed(local: bool, known: bool, required: bool) -> bool {
+    local && !known && required
+}
+
+fn check_admin_hops(mut data: &[u8]) -> Result<&[u8], &'static str> {
+    expect(&mut data, &[0x82])?;
+    let limit = decode_uint(&mut data, 0)?;
+    let count = decode_uint(&mut data, 0)?;
+    if !(1..=255).contains(&limit) || count > limit {
+        return Err("invalid administrative hop count");
+    }
+    Ok(data)
+}
+
+fn payload_header(mut wire: &[u8], legacy: bool) -> Result<(Crc, &[u8]), &'static str> {
+    let has_crc = wire.starts_with(&[0x86]);
+    expect(&mut wire, &[if has_crc { 0x86 } else { 0x85 }])?;
+    if decode_uint(&mut wire, 0)? != 1 || decode_uint(&mut wire, 0)? != 1 {
+        return Err("invalid payload block type or number");
+    }
+    let payload_flags = decode_uint(&mut wire, 0)?;
+    if !legacy && payload_flags != 0 {
+        return Err("unsupported payload flags");
+    }
+
+    let payload_crc = Crc::decode(&mut wire, has_crc)?;
+    Ok((payload_crc, wire))
 }
 
 #[cfg(test)]
@@ -925,4 +974,13 @@ mod crc_tests {
         wire[last_crc_byte] ^= 1;
         assert_eq!(Bundle::decode(&wire), Err("invalid block CRC-32C"));
     }
+}
+
+#[test]
+fn mcdc_bundle_policy() {
+    crate::decision::observe(
+        "delete_unprocessed",
+        |[local, known, required]| delete_unprocessed(local, known, required),
+        &[5],
+    );
 }

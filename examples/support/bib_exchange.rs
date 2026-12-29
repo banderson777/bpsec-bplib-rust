@@ -48,6 +48,42 @@ fn send(
     if !peer.is_ipv4() || !peer.ip().is_loopback() {
         return Err("BIB fixture requires a loopback IPv4 peer".into());
     }
+    let wire = sign_fixture(key, encryption)?;
+    let mut session =
+        StcpConnection::new(TcpStream::connect_timeout(&peer, TIMEOUT)?, 1024, TIMEOUT)?;
+    session.send(&wire)?;
+    verify_response(session.receive(), expect_rejection)
+}
+
+/// Delivers the payload to the echo step only after full-scope verification.
+fn receive(
+    key: &KeyHandle,
+    encryption: Option<&KeyHandle>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let socket = accept_peer()?;
+    let mut session = StcpConnection::new(socket, 1024, TIMEOUT)?;
+    let wire = session.receive()?;
+    let plain = if let Some(encryption) = encryption {
+        experimental_combined::open(&wire, key, encryption, SOURCE)?
+    } else {
+        verify_payload_bib_with_scope(&wire, key, SOURCE, IntegrityScope::FULL)?
+    };
+    let bundle = Bundle::decode(&plain)?;
+    if bundle.destination != DESTINATION || bundle.source != SOURCE {
+        return Err("unexpected verified BIB bundle endpoints".into());
+    }
+    session.send(bundle.payload)?;
+    writeln!(
+        io::stdout(),
+        "BIB destination delivered the verified payload"
+    )?;
+    Ok(())
+}
+
+fn sign_fixture(
+    key: &KeyHandle,
+    encryption: Option<&KeyHandle>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let creation_time_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)?
         .checked_sub(Duration::from_secs(946_684_800))
@@ -69,31 +105,10 @@ fn send(
     } else {
         add_payload_bib_with_scope(&plain, key, SOURCE, IntegrityScope::FULL)?
     };
-    let mut session =
-        StcpConnection::new(TcpStream::connect_timeout(&peer, TIMEOUT)?, 1024, TIMEOUT)?;
-    session.send(&wire)?;
-    match session.receive() {
-        Ok(payload) if !expect_rejection && payload == PAYLOAD => {
-            writeln!(io::stdout(), "BIB source received the verified payload")?;
-            Ok(())
-        }
-        Err(error) if expect_rejection && error.kind() == io::ErrorKind::UnexpectedEof => {
-            writeln!(
-                io::stdout(),
-                "BIB source received no payload after rejection"
-            )?;
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
-        Ok(_) => Err("unexpected BIB destination response".into()),
-    }
+    Ok(wire)
 }
 
-/// Delivers the payload to the echo step only after full-scope verification.
-fn receive(
-    key: &KeyHandle,
-    encryption: Option<&KeyHandle>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn accept_peer() -> Result<TcpStream, Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     writeln!(
@@ -113,21 +128,26 @@ fn receive(
             Err(error) => return Err(error.into()),
         }
     };
-    let mut session = StcpConnection::new(socket, 1024, TIMEOUT)?;
-    let wire = session.receive()?;
-    let plain = if let Some(encryption) = encryption {
-        experimental_combined::open(&wire, key, encryption, SOURCE)?
-    } else {
-        verify_payload_bib_with_scope(&wire, key, SOURCE, IntegrityScope::FULL)?
-    };
-    let bundle = Bundle::decode(&plain)?;
-    if bundle.destination != DESTINATION || bundle.source != SOURCE {
-        return Err("unexpected verified BIB bundle endpoints".into());
+    Ok(socket)
+}
+
+fn verify_response(
+    result: io::Result<Vec<u8>>,
+    expect_rejection: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match result {
+        Ok(payload) if !expect_rejection && payload == PAYLOAD => {
+            writeln!(io::stdout(), "BIB source received the verified payload")?;
+            Ok(())
+        }
+        Err(error) if expect_rejection && error.kind() == io::ErrorKind::UnexpectedEof => {
+            writeln!(
+                io::stdout(),
+                "BIB source received no payload after rejection"
+            )?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+        Ok(_) => Err("unexpected BIB destination response".into()),
     }
-    session.send(bundle.payload)?;
-    writeln!(
-        io::stdout(),
-        "BIB destination delivered the verified payload"
-    )?;
-    Ok(())
 }

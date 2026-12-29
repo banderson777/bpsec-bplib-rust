@@ -95,22 +95,27 @@ fn resume_index(
     Ok(next)
 }
 
-/// Run a source or sink. Reject malformed transfers without acknowledging
-/// them. Local persistence failures must surface to the supervisor.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().collect();
-    if args.len() != 4 || !matches!(args[1].as_str(), "source" | "sink") {
-        return Err("usage: full_endpoint source|sink ADDRESS RECORD_COUNT".into());
-    }
-    let count: usize = args[3].parse()?;
-    if count == 0 || count - 1 > u32::MAX as usize {
-        return Err("invalid record count including EOF".into());
-    }
-    let use_pq = std::env::var_os("BPNODE_DEMO_PQ").is_some();
-    if use_pq && !cfg!(feature = "pq") {
-        return Err("build with --features pq".into());
-    }
-    use bpsec_crypto::{SoftwareCryptoProvider as Software, Usage};
+type EndpointResult<T> = Result<T, Box<dyn std::error::Error>>;
+struct Endpoint {
+    address: String,
+    count: usize,
+    #[cfg(feature = "pq")]
+    use_pq: bool,
+    window: bool,
+    pipeline: bool,
+    cuda: bool,
+    batched: bool,
+    #[cfg(feature = "gpu-gcm")]
+    streams: usize,
+    segment_bytes: u32,
+    batch_size: usize,
+    #[cfg(feature = "pq")]
+    session: [u8; 16],
+    db: Store,
+    timeout: Duration,
+    sec: Ipn,
+}
+fn transport_settings(use_pq: bool) -> EndpointResult<(bool, bool, bool)> {
     let cuda = std::env::var_os("BPNODE_CUDA_GCM").is_some();
     if cuda
         && (std::env::var("BPNODE_CUDA_GCM").as_deref() != Ok("1")
@@ -132,6 +137,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if pipeline {
         eprintln!("STCP_PIPELINE=16");
     }
+    Ok((cuda, window, pipeline))
+}
+fn device_settings(cuda: bool) -> EndpointResult<(bool, usize)> {
     let batched = match std::env::var_os("BPNODE_GCM_BATCH") {
         None => false,
         Some(v) if v == "1" && cuda => true,
@@ -145,6 +153,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if streams == 2 {
         eprintln!("CUDA_STREAMS=2");
     }
+    Ok((batched, streams))
+}
+fn record_sizes(use_pq: bool, batched: bool) -> EndpointResult<(u32, usize)> {
     let segment_bytes = match std::env::var_os("BPNODE_SEGMENT_BYTES") {
         None => 4096u32,
         Some(value) if !use_pq => match value.to_str().and_then(|v| v.parse::<u32>().ok()) {
@@ -153,7 +164,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         _ => return Err("segment override requires pre-provisioned keys".into()),
     };
-    let frame_limit = segment_bytes as usize + 4096;
     let batch_size = match std::env::var_os("BPNODE_GCM_BATCH_SIZE") {
         None => 16usize,
         Some(value) if batched => match value.to_str().and_then(|v| v.parse::<usize>().ok()) {
@@ -166,14 +176,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "MISSION segment_bytes={segment_bytes} batch_size={}",
         if batched { batch_size } else { 0 }
     );
-    #[allow(unused_mut)]
-    let mut handles = if use_pq {
+    Ok((segment_bytes, batch_size))
+}
+fn provision(use_pq: bool, _cuda: bool, _streams: usize) -> EndpointResult<Option<Keys>> {
+    use bpsec_crypto::{SoftwareCryptoProvider as Software, Usage};
+    let handles = if use_pq {
         None
     } else {
         let key = Software::load("video.key", Usage::Confidentiality)?;
         #[cfg(feature = "gpu-gcm")]
-        let key = if cuda {
-            Software::enable_cuda_gcm_streams(key, 0, streams)?
+        let key = if _cuda {
+            Software::enable_cuda_gcm_streams(key, 0, _streams)?
         } else {
             key
         };
@@ -182,6 +195,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Software::load("../../integrity.key", Usage::Integrity)?,
         ))
     };
+    Ok(handles)
+}
+#[cfg(feature = "gpu-gcm")]
+use bpsec_crypto::SoftwareCryptoProvider as Software;
+/// Run a source or sink. Reject malformed transfers without acknowledging
+/// them. Local persistence failures must surface to the supervisor.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let (args, count, use_pq) = arguments()?;
+    let (cuda, window, pipeline) = transport_settings(use_pq)?;
+    let (batched, streams) = device_settings(cuda)?;
+    let (segment_bytes, batch_size) = record_sizes(use_pq, batched)?;
+    let handles = provision(use_pq, cuda, streams)?;
     #[cfg(feature = "pq")]
     let session: [u8; 16] = if use_pq {
         fs::read("session")?
@@ -193,20 +218,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Store::open(Path::new("store.db"))?;
     let timeout = Duration::from_secs(10);
     let sec = Ipn(10, 0);
+    let endpoint = Endpoint {
+        address: args[2].clone(),
+        count,
+        #[cfg(feature = "pq")]
+        use_pq,
+        cuda,
+        window,
+        pipeline,
+        batched,
+        #[cfg(feature = "gpu-gcm")]
+        streams,
+        segment_bytes,
+        batch_size,
+        #[cfg(feature = "pq")]
+        session,
+        db,
+        timeout,
+        sec,
+    };
     if args[1] == "source" {
-        #[cfg(feature = "pq")]
-        let saved = if use_pq { pq::restore(&session)? } else { None };
-        #[cfg(feature = "pq")]
-        let first = if use_pq {
-            resume_index(&db, &session, saved.as_ref(), count)?
-        } else {
-            0
-        };
-        #[cfg(not(feature = "pq"))]
-        let first = 0;
-        let peer = args[2].parse()?;
-        let out = db.plain_forwarder()?;
-        let forward = if pipeline {
+        endpoint.source(handles)
+    } else {
+        endpoint.sink(handles)
+    }
+}
+impl Endpoint {
+    fn start_forwarder(&self) -> EndpointResult<thread::JoinHandle<()>> {
+        let peer = self.address.parse()?;
+        let timeout = self.timeout;
+        let out = self.db.plain_forwarder()?;
+        let forward = if self.pipeline {
             Store::forward_ready_window
         } else {
             Store::forward_plain_batch
@@ -225,6 +267,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while !Path::new("input/release").exists() {
             thread::sleep(Duration::from_millis(5));
         }
+        Ok(forwarder)
+    }
+    fn source(self, handles: Option<Keys>) -> EndpointResult<()> {
+        #[cfg(feature = "pq")]
+        let (use_pq, session) = (self.use_pq, self.session);
+        #[cfg(feature = "pq")]
+        let count = self.count;
+        #[cfg(feature = "pq")]
+        let db = &self.db;
+
+        #[cfg(feature = "gpu-gcm")]
+        let (cuda, streams) = (self.cuda, self.streams);
+        #[cfg(feature = "pq")]
+        let mut handles = handles;
+        #[cfg(feature = "pq")]
+        let saved = if use_pq { pq::restore(&session)? } else { None };
+        #[cfg(feature = "pq")]
+        let first = if use_pq {
+            resume_index(db, &session, saved.as_ref(), count)?
+        } else {
+            0
+        };
+        #[cfg(not(feature = "pq"))]
+        let first = 0;
+        let forwarder = self.start_forwarder()?;
         #[cfg(feature = "pq")]
         if use_pq {
             let state = match saved {
@@ -239,84 +306,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             db.accept(&frame)?;
             forwarder.thread().unpark();
         }
-        let (key, bib) = handles.ok_or("missing session keys")?;
-        let mut ready = Vec::with_capacity(16);
+        let keys = handles.ok_or("missing session keys")?;
+        self.dispatch(first, &keys, &forwarder)?;
         #[cfg(feature = "gpu-gcm")]
-        let mut unsealed = Vec::with_capacity(16);
-        for i in first..count {
-            let path = format!("input/{i:08}.adu");
-            while !Path::new(&path).exists() {
-                thread::sleep(Duration::from_millis(5));
-            }
-            let data = fs::read(path)?;
-            if !valid_record(&data, i, count, segment_bytes) {
-                return Err("invalid input record".into());
-            }
-            #[cfg(feature = "pq")]
-            if use_pq && data.get(4..20) != Some(&session[..]) {
-                return Err("wrong input session".into());
-            }
-            let bundle = Bundle {
-                source: Ipn(10, 1),
-                destination: Ipn(50, 1),
-                report_to: Some(sec),
-                creation_time_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64
-                    - 946684800000,
-                sequence: i as u64,
-                lifetime_ms: 3600000,
-                payload: &data,
-            };
-            let mut frame = Vec::with_capacity(16);
-            frame.extend_from_slice(&data[4..12]);
-            frame.extend_from_slice(&(i as u64).to_be_bytes());
-            let wire = bundle.encode_with_primary_crc();
-            if batched {
-                // Keep the original buffer until sealing. Only the protected
-                // wire needs to be copied behind the 16-byte custody ID.
-                #[cfg(feature = "gpu-gcm")]
-                unsealed.push(wire);
-                #[cfg(not(feature = "gpu-gcm"))]
-                return Err("GPU batching requires gpu-gcm".into());
-            } else {
-                frame.extend(experimental_combined::seal(&wire, &bib, &key, sec)?);
-            }
-            ready.push(frame);
-            // Never wait for a held segment with unsent input in memory.
-            if ready.len() == 16
-                || i + 1 == count
-                || !Path::new(&format!("input/{:08}.adu", i + 1)).try_exists()?
-            {
-                #[cfg(feature = "gpu-gcm")]
-                if batched {
-                    // Keep durable transaction grouping independent of the GPU limit.
-                    if unsealed.len() != ready.len() {
-                        return Err("missing input bundle".into());
-                    }
-                    for (frames, inputs) in ready
-                        .chunks_mut(batch_size)
-                        .zip(unsealed.chunks_mut(batch_size))
-                    {
-                        let wires = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
-                        let sealed =
-                            experimental_combined::seal_cuda_batch(&wires, &bib, &key, sec)?;
-                        // Release plaintext for this chunk before allocating its frames.
-                        for input in inputs {
-                            drop(std::mem::take(input));
-                        }
-                        if sealed.len() != frames.len() {
-                            return Err("missing protected bundle".into());
-                        }
-                        for (frame, wire) in frames.iter_mut().zip(sealed) {
-                            frame.extend(wire);
-                        }
-                    }
-                    unsealed.clear();
-                }
-                db.accept_batch(&ready)?;
-                ready.clear();
-                forwarder.thread().unpark();
-            }
-        }
+        let key = keys.0;
         #[cfg(feature = "gpu-gcm")]
         if cuda {
             eprintln!("CUDA_GCM tx={}", Software::cuda_gcm_targets(&key)?);
@@ -329,194 +322,215 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             thread::park();
         }
     }
-    fs::create_dir_all("receipts")?;
-    #[cfg(feature = "pq")]
-    if use_pq && Path::new("pq.package").try_exists()? {
-        handles = Some(pq::receive(&session, &fs::read("pq.package")?)?);
+    fn dispatch(
+        &self,
+        first: usize,
+        keys: &Keys,
+        forwarder: &thread::JoinHandle<()>,
+    ) -> EndpointResult<()> {
+        let (key, bib) = keys;
+        let (db, batched, sec, count) = (&self.db, self.batched, self.sec, self.count);
+        #[cfg(feature = "gpu-gcm")]
+        let batch_size = self.batch_size;
+        let mut ready = Vec::with_capacity(16);
+        #[cfg(feature = "gpu-gcm")]
+        let mut unsealed = Vec::with_capacity(16);
+        for i in first..count {
+            let (mut frame, wire) = self.input_frame(i)?;
+            if batched {
+                // Keep the original buffer until sealing. Only the protected
+                // wire needs to be copied behind the 16-byte custody ID.
+                #[cfg(feature = "gpu-gcm")]
+                unsealed.push(wire);
+                #[cfg(not(feature = "gpu-gcm"))]
+                return Err("GPU batching requires gpu-gcm".into());
+            } else {
+                frame.extend(experimental_combined::seal(&wire, bib, key, sec)?);
+            }
+            ready.push(frame);
+            // Never wait for a held segment with unsent input in memory.
+            if ready.len() == 16
+                || i + 1 == count
+                || !Path::new(&format!("input/{:08}.adu", i + 1)).try_exists()?
+            {
+                #[cfg(feature = "gpu-gcm")]
+                if batched {
+                    seal_group(&mut ready, &mut unsealed, batch_size, bib, key, sec)?;
+                }
+                db.accept_batch(&ready)?;
+                ready.clear();
+                forwarder.thread().unpark();
+            }
+        }
+        Ok(())
     }
-    fs::create_dir_all("output")?;
-    let listener = TcpListener::bind(&args[2])?;
-    let mut archive = pipeline.then(|| db.plain_forwarder()).transpose()?;
-    fs::write("ready", [])?;
-    // Only the lost-ACK harness requests a reset after the first publication.
-    let mut wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
-    let mut first_seen = false;
-    // Receive, commit, stage files, then publish and acknowledge in order.
-    // Rendezvous channels bound each stage to a single group.
-    // PQ negotiation and the first controlled reset stay synchronous.
-    #[allow(unused_mut)]
-    let mut handles = handles.map(Arc::new);
-    let config = ReceiveConfig {
-        frame_limit: if window { frame_limit } else { MAX_FRAME },
-        timeout,
-        batched,
-        batch_size,
-        sec,
-    };
-    let mut stager = None;
-    loop {
-        if pipeline && !wait_for_reset && stager.is_none() {
-            let rx = config.start(
-                listener.try_clone()?,
-                handles.clone().ok_or("missing keys")?,
-            )?;
-            let committed = start_admission(
-                rx,
-                archive.take().ok_or("missing archive")?,
+    fn input_frame(&self, i: usize) -> EndpointResult<(Vec<u8>, Vec<u8>)> {
+        let (segment_bytes, count, sec) = (self.segment_bytes, self.count, self.sec);
+        #[cfg(feature = "pq")]
+        let (use_pq, session) = (self.use_pq, self.session);
+        let path = format!("input/{i:08}.adu");
+        while !Path::new(&path).exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let data = fs::read(path)?;
+        if !valid_record(&data, i, count, segment_bytes) {
+            return Err("invalid input record".into());
+        }
+        #[cfg(feature = "pq")]
+        if use_pq && data.get(4..20) != Some(&session[..]) {
+            return Err("wrong input session".into());
+        }
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(sec),
+            creation_time_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64
+                - 946684800000,
+            sequence: i as u64,
+            lifetime_ms: 3600000,
+            payload: &data,
+        };
+        let mut frame = Vec::with_capacity(16);
+        frame.extend_from_slice(&data[4..12]);
+        frame.extend_from_slice(&(i as u64).to_be_bytes());
+        let wire = bundle.encode_with_primary_crc();
+        Ok((frame, wire))
+    }
+    fn sink(self, handles: Option<Keys>) -> EndpointResult<()> {
+        let (pipeline, window, timeout, batched, batch_size, sec, segment_bytes) = (
+            self.pipeline,
+            self.window,
+            self.timeout,
+            self.batched,
+            self.batch_size,
+            self.sec,
+            self.segment_bytes,
+        );
+        let frame_limit = segment_bytes as usize + 4096;
+        let db = &self.db;
+        #[cfg(feature = "pq")]
+        let (use_pq, session) = (self.use_pq, self.session);
+        #[cfg(feature = "pq")]
+        let mut handles = handles;
+        fs::create_dir_all("receipts")?;
+        #[cfg(feature = "pq")]
+        if use_pq && Path::new("pq.package").try_exists()? {
+            handles = Some(pq::receive(&session, &fs::read("pq.package")?)?);
+        }
+        fs::create_dir_all("output")?;
+        let listener = TcpListener::bind(&self.address)?;
+        let archive = pipeline.then(|| db.plain_forwarder()).transpose()?;
+        fs::write("ready", [])?;
+        // Only the lost-ACK harness requests a reset after the first publication.
+        let wait_for_reset = std::env::var("BPNODE_TEST_RESET_FIRST_ACK").as_deref() == Ok("1");
+        let progress = Publication {
+            first_seen: false,
+            wait_for_reset,
+        };
+        // Receive, commit, stage files, then publish and acknowledge in order.
+        // Rendezvous channels bound each stage to a single group.
+        // PQ negotiation and the first controlled reset stay synchronous.
+        let handles = handles.map(Arc::new);
+        let config = ReceiveConfig {
+            frame_limit: if window { frame_limit } else { MAX_FRAME },
+            timeout,
+            batched,
+            batch_size,
+            sec,
+        };
+        self.receive_loop(listener, handles, config, progress, archive)
+    }
+    fn receive_loop(
+        &self,
+        listener: TcpListener,
+        mut handles: Option<Arc<Keys>>,
+        config: ReceiveConfig,
+        mut progress: Publication,
+        mut archive: Option<Store>,
+    ) -> EndpointResult<()> {
+        let (count, segment_bytes, pipeline, db) =
+            (self.count, self.segment_bytes, self.pipeline, &self.db);
+        #[cfg(feature = "pq")]
+        let (use_pq, session) = (self.use_pq, self.session);
+        let mut stager = None;
+        loop {
+            let mut start_pipeline = || -> EndpointResult<()> {
+                if pipeline && !progress.wait_for_reset && stager.is_none() {
+                    let rx = config.start(
+                        listener.try_clone()?,
+                        handles.clone().ok_or("missing keys")?,
+                    )?;
+                    let committed = start_admission(
+                        rx,
+                        archive.take().ok_or("missing archive")?,
+                        count,
+                        segment_bytes,
+                    )?;
+                    stager = Some(Stager::start(committed, count, segment_bytes)?);
+                }
+                Ok(())
+            };
+            start_pipeline()?;
+            let mut reset_probe = None;
+            let (opened, staged) = if let Some(worker) = &stager {
+                let (group, files) = worker.rx.recv().map_err(|_| "sink staging stopped")??;
+                (group, Some((files, &worker.linked)))
+            } else {
+                let Some(group) = self.receive_group(
+                    &listener,
+                    &mut handles,
+                    config,
+                    progress.wait_for_reset,
+                    &mut reset_probe,
+                )?
+                else {
+                    continue;
+                };
+                (group, None)
+            };
+
+            #[cfg(feature = "pq")]
+            let expected_session = use_pq.then_some(&session);
+            #[cfg(not(feature = "pq"))]
+            let expected_session = None;
+            // Reborrow from the moved group without copying payloads. A
+            // pipeline worker already checked this entire group before commit.
+            let records = Opened::records(
+                &opened.frames,
+                &opened.plaintext,
                 count,
                 segment_bytes,
+                expected_session,
+            );
+            let finalize_group = || -> EndpointResult<bool> {
+                if let Some((files, linked)) = staged {
+                    if records.len() != opened.frames.len() {
+                        return Err("inconsistent staged records".into());
+                    }
+                    files.link()?;
+                    // The next group can now reuse temporary names. Its final
+                    // links still wait for this publisher to finish every ACK.
+                    linked.send(())?;
+                    sync_publication(Path::new("."), &records, count)?;
+                } else if pipeline {
+                    if !opened.admit(db, &records, count)? {
+                        return Ok(false);
+                    }
+                    publish_group(Path::new("."), &records, count, &mut SyncPool::default())?;
+                }
+                Ok(true)
+            };
+            if !finalize_group()? {
+                continue;
+            }
+            self.publish_records(
+                opened.links,
+                opened.frames,
+                records,
+                &mut progress,
+                reset_probe,
+                handles.as_deref(),
             )?;
-            stager = Some(Stager::start(committed, count, segment_bytes)?);
-        }
-        let mut reset_probe = None;
-        let (opened, staged) = if let Some(worker) = &stager {
-            let (group, files) = worker.rx.recv().map_err(|_| "sink staging stopped")??;
-            (group, Some((files, &worker.linked)))
-        } else {
-            let (stream, _) = listener.accept()?;
-            reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
-            #[allow(unused_mut)]
-            let Some((mut link, frame)) = config.first(stream) else {
-                continue;
-            };
-            #[cfg(feature = "pq")]
-            if use_pq {
-                if frame[..8] != session[..8] {
-                    continue;
-                }
-                if frame[8..16] == u64::MAX.to_be_bytes() {
-                    let Ok(b) = Bundle::decode(&frame[16..]) else {
-                        continue;
-                    };
-                    if b.source != Ipn(10, 1)
-                        || b.destination != Ipn(50, 1)
-                        || b.sequence != u64::MAX
-                    {
-                        continue;
-                    }
-                    let Ok(keys) = pq::receive(&session, b.payload) else {
-                        continue;
-                    };
-                    if Path::new("pq.package").try_exists()? && fs::read("pq.package")? != b.payload
-                    {
-                        continue;
-                    }
-                    db.accept(&frame)?;
-                    publish(".", "pq.package", b.payload)?;
-                    handles = Some(Arc::new(keys));
-                    eprintln!("BPK1 installed ML-KEM-768 ML-DSA-65");
-                    if let Err(e) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
-                        eprintln!("Package ACK lost: {e}");
-                    }
-                    continue;
-                }
-            }
-            let Some(keys) = handles.as_deref() else {
-                continue;
-            };
-            let Some(opened) =
-                config.open(&listener, link, frame, keys, window && !wait_for_reset)?
-            else {
-                continue;
-            };
-            (opened, None)
-        };
-        #[cfg(feature = "gpu-gcm")]
-        let key = &handles.as_deref().ok_or("missing keys")?.0;
-        #[cfg(feature = "pq")]
-        let expected_session = use_pq.then_some(&session);
-        #[cfg(not(feature = "pq"))]
-        let expected_session = None;
-        // Reborrow from the moved group without copying payloads. A
-        // pipeline worker already checked this entire group before commit.
-        let records = Opened::records(
-            &opened.frames,
-            &opened.plaintext,
-            count,
-            segment_bytes,
-            expected_session,
-        );
-        if let Some((files, linked)) = staged {
-            if records.len() != opened.frames.len() {
-                return Err("inconsistent staged records".into());
-            }
-            files.link()?;
-            // The next group can now reuse temporary names. Its final
-            // links still wait for this publisher to finish every ACK.
-            linked.send(())?;
-            sync_publication(Path::new("."), &records, count)?;
-        } else if pipeline {
-            if !opened.admit(&db, &records, count)? {
-                continue;
-            }
-            publish_group(Path::new("."), &records, count, &mut SyncPool::default())?;
-        }
-        for ((mut link, frame), (i, data)) in
-            opened.links.into_iter().zip(opened.frames).zip(records)
-        {
-            if !pipeline {
-                if let Err(e) = db.accept(&frame) {
-                    if e.kind() == std::io::ErrorKind::InvalidData {
-                        break;
-                    }
-                    return Err(e.into());
-                }
-            }
-            // A relay can exit after the sink writes its first ACK but before recording it.
-            if cuda && i == 0 && std::mem::replace(&mut first_seen, true) {
-                eprintln!("CUDA_GCM replay=0");
-            }
-            if i + 1 < count {
-                if !pipeline {
-                    publish("receipts", &format!("{i:06}-00000.adu"), data)?;
-                    publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
-                }
-            } else {
-                for j in 0..i {
-                    let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
-                    if !valid_record(&receipt, j, count, segment_bytes)
-                        || receipt[4..20] != data[4..20]
-                        || fs::read(format!("output/ground-{j:06}.ts"))? != receipt[40..]
-                    {
-                        return Err("receipt or published output mismatch".into());
-                    }
-                }
-                #[cfg(feature = "gpu-gcm")]
-                if cuda {
-                    eprintln!("CUDA_GCM rx={}", Software::cuda_gcm_targets(key)?);
-                    eprintln!("CUDA_LAUNCHES rx={}", Software::cuda_gcm_launches(key)?);
-                    if streams == 2 {
-                        eprintln!("CUDA_SPLITS rx={}", Software::cuda_gcm_splits(key)?);
-                    }
-                }
-                publish("output", "complete", data)?;
-            }
-            if let Some(probe) = reset_probe.take() {
-                // Bound the test rendezvous and require a real reset. Still exercise
-                // the normal send path below, including its handling of the error.
-                fs::write("reset-ready", [])?;
-                probe.set_read_timeout(Some(timeout))?;
-                match probe.peek(&mut [0]) {
-                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
-                    Err(e) => return Err(e.into()),
-                    Ok(_) => return Err("expected connection reset before first ACK".into()),
-                }
-                wait_for_reset = false;
-            }
-            // The peer can disappear after publication but before receiving the ACK.
-            // Leave the durable record intact. On replay, accept checks its digest
-            // and publish verifies the existing bytes before we acknowledge again.
-            if let Err(error) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
-                use std::io::ErrorKind::*;
-                match error.kind() {
-                    BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected | TimedOut
-                    | WouldBlock => {
-                        eprintln!("Custody ACK lost for sequence {i}: {error}");
-                        continue;
-                    }
-                    _ => return Err(error.into()),
-                }
-            }
         }
     }
 }
@@ -1210,4 +1224,215 @@ fn sync_budget_preserves_the_full_group_at_every_width() {
     pool.limit = 16;
     pool.account(32, None);
     assert_eq!(pool.limit, 8);
+}
+
+struct Publication {
+    first_seen: bool,
+    wait_for_reset: bool,
+}
+impl Endpoint {
+    fn receive_group(
+        &self,
+        listener: &TcpListener,
+        handles: &mut Option<Arc<Keys>>,
+        config: ReceiveConfig,
+        wait_for_reset: bool,
+        reset_probe: &mut Option<TcpStream>,
+    ) -> EndpointResult<Option<Opened>> {
+        let (stream, _) = listener.accept()?;
+        *reset_probe = wait_for_reset.then(|| stream.try_clone()).transpose()?;
+        #[allow(unused_mut)]
+        let Some((mut link, frame)) = config.first(stream) else {
+            return Ok(None);
+        };
+        #[cfg(feature = "pq")]
+        if self.use_pq {
+            if frame[..8] != self.session[..8] {
+                return Ok(None);
+            }
+            if frame[8..16] == u64::MAX.to_be_bytes() {
+                self.install_package(handles, &frame, &mut link)?;
+                return Ok(None);
+            }
+        }
+        let Some(keys) = handles.as_deref() else {
+            return Ok(None);
+        };
+        Ok(config.open(listener, link, frame, keys, self.window && !wait_for_reset)?)
+    }
+    #[cfg(feature = "pq")]
+    fn install_package(
+        &self,
+        handles: &mut Option<Arc<Keys>>,
+        frame: &[u8],
+        link: &mut StcpConnection,
+    ) -> EndpointResult<()> {
+        let Ok(b) = Bundle::decode(&frame[16..]) else {
+            return Ok(());
+        };
+        if b.source != Ipn(10, 1) || b.destination != Ipn(50, 1) || b.sequence != u64::MAX {
+            return Ok(());
+        }
+        let Ok(keys) = pq::receive(&self.session, b.payload) else {
+            return Ok(());
+        };
+        if Path::new("pq.package").try_exists()? && fs::read("pq.package")? != b.payload {
+            return Ok(());
+        }
+        self.db.accept(frame)?;
+        publish(".", "pq.package", b.payload)?;
+        *handles = Some(Arc::new(keys));
+        eprintln!("BPK1 installed ML-KEM-768 ML-DSA-65");
+        if let Err(e) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
+            eprintln!("Package ACK lost: {e}");
+        }
+        Ok(())
+    }
+    fn publish_records(
+        &self,
+        links: Vec<StcpConnection>,
+        frames: Vec<Vec<u8>>,
+        records: Vec<(usize, &[u8])>,
+        progress: &mut Publication,
+        mut reset_probe: Option<TcpStream>,
+        keys: Option<&Keys>,
+    ) -> EndpointResult<()> {
+        for ((mut link, frame), (i, data)) in links.into_iter().zip(frames).zip(records) {
+            if !self.pipeline && !self.accept_record(&frame)? {
+                break;
+            }
+            if self.cuda && i == 0 && std::mem::replace(&mut progress.first_seen, true) {
+                eprintln!("CUDA_GCM replay=0");
+            }
+            self.publish_record(i, data, keys)?;
+            if let Some(probe) = reset_probe.take() {
+                verify_reset(probe, self.timeout)?;
+                progress.wait_for_reset = false;
+            }
+            ack_record(&mut link, &frame, i)?;
+        }
+        Ok(())
+    }
+    fn accept_record(&self, frame: &[u8]) -> EndpointResult<bool> {
+        if let Err(e) = self.db.accept(frame) {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                return Ok(false);
+            }
+            return Err(e.into());
+        }
+        Ok(true)
+    }
+    fn publish_record(&self, i: usize, data: &[u8], _keys: Option<&Keys>) -> EndpointResult<()> {
+        let (count, pipeline, segment_bytes) = (self.count, self.pipeline, self.segment_bytes);
+        if i + 1 < count {
+            if !pipeline {
+                publish("receipts", &format!("{i:06}-00000.adu"), data)?;
+                publish("output", &format!("ground-{i:06}.ts"), &data[40..])?;
+            }
+        } else {
+            verify_receipts(i, data, count, segment_bytes)?;
+            #[cfg(feature = "gpu-gcm")]
+            if self.cuda {
+                let key = &_keys.ok_or("missing keys")?.0;
+                let streams = self.streams;
+                eprintln!("CUDA_GCM rx={}", Software::cuda_gcm_targets(key)?);
+                eprintln!("CUDA_LAUNCHES rx={}", Software::cuda_gcm_launches(key)?);
+                if streams == 2 {
+                    eprintln!("CUDA_SPLITS rx={}", Software::cuda_gcm_splits(key)?);
+                }
+            }
+            publish("output", "complete", data)?;
+        }
+        Ok(())
+    }
+}
+fn verify_receipts(i: usize, data: &[u8], count: usize, segment_bytes: u32) -> EndpointResult<()> {
+    for j in 0..i {
+        let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
+        if !valid_record(&receipt, j, count, segment_bytes)
+            || receipt[4..20] != data[4..20]
+            || fs::read(format!("output/ground-{j:06}.ts"))? != receipt[40..]
+        {
+            return Err("receipt or published output mismatch".into());
+        }
+    }
+    Ok(())
+}
+fn verify_reset(probe: TcpStream, timeout: Duration) -> EndpointResult<()> {
+    // Bound the test rendezvous and require a real reset. Still exercise
+    // the normal send path below, including its handling of the error.
+    fs::write("reset-ready", [])?;
+    probe.set_read_timeout(Some(timeout))?;
+    match probe.peek(&mut [0]) {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(e) => return Err(e.into()),
+        Ok(_) => return Err("expected connection reset before first ACK".into()),
+    }
+    Ok(())
+}
+fn ack_record(link: &mut StcpConnection, frame: &[u8], i: usize) -> EndpointResult<()> {
+    // The peer can disappear after publication but before receiving the ACK.
+    // Leave the durable record intact. On replay, accept checks its digest
+    // and publish verifies the existing bytes before we acknowledge again.
+    if let Err(error) = link.send(&[&b"ACK1"[..], &frame[..16]].concat()) {
+        use std::io::ErrorKind::*;
+        match error.kind() {
+            BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected | TimedOut
+            | WouldBlock => {
+                eprintln!("Custody ACK lost for sequence {i}: {error}");
+                return Ok(());
+            }
+            _ => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+#[cfg(feature = "gpu-gcm")]
+fn seal_group(
+    ready: &mut [Vec<u8>],
+    unsealed: &mut Vec<Vec<u8>>,
+    batch_size: usize,
+    bib: &bpsec_crypto::KeyHandle,
+    key: &bpsec_crypto::KeyHandle,
+    sec: Ipn,
+) -> EndpointResult<()> {
+    // Keep durable transaction grouping independent of the GPU limit.
+    if unsealed.len() != ready.len() {
+        return Err("missing input bundle".into());
+    }
+    for (frames, inputs) in ready
+        .chunks_mut(batch_size)
+        .zip(unsealed.chunks_mut(batch_size))
+    {
+        let wires = inputs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let sealed = experimental_combined::seal_cuda_batch(&wires, bib, key, sec)?;
+        // Release plaintext for this chunk before allocating its frames.
+        for input in inputs {
+            drop(std::mem::take(input));
+        }
+        if sealed.len() != frames.len() {
+            return Err("missing protected bundle".into());
+        }
+        for (frame, wire) in frames.iter_mut().zip(sealed) {
+            frame.extend(wire);
+        }
+    }
+    unsealed.clear();
+    Ok(())
+}
+
+fn arguments() -> EndpointResult<(Vec<String>, usize, bool)> {
+    let args: Vec<_> = std::env::args().collect();
+    if args.len() != 4 || !matches!(args[1].as_str(), "source" | "sink") {
+        return Err("usage: full_endpoint source|sink ADDRESS RECORD_COUNT".into());
+    }
+    let count: usize = args[3].parse()?;
+    if count == 0 || count - 1 > u32::MAX as usize {
+        return Err("invalid record count including EOF".into());
+    }
+    let use_pq = std::env::var_os("BPNODE_DEMO_PQ").is_some();
+    if use_pq && !cfg!(feature = "pq") {
+        return Err("build with --features pq".into());
+    }
+    Ok((args, count, use_pq))
 }

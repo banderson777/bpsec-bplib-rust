@@ -8,44 +8,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [mode, encryption, integrity, input, output] = args.as_slice() {
         if mode == "open-combined" || mode == "seal-combined" {
-            let encryption = bpsec_crypto::SoftwareCryptoProvider::load(
-                encryption,
-                bpsec_crypto::Usage::Confidentiality,
-            )?;
-            let integrity = bpsec_crypto::SoftwareCryptoProvider::load(
-                integrity,
-                bpsec_crypto::Usage::Integrity,
-            )?;
-            let wire = fs::read(input)?;
-            let operation = if mode == "open-combined" {
-                experimental_combined::open
-            } else {
-                experimental_combined::seal
-            };
-            fs::write(
-                output,
-                operation(&wire, &integrity, &encryption, Ipn(10, 0))?,
-            )?;
-            return Ok(());
+            return combined(mode, encryption, integrity, input, output);
         }
     }
     let [mode, key_path, input, output] = args.as_slice() else {
         return Err("usage: lab_bpsec protect|unprotect|sign|verify KEY INPUT OUTPUT | open-combined|seal-combined BCB_KEY BIB_KEY INPUT OUTPUT".into());
     };
     if mode == "sign" || mode == "verify" {
-        let key =
-            bpsec_crypto::SoftwareCryptoProvider::load(key_path, bpsec_crypto::Usage::Integrity)?;
-        let profile = Profile::select(None, Some(&key))?;
-        let wire = fs::read(input)?;
-        fs::write(
-            output,
-            if mode == "sign" {
-                profile.protect(&wire)?
-            } else {
-                profile.accept(&wire)?
-            },
-        )?;
-        return Ok(());
+        return integrity(mode, key_path, input, output);
     }
     let key =
         bpsec_crypto::SoftwareCryptoProvider::load(key_path, bpsec_crypto::Usage::Confidentiality)?;
@@ -57,5 +27,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("expected protect or unprotect".into()),
     };
     fs::write(output, result)?;
+    Ok(())
+}
+
+fn combined(
+    mode: &std::ffi::OsStr,
+    encryption: &std::ffi::OsStr,
+    integrity: &std::ffi::OsStr,
+    input: &std::ffi::OsStr,
+    output: &std::ffi::OsStr,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let encryption = bpsec_crypto::SoftwareCryptoProvider::load(
+        encryption,
+        bpsec_crypto::Usage::Confidentiality,
+    )?;
+    let integrity =
+        bpsec_crypto::SoftwareCryptoProvider::load(integrity, bpsec_crypto::Usage::Integrity)?;
+    let wire = fs::read(input)?;
+    let operation = if mode == "open-combined" {
+        experimental_combined::open
+    } else {
+        experimental_combined::seal
+    };
+    fs::write(
+        output,
+        operation(&wire, &integrity, &encryption, Ipn(10, 0))?,
+    )?;
+    Ok(())
+}
+
+fn integrity(
+    mode: &std::ffi::OsStr,
+    key_path: &std::ffi::OsStr,
+    input: &std::ffi::OsStr,
+    output: &std::ffi::OsStr,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let key = bpsec_crypto::SoftwareCryptoProvider::load(key_path, bpsec_crypto::Usage::Integrity)?;
+    let profile = Profile::select(None, Some(&key))?;
+    let wire = fs::read(input)?;
+    fs::write(
+        output,
+        if mode == "sign" {
+            profile.protect(&wire)?
+        } else {
+            profile.accept(&wire)?
+        },
+    )?;
     Ok(())
 }

@@ -94,39 +94,47 @@ impl Policy {
     /// Parse a strict key=value file. Missing configuration disables the extension.
     pub fn load(path: &Path) -> io::Result<Option<Self>> {
         let input = fs::read_to_string(path)?;
-        let mut settings = BTreeMap::new();
-        for line in input
-            .lines()
-            .map(|s| s.split('#').next().unwrap().trim())
-            .filter(|s| !s.is_empty())
-        {
-            let (k, v) = line.split_once('=').ok_or_else(invalid)?;
-            if settings.insert(k.trim(), v.trim()).is_some() {
-                return Err(invalid());
+        let parse_settings = || {
+            let mut settings = BTreeMap::new();
+            for line in input
+                .lines()
+                .map(|s| s.split('#').next().unwrap().trim())
+                .filter(|s| !s.is_empty())
+            {
+                let (k, v) = line.split_once('=').ok_or_else(invalid)?;
+                if settings.insert(k.trim(), v.trim()).is_some() {
+                    return Err(invalid());
+                }
             }
-        }
-        let enabled = settings
-            .remove("enabled")
-            .ok_or_else(invalid)?
-            .parse::<bool>()
-            .map_err(|_| invalid())?;
+            let enabled = settings
+                .remove("enabled")
+                .ok_or_else(invalid)?
+                .parse::<bool>()
+                .map_err(|_| invalid())?;
+            Ok::<_, io::Error>((settings, enabled))
+        };
+        let (mut settings, enabled) = parse_settings()?;
         if !enabled && settings.is_empty() {
             return Ok(None);
         }
-        let alternate = match (
-            settings.remove("alternate_addr"),
-            settings.remove("alternate_node"),
-        ) {
-            (None, None) => None,
-            (Some(addr), Some(node)) => Some((
-                addr.parse().map_err(|_| invalid())?,
-                node.parse::<u64>()
-                    .ok()
-                    .filter(|n| *n > 0)
-                    .ok_or_else(invalid)?,
-            )),
-            _ => return Err(invalid()),
+        let mut read_alternate = || {
+            let alternate = match (
+                settings.remove("alternate_addr"),
+                settings.remove("alternate_node"),
+            ) {
+                (None, None) => None,
+                (Some(addr), Some(node)) => Some((
+                    addr.parse().map_err(|_| invalid())?,
+                    node.parse::<u64>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(invalid)?,
+                )),
+                _ => return Err(invalid()),
+            };
+            Ok::<_, io::Error>(alternate)
         };
+        let alternate = read_alternate()?;
         let encryption_key = settings
             .remove("encryption_key_file")
             .map(|name| {
@@ -159,30 +167,38 @@ impl Policy {
                 .ok_or_else(invalid)?,
             None => pause_seconds,
         };
-        let mut number = |k| {
-            settings
-                .remove(k)
-                .ok_or_else(invalid)?
-                .parse::<u64>()
-                .ok()
-                .filter(|n| *n > 0)
-                .ok_or_else(invalid)
+        let read_limits = || {
+            let mut number = |k| {
+                settings
+                    .remove(k)
+                    .ok_or_else(invalid)?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(invalid)
+            };
+            let p = Self {
+                pause_min_interval_seconds,
+                encryption_key,
+                alternate,
+                local: number("local_node")?,
+                upstream: number("upstream_node")?,
+                downstream: number("downstream_node")?,
+                storage_bytes: number("storage_bytes")?,
+                ingress_bytes_per_second: number("ingress_bytes_per_second")?,
+                storage_percent: number("storage_percent")?,
+                ingress_percent: number("ingress_percent")?,
+                pause_seconds,
+                max_pause_seconds,
+            };
+            Ok::<_, io::Error>(p)
         };
-        let p = Self {
-            pause_min_interval_seconds,
-            encryption_key,
-            alternate,
-            local: number("local_node")?,
-            upstream: number("upstream_node")?,
-            downstream: number("downstream_node")?,
-            storage_bytes: number("storage_bytes")?,
-            ingress_bytes_per_second: number("ingress_bytes_per_second")?,
-            storage_percent: number("storage_percent")?,
-            ingress_percent: number("ingress_percent")?,
-            pause_seconds,
-            max_pause_seconds,
-        };
-        if !settings.is_empty() || p.storage_percent > 100 || p.ingress_percent > 100 {
+        let p = read_limits()?;
+        if !valid_limits(
+            settings.is_empty(),
+            p.storage_percent <= 100,
+            p.ingress_percent <= 100,
+        ) {
             return Err(invalid());
         }
         Ok(enabled.then_some(p))
@@ -279,6 +295,10 @@ impl Policy {
         }
         Ok(Duration::from_secs(seconds.min(self.max_pause_seconds)))
     }
+}
+
+fn valid_limits(complete: bool, storage_ok: bool, ingress_ok: bool) -> bool {
+    complete && storage_ok && ingress_ok
 }
 
 #[cfg(all(test, feature = "software"))]
@@ -401,4 +421,13 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn mcdc_pause_policy() {
+    crate::decision::observe(
+        "valid_limits",
+        |[complete, storage_ok, ingress_ok]| valid_limits(complete, storage_ok, ingress_ok),
+        &[7],
+    );
 }

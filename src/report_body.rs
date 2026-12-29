@@ -15,16 +15,7 @@ fn skip(input: &mut &[u8], depth: usize) -> Validation {
     match kind {
         0 | 0x20 => Ok(()),
         0xe0 if head == 0xf4 || head == 0xf5 => Ok(()),
-        0x40 | 0x60 => {
-            let (value, rest) = input
-                .split_at_checked(usize::try_from(size).map_err(|_| "oversize string")?)
-                .ok_or("truncated string")?;
-            if kind == 0x60 {
-                std::str::from_utf8(value).map_err(|_| "invalid report text")?;
-            }
-            *input = rest;
-            Ok(())
-        }
+        0x40 | 0x60 => read_string(input, kind, size),
         0x80 | 0xa0 => {
             let mut keys = BTreeSet::new();
             for _ in 0..size {
@@ -45,26 +36,7 @@ fn status(input: &mut &[u8]) -> Validation {
     if !matches!(fields, 4 | 6) {
         return Err("invalid report field count");
     }
-    let count = decode_uint(input, 0x80)?;
-    if count < 4 {
-        return Err("missing status assertions");
-    }
-    for _ in 0..count {
-        let length = decode_uint(input, 0x80)?;
-        let asserted = match input.first() {
-            Some(0xf4) => false,
-            Some(0xf5) => true,
-            _ => return Err("expected status boolean"),
-        };
-        *input = &input[1..];
-        match (length, asserted) {
-            (1, _) => (),
-            (2, true) => {
-                decode_uint(input, 0)?;
-            }
-            _ => return Err("invalid status timestamp"),
-        }
-    }
+    assertions(input)?;
     decode_uint(input, 0)?;
     decode_ipn(input)?;
     expect(input, &[0x82])?;
@@ -85,22 +57,7 @@ fn sequence(input: &mut &[u8]) -> Validation {
     } else if decode_uint(input, 0)? == 0 {
         return Err("expected positive sequence ID");
     }
-    let mut first = decode_uint(input, 0)?;
-    let runs = if input.first().is_some_and(|b| b & 0xe0 == 0x80) {
-        decode_uint(input, 0x80)?
-    } else {
-        1
-    };
-    if runs % 2 == 0 {
-        return Err("invalid sequence range");
-    }
-    for i in 0..runs {
-        let length = decode_uint(input, 0)?.checked_sub(1).ok_or("empty range")?;
-        let end = first.checked_add(length).ok_or("sequence range overflow")?;
-        if i + 1 < runs {
-            first = end.checked_add(1).ok_or("sequence range overflow")?;
-        }
-    }
+    read_ranges(input)?;
     if count == 4 {
         decode_ipn(input)?;
     }
@@ -119,20 +76,7 @@ pub(crate) fn validate(kind: u64, mut body: &[u8]) -> Result<&'static str, &'sta
             "crs.cbor"
         }
         14 => {
-            let mut codes = BTreeSet::new();
-            for _ in 0..decode_uint(&mut body, 0xa0)? {
-                let code = decode_uint(&mut body, 0)?;
-                if !codes.insert(code) {
-                    return Err("duplicate CRS event code");
-                }
-                if code > 5 {
-                    skip(&mut body, 0)?;
-                    continue;
-                }
-                for _ in 0..decode_uint(&mut body, 0x80)? {
-                    sequence(&mut body)?;
-                }
-            }
+            event_map(&mut body)?;
             "crs.cbor"
         }
         _ => return Err("unsupported report record"),
@@ -141,6 +85,79 @@ pub(crate) fn validate(kind: u64, mut body: &[u8]) -> Result<&'static str, &'sta
         return Err("trailing report data");
     }
     Ok(suffix)
+}
+
+fn read_string(input: &mut &[u8], kind: u8, size: u64) -> Validation {
+    let (value, rest) = input
+        .split_at_checked(usize::try_from(size).map_err(|_| "oversize string")?)
+        .ok_or("truncated string")?;
+    if kind == 0x60 {
+        std::str::from_utf8(value).map_err(|_| "invalid report text")?;
+    }
+    *input = rest;
+    Ok(())
+}
+
+fn read_ranges(input: &mut &[u8]) -> Validation {
+    let mut first = decode_uint(input, 0)?;
+    let runs = if input.first().is_some_and(|b| b & 0xe0 == 0x80) {
+        decode_uint(input, 0x80)?
+    } else {
+        1
+    };
+    if runs % 2 == 0 {
+        return Err("invalid sequence range");
+    }
+    for i in 0..runs {
+        let length = decode_uint(input, 0)?.checked_sub(1).ok_or("empty range")?;
+        let end = first.checked_add(length).ok_or("sequence range overflow")?;
+        if i + 1 < runs {
+            first = end.checked_add(1).ok_or("sequence range overflow")?;
+        }
+    }
+    Ok(())
+}
+
+fn assertions(input: &mut &[u8]) -> Validation {
+    let count = decode_uint(input, 0x80)?;
+    if count < 4 {
+        return Err("missing status assertions");
+    }
+    for _ in 0..count {
+        let length = decode_uint(input, 0x80)?;
+        let asserted = match input.first() {
+            Some(0xf4) => false,
+            Some(0xf5) => true,
+            _ => return Err("expected status boolean"),
+        };
+        *input = &input[1..];
+        match (length, asserted) {
+            (1, _) => (),
+            (2, true) => {
+                decode_uint(input, 0)?;
+            }
+            _ => return Err("invalid status timestamp"),
+        }
+    }
+    Ok(())
+}
+
+fn event_map(input: &mut &[u8]) -> Validation {
+    let mut codes = BTreeSet::new();
+    for _ in 0..decode_uint(input, 0xa0)? {
+        let code = decode_uint(input, 0)?;
+        if !codes.insert(code) {
+            return Err("duplicate CRS event code");
+        }
+        if code > 5 {
+            skip(input, 0)?;
+            continue;
+        }
+        for _ in 0..decode_uint(input, 0x80)? {
+            sequence(input)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

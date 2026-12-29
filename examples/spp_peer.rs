@@ -15,21 +15,25 @@ fn number(s: &str) -> io::Result<u16> {
 }
 
 fn main() -> io::Result<()> {
-    let args: Vec<_> = std::env::args().collect();
-    if args.len() != 5 || !matches!(args[1].as_str(), "tx" | "rx") {
-        eprintln!("usage: spp_peer tx|rx APID TYPE INITIAL_SEQUENCE");
-        return Err(invalid());
-    }
-    let tx = args[1] == "tx";
-    let c = Channel::new(
-        number(&args[2])?,
-        number(&args[3])?.try_into().map_err(|_| invalid())?,
-    )
-    .ok_or_else(invalid)?;
-    let mut seq = number(&args[4])?;
-    if seq >= 16384 {
-        return Err(invalid());
-    }
+    let configuration = || {
+        let args: Vec<_> = std::env::args().collect();
+        if args.len() != 5 || !matches!(args[1].as_str(), "tx" | "rx") {
+            eprintln!("usage: spp_peer tx|rx APID TYPE INITIAL_SEQUENCE");
+            return Err(invalid());
+        }
+        let tx = args[1] == "tx";
+        let c = Channel::new(
+            number(&args[2])?,
+            number(&args[3])?.try_into().map_err(|_| invalid())?,
+        )
+        .ok_or_else(invalid)?;
+        let seq = number(&args[4])?;
+        if seq >= 16384 {
+            return Err(invalid());
+        }
+        Ok::<_, io::Error>((tx, c, seq))
+    };
+    let (tx, c, mut seq) = configuration()?;
     let mut buf = vec![0u8; MAX_PACKET];
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -37,7 +41,7 @@ fn main() -> io::Result<()> {
     while input.read(&mut size[..1])? != 0 {
         input.read_exact(&mut size[1..])?;
         let n = u32::from_be_bytes(size) as usize;
-        if n == 0 || n > if tx { MAX_DATA } else { MAX_PACKET } {
+        if !valid_length(n, tx) {
             return Err(invalid());
         }
         let data = if tx {
@@ -54,4 +58,8 @@ fn main() -> io::Result<()> {
         seq = (seq + 1) & 0x3fff;
     }
     Ok(())
+}
+
+fn valid_length(n: usize, tx: bool) -> bool {
+    n != 0 && n <= if tx { MAX_DATA } else { MAX_PACKET }
 }

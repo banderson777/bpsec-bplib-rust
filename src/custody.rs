@@ -359,87 +359,15 @@ pub fn decode_ccs_for(
     let mut signals = Vec::new();
     let mut dispositions = [false; 2];
     for _ in 0..count {
-        let accepted = match wire.first() {
-            Some(1) => true,
-            Some(0x20) => false,
-            _ => return Err("invalid CCS disposition"),
-        };
-        if std::mem::replace(&mut dispositions[usize::from(accepted)], true) {
-            return Err("duplicate CCS disposition");
-        }
-        wire = &wire[1..];
-        let items = decode_uint(&mut wire, 0x80)?;
-        // The published collection wraps each sequence in its own array.
-        // A legacy C peer places the numeric three-field sequence directly here.
-        let legacy = items == 3 && wire.first().is_some_and(|b| b >> 5 == 0);
-        // §3.3.3 allows a periodic collection to contain zero sequences.
-        if legacy != (format == CcsFormat::Legacy) {
-            return Err("invalid CCS collection layout");
-        }
+        let (accepted, legacy, items) = ccs_collection(&mut wire, format, &mut dispositions)?;
         for _ in 0..if legacy { 1 } else { items } {
-            if !legacy {
-                expect(&mut wire, &[0x83])?;
-            }
-            let (sequence_id, destination) = if wire.first().is_some_and(|b| b >> 5 == 4) {
-                (0, Some(crate::bundle::decode_ipn(&mut wire)?))
-            } else {
-                (decode_uint(&mut wire, 0)?, None)
-            };
-            if sequence_id == 0 && destination.is_none_or(|d| d.0 == 0) {
-                return Err("zero BSID requires a destination EID");
-            }
-            let first = decode_uint(&mut wire, 0)?;
-            let single = wire.first().is_some_and(|b| b >> 5 == 0);
-            let runs = if single {
-                1
-            } else {
-                decode_uint(&mut wire, 0x80)?
-            };
-            if runs == 0 || runs % 2 == 0 || runs > wire.len() as u64 || (legacy && runs > 11) {
-                return Err("invalid CCS range count");
-            }
-            let mut cursor = first;
-            let mut ranges = Vec::new();
-            for index in 0..runs {
-                let len = decode_uint(&mut wire, 0)?;
-                if len == 0 || (legacy && len > 10_000 - (cursor - first)) {
-                    return Err("invalid CCS sequence span");
-                }
-                let end = cursor.checked_add(len - 1).ok_or("CCS sequence overflow")?;
-                if index % 2 == 0 {
-                    ranges.push(cursor..=end);
-                }
-                if index + 1 < runs {
-                    cursor = end.checked_add(1).ok_or("CCS sequence overflow")?;
-                }
-            }
-            signals.push(CustodySignal {
-                sequence_id,
-                destination,
-                accepted,
-                ranges,
-            });
+            signals.push(ccs_signal(&mut wire, legacy, accepted)?);
         }
     }
     if !wire.is_empty() {
         return Err("trailing CCS bytes");
     }
-    // Compare included runs only. A gap in one disposition can carry the
-    // other. Sort by authority so different IPN destinations never alias.
-    let mut spans = Vec::new();
-    for s in &signals {
-        let scope = (s.sequence_id, s.destination.map(|d| (d.0, d.1)));
-        for run in &s.ranges {
-            spans.push((scope, *run.start(), *run.end()));
-        }
-    }
-    spans.sort_unstable();
-    if spans
-        .windows(2)
-        .any(|w| w[0].0 == w[1].0 && w[0].2 >= w[1].1)
-    {
-        return Err("overlapping CCS sequence ranges");
-    }
+    validate_disjoint(&signals)?;
     Ok(signals)
 }
 
@@ -463,12 +391,13 @@ pub fn aggregate_acceptances<'a>(
             return Err("oversize CCS collection");
         }
         let b = Bundle::decode_legacy_admin(wire)?;
-        if b.source != local
-            || b.destination != upstream
-            || b.report_to != Some(Ipn(0, 0))
-            || b.creation_time_ms == 0
-            || b.lifetime_ms != ACCEPTANCE_LIFETIME_MS
-        {
+        if !compatible_envelope(
+            b.source == local,
+            b.destination == upstream,
+            b.report_to == Some(Ipn(0, 0)),
+            b.creation_time_ms != 0,
+            b.lifetime_ms == ACCEPTANCE_LIFETIME_MS,
+        ) {
             return Err("incompatible CCS envelope");
         }
         let signals = decode_ccs(b.payload)?;
@@ -490,7 +419,137 @@ pub fn aggregate_acceptances<'a>(
         hash.update(wire);
     }
     let (id, dest) = scope.ok_or("empty CCS collection")?;
-    let numbers = &mut numbers[..count];
+    let payload = encode_acceptances(id, dest, &mut numbers[..count]);
+    Ok(Bundle {
+        source: local,
+        destination: upstream,
+        report_to: Some(Ipn(0, 0)),
+        creation_time_ms: created,
+        sequence: u64::from_be_bytes(hash.finalize()[..8].try_into().unwrap()),
+        lifetime_ms: ACCEPTANCE_LIFETIME_MS,
+        payload: &payload,
+    }
+    .encode_admin())
+}
+
+fn ccs_collection(
+    wire: &mut &[u8],
+    format: CcsFormat,
+    dispositions: &mut [bool; 2],
+) -> Result<(bool, bool, u64), &'static str> {
+    let accepted = match wire.first() {
+        Some(1) => true,
+        Some(0x20) => false,
+        _ => return Err("invalid CCS disposition"),
+    };
+    if std::mem::replace(&mut dispositions[usize::from(accepted)], true) {
+        return Err("duplicate CCS disposition");
+    }
+    *wire = &wire[1..];
+    let items = decode_uint(wire, 0x80)?;
+    // The published collection wraps each sequence in its own array.
+    // A legacy C peer places the numeric three-field sequence directly here.
+    let legacy = items == 3 && wire.first().is_some_and(|b| b >> 5 == 0);
+    // §3.3.3 allows a periodic collection to contain zero sequences.
+    if legacy != (format == CcsFormat::Legacy) {
+        return Err("invalid CCS collection layout");
+    }
+    Ok((accepted, legacy, items))
+}
+fn ccs_signal(
+    wire: &mut &[u8],
+    legacy: bool,
+    accepted: bool,
+) -> Result<CustodySignal, &'static str> {
+    if !legacy {
+        expect(wire, &[0x83])?;
+    }
+    let (sequence_id, destination) = if wire.first().is_some_and(|b| b >> 5 == 4) {
+        (0, Some(crate::bundle::decode_ipn(wire)?))
+    } else {
+        (decode_uint(wire, 0)?, None)
+    };
+    if sequence_id == 0 && destination.is_none_or(|d| d.0 == 0) {
+        return Err("zero BSID requires a destination EID");
+    }
+    let first = decode_uint(wire, 0)?;
+    let single = wire.first().is_some_and(|b| b >> 5 == 0);
+    let runs = if single { 1 } else { decode_uint(wire, 0x80)? };
+    if !ccs_run_count(
+        runs != 0,
+        runs % 2 != 0,
+        runs <= wire.len() as u64,
+        legacy,
+        runs <= 11,
+    ) {
+        return Err("invalid CCS range count");
+    }
+    let ranges = ccs_ranges(wire, first, runs, legacy)?;
+    Ok(CustodySignal {
+        sequence_id,
+        destination,
+        accepted,
+        ranges,
+    })
+}
+fn ccs_ranges(
+    wire: &mut &[u8],
+    first: u64,
+    runs: u64,
+    legacy: bool,
+) -> Result<Vec<std::ops::RangeInclusive<u64>>, &'static str> {
+    let mut cursor = first;
+    let mut ranges = Vec::new();
+    for index in 0..runs {
+        let len = decode_uint(wire, 0)?;
+        if len == 0 || (legacy && len > 10_000 - (cursor - first)) {
+            return Err("invalid CCS sequence span");
+        }
+        let end = cursor.checked_add(len - 1).ok_or("CCS sequence overflow")?;
+        if index % 2 == 0 {
+            ranges.push(cursor..=end);
+        }
+        if index + 1 < runs {
+            cursor = end.checked_add(1).ok_or("CCS sequence overflow")?;
+        }
+    }
+    Ok(ranges)
+}
+fn validate_disjoint(signals: &[CustodySignal]) -> Result<(), &'static str> {
+    // Compare included runs only. A gap in one disposition can carry the
+    // other. Sort by authority so different IPN destinations never alias.
+    let mut spans = Vec::new();
+    for s in signals {
+        let scope = (s.sequence_id, s.destination.map(|d| (d.0, d.1)));
+        for run in &s.ranges {
+            spans.push((scope, *run.start(), *run.end()));
+        }
+    }
+    spans.sort_unstable();
+    if spans
+        .windows(2)
+        .any(|w| w[0].0 == w[1].0 && w[0].2 >= w[1].1)
+    {
+        return Err("overlapping CCS sequence ranges");
+    }
+    Ok(())
+}
+
+fn ccs_run_count(nonempty: bool, odd: bool, fits: bool, legacy: bool, bounded: bool) -> bool {
+    nonempty && odd && fits && (!legacy || bounded)
+}
+
+fn compatible_envelope(
+    source: bool,
+    destination: bool,
+    silent: bool,
+    dated: bool,
+    lifetime: bool,
+) -> bool {
+    source && destination && silent && dated && lifetime
+}
+
+fn encode_acceptances(id: u64, dest: Option<Ipn>, numbers: &mut [u64]) -> Vec<u8> {
     numbers.sort_unstable();
     let mut payload = vec![0x82, 13, 0xa1, 1, 0x81, 0x83];
     if let Some(d) = dest {
@@ -521,16 +580,7 @@ pub fn aggregate_acceptances<'a>(
     for &length in &lengths[..=index] {
         encode_uint(&mut payload, 0, length);
     }
-    Ok(Bundle {
-        source: local,
-        destination: upstream,
-        report_to: Some(Ipn(0, 0)),
-        creation_time_ms: created,
-        sequence: u64::from_be_bytes(hash.finalize()[..8].try_into().unwrap()),
-        lifetime_ms: ACCEPTANCE_LIFETIME_MS,
-        payload: &payload,
-    }
-    .encode_admin())
+    payload
 }
 
 #[cfg(test)]
@@ -618,4 +668,22 @@ mod tests {
         assert_eq!(signals[0].ranges.len(), 1);
         assert_eq!(signals[0].ranges[0], 1..=1);
     }
+}
+
+#[test]
+fn mcdc_custody_policy() {
+    crate::decision::observe(
+        "ccs_run_count",
+        |[nonempty, odd, fits, legacy, bounded]| {
+            ccs_run_count(nonempty, odd, fits, legacy, bounded)
+        },
+        &[28, 29, 31],
+    );
+    crate::decision::observe(
+        "compatible_envelope",
+        |[source, destination, silent, dated, lifetime]| {
+            compatible_envelope(source, destination, silent, dated, lifetime)
+        },
+        &[31],
+    );
 }

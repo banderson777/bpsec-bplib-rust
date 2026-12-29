@@ -85,28 +85,32 @@ mod linux {
     }
 
     pub fn run() -> Result<(), Box<dyn Error>> {
-        let args: Vec<_> = std::env::args().collect();
-        let node: usize = args[1].parse()?;
-        let size: usize = args[2].parse()?;
-        let count: usize = args[3].parse()?;
-        let pause = args[6] == "1";
-        assert!(
-            (1..=5).contains(&node)
-                && (65536..=BATCH).contains(&size)
-                && BATCH.is_multiple_of(size)
-        );
-        let width = BATCH / size;
-        assert!((2 * width..=65536).contains(&count) && count.is_multiple_of(2 * width));
-        let mut rx = if node > 1 {
-            Some(link(args[4].parse()?, size)?)
-        } else {
-            None
+        let open_links = || {
+            let args: Vec<_> = std::env::args().collect();
+            let node: usize = args[1].parse()?;
+            let size: usize = args[2].parse()?;
+            let count: usize = args[3].parse()?;
+            let pause = args[6] == "1";
+            assert!(
+                (1..=5).contains(&node)
+                    && (65536..=BATCH).contains(&size)
+                    && BATCH.is_multiple_of(size)
+            );
+            let width = BATCH / size;
+            assert!((2 * width..=65536).contains(&count) && count.is_multiple_of(2 * width));
+            let rx = if node > 1 {
+                Some(link(args[4].parse()?, size)?)
+            } else {
+                None
+            };
+            let tx = if node < 5 {
+                Some(link(args[5].parse()?, size)?)
+            } else {
+                None
+            };
+            Ok::<_, Box<dyn Error>>((node, size, count, pause, width, rx, tx))
         };
-        let mut tx = if node < 5 {
-            Some(link(args[5].parse()?, size)?)
-        } else {
-            None
-        };
+        let (node, size, count, pause, width, mut rx, mut tx) = open_links()?;
         #[cfg(feature = "gpu")]
         let mut codec = X25Batch::cuda(0)?;
         #[cfg(feature = "gpu")]
@@ -135,77 +139,90 @@ mod linux {
             }
             let start = ns(libc::CLOCK_MONOTONIC);
             if node == 1 {
-                let bundles: Vec<_> = payload
-                    .chunks_exact_mut(size)
-                    .enumerate()
-                    .map(|(j, data)| {
-                        data[..8].copy_from_slice(&((base + j) as u64).to_be_bytes());
-                        bundle(base + j, data)
-                    })
-                    .collect();
-                #[cfg(feature = "gpu")]
-                let wires = {
-                    let wires = codec.encode(&bundles);
-                    assert!(codec.used_cuda(), "CUDA fallback invalidates the run");
-                    launches += usize::from(base > 0);
-                    wires
-                };
-                #[cfg(not(feature = "gpu"))]
-                let wires: Vec<_> = bundles.iter().map(Bundle::encode_with_block_crcs).collect();
-                assert_eq!(wires.len(), width);
-                if base > 0 {
-                    encode_ns += ns(libc::CLOCK_MONOTONIC) - start;
-                }
-                for (j, wire) in wires.iter().enumerate() {
-                    if base > 0 {
-                        times[base + j - width] = start;
-                    }
-                    tx.as_mut().unwrap().send(wire)?;
-                }
-            } else {
-                for first in (base..base + width).step_by(group) {
-                    for frame in &mut frames {
-                        rx.as_mut().unwrap().receive_into(frame)?;
-                    }
+                let mut send_batch = || {
+                    let bundles: Vec<_> = payload
+                        .chunks_exact_mut(size)
+                        .enumerate()
+                        .map(|(j, data)| {
+                            data[..8].copy_from_slice(&((base + j) as u64).to_be_bytes());
+                            bundle(base + j, data)
+                        })
+                        .collect();
                     #[cfg(feature = "gpu")]
-                    let received = {
-                        let decoded = codec.decode_batch(&frames)?;
-                        assert!(
-                            codec.used_cuda(),
-                            "receive CUDA fallback invalidates the run"
-                        );
+                    let wires = {
+                        let wires = codec.encode(&bundles);
+                        assert!(codec.used_cuda(), "CUDA fallback invalidates the run");
                         launches += usize::from(base > 0);
-                        decoded
+                        wires
                     };
                     #[cfg(not(feature = "gpu"))]
-                    let received = [Bundle::decode(&frames[0])?];
-                    assert_eq!(received.len(), group);
-                    for (offset, decoded) in received.into_iter().enumerate() {
-                        let seq = first + offset;
-                        payload[..8].copy_from_slice(&(seq as u64).to_be_bytes());
-                        if !frames[offset].starts_with(&[
-                            0x9f, 0x89, 7, 0, 1, 0x82, 2, 0x82, 5, 1, 0x82, 2, 0x82, 1, 1, 0x82, 2,
-                            0x82, 1, 0,
-                        ]) || decoded != bundle(seq, &payload[..size])
-                        {
-                            return Err("unexpected BPv7 bundle".into());
-                        }
+                    let wires: Vec<_> =
+                        bundles.iter().map(Bundle::encode_with_block_crcs).collect();
+                    assert_eq!(wires.len(), width);
+                    if base > 0 {
+                        encode_ns += ns(libc::CLOCK_MONOTONIC) - start;
                     }
-                    for (offset, frame) in frames.iter_mut().enumerate() {
-                        let seq = first + offset;
-                        if node == 3 && pause && seq == width + count / 2 {
-                            reopened = hold(frame)?;
-                        }
+                    for (j, wire) in wires.iter().enumerate() {
                         if base > 0 {
-                            times[seq - width] = ns(libc::CLOCK_MONOTONIC);
+                            times[base + j - width] = start;
                         }
-                        if let Some(link) = tx.as_mut() {
-                            link.send(frame)?;
-                        }
-                        if node == 5 && seq == 0 {
-                            File::create_new("sample")?.write_all(frame)?;
-                        }
+                        tx.as_mut().unwrap().send(wire)?;
                     }
+                    Ok::<_, Box<dyn Error>>(())
+                };
+                send_batch()?;
+            } else {
+                for first in (base..base + width).step_by(group) {
+                    let mut receive_batch = || {
+                        for frame in &mut frames {
+                            rx.as_mut().unwrap().receive_into(frame)?;
+                        }
+                        #[cfg(feature = "gpu")]
+                        let received = {
+                            let decoded = codec.decode_batch(&frames)?;
+                            assert!(
+                                codec.used_cuda(),
+                                "receive CUDA fallback invalidates the run"
+                            );
+                            launches += usize::from(base > 0);
+                            decoded
+                        };
+                        #[cfg(not(feature = "gpu"))]
+                        let received = [Bundle::decode(&frames[0])?];
+                        assert_eq!(received.len(), group);
+                        for (offset, decoded) in received.into_iter().enumerate() {
+                            let seq = first + offset;
+                            payload[..8].copy_from_slice(&(seq as u64).to_be_bytes());
+                            if !frames[offset].starts_with(&[
+                                0x9f, 0x89, 7, 0, 1, 0x82, 2, 0x82, 5, 1, 0x82, 2, 0x82, 1, 1,
+                                0x82, 2, 0x82, 1, 0,
+                            ]) || decoded != bundle(seq, &payload[..size])
+                            {
+                                return Err("unexpected BPv7 bundle".into());
+                            }
+                        }
+                        Ok::<_, Box<dyn Error>>(())
+                    };
+                    receive_batch()?;
+                    let mut forward_batch = || {
+                        for (offset, frame) in frames.iter_mut().enumerate() {
+                            let seq = first + offset;
+                            if node == 3 && pause && seq == width + count / 2 {
+                                reopened = hold(frame)?;
+                            }
+                            if base > 0 {
+                                times[seq - width] = ns(libc::CLOCK_MONOTONIC);
+                            }
+                            if let Some(link) = tx.as_mut() {
+                                link.send(frame)?;
+                            }
+                            if node == 5 && seq == 0 {
+                                File::create_new("sample")?.write_all(frame)?;
+                            }
+                        }
+                        Ok::<_, Box<dyn Error>>(())
+                    };
+                    forward_batch()?;
                 }
             }
         }

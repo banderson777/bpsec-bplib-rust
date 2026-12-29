@@ -103,7 +103,7 @@ impl Graph {
         deadline: u64,
         first_hop: impl Fn(u64) -> Option<usize>,
     ) -> Option<super::Dispatch> {
-        if bytes == 0 || now >= deadline || dest == self.root {
+        if !route_candidate(bytes != 0, now < deadline, dest != self.root) {
             return None;
         }
         let mut best = BTreeMap::new();
@@ -171,4 +171,17 @@ impl Graph {
         }
         None
     }
+}
+
+fn route_candidate(nonempty: bool, current: bool, remote: bool) -> bool {
+    nonempty && current && remote
+}
+
+#[test]
+fn mcdc_contact_graph_policy() {
+    crate::decision::observe(
+        "route_candidate",
+        |[nonempty, current, remote]| route_candidate(nonempty, current, remote),
+        &[7],
+    );
 }

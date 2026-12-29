@@ -408,12 +408,7 @@ fn bcb_fields(mut data: &[u8], target: u8, source: Ipn) -> Result<(&[u8], &[u8])
             _ => return Err("unsupported or duplicate BCB parameter"),
         }
     }
-    let iv = iv
-        .filter(|v| bpsec_crypto::GCM_IV_LENGTHS.contains(&v.len()))
-        .ok_or("invalid BCB IV")?;
-    if variant.unwrap_or(3) != 3 || scope.unwrap_or(7) != 7 {
-        return Err("BCB parameters do not match endpoint policy");
-    }
+    let iv = check_bcb_policy(iv, variant, scope)?;
     Ok((iv, data))
 }
 
@@ -783,19 +778,23 @@ fn rewrite_forwarding_layout(
             10 => 2,
             13 => continue,
             _ => {
-                decode_uint(&mut fields, 0)?; // Block number.
-                let flags = decode_uint(&mut fields, 0)?;
-                delete_unsupported |= flags & 4 != 0;
-                if flags & 16 != 0 {
-                    if let Some((_, asb)) = layout.security {
-                        // This implementation can only prove safe removal for
-                        // the supported payload-only ASB.
-                        decode_lab_asb(asb, layout.subject.source, layout.payload)?;
+                let mut unknown_extension = || {
+                    decode_uint(&mut fields, 0)?; // Block number.
+                    let flags = decode_uint(&mut fields, 0)?;
+                    delete_unsupported |= flags & 4 != 0;
+                    if flags & 16 != 0 {
+                        if let Some((_, asb)) = layout.security {
+                            // This implementation can only prove safe removal for
+                            // the supported payload-only ASB.
+                            decode_lab_asb(asb, layout.subject.source, layout.payload)?;
+                        }
+                        let start = block.as_ptr() as usize - wire.as_ptr() as usize;
+                        out.extend(&wire[offset..start]);
+                        offset = start + block.len();
                     }
-                    let start = block.as_ptr() as usize - wire.as_ptr() as usize;
-                    out.extend(&wire[offset..start]);
-                    offset = start + block.len();
-                }
+                    Ok::<_, &'static str>(())
+                };
+                unknown_extension()?;
                 continue;
             }
         };
@@ -805,54 +804,57 @@ fn rewrite_forwarding_layout(
         let start = block.as_ptr() as usize - wire.as_ptr() as usize;
         out.extend(&wire[offset..start]);
         offset = start + block.len();
-        let number = decode_uint(&mut fields, 0)?;
-        let flags = decode_uint(&mut fields, 0)?;
-        let crc = Crc::decode(&mut fields, block[0] == 0x86)?;
-        let mut data = bytes(&mut fields)?;
-        let mut updated = Vec::new();
-        if kind == 6 {
-            decode_ipn(&mut data)?;
-        } else if kind == 7 {
-            let age = decode_uint(&mut data, 0)?
-                .checked_add(residence_ms)
-                .ok_or("bundle age overflow")?;
-            updated_age = Some(age);
-            encode_uint(&mut updated, 0, age);
-        } else {
-            expect(&mut data, &[0x82])?;
-            let limit = decode_uint(&mut data, 0)?;
-            let count = decode_uint(&mut data, 0)?;
-            if !(1..=255).contains(&limit) {
-                return Err("invalid bundle hop limit");
+        let mut update_mutable = || {
+            let number = decode_uint(&mut fields, 0)?;
+            let flags = decode_uint(&mut fields, 0)?;
+            let crc = Crc::decode(&mut fields, block[0] == 0x86)?;
+            let mut data = bytes(&mut fields)?;
+            let mut updated = Vec::new();
+            if kind == 6 {
+                decode_ipn(&mut data)?;
+            } else if kind == 7 {
+                let age = decode_uint(&mut data, 0)?
+                    .checked_add(residence_ms)
+                    .ok_or("bundle age overflow")?;
+                updated_age = Some(age);
+                encode_uint(&mut updated, 0, age);
+            } else {
+                let (limit, count) = hop_fields(&mut data)?;
+                hop_limit_exceeded = count >= limit;
+                updated.push(0x82);
+                encode_uint(&mut updated, 0, limit);
+                encode_uint(&mut updated, 0, count.saturating_add(1));
             }
-            hop_limit_exceeded = count >= limit;
-            updated.push(0x82);
-            encode_uint(&mut updated, 0, limit);
-            encode_uint(&mut updated, 0, count.saturating_add(1));
-        }
-        if !data.is_empty() {
-            return Err("trailing forwarding block data");
-        }
-        if kind != 6 {
-            append_crc_block(&mut out, kind, number, flags, crc, &updated);
-        }
-    }
-    if delete_unsupported {
-        return Err(BLOCK_UNSUPPORTED);
-    }
-    if let Some(now) = now_dtn_ms {
-        let age = if layout.subject.creation_time_ms == 0 {
-            updated_age.ok_or("zero creation timestamp requires Bundle Age")?
-        } else {
-            now.saturating_sub(layout.subject.creation_time_ms)
+            if !data.is_empty() {
+                return Err("trailing forwarding block data");
+            }
+            if kind != 6 {
+                append_crc_block(&mut out, kind, number, flags, crc, &updated);
+            }
+            Ok::<_, &'static str>(())
         };
-        if age > layout.lifetime_ms {
-            return Err(LIFETIME_EXPIRED);
+        update_mutable()?;
+    }
+    let validate_forwarding = || {
+        if delete_unsupported {
+            return Err(BLOCK_UNSUPPORTED);
         }
-    }
-    if hop_limit_exceeded {
-        return Err(HOP_LIMIT_EXCEEDED);
-    }
+        if let Some(now) = now_dtn_ms {
+            let age = if layout.subject.creation_time_ms == 0 {
+                updated_age.ok_or("zero creation timestamp requires Bundle Age")?
+            } else {
+                now.saturating_sub(layout.subject.creation_time_ms)
+            };
+            if age > layout.lifetime_ms {
+                return Err(LIFETIME_EXPIRED);
+            }
+        }
+        if hop_limit_exceeded {
+            return Err(HOP_LIMIT_EXCEEDED);
+        }
+        Ok::<_, &'static str>(())
+    };
+    validate_forwarding()?;
     out.extend(&wire[offset..]);
     if out.len() > LIMIT {
         return Err("forwarded bundle exceeds lab limit");
@@ -1025,25 +1027,37 @@ fn parse_blocks(
     }
     expect(&mut wire, &[0x9f])?;
     let primary_start = wire;
-    expect(&mut wire, &[0x89, 7])?;
-    let primary_flags = decode_uint(&mut wire, 0)?;
-    if !legacy_flags_valid(primary_flags, false) {
-        return Err("unsupported primary flags");
-    }
-    let primary_crc = Crc::decode(&mut wire, true)?;
-    let destination = decode_ipn(&mut wire)?;
-    let source = decode_ipn(&mut wire)?;
-    let report_to = crate::bundle::decode_report_to(&mut wire)?;
-    expect(&mut wire, &[0x82])?;
-    let creation_time_ms = decode_uint(&mut wire, 0)?;
-    let sequence = decode_uint(&mut wire, 0)?;
-    let subject = DeletionSubject {
-        source,
-        report_to: report_to.unwrap_or(Ipn(0, 0)),
-        creation_time_ms,
-        sequence,
+    let mut read_identity = || {
+        expect(&mut wire, &[0x89, 7])?;
+        let primary_flags = decode_uint(&mut wire, 0)?;
+        if !legacy_flags_valid(primary_flags, false) {
+            return Err("unsupported primary flags");
+        }
+        let primary_crc = Crc::decode(&mut wire, true)?;
+        let destination = decode_ipn(&mut wire)?;
+        let source = decode_ipn(&mut wire)?;
+        let report_to = crate::bundle::decode_report_to(&mut wire)?;
+        expect(&mut wire, &[0x82])?;
+        let creation_time_ms = decode_uint(&mut wire, 0)?;
+        let sequence = decode_uint(&mut wire, 0)?;
+        let subject = DeletionSubject {
+            source,
+            report_to: report_to.unwrap_or(Ipn(0, 0)),
+            creation_time_ms,
+            sequence,
+        };
+        let lifetime_ms = decode_uint(&mut wire, 0)?;
+        Ok::<_, &'static str>((
+            primary_flags,
+            primary_crc,
+            destination,
+            subject,
+            report_to,
+            lifetime_ms,
+        ))
     };
-    let lifetime_ms = decode_uint(&mut wire, 0)?;
+    let (primary_flags, primary_crc, destination, subject, report_to, lifetime_ms) =
+        read_identity()?;
     primary_crc.check(primary_start, &mut wire)?;
     let primary = &primary_start[..primary_start.len() - wire.len()];
 
@@ -1062,58 +1076,67 @@ fn parse_blocks(
     let mut custody = None;
     loop {
         let block = wire;
-        let (&array, rest) = wire.split_first().ok_or("missing payload block")?;
-        wire = rest;
-        let kind = decode_uint(&mut wire, 0)?;
-        let number = decode_uint(&mut wire, 0)?;
-        let flags = decode_uint(&mut wire, 0)?;
-        let crc = Crc::decode(&mut wire, array == 0x86)?;
-        if kind != 1 && numbers.len() >= MAX_EXTENSIONS {
-            return Err("too many extension blocks");
-        }
-        if number == 0 || !numbers.insert(number) {
-            return Err("invalid canonical block number");
-        }
-        crate::bundle::record_singleton(&mut singleton_types, kind)?;
+        let mut canonical = || {
+            let (&array, rest) = wire.split_first().ok_or("missing payload block")?;
+            wire = rest;
+            let kind = decode_uint(&mut wire, 0)?;
+            let number = decode_uint(&mut wire, 0)?;
+            let flags = decode_uint(&mut wire, 0)?;
+            let crc = Crc::decode(&mut wire, array == 0x86)?;
+            if kind != 1 && numbers.len() >= MAX_EXTENSIONS {
+                return Err("too many extension blocks");
+            }
+            if number == 0 || !numbers.insert(number) {
+                return Err("invalid canonical block number");
+            }
+            crate::bundle::record_singleton(&mut singleton_types, kind)?;
+            let data = bytes(&mut wire)?;
+            if plain && matches!(kind, 11..=13) {
+                return Err("security or custody block requires the protected profile");
+            }
+            Ok::<_, &'static str>((array, kind, number, flags, crc, data))
+        };
+        let (array, kind, number, flags, crc, data) = canonical()?;
         highest = highest.max(number);
-        let data = bytes(&mut wire)?;
-        if plain && matches!(kind, 11..=13) {
-            return Err("security or custody block requires the protected profile");
-        }
         match (array, kind, number, flags, crc) {
             (0x85 | 0x86, 1, 1, _, _) => {
-                if flags == 1 || mode == Mode::IonBib {
-                    // Only accept replicated payloads in the observed ION endpoint
-                    // layout. Never widen custody, signing or forwarding parsers.
-                    if !matches!(mode, Mode::IonBib | Mode::OpenBcb)
-                        || primary_flags != REPORT_STATUS_TIME
-                        || flags != 1
-                        || crc != Crc::None
-                        || security.is_none()
-                        || custody.is_some()
-                    {
-                        return Err("unsupported ION payload layout");
+                let mut finish_payload = || {
+                    if flags == 1 || mode == Mode::IonBib {
+                        // Only accept replicated payloads in the observed ION endpoint
+                        // layout. Never widen custody, signing or forwarding parsers.
+                        if !ion_layout(
+                            matches!(mode, Mode::IonBib | Mode::OpenBcb),
+                            primary_flags == REPORT_STATUS_TIME,
+                            flags == 1,
+                            crc == Crc::None,
+                            security.is_some(),
+                            custody.is_some(),
+                        ) {
+                            return Err("unsupported ION payload layout");
+                        }
+                        validate_ion_extensions(&extensions)?;
+                        let bundle = Bundle {
+                            destination,
+                            source: subject.source,
+                            report_to,
+                            creation_time_ms: subject.creation_time_ms,
+                            sequence: subject.sequence,
+                            lifetime_ms,
+                            payload: data,
+                        };
+                        let mut canonical = Vec::new();
+                        bundle.append_primary(&mut canonical, primary_crc, primary_flags);
+                        if primary != canonical {
+                            return Err("noncanonical ION primary");
+                        }
                     }
-                    validate_ion_extensions(&extensions)?;
-                    let bundle = Bundle {
-                        destination,
-                        source,
-                        report_to,
-                        creation_time_ms,
-                        sequence,
-                        lifetime_ms,
-                        payload: data,
-                    };
-                    let mut canonical = Vec::new();
-                    bundle.append_primary(&mut canonical, primary_crc, primary_flags);
-                    if primary != canonical {
-                        return Err("noncanonical ION primary");
+                    crc.check(block, &mut wire)?;
+                    if wire != [0xff] {
+                        return Err("payload must end the bundle");
                     }
-                }
-                crc.check(block, &mut wire)?;
-                if wire != [0xff] {
-                    return Err("payload must end the bundle");
-                }
+                    Ok::<_, &'static str>(())
+                };
+                finish_payload()?;
                 return Ok(Layout {
                     primary,
                     destination,
@@ -1131,35 +1154,82 @@ fn parse_blocks(
                     custody,
                 });
             }
-            (0x85, 11, 2.., 0, Crc::None) if mode == Mode::IonBib && security.is_none() => {
-                security = Some((number, data))
-            }
-            (0x85, 12, 2.., 1, Crc::None) if mode != Mode::IonBib && security.is_none() => {
-                security = Some((number, data))
-            }
-            (0x85, 2.., 2.., _, Crc::None) if plain => {
-                extensions.push(&block[..block.len() - wire.len()]);
-            }
-            (0x85 | 0x86, 2..=10 | 13.., 2.., _, _) => {
-                crc.check(block, &mut wire)?;
-                if kind == 13 {
-                    if custody.is_some() {
-                        return Err("duplicate custody block");
+            _ => {
+                let mut record_extension = || {
+                    match (array, kind, number, flags, crc) {
+                        (0x85, 11, 2.., 0, Crc::None)
+                            if mode == Mode::IonBib && security.is_none() =>
+                        {
+                            security = Some((number, data))
+                        }
+                        (0x85, 12, 2.., 1, Crc::None)
+                            if mode != Mode::IonBib && security.is_none() =>
+                        {
+                            security = Some((number, data))
+                        }
+                        (0x85, 2.., 2.., _, Crc::None) if plain => {
+                            extensions.push(&block[..block.len() - wire.len()]);
+                        }
+                        (0x85 | 0x86, 2..=10 | 13.., 2.., _, _) => {
+                            crc.check(block, &mut wire)?;
+                            if kind == 13 {
+                                if custody.is_some() {
+                                    return Err("duplicate custody block");
+                                }
+                                custody = Some((
+                                    length - block.len(),
+                                    length - wire.len(),
+                                    number,
+                                    flags,
+                                    crc,
+                                    CustodyTransfer::decode(data)?,
+                                ));
+                            }
+                            extensions.push(&block[..block.len() - wire.len()]);
+                        }
+                        _ => return Err("unsupported canonical block in lab policy"),
                     }
-                    custody = Some((
-                        length - block.len(),
-                        length - wire.len(),
-                        number,
-                        flags,
-                        crc,
-                        CustodyTransfer::decode(data)?,
-                    ));
-                }
-                extensions.push(&block[..block.len() - wire.len()]);
+                    Ok::<_, &'static str>(())
+                };
+                record_extension()?;
             }
-            _ => return Err("unsupported canonical block in lab policy"),
         }
     }
+}
+
+fn ion_layout(
+    mode_ok: bool,
+    timed: bool,
+    replicated: bool,
+    unchecksummed: bool,
+    secured: bool,
+    custody: bool,
+) -> bool {
+    mode_ok && timed && replicated && unchecksummed && secured && !custody
+}
+
+fn hop_fields(data: &mut &[u8]) -> Result<(u64, u64), &'static str> {
+    expect(data, &[0x82])?;
+    let limit = decode_uint(data, 0)?;
+    let count = decode_uint(data, 0)?;
+    if !(1..=255).contains(&limit) {
+        return Err("invalid bundle hop limit");
+    }
+    Ok((limit, count))
+}
+
+fn check_bcb_policy(
+    iv: Option<&[u8]>,
+    variant: Option<u64>,
+    scope: Option<u64>,
+) -> Result<&[u8], &'static str> {
+    let iv = iv
+        .filter(|v| bpsec_crypto::GCM_IV_LENGTHS.contains(&v.len()))
+        .ok_or("invalid BCB IV")?;
+    if variant.unwrap_or(3) != 3 || scope.unwrap_or(7) != 7 {
+        return Err("BCB parameters do not match endpoint policy");
+    }
+    Ok(iv)
 }
 
 #[cfg(all(test, feature = "software"))]
@@ -1937,4 +2007,15 @@ mod boundary_tests {
         assert!(unprotect_legacy_crc(&key, &standard).is_err());
         assert!(unprotect_rfc9173(&key, &legacy).is_err());
     }
+}
+
+#[test]
+fn mcdc_bpsec_policy() {
+    crate::decision::observe(
+        "ion_layout",
+        |[mode_ok, timed, replicated, unchecksummed, secured, custody]| {
+            ion_layout(mode_ok, timed, replicated, unchecksummed, secured, custody)
+        },
+        &[62],
+    );
 }

@@ -104,6 +104,51 @@ impl VideoSink {
         Ok(complete)
     }
 
+    fn record_part(
+        &mut self,
+        segment: u32,
+        part: u32,
+        count: u32,
+        total: u32,
+        data: &[u8],
+    ) -> io::Result<()> {
+        let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+        if self
+            .total
+            .or((total != 0).then_some(total))
+            .is_some_and(|limit| segment >= limit)
+        {
+            return Err(invalid("video segment outside declared range"));
+        }
+        let entry = self.segments.entry(segment).or_insert_with(|| Segment {
+            count,
+            ..Segment::default()
+        });
+        if entry.count != count {
+            return Err(invalid("inconsistent video part count"));
+        }
+        if let Some(previous) = entry.parts.get(&part) {
+            if previous != data {
+                return Err(invalid("conflicting video retransmission"));
+            }
+        } else {
+            if self.records == MAX_RECORDS || self.bytes + data.len() > MAX_BYTES {
+                return Err(invalid("video exceeds in-memory limit"));
+            }
+            self.bytes += data.len();
+            self.records += 1;
+            entry.parts.insert(part, data.to_vec());
+        }
+        Ok(())
+    }
+    fn complete(&self) -> bool {
+        self.end_received
+            && self.total == Some(self.segments.len() as u32)
+            && self
+                .segments
+                .values()
+                .all(|segment| segment.parts.len() == segment.count as usize)
+    }
     /// Validate and merge one authenticated or replayed application record.
     fn admit(&mut self, record: &[u8]) -> io::Result<bool> {
         let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
@@ -125,43 +170,10 @@ impl VideoSink {
             return Err(invalid("inconsistent video record length or segment total"));
         }
         match &record[..4] {
-            b"BPD1"
-                if segment < MAX_SEGMENTS
-                    && count != 0
-                    && count <= MAX_PARTS
-                    && part < count
-                    && !data.is_empty() =>
-            {
-                if self
-                    .total
-                    .or((total != 0).then_some(total))
-                    .is_some_and(|limit| segment >= limit)
-                {
-                    return Err(invalid("video segment outside declared range"));
-                }
-                let entry = self.segments.entry(segment).or_insert_with(|| Segment {
-                    count,
-                    ..Segment::default()
-                });
-                if entry.count != count {
-                    return Err(invalid("inconsistent video part count"));
-                }
-                if let Some(previous) = entry.parts.get(&part) {
-                    if previous != data {
-                        return Err(invalid("conflicting video retransmission"));
-                    }
-                } else {
-                    if self.records == MAX_RECORDS || self.bytes + data.len() > MAX_BYTES {
-                        return Err(invalid("video exceeds in-memory limit"));
-                    }
-                    self.bytes += data.len();
-                    self.records += 1;
-                    entry.parts.insert(part, data.to_vec());
-                }
+            b"BPD1" if valid_part(segment, part, count, data) => {
+                self.record_part(segment, part, count, total, data)?;
             }
-            b"BPE1"
-                if total != 0 && segment == total && part == 0 && count == 0 && data.is_empty() =>
-            {
+            b"BPE1" if valid_end(total, segment, part, count, data) => {
                 self.end_received = true;
             }
             _ => return Err(invalid("unsupported video record")),
@@ -177,12 +189,7 @@ impl VideoSink {
             }
             self.total = Some(total);
         }
-        Ok(self.end_received
-            && self.total == Some(self.segments.len() as u32)
-            && self
-                .segments
-                .values()
-                .all(|segment| segment.parts.len() == segment.count as usize))
+        Ok(self.complete())
     }
 
     /// Sync a complete private file and publish it without replacing an existing video.
@@ -258,6 +265,14 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     sync_directory(parent)
+}
+
+fn valid_end(total: u32, segment: u32, part: u32, count: u32, data: &[u8]) -> bool {
+    total != 0 && segment == total && part == 0 && count == 0 && data.is_empty()
+}
+
+fn valid_part(segment: u32, part: u32, count: u32, data: &[u8]) -> bool {
+    segment < MAX_SEGMENTS && count != 0 && count <= MAX_PARTS && part < count && !data.is_empty()
 }
 
 #[cfg(test)]

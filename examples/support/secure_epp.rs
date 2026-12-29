@@ -124,24 +124,28 @@ impl Plan {
         let (source, dest) = lunar_pair()?.endpoints();
         let origin = Ipn(source.0, 0);
         let end = Ipn(dest.0, 0);
-        let relay = configured_node(&setting("RELAY_NODE"))?.map(|n| Ipn(n, 0));
-        if relay == Some(origin) || relay == Some(end) {
-            return Err(invalid());
-        }
-        // A relay may be preceded by another relay. Pin that immediate
-        // custodian separately from the end-to-end BCB source.
-        let previous = configured_node(&setting("UPSTREAM_NODE"))?.map(|n| Ipn(n, 0));
-        if previous.is_some() && (previous == relay || previous == Some(end)) {
-            return Err(invalid());
-        }
-        // Only the immediate successor may authenticate custody acceptance.
-        // Keep the end-to-end destination separate from this hop identity.
-        let next = configured_node("RUST_BPNODE_LTP_DOWNSTREAM_NODE")?.map(|n| Ipn(n, 0));
-        if let Some(n) = next {
-            if !reliable() || n == origin || Some(n) == relay || Some(n) == previous {
+        let read_neighbors = || {
+            let relay = configured_node(&setting("RELAY_NODE"))?.map(|n| Ipn(n, 0));
+            if relay == Some(origin) || relay == Some(end) {
                 return Err(invalid());
             }
-        }
+            // A relay may be preceded by another relay. Pin that immediate
+            // custodian separately from the end-to-end BCB source.
+            let previous = configured_node(&setting("UPSTREAM_NODE"))?.map(|n| Ipn(n, 0));
+            if previous.is_some() && (previous == relay || previous == Some(end)) {
+                return Err(invalid());
+            }
+            // Only the immediate successor may authenticate custody acceptance.
+            // Keep the end-to-end destination separate from this hop identity.
+            let next = configured_node("RUST_BPNODE_LTP_DOWNSTREAM_NODE")?.map(|n| Ipn(n, 0));
+            if let Some(n) = next {
+                if !reliable() || n == origin || Some(n) == relay || Some(n) == previous {
+                    return Err(invalid());
+                }
+            }
+            Ok::<_, io::Error>((relay, previous, next))
+        };
+        let (relay, previous, next) = read_neighbors()?;
         let (role, local, upstream, downstream) = match env::var(setting("ROLE")).as_deref() {
             Ok("source") => (Role::Source, origin, None, Some(relay.unwrap_or(end))),
             Ok("relay") => (
@@ -214,29 +218,33 @@ pub(super) fn validate() -> io::Result<()> {
             p.dest.0
         );
     }
-    source_limits(p.role)?;
-    let local = address("RUST_BPNODE_LISTEN")?;
-    let peer = address("RUST_BPNODE_PEER")?;
-    if reliable() {
-        #[cfg(not(feature = "ltp"))]
-        return Err(invalid());
-        #[cfg(feature = "ltp")]
+    let validate_transport = || {
+        source_limits(p.role)?;
+        let local = address("RUST_BPNODE_LISTEN")?;
+        let peer = address("RUST_BPNODE_PEER")?;
+        if reliable() {
+            #[cfg(not(feature = "ltp"))]
+            return Err(invalid());
+            #[cfg(feature = "ltp")]
+            {
+                engines(p.role == Role::Relay)?;
+                reply_capacity(p.role)?;
+                ReplyPolicy::read(p.role)?;
+                handoff_interval(p.role == Role::Relay)?;
+                release_wait(p.role == Role::Relay)?;
+                refused_interval(p.role)?;
+                native_packet::ltp_options()?;
+            }
+        } else if (!spp_requested() && env::var("RUST_BPNODE_EPP").as_deref() != Ok("1"))
+            || ["ENGINE_ID", "PEER_ID", "PEER_IP"]
+                .iter()
+                .any(|n| env::var_os(format!("RUST_BPNODE_LTP_{n}")).is_some())
         {
-            engines(p.role == Role::Relay)?;
-            reply_capacity(p.role)?;
-            ReplyPolicy::read(p.role)?;
-            handoff_interval(p.role == Role::Relay)?;
-            release_wait(p.role == Role::Relay)?;
-            refused_interval(p.role)?;
-            native_packet::ltp_options()?;
+            return Err(invalid());
         }
-    } else if (!spp_requested() && env::var("RUST_BPNODE_EPP").as_deref() != Ok("1"))
-        || ["ENGINE_ID", "PEER_ID", "PEER_IP"]
-            .iter()
-            .any(|n| env::var_os(format!("RUST_BPNODE_LTP_{n}")).is_some())
-    {
-        return Err(invalid());
-    }
+        Ok::<_, io::Error>((local, peer))
+    };
+    let (local, peer) = validate_transport()?;
     if local == peer
         || legacy_ccs()?.is_some()
         || expiration_report_node()?.is_some()
@@ -256,24 +264,28 @@ pub(super) fn validate() -> io::Result<()> {
     {
         return Err(invalid());
     }
-    for (name, needed) in [
-        ("UPSTREAM_LISTEN", p.role == Role::Relay),
-        ("UPSTREAM_PEER", p.role == Role::Relay),
-        ("BCB_KEY_FILE", p.role != Role::Relay),
-        ("UPSTREAM_BIB_KEY_FILE", p.upstream.is_some()),
-        ("DOWNSTREAM_BIB_KEY_FILE", p.downstream.is_some()),
-    ] {
-        if env::var_os(setting(name)).is_some() != needed {
-            return Err(invalid());
+    let validate_role = || {
+        for (name, needed) in [
+            ("UPSTREAM_LISTEN", p.role == Role::Relay),
+            ("UPSTREAM_PEER", p.role == Role::Relay),
+            ("BCB_KEY_FILE", p.role != Role::Relay),
+            ("UPSTREAM_BIB_KEY_FILE", p.upstream.is_some()),
+            ("DOWNSTREAM_BIB_KEY_FILE", p.downstream.is_some()),
+        ] {
+            if env::var_os(setting(name)).is_some() != needed {
+                return Err(invalid());
+            }
         }
-    }
-    if p.role == Role::Relay {
-        let a = address(&setting("UPSTREAM_LISTEN"))?;
-        let b = address(&setting("UPSTREAM_PEER"))?;
-        if a == b || [a, b].iter().any(|v| *v == local || *v == peer) {
-            return Err(invalid());
+        if p.role == Role::Relay {
+            let a = address(&setting("UPSTREAM_LISTEN"))?;
+            let b = address(&setting("UPSTREAM_PEER"))?;
+            if a == b || [a, b].iter().any(|v| *v == local || *v == peer) {
+                return Err(invalid());
+            }
         }
-    }
+        Ok::<_, io::Error>(())
+    };
+    validate_role()?;
     Ok(())
 }
 
@@ -686,73 +698,87 @@ fn offer(
     if discard_expired(store, &frame, now, None, None)? {
         return Ok(false);
     }
-    let wire = &frame[16..];
-    let transfer = bpsec::custody_transfer(wire)
-        .map_err(io::Error::other)?
-        .ok_or_else(invalid)?;
-    if transfer.admin != p.local {
-        return Err(invalid());
-    }
-    let image = match (p.role, secret) {
-        (Role::Source, Some(k)) => {
-            let b = Bundle::decode_legacy_lab(wire).map_err(io::Error::other)?;
-            p.check(&b)?;
-            protected_source_image(store, &frame, wire, k, true)?
+    let prepare_image = || {
+        let wire = &frame[16..];
+        let transfer = bpsec::custody_transfer(wire)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        if transfer.admin != p.local {
+            return Err(invalid());
         }
-        (Role::Relay, None) => {
-            p.check(&bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?)?;
-            transit_wire(store, &frame, now, p.dest.0)?
+        let image = match (p.role, secret) {
+            (Role::Source, Some(k)) => {
+                let b = Bundle::decode_legacy_lab(wire).map_err(io::Error::other)?;
+                p.check(&b)?;
+                protected_source_image(store, &frame, wire, k, true)?
+            }
+            (Role::Relay, None) => {
+                p.check(&bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?)?;
+                transit_wire(store, &frame, now, p.dest.0)?
+            }
+            _ => return Err(invalid()),
+        };
+        if image.len() > MAX_BUNDLE {
+            return Err(invalid());
         }
-        _ => return Err(invalid()),
+        Ok::<_, io::Error>(image)
     };
-    if image.len() > MAX_BUNDLE {
-        return Err(invalid());
-    }
+    let image = prepare_image()?;
     let budget = Duration::from_millis(100);
     let started = Instant::now();
     let turn = reliable()
         .then(|| OUTBOX_WRITES.enter(budget))
         .transpose()?;
     // Refresh time after waiting, including for the expiry check and retry deadline.
-    let now = if turn.is_some() {
-        let current = dtn_now_ms().ok_or_else(invalid)?;
-        if current != now && discard_expired(store, &frame, current, None, None)? {
-            return Ok(false);
-        }
-        current
-    } else {
-        now
+    let refresh_time = || -> io::Result<Option<u64>> {
+        let now = if turn.is_some() {
+            let current = dtn_now_ms().ok_or_else(invalid)?;
+            if current != now && discard_expired(store, &frame, current, None, None)? {
+                return Ok(None);
+            }
+            current
+        } else {
+            now
+        };
+        Ok(Some(now))
+    };
+    let Some(now) = refresh_time()? else {
+        return Ok(false);
     };
     // A command or schedule transition may have closed the contact
     // during BCB processing. Leave the frame eligible if it did.
     if !contact_open(PRIMARY_CONTACT) {
         return Ok(false);
     }
-    let peer = format!("ipn:{}.0", p.downstream.ok_or_else(invalid)?.0);
-    let remaining = || {
-        budget
-            .checked_sub(started.elapsed())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
+    let arm_offer = || {
+        let peer = format!("ipn:{}.0", p.downstream.ok_or_else(invalid)?.0);
+        let remaining = || {
+            budget
+                .checked_sub(started.elapsed())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
+        };
+        let due = now.saturating_add(retry);
+        let paired = if let Some(slot) = release {
+            slot.try_pair(p, now, |matches| {
+                store.arm_relay_and_release(&frame, &peer, now, due, remaining()?, matches)
+            })?
+        } else {
+            None
+        };
+        let armed = match paired {
+            Some(result) => result,
+            None => store.arm_transmission(
+                &frame,
+                Some(&peer),
+                now,
+                due,
+                remaining()?,
+                secret.map(|_| image.as_slice()),
+            )?,
+        };
+        Ok::<_, io::Error>(armed)
     };
-    let due = now.saturating_add(retry);
-    let paired = if let Some(slot) = release {
-        slot.try_pair(p, now, |matches| {
-            store.arm_relay_and_release(&frame, &peer, now, due, remaining()?, matches)
-        })?
-    } else {
-        None
-    };
-    let armed = match paired {
-        Some(result) => result,
-        None => store.arm_transmission(
-            &frame,
-            Some(&peer),
-            now,
-            due,
-            remaining()?,
-            secret.map(|_| image.as_slice()),
-        )?,
-    };
+    let armed = arm_offer()?;
     if !armed {
         return Ok(false);
     }
@@ -901,30 +927,34 @@ impl SourceBurst<'_> {
         if frames.len() < 2 {
             return Ok(0);
         }
-        let mut images = Vec::new();
-        for frame in &frames {
-            if self.store.protected_retry(frame)?.is_some() {
-                break;
+        let eligible_images = || {
+            let mut images = Vec::new();
+            for frame in &frames {
+                if self.store.protected_retry(frame)?.is_some() {
+                    break;
+                }
+                let wire = &frame[16..];
+                let Ok(Some(ct)) = bpsec::custody_transfer(wire) else {
+                    break;
+                };
+                let Ok(b) = Bundle::decode_legacy_lab(wire) else {
+                    break;
+                };
+                if ct.admin != self.plan.local
+                    || self.plan.check(&b).is_err()
+                    || !matches!(lifetime(self.store, frame, &b, now)?, Lifetime::Current)
+                {
+                    break;
+                }
+                let image = protected_source_image(self.store, frame, wire, self.secret, false)?;
+                if image.len() > MAX_BUNDLE {
+                    break;
+                }
+                images.push(image);
             }
-            let wire = &frame[16..];
-            let Ok(Some(ct)) = bpsec::custody_transfer(wire) else {
-                break;
-            };
-            let Ok(b) = Bundle::decode_legacy_lab(wire) else {
-                break;
-            };
-            if ct.admin != self.plan.local
-                || self.plan.check(&b).is_err()
-                || !matches!(lifetime(self.store, frame, &b, now)?, Lifetime::Current)
-            {
-                break;
-            }
-            let image = protected_source_image(self.store, frame, wire, self.secret, false)?;
-            if image.len() > MAX_BUNDLE {
-                break;
-            }
-            images.push(image);
-        }
+            Ok::<_, io::Error>(images)
+        };
+        let images = eligible_images()?;
         if images.len() < 2 {
             return Ok(0);
         }
@@ -937,25 +967,31 @@ impl SourceBurst<'_> {
         // An interrupted publication can leave only the current prefix.
         // Never carry a stale notification into another burst.
         self.dispatched.0.lock().map_err(|_| invalid())?.clear();
-        let start = Instant::now();
-        let budget = Duration::from_millis(100);
-        let turn = OUTBOX_WRITES.enter(budget)?;
-        let armed = dtn_now_ms().ok_or_else(invalid)?;
-        let due = armed.saturating_add(self.retry);
-        if !contact_open(PRIMARY_CONTACT)
-            || !self.store.stage_ltp(
-                &group,
-                &peer,
-                armed,
-                due,
-                budget
-                    .checked_sub(start.elapsed())
-                    .ok_or(io::ErrorKind::WouldBlock)?,
-            )?
-        {
+        let stage_window = || -> io::Result<Option<u64>> {
+            let start = Instant::now();
+            let budget = Duration::from_millis(100);
+            let turn = OUTBOX_WRITES.enter(budget)?;
+            let armed = dtn_now_ms().ok_or_else(invalid)?;
+            let due = armed.saturating_add(self.retry);
+            if !contact_open(PRIMARY_CONTACT)
+                || !self.store.stage_ltp(
+                    &group,
+                    &peer,
+                    armed,
+                    due,
+                    budget
+                        .checked_sub(start.elapsed())
+                        .ok_or(io::ErrorKind::WouldBlock)?,
+                )?
+            {
+                return Ok(None);
+            }
+            drop(turn);
+            Ok(Some(due))
+        };
+        let Some(due) = stage_window()? else {
             return Ok(0);
-        }
-        drop(turn);
+        };
         let mut pending = Vec::new();
         let mut result = (|| {
             let mut count = 0;
@@ -1024,45 +1060,51 @@ fn after_success(pacing: Duration, remaining: usize, burst_work: Option<Duration
 /// after a durable commit, including for duplicate offers. An independent
 /// LTP worker handles retransmission of responses on delayed contacts.
 pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> io::Result<()> {
-    let plan = Plan::read()?;
-    let width = tx_width(env::var_os("RUST_BPNODE_LTP_TX_WINDOW").as_deref())?;
-    let rate = tx_rate(env::var_os("RUST_BPNODE_LTP_TX_BPS").as_deref(), width)?;
-    if width > 1 && (plan.role != Role::Source || !reliable()) {
-        return Err(invalid());
-    }
+    let read_window = || {
+        let plan = Plan::read()?;
+        let width = tx_width(env::var_os("RUST_BPNODE_LTP_TX_WINDOW").as_deref())?;
+        let rate = tx_rate(env::var_os("RUST_BPNODE_LTP_TX_BPS").as_deref(), width)?;
+        if width > 1 && (plan.role != Role::Source || !reliable()) {
+            return Err(invalid());
+        }
+        Ok::<_, io::Error>((plan, width, rate))
+    };
+    let (plan, width, rate) = read_window()?;
     if plan.role == Role::Destination {
         return Ok(());
     }
     if plan.role == Role::Source && reliable() {
         workers.admission = Some(Default::default());
     }
-    let mut link = data_link(&plan)?;
-    let secret = (plan.role == Role::Source)
-        .then(|| {
-            key(
-                &setting("BCB_KEY_FILE"),
-                bpsec_crypto::Usage::Confidentiality,
-            )
-        })
-        .transpose()?;
-    let retry = custody_retry_ms()?;
-    // Budget both the data and the independent signed CCS exchange on
-    // a delayed path. An explicit operator setting retains precedence.
-    #[cfg(feature = "ltp")]
-    let retry = match &link {
-        Outbound::Reliable(sender) if env::var_os("RUST_BPNODE_CUSTODY_RETRY_MS").is_none() => {
-            let o = sender.options();
-            retry.max(2 * u64::from(o.checkpoint_ms.max(o.report_ms)))
-        }
-        _ => retry,
+    let open_link = || {
+        let link = data_link(&plan)?;
+        let secret = (plan.role == Role::Source)
+            .then(|| {
+                key(
+                    &setting("BCB_KEY_FILE"),
+                    bpsec_crypto::Usage::Confidentiality,
+                )
+            })
+            .transpose()?;
+        let retry = custody_retry_ms()?;
+        // Budget both the data and the independent signed CCS exchange on
+        // a delayed path. An explicit operator setting retains precedence.
+        #[cfg(feature = "ltp")]
+        let retry = match &link {
+            Outbound::Reliable(sender) if env::var_os("RUST_BPNODE_CUSTODY_RETRY_MS").is_none() => {
+                let o = sender.options();
+                retry.max(2 * u64::from(o.checkpoint_ms.max(o.report_ms)))
+            }
+            _ => retry,
+        };
+        Ok::<_, io::Error>((link, secret, retry))
     };
+    let (mut link, secret, retry) = open_link()?;
     // Keep explicit mission pacing per offer. With the default schedule,
     // amortize one worker wake over a bounded run of successful LTP sessions.
-    let burst = reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
-    let grouped = burst
-        && plan.role == Role::Source
-        && retry >= 1000
-        && {
+    let mut configure_dispatch = || {
+        let burst = reliable() && env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
+        let grouped = grouped_source(burst, plan.role == Role::Source, retry >= 1000, {
             #[cfg(feature = "ltp")]
             {
                 matches!(&link,Outbound::Reliable(sender) if sender.options().one_way_ms==0 || width > 1)
@@ -1071,32 +1113,35 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
             {
                 false
             }
-        };
-    if width > 1 && !grouped {
-        return Err(invalid());
-    }
-    if grouped {
-        store.enable_ltp_staging().map_err(io::Error::other)?;
-        workers.dispatches = Some(Default::default());
-    }
-    #[cfg(all(feature = "ltp", unix))]
-    if reliable() && plan.role == Role::Relay {
-        let wait = release_wait(true)?;
-        if !wait.is_zero() {
-            workers.relay_release = Some(std::sync::Arc::new(RelayRelease {
-                wait,
-                ..Default::default()
-            }));
+        });
+        if width > 1 && !grouped {
+            return Err(invalid());
         }
-    }
-    #[cfg(feature = "ltp")]
-    let refused = if reliable() {
-        refused_interval(plan.role)?
-    } else {
-        Duration::ZERO
+        if grouped {
+            store.enable_ltp_staging().map_err(io::Error::other)?;
+            workers.dispatches = Some(Default::default());
+        }
+        #[cfg(all(feature = "ltp", unix))]
+        if reliable() && plan.role == Role::Relay {
+            let wait = release_wait(true)?;
+            if !wait.is_zero() {
+                workers.relay_release = Some(std::sync::Arc::new(RelayRelease {
+                    wait,
+                    ..Default::default()
+                }));
+            }
+        }
+        #[cfg(feature = "ltp")]
+        let refused = if reliable() {
+            refused_interval(plan.role)?
+        } else {
+            Duration::ZERO
+        };
+        #[cfg(not(feature = "ltp"))]
+        let refused = Duration::ZERO;
+        Ok::<_, io::Error>((burst, refused))
     };
-    #[cfg(not(feature = "ltp"))]
-    let refused = Duration::ZERO;
+    let (burst, refused) = configure_dispatch()?;
     let release = workers.relay_release.clone();
     let slots = session_pool(workers, &plan, width)?;
     let window = workers.dispatches.clone();
@@ -1207,7 +1252,7 @@ pub(super) fn sender(workers: &mut Workers, store: Store, pacing: Duration) -> i
                 Duration::ZERO
             } else {
                 remaining = 0;
-                if burst && plan.role == Role::Relay && matches!(result, Ok(false)) {
+                if retry_relay(burst, plan.role == Role::Relay, matches!(result, Ok(false))) {
                     // Already idle. Let a handoff wake us without a second pacing floor.
                     delay = Duration::ZERO;
                 }
@@ -1227,24 +1272,28 @@ fn accept(
     wire: &[u8],
     now: u64,
 ) -> io::Result<Vec<u8>> {
-    let previous = p.upstream.ok_or_else(invalid)?;
-    let b = bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?;
-    p.check(&b)?;
-    let transfer = bpsec::custody_transfer(wire)
-        .map_err(io::Error::other)?
-        .ok_or_else(invalid)?;
-    // Zero is not an epoch. A clockless offer must carry a usable
-    // Bundle Age. The shared transit transaction also charges residence.
-    let age = if b.creation_time_ms == 0 {
-        bpsec::bundle_age_ms(wire)
+    let verify_offer = || {
+        let previous = p.upstream.ok_or_else(invalid)?;
+        let b = bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?;
+        p.check(&b)?;
+        let transfer = bpsec::custody_transfer(wire)
             .map_err(io::Error::other)?
-            .ok_or_else(invalid)?
-    } else {
-        now.saturating_sub(b.creation_time_ms)
+            .ok_or_else(invalid)?;
+        // Zero is not an epoch. A clockless offer must carry a usable
+        // Bundle Age. The shared transit transaction also charges residence.
+        let age = if b.creation_time_ms == 0 {
+            bpsec::bundle_age_ms(wire)
+                .map_err(io::Error::other)?
+                .ok_or_else(invalid)?
+        } else {
+            now.saturating_sub(b.creation_time_ms)
+        };
+        if transfer.admin != previous || age > b.lifetime_ms {
+            return Err(invalid());
+        }
+        Ok::<_, io::Error>((previous, transfer))
     };
-    if transfer.admin != previous || age > b.lifetime_ms {
-        return Err(invalid());
-    }
+    let (previous, transfer) = verify_offer()?;
     match (p.role, secret) {
         (Role::Relay, None) => {
             let turn = reliable()
@@ -1318,15 +1367,19 @@ fn signal(
         now
     };
     if let Some(d) = window.filter(|_| p.role == Role::Source) {
-        let matches = transit_ccs_match(&ccs, p.local, peer, p.dest.0.into(), now)?;
-        let (_, limit) = source_limits(p.role)?;
-        let sent = std::mem::take(&mut *d.0.lock().map_err(|_| invalid())?);
-        store.publish_ltp_and_release_limited(
-            &format!("ipn:{}.0", peer.0),
-            &sent,
-            matches,
-            limit,
-        )?;
+        let publish_releases = || {
+            let matches = transit_ccs_match(&ccs, p.local, peer, p.dest.0.into(), now)?;
+            let (_, limit) = source_limits(p.role)?;
+            let sent = std::mem::take(&mut *d.0.lock().map_err(|_| invalid())?);
+            store.publish_ltp_and_release_limited(
+                &format!("ipn:{}.0", peer.0),
+                &sent,
+                matches,
+                limit,
+            )?;
+            Ok::<_, io::Error>(())
+        };
+        publish_releases()?;
     } else {
         apply_transit_ccs(store, &ccs, p.local, peer, p.dest.0, now)?;
     }
@@ -1523,27 +1576,35 @@ fn data_induct(
     _workers: &mut Workers,
     mac: bpsec_crypto::KeyHandle,
 ) -> io::Result<(Inbound, Replies)> {
-    let relay = p.role == Role::Relay;
-    let (local, peer) = if relay {
-        (
-            address(&setting("UPSTREAM_LISTEN"))?,
-            address(&setting("UPSTREAM_PEER"))?,
-        )
-    } else {
-        (address("RUST_BPNODE_LISTEN")?, address("RUST_BPNODE_PEER")?)
+    let induct_addresses = || {
+        let relay = p.role == Role::Relay;
+        let (local, peer) = if relay {
+            (
+                address(&setting("UPSTREAM_LISTEN"))?,
+                address(&setting("UPSTREAM_PEER"))?,
+            )
+        } else {
+            (address("RUST_BPNODE_LISTEN")?, address("RUST_BPNODE_PEER")?)
+        };
+        Ok::<_, io::Error>((relay, local, peer))
     };
+    let (relay, local, peer) = induct_addresses()?;
     #[cfg(feature = "ltp")]
     if reliable() {
-        let (engine, remote, prev) = engines(relay)?;
-        let rx = induct(local, peer, prev.unwrap_or(remote))?;
-        let mut link = Outbound::Reliable(ltp::Outduct::new(
-            peer,
-            engine,
-            env::var_os("RUST_BPNODE_EPP").is_some(),
-            native_packet::ltp_options()?,
-        )?);
-        let slots = reply_capacity(p.role)?;
-        let policy = ReplyPolicy::read(p.role)?;
+        let reply_link = || {
+            let (engine, remote, prev) = engines(relay)?;
+            let rx = induct(local, peer, prev.unwrap_or(remote))?;
+            let link = Outbound::Reliable(ltp::Outduct::new(
+                peer,
+                engine,
+                env::var_os("RUST_BPNODE_EPP").is_some(),
+                native_packet::ltp_options()?,
+            )?);
+            let slots = reply_capacity(p.role)?;
+            let policy = ReplyPolicy::read(p.role)?;
+            Ok::<_, io::Error>((rx, link, slots, policy))
+        };
+        let (rx, mut link, slots, policy) = reply_link()?;
         let local = p.local;
         let upstream = p.upstream.ok_or_else(invalid)?;
         let budget = Budget::node()?;
@@ -1612,35 +1673,39 @@ fn data_induct(
 /// No queue lock or transaction spans a socket operation.
 pub(super) fn receiver(pacing: Duration) -> io::Result<Ingress> {
     let p = Plan::read()?;
-    let up = p
-        .upstream
-        .map(|_| {
-            key(
-                &setting("UPSTREAM_BIB_KEY_FILE"),
-                bpsec_crypto::Usage::Integrity,
-            )
-        })
-        .transpose()?;
-    let down = p
-        .downstream
-        .map(|_| {
-            key(
-                &setting("DOWNSTREAM_BIB_KEY_FILE"),
-                bpsec_crypto::Usage::Integrity,
-            )
-        })
-        .transpose()?;
-    if let (Some(a), Some(b)) = (&up, &down) {
-        a.check_integrity_pair(b).map_err(io::Error::other)?;
-    }
-    let secret = (p.role == Role::Destination)
-        .then(|| {
-            key(
-                &setting("BCB_KEY_FILE"),
-                bpsec_crypto::Usage::Confidentiality,
-            )
-        })
-        .transpose()?;
+    let load_ingress_keys = || {
+        let up = p
+            .upstream
+            .map(|_| {
+                key(
+                    &setting("UPSTREAM_BIB_KEY_FILE"),
+                    bpsec_crypto::Usage::Integrity,
+                )
+            })
+            .transpose()?;
+        let down = p
+            .downstream
+            .map(|_| {
+                key(
+                    &setting("DOWNSTREAM_BIB_KEY_FILE"),
+                    bpsec_crypto::Usage::Integrity,
+                )
+            })
+            .transpose()?;
+        if let (Some(a), Some(b)) = (&up, &down) {
+            a.check_integrity_pair(b).map_err(io::Error::other)?;
+        }
+        let secret = (p.role == Role::Destination)
+            .then(|| {
+                key(
+                    &setting("BCB_KEY_FILE"),
+                    bpsec_crypto::Usage::Confidentiality,
+                )
+            })
+            .transpose()?;
+        Ok::<_, io::Error>((up, down, secret))
+    };
+    let (up, down, secret) = load_ingress_keys()?;
     let inbox = Store::open(Path::new(INBOX)).map_err(io::Error::other)?;
     let output = Store::open(Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
     let mut workers = Workers::default();
@@ -1700,11 +1765,12 @@ fn start_induct(
                     _ => false,
                 }
             };
-            let delay = if automatic && !failed && contact_open(PRIMARY_CONTACT) && ready() {
-                Duration::ZERO
-            } else {
-                paced
-            };
+            let delay =
+                if immediate_poll(automatic, failed, contact_open(PRIMARY_CONTACT)) && ready() {
+                    Duration::ZERO
+                } else {
+                    paced
+                };
             if !wait_for_worker_cycle(&stop, delay) {
                 break;
             }
@@ -2204,3 +2270,34 @@ fn saturated_reply_queue_returns_backpressure() {
 #[cfg(all(test, feature = "epp"))]
 #[path = "secure_epp_tests.rs"]
 mod tests;
+
+fn grouped_source(burst: bool, source: bool, retry_ok: bool, pipelined: bool) -> bool {
+    burst && source && retry_ok && pipelined
+}
+
+fn retry_relay(burst: bool, relay: bool, empty: bool) -> bool {
+    burst && relay && empty
+}
+
+fn immediate_poll(automatic: bool, failed: bool, open: bool) -> bool {
+    automatic && !failed && open
+}
+
+#[test]
+fn mcdc_secure_epp_policy() {
+    crate::decision::observe(
+        "grouped_source",
+        |[burst, source, retry_ok, pipelined]| grouped_source(burst, source, retry_ok, pipelined),
+        &[15],
+    );
+    crate::decision::observe(
+        "retry_relay",
+        |[burst, relay, empty]| retry_relay(burst, relay, empty),
+        &[7],
+    );
+    crate::decision::observe(
+        "immediate_poll",
+        |[automatic, failed, open]| immediate_poll(automatic, failed, open),
+        &[5],
+    );
+}

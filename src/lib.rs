@@ -11,8 +11,6 @@ pub mod contact;
 pub mod custody;
 #[cfg(feature = "epp")]
 pub mod epp;
-#[cfg(feature = "spp")]
-pub mod spp;
 #[path = "combined.rs"]
 pub mod experimental_combined;
 pub mod flight_ingress;
@@ -24,6 +22,8 @@ pub mod relay_store;
 pub mod report_archive;
 mod report_body;
 pub mod security_profile;
+#[cfg(feature = "spp")]
+pub mod spp;
 pub mod status;
 #[cfg(feature = "tcpcl")]
 pub mod tcpcl;
@@ -39,3 +39,7 @@ pub mod pause;
 
 #[cfg(feature = "tcpcl")]
 pub mod tcpcl_tls;
+
+#[cfg(test)]
+#[path = "../tests/support/decision.rs"]
+mod decision;

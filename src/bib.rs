@@ -192,53 +192,62 @@ pub(crate) fn verify_payload_bib_header(
     let length = usize::try_from(decode_uint(&mut rest, 0x40)?)
         .map_err(|_| "BIB length exceeds platform limit")?;
     let (asb, mut payload) = rest.split_at_checked(length).ok_or("truncated BIB")?;
-    // HDTN inserts Previous Node #2 before originating BIB #3. Validate
-    // the hop-local CRC and EID, then consume it for local data delivery.
-    // Keep #3 in the authenticated IPPT. Never renumber a security block.
-    if matches!(primary[3], 0 | 4)
-        && payload.starts_with(&[0x86, 6])
-        && (header != HEADER_AFTER_AGE
-            || crate::experimental_combined::take_previous_node(&mut payload)? != Some(2)
-            || !payload.starts_with(&[0x85, 1, 1, 0, 0]))
-    {
-        return Err("invalid Previous Node or BIB payload layout");
-    }
-    // ION forwards an existing BIB #2 ahead of two mutable hop blocks.
-    // Consume exactly this pair for local delivery, never a security block.
-    // The same pair occurs on routed administrative records. The primary
-    // was checked above. Never translate a report-to EID on the verifier.
-    let mut relay_age = None;
-    if header == HEADER
-        && required_scope == IntegrityScope::FULL
-        && variant == ShaVariant::Sha512
-        && payload.starts_with(&[0x85, 6])
-    {
-        crate::bpsec::ion_previous(&mut payload, 3)?;
-        relay_age = Some(crate::bpsec::ion_age(&mut payload)?);
-        if !payload.starts_with(&[0x85, 1, 1, 0, 0]) {
-            return Err("invalid ION relay payload layout");
+    let mut read_relay_metadata = || {
+        // HDTN inserts Previous Node #2 before originating BIB #3. Validate
+        // the hop-local CRC and EID, then consume it for local data delivery.
+        // Keep #3 in the authenticated IPPT. Never renumber a security block.
+        if matches!(primary[3], 0 | 4)
+            && payload.starts_with(&[0x86, 6])
+            && (header != HEADER_AFTER_AGE
+                || crate::experimental_combined::take_previous_node(&mut payload)? != Some(2)
+                || !payload.starts_with(&[0x85, 1, 1, 0, 0]))
+        {
+            return Err("invalid Previous Node or BIB payload layout");
         }
-    }
+        // ION forwards an existing BIB #2 ahead of two mutable hop blocks.
+        // Consume exactly this pair for local delivery, never a security block.
+        // The same pair occurs on routed administrative records. The primary
+        // was checked above. Never translate a report-to EID on the verifier.
+        let mut relay_age = None;
+        if ion_relay_header(
+            header == HEADER,
+            required_scope == IntegrityScope::FULL,
+            variant == ShaVariant::Sha512,
+            payload.starts_with(&[0x85, 6]),
+        ) {
+            crate::bpsec::ion_previous(&mut payload, 3)?;
+            relay_age = Some(crate::bpsec::ion_age(&mut payload)?);
+            if !payload.starts_with(&[0x85, 1, 1, 0, 0]) {
+                return Err("invalid ION relay payload layout");
+            }
+        }
+        Ok::<_, &'static str>(relay_age)
+    };
+    let relay_age = read_relay_metadata()?;
     let received_mac = read_mac(asb, expected_source, required_scope, variant)?;
-    let mut plain = Vec::with_capacity(primary.len() + payload.len());
-    plain.extend(primary);
-    let (extensions, mut target) = split_target(payload)?;
-    if !extensions.is_empty() && header == HEADER {
-        return Err("duplicate Bundle Age and BIB block number");
-    }
-    // Older senders included a checksummed payload. Validate its CRC in
-    // decode_signable and verify the MAC normally for archived wire images.
-    if matches!(primary[3], 2 | 6) && target.starts_with(&[0x85, 1, 1, 0, 0]) {
-        expect(&mut target, &[0x85, 1, 1, 0, 0])?;
-        let data = crate::bpsec::bytes(&mut target)?;
-        if target != [0xff] {
-            return Err("invalid BIB target terminator");
+    let restore_payload = || {
+        let mut plain = Vec::with_capacity(primary.len() + payload.len());
+        plain.extend(primary);
+        let (extensions, mut target) = split_target(payload)?;
+        if !extensions.is_empty() && header == HEADER {
+            return Err("duplicate Bundle Age and BIB block number");
         }
-        plain.extend(extensions);
-        crate::bpsec::append_payload(&mut plain, data, crc);
-    } else {
-        plain.extend(payload);
-    }
+        // Older senders included a checksummed payload. Validate its CRC in
+        // decode_signable and verify the MAC normally for archived wire images.
+        if matches!(primary[3], 2 | 6) && target.starts_with(&[0x85, 1, 1, 0, 0]) {
+            expect(&mut target, &[0x85, 1, 1, 0, 0])?;
+            let data = crate::bpsec::bytes(&mut target)?;
+            if target != [0xff] {
+                return Err("invalid BIB target terminator");
+            }
+            plain.extend(extensions);
+            crate::bpsec::append_payload(&mut plain, data, crc);
+        } else {
+            plain.extend(payload);
+        }
+        Ok::<_, &'static str>(plain)
+    };
+    let plain = restore_payload()?;
     let bundle = decode_signable(&plain, primary)?;
     if matches!(primary[3], 2 | 6) && relay_age.is_some_and(|age| age >= bundle.lifetime_ms) {
         return Err("expired relayed administrative bundle");
@@ -414,6 +423,10 @@ fn scoped_input(
     );
     input.extend(bundle.payload);
     Ok(input)
+}
+
+fn ion_relay_header(standard: bool, full: bool, sha512: bool, previous: bool) -> bool {
+    standard && full && sha512 && previous
 }
 
 #[cfg(all(test, feature = "software"))]
@@ -830,4 +843,13 @@ mod algorithm_policy_tests {
             .is_err());
         }
     }
+}
+
+#[test]
+fn mcdc_bib_policy() {
+    crate::decision::observe(
+        "ion_relay_header",
+        |[standard, full, sha512, previous]| ion_relay_header(standard, full, sha512, previous),
+        &[15],
+    );
 }

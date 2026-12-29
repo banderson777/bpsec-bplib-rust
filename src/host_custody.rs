@@ -768,17 +768,7 @@ impl Store {
         now: u64,
         due: u64,
     ) -> io::Result<()> {
-        if peer.is_empty() || due <= now || !(1..=8).contains(&offers.len()) {
-            return Err(invalid("invalid direct offer group"));
-        }
-        let mut digests = [[0u8; 32]; 8];
-        for (digest, &(frame, wire)) in digests.iter_mut().zip(offers) {
-            id(frame)?;
-            if wire.is_empty() || wire.len() > frame.len().saturating_add(256) {
-                return Err(invalid("invalid protected retry length"));
-            }
-            *digest = bpsec_crypto::sha256(frame);
-        }
+        let digests = offer_digests(peer, offers, now, due)?;
         // Compile and hash before acquiring the writer. All four inserts are
         // strict, including under a trigger which silently suppresses a row.
         let prepare = |sql| self.0.prepare_cached(sql).map_err(io::Error::other);
@@ -790,19 +780,23 @@ impl Store {
         let tx =
             rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
                 .map_err(io::Error::other)?;
-        for (&(frame, wire), digest) in offers.iter().zip(digests) {
-            let key = id(frame)?;
-            if insert
-                .execute(params![key, digest, frame])
-                .map_err(io::Error::other)?
-                != 1
-                || retry.execute(params![key, due]).map_err(io::Error::other)? != 1
-                || pin.execute(params![key, wire]).map_err(io::Error::other)? != 1
-                || bind.execute(params![key, peer]).map_err(io::Error::other)? != 1
-            {
-                return Err(invalid("direct offer suppressed"));
+        let mut persist_offers = || {
+            for (&(frame, wire), digest) in offers.iter().zip(digests) {
+                let key = id(frame)?;
+                if insert
+                    .execute(params![key, digest, frame])
+                    .map_err(io::Error::other)?
+                    != 1
+                    || retry.execute(params![key, due]).map_err(io::Error::other)? != 1
+                    || pin.execute(params![key, wire]).map_err(io::Error::other)? != 1
+                    || bind.execute(params![key, peer]).map_err(io::Error::other)? != 1
+                {
+                    return Err(invalid("direct offer suppressed"));
+                }
             }
-        }
+            Ok::<_, io::Error>(())
+        };
+        persist_offers()?;
         tx.commit().map_err(io::Error::other)
     }
 
@@ -884,6 +878,27 @@ impl Store {
         )
     }
 
+    fn begin_arm(&self, wait: Duration) -> io::Result<rusqlite::Transaction<'_>> {
+        let bounded = wait < WRITE_TIMEOUT;
+        if bounded {
+            self.0.busy_timeout(wait).map_err(io::Error::other)?;
+        }
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate);
+        if bounded {
+            self.0
+                .busy_timeout(WRITE_TIMEOUT)
+                .map_err(io::Error::other)?;
+        }
+        let tx = transaction.map_err(|err| {
+            if bounded && err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+                io::Error::new(io::ErrorKind::WouldBlock, err)
+            } else {
+                io::Error::other(err)
+            }
+        })?;
+        Ok(tx)
+    }
     fn arm_group(
         &self,
         group: &[(&[u8], Option<&[u8]>)],
@@ -894,13 +909,7 @@ impl Store {
         mode: ArmMode<'_>,
     ) -> io::Result<bool> {
         let staged = matches!(mode, ArmMode::Staged);
-        for &(frame, protected) in group {
-            id(frame)?;
-            if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256))
-            {
-                return Err(invalid("invalid protected retry length"));
-            }
-        }
+        validate_retries(group)?;
         // Compile the hot statements before taking the single WAL writer.
         // Keep the full byte comparison in ARM_RETRY. A stale selection with
         // the right ID must never authorize a different pending frame.
@@ -931,24 +940,7 @@ impl Store {
                 })
             })
             .transpose()?;
-        let bounded = wait < WRITE_TIMEOUT;
-        if bounded {
-            self.0.busy_timeout(wait).map_err(io::Error::other)?;
-        }
-        let transaction =
-            rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate);
-        if bounded {
-            self.0
-                .busy_timeout(WRITE_TIMEOUT)
-                .map_err(io::Error::other)?;
-        }
-        let tx = transaction.map_err(|err| {
-            if bounded && err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
-                io::Error::new(io::ErrorKind::WouldBlock, err)
-            } else {
-                io::Error::other(err)
-            }
-        })?;
+        let tx = self.begin_arm(wait)?;
         if let ArmMode::Relay(mut matches) = mode {
             // Read the pre-arm authority inside this IMMEDIATE transaction.
             // A newly selected subject must never authorize its own release.
@@ -961,27 +953,33 @@ impl Store {
             }
             self.release_custody_batch(&batch[..n])?;
         }
-        for &(frame, protected) in group {
-            let key = id(frame)?;
-            if arm
-                .execute(params![key, due, frame, now])
-                .map_err(io::Error::other)?
-                == 0
-            {
-                return Ok(false);
+        let mut arm_frames = || -> io::Result<bool> {
+            for &(frame, protected) in group {
+                let key = id(frame)?;
+                if arm
+                    .execute(params![key, due, frame, now])
+                    .map_err(io::Error::other)?
+                    == 0
+                {
+                    return Ok(false);
+                }
+                if let (Some(stmt), Some(wire)) = (&mut pin, protected) {
+                    stmt.execute(params![key, wire]).map_err(io::Error::other)?;
+                }
+                let conflict: bool = check
+                    .query_row(params![key, protected], |r| r.get(0))
+                    .map_err(io::Error::other)?;
+                if conflict {
+                    return Err(invalid("conflicting protected custody representation"));
+                }
+                if let (Some(stmt), Some(peer)) = (&mut record, peer) {
+                    stmt.execute(params![key, peer]).map_err(io::Error::other)?;
+                }
             }
-            if let (Some(stmt), Some(wire)) = (&mut pin, protected) {
-                stmt.execute(params![key, wire]).map_err(io::Error::other)?;
-            }
-            let conflict: bool = check
-                .query_row(params![key, protected], |r| r.get(0))
-                .map_err(io::Error::other)?;
-            if conflict {
-                return Err(invalid("conflicting protected custody representation"));
-            }
-            if let (Some(stmt), Some(peer)) = (&mut record, peer) {
-                stmt.execute(params![key, peer]).map_err(io::Error::other)?;
-            }
+            Ok(true)
+        };
+        if !arm_frames()? {
+            return Ok(false);
         }
         tx.commit().map_err(io::Error::other)?;
         Ok(true)
@@ -1028,6 +1026,86 @@ impl Store {
         self.publish_ltp_and_release_limited(peer, sent, matches, 32)
     }
 
+    fn release_staged(&self, key: [u8; 16], digest: [u8; 32], due: u64) -> io::Result<()> {
+        i64::try_from(due).map_err(|_| invalid("retry deadline overflow"))?;
+        self.release_custody_batch(&[(key, digest)])?;
+        if self.0.changes() != 1 {
+            return Err(invalid("custody release suppressed"));
+        }
+        Ok(())
+    }
+    fn release_first_group(
+        &self,
+        peer: &str,
+        sent: &[([u8; 16], [u8; 32], u64)],
+        matches: &mut impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        let previous: bool = self
+            .0
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM custody_offer_peers WHERE peer=?)")
+            .map_err(io::Error::other)?
+            .query_row([peer], |r| r.get(0))
+            .map_err(io::Error::other)?;
+        if previous {
+            return Ok(false);
+        }
+        let mut lookup = self
+            .0
+            .prepare_cached(
+                "SELECT frame FROM ltp_staged JOIN records USING(id)
+                     WHERE id=?1 AND peer=?2 AND digest=?3 AND frame IS NOT NULL",
+            )
+            .map_err(io::Error::other)?;
+        let mut pending = Vec::with_capacity(sent.len());
+        for &(key, digest, due) in sent {
+            let accepted = lookup
+                .query_row(params![key, peer, digest], |r| {
+                    Ok(matches(r.get_ref(0)?.as_blob()?))
+                })
+                .optional()
+                .map_err(io::Error::other)?;
+            if accepted == Some(true) {
+                self.release_staged(key, digest, due)?;
+            } else if accepted == Some(false) {
+                pending.push((key, digest, due));
+            }
+        }
+        if !pending.is_empty() {
+            self.publish_dispatches(peer, &pending)?;
+        }
+        Ok(true)
+    }
+    fn release_first_single(
+        &self,
+        peer: &str,
+        sent: &[([u8; 16], [u8; 32], u64)],
+        matches: &mut impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        if let [(key, digest, due)] = sent {
+            let accepted = self
+                .0
+                .prepare_cached(
+                    "SELECT frame FROM ltp_staged JOIN records USING(id)
+                     WHERE id=?1 AND peer=?2 AND digest=?3 AND frame IS NOT NULL
+                     AND NOT EXISTS(SELECT 1 FROM custody_offer_peers WHERE peer=?2)",
+                )
+                .map_err(io::Error::other)?
+                .query_row(params![key, peer, digest], |row| {
+                    Ok(matches(row.get_ref(0)?.as_blob()?))
+                })
+                .optional()
+                .map_err(io::Error::other)?;
+            if let Some(confirmed) = accepted {
+                if confirmed {
+                    self.release_staged(*key, *digest, *due)?;
+                } else {
+                    self.publish_dispatches(peer, sent)?;
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     /// Bound one release transaction to 1..=32 verified matches. A later
     /// chunk failure leaves earlier commits intact. A repeated authenticated
     /// acceptance can retry any still-live offers without double release.
@@ -1054,82 +1132,29 @@ impl Store {
         // writing offer and timer indexes only to delete them in this commit.
         // Fall back to the ordered scan if an older offer exists or the
         // configured release bound could split the prefix.
-        if sent.len() > 1 && sent.len() <= limit {
-            let previous: bool = self
-                .0
-                .prepare_cached("SELECT EXISTS(SELECT 1 FROM custody_offer_peers WHERE peer=?)")
-                .map_err(io::Error::other)?
-                .query_row([peer], |r| r.get(0))
-                .map_err(io::Error::other)?;
-            if !previous {
-                let mut lookup = self
-                    .0
-                    .prepare_cached(
-                        "SELECT frame FROM ltp_staged JOIN records USING(id)
-                     WHERE id=?1 AND peer=?2 AND digest=?3 AND frame IS NOT NULL",
-                    )
-                    .map_err(io::Error::other)?;
-                let mut pending = Vec::with_capacity(sent.len());
-                for &(key, digest, due) in sent {
-                    let accepted = lookup
-                        .query_row(params![key, peer, digest], |r| {
-                            Ok(matches(r.get_ref(0)?.as_blob()?))
-                        })
-                        .optional()
-                        .map_err(io::Error::other)?;
-                    if accepted == Some(true) {
-                        i64::try_from(due).map_err(|_| invalid("retry deadline overflow"))?;
-                        self.release_custody_batch(&[(key, digest)])?;
-                        if self.0.changes() != 1 {
-                            return Err(invalid("custody release suppressed"));
-                        }
-                    } else if accepted == Some(false) {
-                        pending.push((key, digest, due));
-                    }
-                }
-                if !pending.is_empty() {
-                    self.publish_dispatches(peer, &pending)?;
-                }
-                return tx.commit().map_err(io::Error::other);
-            }
+        if sent.len() > 1
+            && sent.len() <= limit
+            && self.release_first_group(peer, sent, &mut matches)?
+        {
+            return tx.commit().map_err(io::Error::other);
         }
         // Common direct link case: the verified response caught up with
         // exactly one dispatch and this peer has no earlier offer. Check
         // the same publication join under the writer lock. Avoid adding
         // peer and timer index entries only to delete them in this commit.
-        if let [(key, digest, due)] = sent {
-            let accepted = self
-                .0
-                .prepare_cached(
-                    "SELECT frame FROM ltp_staged JOIN records USING(id)
-                     WHERE id=?1 AND peer=?2 AND digest=?3 AND frame IS NOT NULL
-                     AND NOT EXISTS(SELECT 1 FROM custody_offer_peers WHERE peer=?2)",
-                )
-                .map_err(io::Error::other)?
-                .query_row(params![key, peer, digest], |row| {
-                    Ok(matches(row.get_ref(0)?.as_blob()?))
-                })
-                .optional()
-                .map_err(io::Error::other)?;
-            if let Some(confirmed) = accepted {
-                if confirmed {
-                    i64::try_from(*due).map_err(|_| invalid("retry deadline overflow"))?;
-                    self.release_custody_batch(&[(*key, *digest)])?;
-                    if self.0.changes() != 1 {
-                        return Err(invalid("custody release suppressed"));
-                    }
-                } else {
-                    self.publish_dispatches(peer, sent)?;
-                }
-                return tx.commit().map_err(io::Error::other);
-            }
+        if self.release_first_single(peer, sent, &mut matches)? {
+            return tx.commit().map_err(io::Error::other);
         }
-        self.publish_dispatches(peer, sent)?;
-        let mut batch = [([0; 16], [0; 32]); 32];
-        let n = self
-            .collect_matches(Some(peer), &mut matches, &mut batch[..limit])
-            .map_err(io::Error::other)?;
-        self.release_custody_batch(&batch[..n])?;
+        let mut publish_and_match = || {
+            self.publish_dispatches(peer, sent)?;
+            let mut batch = [([0; 16], [0; 32]); 32];
+            let n = self
+                .collect_matches(Some(peer), &mut matches, &mut batch[..limit])
+                .map_err(io::Error::other)?;
+            self.release_custody_batch(&batch[..n])?;
+            Ok::<_, io::Error>(n)
+        };
+        let n = publish_and_match()?;
         tx.commit().map_err(io::Error::other)?;
         if n == limit {
             self.release_matching_limited(peer, matches, limit)?;
@@ -1431,15 +1456,22 @@ impl Store {
     ) -> io::Result<bool> {
         // Snapshot only sequence numbers. Refill eight slots at a time
         // while draining a backlog, but bound work per visit to four windows.
-        let limit = if coalesce { 16 } else { 64 };
-        let pending = || self.pending_sequences(0, limit).map_err(io::Error::other);
-        let mut rows = pending()?;
+        let collect_pending = || {
+            let limit = if coalesce { 16 } else { 64 };
+            let pending = || self.pending_sequences(0, limit).map_err(io::Error::other);
+            let mut rows = pending()?;
+            if rows.is_empty() {
+                return Ok(rows);
+            }
+            if coalesce && rows.len() < 16 {
+                std::thread::sleep(Duration::from_millis(4));
+                rows = pending()?;
+            }
+            Ok::<_, io::Error>(rows)
+        };
+        let rows = collect_pending()?;
         if rows.is_empty() {
             return Ok(false);
-        }
-        if coalesce && rows.len() < 16 {
-            std::thread::sleep(Duration::from_millis(4));
-            rows = pending()?;
         }
         let mut batches = rows.chunks(if coalesce { 1 } else { 8 }).peekable();
         let mut links = std::collections::VecDeque::with_capacity(16);
@@ -1939,29 +1971,35 @@ impl Store {
             .map_err(io::Error::other)?;
         let tx = &self.0;
         let already_admitted = self.receipt_time_ms(frame)?.is_some();
-        let stored: Option<Vec<u8>> = tx
-            .prepare_cached("SELECT digest FROM transit_custody_fingerprints WHERE id=?")
-            .map_err(io::Error::other)?
-            .query_row([key], |row| row.get(0))
-            .optional()
-            .map_err(io::Error::other)?;
-        match (stored.as_deref(), authenticated_fingerprint) {
-            (Some(digest), Some(fingerprint)) if digest == fingerprint => (),
-            (Some(_), Some(_)) => return Err(invalid("conflicting authenticated custody retry")),
-            (_, fingerprint) => {
-                // The release-date trigger classifies the identity on insert.
-                // Install any new fingerprint first, in the same transaction.
-                if let Some(fingerprint) = fingerprint {
-                    tx.prepare_cached(
-                        "INSERT INTO transit_custody_fingerprints(id,digest) VALUES (?,?)",
-                    )
-                    .map_err(io::Error::other)?
-                    .execute(params![key, fingerprint.as_slice()])
-                    .map_err(io::Error::other)?;
+        let admit_fingerprint = || {
+            let stored: Option<Vec<u8>> = tx
+                .prepare_cached("SELECT digest FROM transit_custody_fingerprints WHERE id=?")
+                .map_err(io::Error::other)?
+                .query_row([key], |row| row.get(0))
+                .optional()
+                .map_err(io::Error::other)?;
+            match (stored.as_deref(), authenticated_fingerprint) {
+                (Some(digest), Some(fingerprint)) if digest == fingerprint => (),
+                (Some(_), Some(_)) => {
+                    return Err(invalid("conflicting authenticated custody retry"))
                 }
-                self.record_frame(frame, false)?;
+                (_, fingerprint) => {
+                    // The release-date trigger classifies the identity on insert.
+                    // Install any new fingerprint first, in the same transaction.
+                    if let Some(fingerprint) = fingerprint {
+                        tx.prepare_cached(
+                            "INSERT INTO transit_custody_fingerprints(id,digest) VALUES (?,?)",
+                        )
+                        .map_err(io::Error::other)?
+                        .execute(params![key, fingerprint.as_slice()])
+                        .map_err(io::Error::other)?;
+                    }
+                    self.record_frame(frame, false)?;
+                }
             }
-        }
+            Ok::<_, io::Error>(())
+        };
+        admit_fingerprint()?;
         if let Some(reply) = reply {
             self.stage_custody_signal(reply, custody_id, now_ms, true)?;
         }
@@ -2035,17 +2073,8 @@ impl Store {
             .map(|(n, _)| n)
     }
 
-    /// Also tell a paced owner when the prefix hit a work, memory or storage
-    /// limit. In that case it can retry promptly instead of coalescing again.
-    pub fn handoff_pass<O, I>(
-        &self,
-        output: &Store,
-        batch_ready: bool,
-        outbox: impl FnOnce() -> io::Result<O>,
-        inbox: impl FnOnce() -> io::Result<I>,
-    ) -> io::Result<(usize, bool)> {
+    fn read_handoffs(&self, limit: usize) -> io::Result<(Vec<Handoff>, bool)> {
         let mut limited = false;
-        let limit: usize = if batch_ready { 8 } else { 1 };
         let mut batch = Vec::new();
         {
             let mut query = self
@@ -2055,14 +2084,10 @@ impl Store {
                 )
                 .map_err(io::Error::other)?;
             let mut rows = query.query([limit]).map_err(io::Error::other)?;
-            let mut room =
-                (crate::memory::Budget::node()?.wire_limit(u32::MAX) as usize / 3).min(65536);
+            let room = crate::memory::Budget::node()?.wire_limit(u32::MAX) as usize;
+            let mut room = (room / 3).min(65536);
             while let Some(row) = rows.next().map_err(io::Error::other)? {
-                let wire = row
-                    .get_ref(1)
-                    .map_err(io::Error::other)?
-                    .as_blob()
-                    .map_err(io::Error::other)?;
+                let wire = handoff_bytes(row)?;
                 if !batch.is_empty() && wire.len() > room {
                     limited = true;
                     break;
@@ -2083,6 +2108,37 @@ impl Store {
                 });
             }
         }
+        Ok((batch, limited))
+    }
+    fn retire_handoffs(&self, batch: &[Handoff]) -> io::Result<()> {
+        // Commit the outbox before opening the inbox writer. An interruption
+        // here replays the same IDs. Delete only the exact version copied so
+        // readmission cannot lose a refreshed custody signal.
+        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
+        {
+            let mut retire = tx
+                .prepare_cached("DELETE FROM report_handoff WHERE sequence=? AND frame=?")
+                .map_err(io::Error::other)?;
+            for item in batch {
+                retire
+                    .execute(params![item.sequence, item.frame.as_ref()])
+                    .map_err(io::Error::other)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)?;
+        Ok(())
+    }
+    /// Also tell a paced owner when the prefix hit a work, memory or storage
+    /// limit. In that case it can retry promptly instead of coalescing again.
+    pub fn handoff_pass<O, I>(
+        &self,
+        output: &Store,
+        batch_ready: bool,
+        outbox: impl FnOnce() -> io::Result<O>,
+        inbox: impl FnOnce() -> io::Result<I>,
+    ) -> io::Result<(usize, bool)> {
+        let limit: usize = if batch_ready { 8 } else { 1 };
+        let (mut batch, mut limited) = self.read_handoffs(limit)?;
         if batch.is_empty() {
             return Ok((0, false));
         }
@@ -2094,7 +2150,11 @@ impl Store {
                 .get_ref()
                 .and_then(|e| e.downcast_ref::<rusqlite::Error>())
                 .is_some_and(|e| e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull));
-            if batch.len() == 1 || !(full || error.kind() == io::ErrorKind::InvalidData) {
+            if !can_split_handoff(
+                batch.len() > 1,
+                full,
+                error.kind() == io::ErrorKind::InvalidData,
+            ) {
                 return Err(error);
             }
             limited = true;
@@ -2103,21 +2163,7 @@ impl Store {
         }
         drop(turn);
         let _turn = inbox()?;
-        // Commit the outbox before opening the inbox writer. An interruption
-        // here replays the same IDs. Delete only the exact version copied so
-        // readmission cannot lose a refreshed custody signal.
-        let tx = self.0.unchecked_transaction().map_err(io::Error::other)?;
-        {
-            let mut retire = tx
-                .prepare_cached("DELETE FROM report_handoff WHERE sequence=? AND frame=?")
-                .map_err(io::Error::other)?;
-            for item in &batch {
-                retire
-                    .execute(params![item.sequence, item.frame.as_ref()])
-                    .map_err(io::Error::other)?;
-            }
-        }
-        tx.commit().map_err(io::Error::other)?;
+        self.retire_handoffs(&batch)?;
         Ok((batch.len(), limited || batch.len() == limit))
     }
 
@@ -2278,6 +2324,51 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn handoff_bytes<'a>(row: &'a rusqlite::Row<'_>) -> io::Result<&'a [u8]> {
+    row.get_ref(1)
+        .map_err(io::Error::other)?
+        .as_blob()
+        .map_err(io::Error::other)
+}
+
+fn can_split_handoff(multiple: bool, full: bool, invalid: bool) -> bool {
+    multiple && (full || invalid)
+}
+
+fn validate_retries(group: &[(&[u8], Option<&[u8]>)]) -> io::Result<()> {
+    for &(frame, protected) in group {
+        id(frame)?;
+        if protected.is_some_and(|w| w.is_empty() || w.len() > frame.len().saturating_add(256)) {
+            return Err(invalid("invalid protected retry length"));
+        }
+    }
+    Ok(())
+}
+
+fn offer_digests(
+    peer: &str,
+    offers: &[(&[u8], &[u8])],
+    now: u64,
+    due: u64,
+) -> io::Result<[[u8; 32]; 8]> {
+    if !valid_offer_group(!peer.is_empty(), due > now, (1..=8).contains(&offers.len())) {
+        return Err(invalid("invalid direct offer group"));
+    }
+    let mut digests = [[0u8; 32]; 8];
+    for (digest, &(frame, wire)) in digests.iter_mut().zip(offers) {
+        id(frame)?;
+        if wire.is_empty() || wire.len() > frame.len().saturating_add(256) {
+            return Err(invalid("invalid protected retry length"));
+        }
+        *digest = bpsec_crypto::sha256(frame);
+    }
+    Ok(digests)
+}
+
+fn valid_offer_group(identified: bool, future: bool, bounded: bool) -> bool {
+    identified && future && bounded
 }
 
 #[cfg(test)]
@@ -2985,4 +3076,18 @@ mod tests {
         store.0.execute_batch("DROP TABLE records").unwrap();
         assert!(store.pending_identities(0, 6).is_err());
     }
+}
+
+#[test]
+fn mcdc_host_custody_policy() {
+    crate::decision::observe(
+        "can_split_handoff",
+        |[multiple, full, invalid]| can_split_handoff(multiple, full, invalid),
+        &[5, 6, 7],
+    );
+    crate::decision::observe(
+        "valid_offer_group",
+        |[identified, future, bounded]| valid_offer_group(identified, future, bounded),
+        &[7],
+    );
 }

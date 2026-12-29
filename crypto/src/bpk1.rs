@@ -135,10 +135,7 @@ fn check_source(session: &[u8; 16], state: &[u8]) -> Result<()> {
                 &sign.public_key_to_der()?,
                 &kem.public_key_to_der()?,
             )
-        || !Verifier::new_without_digest(&sign)?
-            .verify_oneshot(&state[SIGNED..SIZE], &state[..SIGNED])?
-        || !Verifier::new_without_digest(&sign)?
-            .verify_oneshot(&state[CACHE_BODY..], &cache_message(&state[..CACHE_BODY]))?
+        || !verify_source_signatures(&sign, state)?
     {
         return Err("stale or invalid BPK1 source package".into());
     }
@@ -227,4 +224,11 @@ pub fn probe(session: &[u8; 16], received: Option<&[u8]>) -> Result<(Vec<u8>, [u
     let state = signed_cache(&sign, &packet, &keys, 0)?;
     check_source(session, &state)?;
     Ok((packet, sha256(&keys)))
+}
+
+fn verify_source_signatures(sign: &PKey<openssl::pkey::Private>, state: &[u8]) -> Result<bool> {
+    Ok(Verifier::new_without_digest(sign)?
+        .verify_oneshot(&state[SIGNED..SIZE], &state[..SIGNED])?
+        && Verifier::new_without_digest(sign)?
+            .verify_oneshot(&state[CACHE_BODY..], &cache_message(&state[..CACHE_BODY]))?)
 }

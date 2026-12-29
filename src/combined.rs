@@ -422,18 +422,9 @@ fn skip_lab_extensions(
         if !numbers.insert(number) || std::mem::replace(&mut seen[slot], true) {
             return Err("duplicate or invalid combined extension block number");
         }
-        decode_uint(wire, 0)?;
-        let crc = Crc::decode(wire, true)?;
-        let mut data = bytes(wire)?;
-        if kind == 7 {
-            age = Some(decode_uint(&mut data, 0)?);
-            if !data.is_empty() {
-                return Err("trailing Bundle Age data");
-            }
-        } else {
-            crate::custody::CustodyTransfer::decode(data)?;
+        if let Some(value) = extension_age(wire, kind, start)? {
+            age = Some(value);
         }
-        crc.check(start, wire)?;
     }
     Ok(age)
 }
@@ -478,6 +469,23 @@ impl Operation<'_> {
         expect(wire, self.bcb)?;
         crate::bpsec::decode_bcb(bytes(wire)?, self.target[2], source)
     }
+}
+
+fn extension_age(wire: &mut &[u8], kind: u64, start: &[u8]) -> Result<Option<u64>, &'static str> {
+    let mut age = None;
+    decode_uint(wire, 0)?;
+    let crc = Crc::decode(wire, true)?;
+    let mut data = bytes(wire)?;
+    if kind == 7 {
+        age = Some(decode_uint(&mut data, 0)?);
+        if !data.is_empty() {
+            return Err("trailing Bundle Age data");
+        }
+    } else {
+        crate::custody::CustodyTransfer::decode(data)?;
+    }
+    crc.check(start, wire)?;
+    Ok(age)
 }
 
 #[cfg(all(test, feature = "software"))]

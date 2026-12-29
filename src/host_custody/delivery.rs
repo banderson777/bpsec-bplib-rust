@@ -44,36 +44,41 @@ pub fn publish(dir: &Path, records: &[(u64, &[u8])]) -> io::Result<()> {
     }
     let directory = File::open(dir)?;
     for &(id, data) in records {
-        let path = dir.join(format!("record-{id}.adu"));
-        let tmp = dir.join(format!("record-{id}.adu.tmp"));
-        match fs::remove_file(&tmp) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => (),
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                // All published files passed sync_data before the link.
-                verify(&path, data)?;
-                File::open(&path)?.sync_data()?;
-                continue;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp)?;
-        file.write_all(data)?;
-        file.sync_data()?;
-        fs::hard_link(&tmp, &path)?;
-        fs::remove_file(tmp)?;
+        publish_one(dir, id, data)?;
     }
     directory.sync_all()
+}
+
+fn publish_one(dir: &Path, id: u64, data: &[u8]) -> io::Result<()> {
+    let path = dir.join(format!("record-{id}.adu"));
+    let tmp = dir.join(format!("record-{id}.adu.tmp"));
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => (),
+    }
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {
+            // All published files passed sync_data before the link.
+            verify(&path, data)?;
+            File::open(&path)?.sync_data()?;
+            return Ok(());
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(data)?;
+    file.sync_data()?;
+    fs::hard_link(&tmp, &path)?;
+    fs::remove_file(tmp)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -158,15 +158,23 @@ fn verify_ingress(base: u16, reason: DeletionReason) -> Result<(), Box<dyn std::
     let mut destination = accept(base + 5)?;
     let sink = session(50);
     let mut sink_stream = DeadlineStream::new(&mut destination, TIMEOUT)?;
-    if handshake(&mut sink_stream, false, &sink)?.node_id != "ipn:40.0" {
-        return Err("unexpected legacy BPNode identity".into());
-    }
+    let mut identify_sink = || {
+        if handshake(&mut sink_stream, false, &sink)?.node_id != "ipn:40.0" {
+            return Err("unexpected legacy BPNode identity".into());
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    identify_sink()?;
     let mut upstream = connect(base + 3)?;
     let mut source = DeadlineStream::new(&mut upstream, TIMEOUT)?;
-    let relay = handshake(&mut source, true, &session(20))?;
-    if relay.node_id != "ipn:30.0" {
-        return Err("unexpected Rust relay identity".into());
-    }
+    let mut identify_relay = || {
+        let relay = handshake(&mut source, true, &session(20))?;
+        if relay.node_id != "ipn:30.0" {
+            return Err("unexpected Rust relay identity".into());
+        }
+        Ok::<_, Box<dyn std::error::Error>>(relay)
+    };
+    let relay = identify_relay()?;
     let subject = DeletionSubject {
         report_to: Ipn(50, 1),
         ..SUBJECT
@@ -197,18 +205,22 @@ fn verify_reception(
     subject: DeletionSubject,
     unsupported: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut corrupt = unsupported.to_vec();
-    // RFC 9173 ciphertext has no payload CRC. Target the unsupported
-    // extension's own CRC, leaving the encrypted target untouched.
-    let last_crc_byte = corrupt
-        .windows(UNSUPPORTED.len())
-        .position(|window| window == UNSUPPORTED)
-        .ok_or("missing unsupported extension")?
-        + UNSUPPORTED.len()
-        - 1;
-    corrupt[last_crc_byte] ^= 1;
-    send_bundle(source, relay, 1, 4096, &corrupt)?;
-    send_bundle(source, relay, 2, 4096, unsupported)?;
+    let mut send_invalid_cases = || {
+        let mut corrupt = unsupported.to_vec();
+        // RFC 9173 ciphertext has no payload CRC. Target the unsupported
+        // extension's own CRC, leaving the encrypted target untouched.
+        let last_crc_byte = corrupt
+            .windows(UNSUPPORTED.len())
+            .position(|window| window == UNSUPPORTED)
+            .ok_or("missing unsupported extension")?
+            + UNSUPPORTED.len()
+            - 1;
+        corrupt[last_crc_byte] ^= 1;
+        send_bundle(source, relay, 1, 4096, &corrupt)?;
+        send_bundle(source, relay, 2, 4096, unsupported)?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    send_invalid_cases()?;
     let valid = Bundle {
         source: SUBJECT.source,
         destination: Ipn(50, 1),
@@ -224,26 +236,30 @@ fn verify_reception(
         payload: b"valid data after rejected bundles",
     };
     // Both bundles share the same primary and payload. Only their payload CRC differs.
-    send_bundle(source, relay, 3, 4096, &valid.encode_with_primary_crc())?;
-    send_bundle(source, relay, 4, 4096, &valid.encode_with_block_crcs())?;
-    let protected = protect(
-        &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
-        &valid.encode_with_custody_crc32c(CustodyTransfer {
-            sequence_number: 1,
-            ..UPSTREAM
-        }),
-    )?;
-    send_bundle(source, relay, 5, 4096, &protected)?;
-    let (transfer, ccs) = receive_bundle(source, &session(20), 17000)?;
-    let signals = decode_ccs_bundle(&ccs, Ipn(30, 0), UPSTREAM.admin)?;
-    if transfer != 2
-        || signals.len() != 1
-        || !signals[0].accepted
-        || signals[0].sequence_id != 1
-        || signals[0].ranges.as_slice() != std::slice::from_ref(&(1..=1))
-    {
-        return Err("relay did not limit custody acceptance to the valid bundle".into());
-    }
+    let mut verify_acceptance = || {
+        send_bundle(source, relay, 3, 4096, &valid.encode_with_primary_crc())?;
+        send_bundle(source, relay, 4, 4096, &valid.encode_with_block_crcs())?;
+        let protected = protect(
+            &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+            &valid.encode_with_custody_crc32c(CustodyTransfer {
+                sequence_number: 1,
+                ..UPSTREAM
+            }),
+        )?;
+        send_bundle(source, relay, 5, 4096, &protected)?;
+        let (transfer, ccs) = receive_bundle(source, &session(20), 17000)?;
+        let signals = decode_ccs_bundle(&ccs, Ipn(30, 0), UPSTREAM.admin)?;
+        if transfer != 2
+            || signals.len() != 1
+            || !signals[0].accepted
+            || signals[0].sequence_id != 1
+            || signals[0].ranges.as_slice() != std::slice::from_ref(&(1..=1))
+        {
+            return Err("relay did not limit custody acceptance to the valid bundle".into());
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    verify_acceptance()?;
 
     let mut received_data = false;
     let mut received_report = false;
@@ -253,13 +269,18 @@ fn verify_reception(
             verify_report(&wire, subject, DeletionReason::BlockUnsupported)?;
             received_report = true;
         } else {
-            let plaintext = unprotect(&bpsec_crypto::SoftwareCryptoProvider::lab_vector(), &wire)?;
-            if Bundle::decode_legacy_lab(&plaintext)? != valid {
-                return Err("forwarded data did not match the valid ingress bundle".into());
-            }
-            let (transfer, _) = replace_custody(&wire, UPSTREAM)?;
-            let ccs = encode_acceptance(Ipn(50, 0), transfer, valid.creation_time_ms, ordinal)?;
-            send_bundle(sink, &session(40), ordinal + 1, 4096, &ccs)?;
+            let mut accept_valid_delivery = || {
+                let plaintext =
+                    unprotect(&bpsec_crypto::SoftwareCryptoProvider::lab_vector(), &wire)?;
+                if Bundle::decode_legacy_lab(&plaintext)? != valid {
+                    return Err("forwarded data did not match the valid ingress bundle".into());
+                }
+                let (transfer, _) = replace_custody(&wire, UPSTREAM)?;
+                let ccs = encode_acceptance(Ipn(50, 0), transfer, valid.creation_time_ms, ordinal)?;
+                send_bundle(sink, &session(40), ordinal + 1, 4096, &ccs)?;
+                Ok::<_, Box<dyn std::error::Error>>(())
+            };
+            accept_valid_delivery()?;
             received_data = true;
         }
         if received_data && received_report {

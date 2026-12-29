@@ -121,6 +121,25 @@ impl RelayStore {
         })
     }
 
+    fn check_capacity(&self) -> io::Result<()> {
+        // Exact retries bypass admission. Count crash-interrupted pairs
+        // conservatively until the normal recovery pass reconciles them.
+        if let Some(limit) = self.max_records {
+            let mut used = 0;
+            for entry in fs::read_dir(&self.directory)? {
+                if matches!(
+                    entry?.path().extension().and_then(|e| e.to_str()),
+                    Some("pending" | "accepted" | "expired")
+                ) {
+                    used += 1;
+                    if used >= limit.get() {
+                        return Err(io::Error::other("relay record limit reached"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     /// Rewrites and persists a protected bundle before returning custody metadata.
     /// Exact retries return the existing record. Conflicts leave it intact.
     pub fn accept(&self, wire: &[u8], downstream: CustodyTransfer) -> io::Result<RelayRecord> {
@@ -143,22 +162,7 @@ impl RelayStore {
             Ok(existing) if existing == bytes => (),
             Ok(_) => return Err(invalid_data("conflicting relay custody record")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                // Exact retries bypass admission. Count crash-interrupted pairs
-                // conservatively until the normal recovery pass reconciles them.
-                if let Some(limit) = self.max_records {
-                    let mut used = 0;
-                    for entry in fs::read_dir(&self.directory)? {
-                        if matches!(
-                            entry?.path().extension().and_then(|e| e.to_str()),
-                            Some("pending" | "accepted" | "expired")
-                        ) {
-                            used += 1;
-                            if used >= limit.get() {
-                                return Err(io::Error::other("relay record limit reached"));
-                            }
-                        }
-                    }
-                }
+                self.check_capacity()?;
                 self.publish(&path, &bytes, false)?;
             }
             Err(error) => return Err(error),

@@ -36,12 +36,13 @@ fn parse(text: &str) -> io::Result<Table> {
         };
         let local: SocketAddrV4 = bind.parse().map_err(|_| bad())?;
         let peer: SocketAddrV4 = remote.parse().map_err(|_| bad())?;
-        if rows[i].is_some()
-            || local == peer
-            || local.port() == 0
-            || peer.port() == 0
-            || peer.ip().is_unspecified()
-            || !apid.bytes().all(|b| b.is_ascii_digit())
+        if !usable_contact(
+            rows[i].is_none(),
+            local != peer,
+            local.port() != 0,
+            peer.port() != 0,
+            !peer.ip().is_unspecified(),
+        ) || !apid.bytes().all(|b| b.is_ascii_digit())
             || !matches!(*kind, "0" | "1")
         {
             return Err(bad());
@@ -82,37 +83,33 @@ pub(super) fn load(path: std::ffi::OsString) -> io::Result<u32> {
     if TABLE.get().is_some() {
         return Ok(mask);
     }
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(path)?
-        .take(4097)
-        .read_to_string(&mut text)?;
-    if text.len() > 4096 {
-        return Err(bad());
-    }
-    let rows = parse(&text)?;
+    let rows = read_table(path)?;
     if rows[1].is_some() != relay {
         return Err(bad());
     }
     if relay && rows[0].is_some_and(|row| row.routed) {
         return Err(bad());
     }
-    for (id, row) in rows.iter().flatten().enumerate() {
-        let prefix = if id == 0 {
-            "RUST_BPNODE_"
-        } else {
-            "RUST_BPNODE_EPP_UPSTREAM_"
-        };
-        for (name, value) in [("LISTEN", row.local), ("PEER", row.peer)] {
-            if var(format!("{prefix}{name}"))
-                .ok()
-                .and_then(|s| s.parse().ok())
-                != Some(value)
-            {
-                return Err(bad());
+    let validate_bindings = || {
+        for (id, row) in rows.iter().flatten().enumerate() {
+            let prefix = if id == 0 {
+                "RUST_BPNODE_"
+            } else {
+                "RUST_BPNODE_EPP_UPSTREAM_"
+            };
+            for (name, value) in [("LISTEN", row.local), ("PEER", row.peer)] {
+                if var(format!("{prefix}{name}"))
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    != Some(value)
+                {
+                    return Err(bad());
+                }
             }
         }
-    }
+        Ok::<_, io::Error>(())
+    };
+    validate_bindings()?;
     TABLE.set(rows).map_err(|_| bad())?;
     Ok(mask)
 }
@@ -147,4 +144,31 @@ fn managed_contacts() {
     ] {
         assert!(parse(&s).is_err());
     }
+}
+
+fn usable_contact(vacant: bool, distinct: bool, bound: bool, port: bool, specified: bool) -> bool {
+    vacant && distinct && bound && port && specified
+}
+
+fn read_table(path: std::ffi::OsString) -> io::Result<Table> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(4097)
+        .read_to_string(&mut text)?;
+    if text.len() > 4096 {
+        return Err(bad());
+    }
+    parse(&text)
+}
+
+#[test]
+fn mcdc_spp_contacts_policy() {
+    crate::decision::observe(
+        "usable_contact",
+        |[vacant, distinct, bound, port, specified]| {
+            usable_contact(vacant, distinct, bound, port, specified)
+        },
+        &[31],
+    );
 }

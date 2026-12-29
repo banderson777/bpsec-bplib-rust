@@ -31,20 +31,24 @@ fn event(start: Instant, id: u64, node: usize, phase: &str, bytes: usize) {
 
 /// Run a four-hop chain with configurable frame count and size and optional tracing.
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args().skip(1);
-    let count: u64 = args.next().as_deref().unwrap_or("1000").parse()?;
-    let frame_size: usize = args.next().as_deref().unwrap_or("8192").parse()?;
-    let mode = args.next();
-    let trace = mode.as_deref() == Some("trace");
-    if count == 0
-        || !(8..=16 * 1024 * 1024).contains(&frame_size)
-        || mode.as_deref().is_some_and(|value| value != "trace")
-        || args.next().is_some()
-    {
-        return Err(
-            "usage: stcp_chain [positive frame count] [frame bytes, 8–16777216] [trace]".into(),
-        );
-    }
+    let configuration = || {
+        let mut args = std::env::args().skip(1);
+        let count: u64 = args.next().as_deref().unwrap_or("1000").parse()?;
+        let frame_size: usize = args.next().as_deref().unwrap_or("8192").parse()?;
+        let mode = args.next();
+        let trace = mode.as_deref() == Some("trace");
+        if count == 0
+            || !(8..=16 * 1024 * 1024).contains(&frame_size)
+            || mode.as_deref().is_some_and(|value| value != "trace")
+            || args.next().is_some()
+        {
+            return Err(
+                "usage: stcp_chain [positive frame count] [frame bytes, 8–16777216] [trace]".into(),
+            );
+        }
+        Ok::<_, Box<dyn std::error::Error>>((count, frame_size, trace))
+    };
+    let (count, frame_size, trace) = configuration()?;
     if trace {
         println!("elapsed_us,frame_id,node,event,frame_bytes");
     }

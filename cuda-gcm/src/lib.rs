@@ -215,21 +215,7 @@ impl Engine {
 
         // Reassemble the original target sequence before tag generation or
         // publication. Only a target spanning the cut needs two copies.
-        let mut pos = 0;
-        let mut outputs = Vec::with_capacity(targets.len());
-        for t in targets {
-            let end = pos + t.data.len();
-            let mut output = Vec::with_capacity(t.data.len());
-            if pos < cut {
-                output.extend_from_slice(&work[0].data()[pos..end.min(cut)]);
-            }
-            if end > cut {
-                output.extend_from_slice(&work[1].data()[pos.saturating_sub(cut)..end - cut]);
-            }
-            outputs.push(output);
-            pos = end;
-        }
-        Ok(outputs)
+        Ok(split_outputs(targets, &work, cut))
     }
 }
 
@@ -516,6 +502,24 @@ fn authenticate(key: &[u8; 32], iv: &[u8; 12], aad: &[u8], ct: &[u8]) -> [u8; 16
     }
     mask.as_mut_slice().zeroize();
     tag
+}
+
+fn split_outputs(targets: &[Target<'_>], work: &[Work<'_>], cut: usize) -> Vec<Vec<u8>> {
+    let mut pos = 0;
+    let mut outputs = Vec::with_capacity(targets.len());
+    for t in targets {
+        let end = pos + t.data.len();
+        let mut output = Vec::with_capacity(t.data.len());
+        if pos < cut {
+            output.extend_from_slice(&work[0].data()[pos..end.min(cut)]);
+        }
+        if end > cut {
+            output.extend_from_slice(&work[1].data()[pos.saturating_sub(cut)..end - cut]);
+        }
+        outputs.push(output);
+        pos = end;
+    }
+    outputs
 }
 
 #[cfg(test)]

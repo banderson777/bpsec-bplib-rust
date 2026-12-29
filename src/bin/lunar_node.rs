@@ -30,16 +30,26 @@ struct Route {
     since: Instant,
     hold: Duration,
 }
-/// Run one durable node until the scenario supervisor terminates it.
-fn serve(dir: &Path, epoch: u64) -> Result<()> {
-    #[cfg(not(feature = "pause"))]
-    if dir.join("pause.conf").try_exists()? {
-        return Err("pause.conf requires the Cargo feature `pause`".into());
+struct Links {
+    inputs: Vec<(u64, TcpListener)>,
+    routes: Vec<Route>,
+}
+fn windows(fields: &[&str]) -> Result<Vec<(u64, u64)>> {
+    let mut windows = Vec::new();
+    for pair in fields.chunks(2) {
+        let [period, phase] = pair else {
+            return Err("incomplete window".into());
+        };
+        let period: u64 = period.parse()?;
+        let phase: u64 = phase.parse()?;
+        if period < 2 || !period.is_multiple_of(2) || phase > 1 {
+            return Err("invalid contact window".into());
+        }
+        windows.push((period, phase));
     }
-    #[cfg(feature = "pause")]
-    let policy = bpsec_bplib_rust::pause::Policy::load(&dir.join("pause.conf"))?
-        .ok_or("pause policy required")?;
-    let store = Store::open(&dir.join("store.db"))?;
+    Ok(windows)
+}
+fn read_links(dir: &Path) -> Result<Links> {
     let mut inputs = Vec::new();
     let mut routes = Vec::new();
     for line in fs::read_to_string(dir.join("links"))?.lines() {
@@ -51,18 +61,7 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
                 inputs.push((peer.parse::<u64>()?, listener));
             }
             ["out", peer, addr, fields @ ..] => {
-                let mut windows = Vec::new();
-                for pair in fields.chunks(2) {
-                    let [period, phase] = pair else {
-                        return Err("incomplete window".into());
-                    };
-                    let period: u64 = period.parse()?;
-                    let phase: u64 = phase.parse()?;
-                    if period < 2 || !period.is_multiple_of(2) || phase > 1 {
-                        return Err("invalid contact window".into());
-                    }
-                    windows.push((period, phase));
-                }
+                let windows = windows(fields)?;
                 routes.push(Route {
                     peer: peer.parse()?,
                     addr: addr.parse()?,
@@ -74,6 +73,19 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
             _ => return Err("invalid adjacency".into()),
         }
     }
+    Ok(Links { inputs, routes })
+}
+/// Run one durable node until the scenario supervisor terminates it.
+fn serve(dir: &Path, epoch: u64) -> Result<()> {
+    #[cfg(not(feature = "pause"))]
+    if dir.join("pause.conf").try_exists()? {
+        return Err("pause.conf requires the Cargo feature `pause`".into());
+    }
+    #[cfg(feature = "pause")]
+    let policy = bpsec_bplib_rust::pause::Policy::load(&dir.join("pause.conf"))?
+        .ok_or("pause policy required")?;
+    let store = Store::open(&dir.join("store.db"))?;
+    let Links { inputs, mut routes } = read_links(dir)?;
     let timeout = Duration::from_secs(2);
     #[cfg(feature = "pause")]
     let (mut interval, mut limiter, mut ingress, mut sequence) = (
@@ -115,42 +127,46 @@ fn serve(dir: &Path, epoch: u64) -> Result<()> {
                 Err(e) => return Err(e.into()),
             }
         }
-        for r in &mut routes {
-            let Some(t) = now()?.checked_sub(epoch) else {
-                break;
-            };
-            if r.windows
-                .iter()
-                .any(|&(period, phase)| (t % period) / (period / 2) != phase)
-                || r.since.elapsed() < r.hold
-            {
-                continue;
-            }
-            #[cfg(feature = "pause")]
-            let result = store.forward_controlled(
-                r.addr,
-                timeout,
-                Some(policy.clone().for_downstream(r.peer)),
-            );
-            #[cfg(not(feature = "pause"))]
-            let result = store
-                .forward_one(r.addr, timeout)
-                .map(|sent| (sent, Duration::ZERO));
-            match result {
-                Ok((true, hold)) => {
-                    r.since = Instant::now();
-                    r.hold = hold;
-                    println!("sent {t} {} {}", r.peer, hold.as_secs());
+        let mut forward_ready = || {
+            for r in &mut routes {
+                let Some(t) = now()?.checked_sub(epoch) else {
                     break;
+                };
+                if r.windows
+                    .iter()
+                    .any(|&(period, phase)| (t % period) / (period / 2) != phase)
+                    || r.since.elapsed() < r.hold
+                {
+                    continue;
                 }
-                Ok((false, _)) => break,
-                Err(e) => {
-                    eprintln!("forward {}: {e}", r.peer);
-                    r.since = Instant::now();
-                    r.hold = Duration::from_millis(100);
+                #[cfg(feature = "pause")]
+                let result = store.forward_controlled(
+                    r.addr,
+                    timeout,
+                    Some(policy.clone().for_downstream(r.peer)),
+                );
+                #[cfg(not(feature = "pause"))]
+                let result = store
+                    .forward_one(r.addr, timeout)
+                    .map(|sent| (sent, Duration::ZERO));
+                match result {
+                    Ok((true, hold)) => {
+                        r.since = Instant::now();
+                        r.hold = hold;
+                        println!("sent {t} {} {}", r.peer, hold.as_secs());
+                        break;
+                    }
+                    Ok((false, _)) => break,
+                    Err(e) => {
+                        eprintln!("forward {}: {e}", r.peer);
+                        r.since = Instant::now();
+                        r.hold = Duration::from_millis(100);
+                    }
                 }
             }
-        }
+            Ok::<_, Box<dyn Error>>(())
+        };
+        forward_ready()?;
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -234,13 +250,40 @@ fn main() -> Result<()> {
  #[cfg(feature = "gpu")]
  ["inject-x25-batch",dir,source,seq,service,files @ ..] =>
      inject_batch(Path::new(dir), source.parse()?, seq.parse()?,service.parse()?,files),
- ["inject",dir,source,seq,service,file]=>{
- let src:u64=source.parse()?;let seq:u64=seq.parse()?;let service=service.parse()?;
- let payload=read_payload(fs::File::open(file)?, MAX_FRAME-16)?; let b=Bundle{source:Ipn(src,service),destination:Ipn(10,service),report_to:Some(Ipn(0,0)),sequence:seq,creation_time_ms:now()? - 946684800000,lifetime_ms:86400000,payload:&payload};
- let mut frame=src.to_be_bytes().to_vec();frame.extend(seq.to_be_bytes());frame.extend(b.encode_with_crc32c());Store::open(&Path::new(dir).join("store.db"))?.accept(&frame)?;Ok(())}
- ["extract",file,out]=>{let frame=fs::read(file)?;let b=Bundle::decode(frame.get(16..).ok_or("short frame")?)?;
- if b.destination!=Ipn(10,b.source.1){return Err("wrong destination".into())}fs::write(out,b.payload)?;println!("{} {} {}",b.source.0,b.sequence,b.source.1);Ok(())}
+["inject",dir,source,seq,service,file]=>inject(dir,source,seq,service,file),
+["extract",file,out]=>extract(file,out),
  _=>Err("expected run DIR EPOCH_MS | inject DIR SOURCE SEQUENCE SERVICE FILE | extract FRAME OUTPUT".into())}
+}
+
+fn inject(dir: &str, source: &str, seq: &str, service: &str, file: &str) -> Result<()> {
+    let src: u64 = source.parse()?;
+    let seq: u64 = seq.parse()?;
+    let service = service.parse()?;
+    let payload = read_payload(fs::File::open(file)?, MAX_FRAME - 16)?;
+    let b = Bundle {
+        source: Ipn(src, service),
+        destination: Ipn(10, service),
+        report_to: Some(Ipn(0, 0)),
+        sequence: seq,
+        creation_time_ms: now()? - 946684800000,
+        lifetime_ms: 86400000,
+        payload: &payload,
+    };
+    let mut frame = src.to_be_bytes().to_vec();
+    frame.extend(seq.to_be_bytes());
+    frame.extend(b.encode_with_crc32c());
+    Store::open(&Path::new(dir).join("store.db"))?.accept(&frame)?;
+    Ok(())
+}
+fn extract(file: &str, out: &str) -> Result<()> {
+    let frame = fs::read(file)?;
+    let b = Bundle::decode(frame.get(16..).ok_or("short frame")?)?;
+    if b.destination != Ipn(10, b.source.1) {
+        return Err("wrong destination".into());
+    }
+    fs::write(out, b.payload)?;
+    println!("{} {} {}", b.source.0, b.sequence, b.source.1);
+    Ok(())
 }
 
 #[cfg(test)]

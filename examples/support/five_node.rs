@@ -24,135 +24,176 @@ pub fn send_run(
     key_path: &Path,
     port: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let key =
-        bpsec_crypto::SoftwareCryptoProvider::load(key_path, bpsec_crypto::Usage::Confidentiality)?;
-    let integrity = std::env::var_os("RUST_BPSEC_BIB_KEY_FILE")
-        .map(|p| bpsec_crypto::SoftwareCryptoProvider::load(p, bpsec_crypto::Usage::Integrity))
-        .transpose()?;
-    // Do not infer the experimental combined profile from a
-    // second key file. Both choices must agree before loading staged ADUs.
-    let experimental = std::env::var_os("RUST_BPSEC_EXPERIMENTAL_COMBINED");
-    if experimental.is_some() != integrity.is_some() || experimental.is_some_and(|v| v != "1") {
-        return Err("combined lab mode requires explicit opt-in and a BIB key".into());
-    }
-    let mut entries = fs::read_dir(input)?.collect::<Result<Vec<_>, _>>()?;
-    entries.retain(|entry| entry.path().extension().is_some_and(|ext| ext == "adu"));
-    entries.sort_by_key(|entry| entry.file_name());
-    if entries.is_empty() {
-        return Err("no staged source ADUs".into());
-    }
+    let load_keys = || {
+        let key = bpsec_crypto::SoftwareCryptoProvider::load(
+            key_path,
+            bpsec_crypto::Usage::Confidentiality,
+        )?;
+        let integrity = std::env::var_os("RUST_BPSEC_BIB_KEY_FILE")
+            .map(|p| bpsec_crypto::SoftwareCryptoProvider::load(p, bpsec_crypto::Usage::Integrity))
+            .transpose()?;
+        // Do not infer the experimental combined profile from a
+        // second key file. Both choices must agree before loading staged ADUs.
+        let experimental = std::env::var_os("RUST_BPSEC_EXPERIMENTAL_COMBINED");
+        if experimental.is_some() != integrity.is_some() || experimental.is_some_and(|v| v != "1") {
+            return Err("combined lab mode requires explicit opt-in and a BIB key".into());
+        }
+        Ok::<_, Box<dyn std::error::Error>>((key, integrity))
+    };
+    let (key, integrity) = load_keys()?;
+    let read_entries = || {
+        let mut entries = fs::read_dir(input)?.collect::<Result<Vec<_>, _>>()?;
+        entries.retain(|entry| entry.path().extension().is_some_and(|ext| ext == "adu"));
+        entries.sort_by_key(|entry| entry.file_name());
+        if entries.is_empty() {
+            return Err("no staged source ADUs".into());
+        }
+        Ok::<_, Box<dyn std::error::Error>>(entries)
+    };
+    let entries = read_entries()?;
 
     let timeout = Duration::from_secs(4);
     let mut contact = None;
-    let outbox = input.with_file_name("protected-outbox");
-    match fs::create_dir(&outbox) {
-        Ok(()) => sync_directory(input.parent().ok_or("missing run directory")?)?,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(error) => return Err(error.into()),
-    }
-    let timestamp_path = outbox.join("creation-ms");
-    let creation_time_ms = if timestamp_path.try_exists()? {
-        fs::read_to_string(&timestamp_path)?.trim().parse()?
-    } else {
-        let timestamp: u64 = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .checked_sub(Duration::from_secs(946_684_800))
-            .ok_or("host time precedes DTN epoch")?
-            .as_millis()
-            .try_into()?;
-        publish(&timestamp_path, timestamp.to_string().as_bytes())?;
-        timestamp
+    let open_outbox = || {
+        let outbox = input.with_file_name("protected-outbox");
+        match fs::create_dir(&outbox) {
+            Ok(()) => sync_directory(input.parent().ok_or("missing run directory")?)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+        let timestamp_path = outbox.join("creation-ms");
+        let creation_time_ms = if timestamp_path.try_exists()? {
+            fs::read_to_string(&timestamp_path)?.trim().parse()?
+        } else {
+            let timestamp: u64 = SystemTime::now()
+                .duration_since(UNIX_EPOCH)?
+                .checked_sub(Duration::from_secs(946_684_800))
+                .ok_or("host time precedes DTN epoch")?
+                .as_millis()
+                .try_into()?;
+            publish(&timestamp_path, timestamp.to_string().as_bytes())?;
+            timestamp
+        };
+        Ok::<_, Box<dyn std::error::Error>>((outbox, creation_time_ms))
     };
-    let reclaim_custody = std::env::var_os("RUST_BPSEC_RECLAIM_CUSTODY").is_some();
-    let observe_custody =
-        reclaim_custody || std::env::var_os("RUST_BPSEC_OBSERVE_CUSTODY").is_some();
-    if integrity.is_some() && observe_custody {
-        return Err("combined source requires the two-block noncustodial profile".into());
-    }
+    let (outbox, creation_time_ms) = open_outbox()?;
+    let custody_mode = || {
+        let reclaim_custody = std::env::var_os("RUST_BPSEC_RECLAIM_CUSTODY").is_some();
+        let observe_custody =
+            reclaim_custody || std::env::var_os("RUST_BPSEC_OBSERVE_CUSTODY").is_some();
+        if integrity.is_some() && observe_custody {
+            return Err("combined source requires the two-block noncustodial profile".into());
+        }
+        Ok::<_, Box<dyn std::error::Error>>((reclaim_custody, observe_custody))
+    };
+    let (reclaim_custody, observe_custody) = custody_mode()?;
     let gate = std::env::var_os("RUST_BPSEC_SOURCE_GATE");
     let mut sent = 0;
     for (sequence, entry) in entries.iter().enumerate() {
-        let data = fs::read(entry.path())?;
-        let bundle = Bundle {
-            destination: Ipn(50, 1),
-            source: Ipn(10, 1),
-            report_to: Some(Ipn(10, 0)),
-            creation_time_ms,
-            sequence: sequence as u64,
-            lifetime_ms: 3_600_000,
-            payload: &data,
+        let build_payload = || {
+            let data = fs::read(entry.path())?;
+            let bundle = Bundle {
+                destination: Ipn(50, 1),
+                source: Ipn(10, 1),
+                report_to: Some(Ipn(10, 0)),
+                creation_time_ms,
+                sequence: sequence as u64,
+                lifetime_ms: 3_600_000,
+                payload: &data,
+            };
+            let plain = if observe_custody {
+                bundle.encode_with_custody(creation_time_ms, sequence as u64, Ipn(10, 0))
+            } else {
+                bundle.encode_with_block_crcs()
+            };
+            Ok::<_, Box<dyn std::error::Error>>(plain)
         };
-        let plain = if observe_custody {
-            bundle.encode_with_custody(creation_time_ms, sequence as u64, Ipn(10, 0))
-        } else {
-            bundle.encode_with_block_crcs()
-        };
+        let plain = build_payload()?;
         let artifact = outbox.join(format!("{sequence:08}.cbor"));
         let marker = outbox.join(format!("{sequence:08}.accepted"));
         let identity = format!("ipn:20.0 ipn:10.0 {creation_time_ms} {sequence}\n");
         let mut evidence = format!("CCS2 {identity}").into_bytes();
         evidence.extend(bpsec_crypto::sha256(&plain));
-        if observe_custody {
-            if let Some(can_reclaim) =
-                check_acceptance(&marker, &artifact, &evidence, &identity, &key, &plain)?
-            {
-                if reclaim_custody && can_reclaim {
-                    reclaim(&artifact)?;
+        let restored = || -> Result<bool, Box<dyn std::error::Error>> {
+            if observe_custody {
+                if let Some(can_reclaim) =
+                    check_acceptance(&marker, &artifact, &evidence, &identity, &key, &plain)?
+                {
+                    if reclaim_custody && can_reclaim {
+                        reclaim(&artifact)?;
+                    }
+                    println!("Restored custody acceptance for sequence {sequence}");
+                    return Ok(true);
                 }
-                println!("Restored custody acceptance for sequence {sequence}");
-                continue;
             }
+            Ok(false)
+        };
+        if restored()? {
+            continue;
         }
-        let protected = staged_bundle(&artifact, &key, integrity.as_ref(), &plain)?;
-        if contact.is_none() {
-            contact = Some(connect_relay(port, timeout)?);
-        }
-        let (socket, local, peer) = contact.as_mut().ok_or("missing relay contact")?;
-        send_bundle(
-            &mut DeadlineStream::new(socket, timeout)?,
-            peer,
-            sequence as u64 + 1,
-            4096,
-            &protected,
-        )?;
+        let mut deliver = || -> Result<_, Box<dyn std::error::Error>> {
+            let protected = staged_bundle(&artifact, &key, integrity.as_ref(), &plain)?;
+            if contact.is_none() {
+                contact = Some(connect_relay(port, timeout)?);
+            }
+            let (socket, _local, peer) = contact.as_mut().ok_or("missing relay contact")?;
+            send_bundle(
+                &mut DeadlineStream::new(socket, timeout)?,
+                peer,
+                sequence as u64 + 1,
+                4096,
+                &protected,
+            )?;
+            Ok(protected)
+        };
+        let protected = deliver()?;
+        let (socket, local, _) = contact.as_mut().ok_or("missing relay contact")?;
         sent += 1;
-        if observe_custody {
-            let (_, signal) = receive_bundle(
-                &mut DeadlineStream::new(socket, Duration::from_secs(12))?,
-                local,
-                17000,
-            )
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::TimedOut {
-                    io::Error::new(io::ErrorKind::TimedOut, "custody signal deadline expired")
-                } else {
-                    error
+        let mut commit_acceptance = || {
+            if observe_custody {
+                let (_, signal) = receive_bundle(
+                    &mut DeadlineStream::new(socket, Duration::from_secs(12))?,
+                    local,
+                    17000,
+                )
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::TimedOut {
+                        io::Error::new(io::ErrorKind::TimedOut, "custody signal deadline expired")
+                    } else {
+                        error
+                    }
+                })?;
+                let signals = decode_ccs_bundle(&signal, Ipn(20, 0), Ipn(10, 0))?;
+                if !signals.iter().any(|signal| {
+                    signal.accepted
+                        && signal.sequence_id == creation_time_ms
+                        && signal
+                            .ranges
+                            .iter()
+                            .any(|range| range.contains(&(sequence as u64)))
+                }) {
+                    return Err("legacy CCS did not accept the expected custody sequence".into());
                 }
-            })?;
-            let signals = decode_ccs_bundle(&signal, Ipn(20, 0), Ipn(10, 0))?;
-            if !signals.iter().any(|signal| {
-                signal.accepted
-                    && signal.sequence_id == creation_time_ms
-                    && signal
-                        .ranges
-                        .iter()
-                        .any(|range| range.contains(&(sequence as u64)))
-            }) {
-                return Err("legacy CCS did not accept the expected custody sequence".into());
+                evidence.extend(bpsec_crypto::sha256(&protected));
+                publish(&marker, &evidence)?;
+                if reclaim_custody {
+                    reclaim(&artifact)?;
+                    println!("Reclaimed custody-accepted sequence {sequence}");
+                }
+                println!("Legacy relay accepted custody sequence {sequence}");
             }
-            evidence.extend(bpsec_crypto::sha256(&protected));
-            publish(&marker, &evidence)?;
-            if reclaim_custody {
-                reclaim(&artifact)?;
-                println!("Reclaimed custody-accepted sequence {sequence}");
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        commit_acceptance()?;
+        let wait_for_gate = || {
+            if sequence == 0 {
+                if let Some(path) = &gate {
+                    wait_for_release(Path::new(path))?;
+                }
             }
-            println!("Legacy relay accepted custody sequence {sequence}");
-        }
-        if sequence == 0 {
-            if let Some(path) = &gate {
-                wait_for_release(Path::new(path))?;
-            }
-        }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        wait_for_gate()?;
     }
     println!("Rust cFE source sent {sent} protected ADUs");
     Ok(())
