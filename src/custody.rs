@@ -687,3 +687,49 @@ fn mcdc_custody_policy() {
         &[31],
     );
 }
+
+#[test]
+fn disposition_and_signal_boundaries() {
+    let relay = Ipn(3, 0);
+    let dest = Ipn(4, 1);
+    let t = CustodyTransfer {
+        admin: Ipn(2, 0),
+        sequence_id: 3,
+        sequence_number: 44,
+    };
+    for accepted in [true, false] {
+        let legacy = encode_legacy_signal(relay, t, 1, 4, accepted).unwrap();
+        assert_eq!(
+            decode_ccs_bundle_for(&legacy, relay, t.admin, CcsFormat::Legacy).unwrap()[0].accepted,
+            accepted
+        );
+        let routed = encode_routed_ccsds_signal(relay, t, dest, 1, 4, accepted).unwrap();
+        assert_eq!(
+            decode_ccs_bundle(&routed, relay, t.admin).unwrap()[0].accepted,
+            accepted
+        );
+    }
+    assert!(encode_ccsds_signal(relay, t, dest, 0, 4, true).is_err());
+    assert!(encode_ccsds_signal(
+        relay,
+        CustodyTransfer {
+            sequence_id: 0,
+            ..t
+        },
+        Ipn(0, 0),
+        1,
+        4,
+        true
+    )
+    .is_err());
+    assert!(decode_ccs_bundle(&[0; 17001], relay, t.admin).is_err());
+    for data in [
+        &[0; 17001][..],
+        &[0x82, 13, 0xa0],
+        &[0x82, 13, 0xa3],
+        &[0x82, 13, 0xa1, 1, 0x81, 0x83, 3, 1, 0x81, 0],
+        &[0x82, 13, 0xa1, 1, 0x81, 0x83, 3, 1, 0x81, 1, 0],
+    ] {
+        assert!(decode_ccs(data).is_err());
+    }
+}

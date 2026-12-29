@@ -431,3 +431,70 @@ fn mcdc_pause_policy() {
         &[7],
     );
 }
+
+#[test]
+fn lease_settings_and_control_freshness() {
+    let dir = std::env::temp_dir().join(format!("lease-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("policy");
+    let text="enabled=true\nlocal_node=2\nupstream_node=1\ndownstream_node=3\nstorage_bytes=100\ningress_bytes_per_second=1000\nstorage_percent=75\ningress_percent=90\npause_seconds=1\nmax_pause_seconds=10\nalternate_addr=127.0.0.1:1\nalternate_node=4\n";
+    for (was, now) in [
+        ("true", "false"),
+        ("=75", "=101"),
+        ("=90", "=101"),
+        ("node=4", "node=0"),
+        ("node=1", "node=0"),
+        ("=75", "=75\nextra=1"),
+        ("=75", "=75\nstorage_percent=75"),
+    ] {
+        fs::write(&file, text.replace(was, now)).unwrap();
+        if now == "false" {
+            assert!(Policy::load(&file).unwrap().is_none());
+        } else {
+            assert!(Policy::load(&file).is_err());
+        }
+    }
+    fs::write(&file, text).unwrap();
+    let policy = Policy::load(&file).unwrap().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 946684800000;
+    let key = [1; 16];
+    for field in 0..10 {
+        let mut payload = b"DPA2".to_vec();
+        payload.push(1);
+        payload.extend(3u64.to_be_bytes());
+        payload.extend(key);
+        let mut b = Bundle {
+            source: Ipn(3, 65000),
+            destination: Ipn(2, 65000),
+            creation_time_ms: now,
+            sequence: 1,
+            report_to: Some(Ipn(0, 0)),
+            payload: &[],
+            lifetime_ms: 60000,
+        };
+        match field {
+            0 => (),
+            1 => b.source = Ipn(4, 65000),
+            2 => b.destination = Ipn(4, 65000),
+            3 => payload.truncate(28),
+            4 => payload[0] = 0,
+            5 => payload[4] = 4,
+            6 => payload[28] = 0,
+            7 => b.lifetime_ms = 59999,
+            8 => b.creation_time_ms += 60000,
+            _ => b.creation_time_ms -= 60000,
+        }
+        b.payload = &payload;
+        let result = policy.delay(&b.encode_with_crc32c(), &key);
+        if field == 0 {
+            assert_eq!(result.unwrap(), Duration::from_secs(3));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

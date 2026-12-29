@@ -3091,3 +3091,27 @@ fn mcdc_host_custody_policy() {
         &[7],
     );
 }
+
+#[test]
+fn invalid_offer_parameters_leave_custody_untouched() {
+    let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+    let f = &[1u8; 17][..];
+    db.accept(f).unwrap();
+    assert!(id(&vec![0; MAX_FRAME + 1]).is_err());
+    let group = [(f, f)];
+    for (peer, due) in [("", 2), ("peer", 1)] {
+        assert!(db.stage_ltp(&group, peer, 1, due, Duration::ZERO).is_err());
+        assert!(db
+            .arm_relay_and_release(f, peer, 1, due, Duration::ZERO, |_| panic!(
+                "unauthorized release"
+            ))
+            .is_err());
+    }
+    assert!(db.release_verified_offers("", &[f]).is_err());
+    assert!(db.release_verified_offers("peer", &[]).is_err());
+    assert!(offer_digests("peer", &[(f, &[])], 1, 2).is_err());
+    assert!(offer_digests("peer", &[(f, &[0; 274])], 1, 2).is_err());
+    assert!(offer_digests("peer", &[(f, &[0; 273])], 1, 2).is_ok());
+    assert!(db.is_pending(f).unwrap());
+    assert!(db.protected_retry(f).unwrap().is_none());
+}

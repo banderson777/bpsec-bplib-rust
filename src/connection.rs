@@ -188,3 +188,21 @@ impl Write for DeadlineStream<'_> {
         self.stream.flush()
     }
 }
+
+#[cfg(all(test, feature = "stcp"))]
+#[test]
+fn local_frame_limits_preserve_connection() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let timeout = Duration::from_secs(2);
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    assert!(DeadlineStream::new(&mut client, Duration::ZERO).is_err());
+    assert!(StcpConnection::new(client.try_clone().unwrap(), 0, timeout).is_err());
+    assert!(StcpConnection::new(client.try_clone().unwrap(), 2, Duration::ZERO).is_err());
+    let mut tx = StcpConnection::new(client, 2, timeout).unwrap();
+    let mut rx = StcpConnection::new(server, 2, timeout).unwrap();
+    assert!(tx.send(b"").is_err());
+    assert!(tx.send(b"abc").is_err());
+    tx.send(b"ab").unwrap();
+    assert_eq!(rx.receive().unwrap(), b"ab");
+}

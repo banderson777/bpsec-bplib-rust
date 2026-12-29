@@ -859,3 +859,344 @@ fn check_interrupted_burst(deferred: bool, rate: Option<u64>) {
         assert_eq!(store.protected_retry(frame).unwrap().is_some(), i != 0);
     }
 }
+
+#[cfg(all(feature = "tcpcl", feature = "spp", feature = "ltp"))]
+mod assurance {
+    use super::*;
+    use crate::assurance::cases;
+
+    #[test]
+    fn profile_roles_and_neighbors() {
+        cases(
+            "secure_epp::tests::assurance::profile_roles_and_neighbors",
+            &[
+                ("bad", "EPP_ROLE=source EPP_RELAY_NODE=10"),
+                ("bad", "EPP_ROLE=source EPP_RELAY_NODE=50"),
+                (
+                    "bad",
+                    "EPP_ROLE=relay EPP_RELAY_NODE=20 EPP_UPSTREAM_NODE=20",
+                ),
+                (
+                    "bad",
+                    "LTP_ROLE=relay LTP_RELAY_NODE=20 LTP_UPSTREAM_NODE=50",
+                ),
+                (
+                    "bad",
+                    "EPP_ROLE=relay EPP_RELAY_NODE=20 LTP_DOWNSTREAM_NODE=30",
+                ),
+                (
+                    "bad",
+                    "LTP_ROLE=relay LTP_RELAY_NODE=20 LTP_DOWNSTREAM_NODE=10",
+                ),
+                (
+                    "bad",
+                    "LTP_ROLE=relay LTP_RELAY_NODE=20 LTP_DOWNSTREAM_NODE=20",
+                ),
+                (
+                    "bad",
+                    "LTP_ROLE=relay LTP_RELAY_NODE=20 LTP_UPSTREAM_NODE=30 LTP_DOWNSTREAM_NODE=30",
+                ),
+                ("bad", "LTP_ROLE=source LTP_DOWNSTREAM_NODE=30"),
+                ("bad", "LTP_ROLE=source LTP_UPSTREAM_NODE=30"),
+                ("bad", "LTP_ROLE=source ROVER_FLOW=suit LUNAR_PAIR=1"),
+                ("bad", "EPP_ROLE=source ROVER_FLOW=science"),
+                ("bad", "LTP_ROLE=source ROVER_FLOW=suit"),
+                (
+                    "bad",
+                    "LTP_ROLE=relay ROVER_FLOW=suit LTP_RELAY_NODE=20 LTP_UPSTREAM_NODE=30",
+                ),
+                (
+                    "bad",
+                    "LTP_ROLE=relay ROVER_FLOW=suit LTP_RELAY_NODE=20 LTP_DOWNSTREAM_NODE=30",
+                ),
+                ("suit", "LTP_ROLE=relay ROVER_FLOW=suit LTP_RELAY_NODE=20"),
+                ("science", "LTP_ROLE=source ROVER_FLOW=science"),
+                ("command", "LTP_ROLE=destination ROVER_FLOW=command"),
+            ],
+            |case| {
+                if case == "bad" {
+                    assert!(Plan::read().is_err());
+                    return;
+                }
+                let p = Plan::read().unwrap();
+                let (source, dest) = match case {
+                    "suit" => (10, 40),
+                    "science" => (20, 50),
+                    "command" => (50, 20),
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    (p.source, p.dest, p.local),
+                    (Ipn(source, 1), Ipn(dest, 1), Ipn(20, 0))
+                );
+            },
+        );
+    }
+    #[test]
+    fn packet_channel_configuration() {
+        let mut rows = vec![];
+        let ltp="PEER=127.0.0.1:2 LTP_ENGINE_ID=1 LTP_PEER_ID=2 LTP_PEER_IP=127.0.0.1 LTP_UPSTREAM_PEER_ID=3";
+        for value in [
+            "LTP_UPSTREAM_PEER_ID=1",
+            "LTP_UPSTREAM_PEER_ID=2",
+            "LTP_PEER_IP=127.0.0.2",
+            "LTP_PEER_ID=1",
+        ] {
+            rows.push(("engine", format!("{ltp} {value}")));
+        }
+        for value in [
+            "0.0.0.0:7",
+            "127.0.0.1:0",
+            "224.0.0.1:1",
+            "255.255.255.255:1",
+        ] {
+            rows.push(("address", format!("LISTEN={value}")));
+        }
+        let base="EPP=1 EPP_ROLE=relay EPP_RELAY_NODE=20 LISTEN=127.0.0.1:1 PEER=127.0.0.1:2 EPP_UPSTREAM_LISTEN=127.0.0.1:3 EPP_UPSTREAM_PEER=127.0.0.1:4 EPP_UPSTREAM_BIB_KEY_FILE=first EPP_DOWNSTREAM_BIB_KEY_FILE=second";
+        rows.push(("valid", base.to_owned()));
+        for value in [
+            "EPP=0",
+            "LTP_ENGINE_ID=1",
+            "LISTEN=127.0.0.1:2",
+            "CCS_FORMAT=legacy LEGACY_CCS_PEER=ipn:10.0",
+            "EXPIRATION_REPORT_NODE=1",
+            "ACCEPT_LOCAL_CUSTODY=1",
+            "EPP_UPSTREAM_PEER=127.0.0.1:3",
+            "EPP_UPSTREAM_PEER=127.0.0.1:1",
+            "EPP_UPSTREAM_LISTEN=127.0.0.1:2",
+        ] {
+            rows.push(("invalid", format!("{base} {value}")));
+        }
+        let refs: Vec<_> = rows.iter().map(|(k, s)| (*k, s.as_str())).collect();
+        cases(
+            "secure_epp::tests::assurance::packet_channel_configuration",
+            &refs,
+            |case| match case {
+                "engine" => assert!(engines(true).is_err()),
+                "address" => assert!(address("RUST_BPNODE_LISTEN").is_err()),
+                "invalid" => assert!(validate().is_err()),
+                "valid" => validate().unwrap(),
+                _ => unreachable!(),
+            },
+        );
+    }
+    #[test]
+    fn protected_group_admission_is_atomic() {
+        cases(
+            "secure_epp::tests::assurance::protected_group_admission_is_atomic",
+            &[
+                (
+                    "ok",
+                    "LTP_ROLE=source SQL_ADMIT_GROUP=2 ADU_LIFETIME_MS=2000",
+                ),
+                ("limit", "LTP_ROLE=source SQL_ADMIT_GROUP=1"),
+                ("fail", "LTP_ROLE=source SQL_ADMIT_GROUP=two"),
+                ("fail", "LTP_ROLE=destination SQL_ADMIT_GROUP=2"),
+                (
+                    "fail",
+                    "LTP_ROLE=source SQL_ADMIT_GROUP=2 EXPIRATION_REPORT_NODE=40",
+                ),
+                (
+                    "fail",
+                    "LTP_ROLE=source SQL_ADMIT_GROUP=2 ADU_LIFETIME_MS=0",
+                ),
+                ("fail", "EPP_ROLE=source SQL_ADMIT_GROUP=2"),
+            ],
+            |case| {
+                let row = |b: &[u8]| SourceAdu {
+                    data: b.as_ptr(),
+                    len: b.len(),
+                };
+                let group = [row(b"a"), row(b"b")];
+                // SAFETY: each descriptor references live constant bytes through the call.
+                let admit =
+                    |s: &[SourceAdu]| unsafe { RustBpNode_AdmitGroup(s.as_ptr(), s.len(), 10, 50) };
+                assert!(!admit(&[]));
+                assert!(!admit(&[row(b"a"), row(b"")]));
+                assert!(!Path::new("rust-bpnode.db").exists());
+                assert_eq!(admit(&group), case == "ok");
+                if case == "ok" {
+                    assert_eq!(state(Path::new("rust-bpnode.db")).unwrap()[0], 2);
+                    assert!(admit_group(&mut []).is_err());
+                    let mut b = Bundle {
+                        source: Ipn(10, 1),
+                        destination: Ipn(50, 1),
+                        report_to: Some(Ipn(0, 0)),
+                        creation_time_ms: 1,
+                        sequence: 1,
+                        lifetime_ms: 10,
+                        payload: &[],
+                    };
+                    assert!(admit(&[row(b"c")]));
+                    assert!(super::super::admit(&mut b).is_err());
+                    let large = vec![0; MAX_BUNDLE + 1];
+                    b.payload = &large;
+                    assert!(super::super::admit(&mut b).is_err());
+                    assert_eq!(state(Path::new("rust-bpnode.db")).unwrap()[0], 3);
+                } else {
+                    assert!(!Path::new("rust-bpnode.db").exists());
+                }
+            },
+        );
+    }
+    #[test]
+    fn application_pair_and_reporting_rules() {
+        let mut p = Plan {
+            source: Ipn(10, 1),
+            dest: Ipn(50, 1),
+            local: Ipn(10, 0),
+            upstream: None,
+            downstream: Some(Ipn(50, 0)),
+            role: Role::Source,
+        };
+        let mut b = Bundle {
+            source: p.source,
+            destination: p.dest,
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 10,
+            payload: b"science",
+        };
+        for role in [Role::Source, Role::Relay, Role::Destination] {
+            p.role = role;
+            for field in 0..7 {
+                b.source = if field == 1 { Ipn(2, 1) } else { p.source };
+                b.destination = if field == 2 { Ipn(51, 1) } else { p.dest };
+                b.creation_time_ms = u64::from(field != 3);
+                b.lifetime_ms = u64::from(field != 4);
+                b.report_to = Some(match field {
+                    5 => Ipn(10, 0),
+                    6 => Ipn(30, 0),
+                    _ => Ipn(0, 0),
+                });
+                assert_eq!(
+                    p.check(&b).is_ok(),
+                    field == 0 || (role != Role::Source && matches!(field, 3 | 5))
+                );
+            }
+        }
+    }
+    #[test]
+    fn signed_ltp_chain() {
+        if env::var_os("QUAL_LTP_NODE").is_some() {
+            node();
+            return;
+        }
+        for encapsulated in [false, true] {
+            let root =
+                env::temp_dir().join(format!("ltp-qual-{}-{encapsulated}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            for (file, key) in [
+                ("payload", vec![17; 32]),
+                ("first", vec![21; 64]),
+                ("second", vec![22; 64]),
+            ] {
+                fs::write(root.join(file), key).unwrap();
+            }
+            let mut sockets: Vec<_> = (0..4)
+                .map(|_| Some(UdpSocket::bind("127.0.0.1:0").unwrap()))
+                .collect();
+            let addr: Vec<_> = sockets
+                .iter()
+                .map(|s| s.as_ref().unwrap().local_addr().unwrap().to_string())
+                .collect();
+            let roles = ["source", "relay", "destination"];
+            let mut nodes = Nodes(vec![]);
+            for i in (0..3).rev() {
+                let dir = root.join(roles[i]);
+                fs::create_dir(&dir).unwrap();
+                let mut cmd = Command::new(env::current_exe().unwrap());
+                for (key, _) in env::vars_os() {
+                    if key.to_string_lossy().starts_with("RUST_BPNODE_")
+                        || key.to_string_lossy().starts_with("BPNODE_")
+                    {
+                        cmd.env_remove(key);
+                    }
+                }
+                cmd.arg("--exact")
+                    .arg("secure_epp::tests::assurance::signed_ltp_chain")
+                    .arg("--nocapture")
+                    .current_dir(&dir)
+                    .stdout(fs::File::create(dir.join("worker.log")).unwrap())
+                    .env("QUAL_LTP_NODE", "1")
+                    .env("RUST_BPNODE_LTP_ROLE", roles[i])
+                    .env("RUST_BPNODE_LTP_RELAY_NODE", "20")
+                    .env("RUST_BPNODE_LTP_ENGINE_ID", ["100", "101", "102"][i])
+                    .env("RUST_BPNODE_LTP_PEER_ID", ["101", "102", "101"][i])
+                    .env("RUST_BPNODE_LTP_PEER_IP", "127.0.0.1")
+                    .env("RUST_BPNODE_LISTEN", &addr[[0, 2, 3][i]])
+                    .env("RUST_BPNODE_PEER", &addr[[1, 3, 2][i]])
+                    .env("RUST_BPNODE_LTP_CHECKPOINT_TIMEOUT_MS", "1000")
+                    .env("RUST_BPNODE_LTP_REPORT_TIMEOUT_MS", "1000")
+                    .env("RUST_BPNODE_CUSTODY_RETRY_MS", "1000");
+                if encapsulated {
+                    cmd.env("RUST_BPNODE_EPP", "1");
+                }
+                if i == 1 {
+                    cmd.env("RUST_BPNODE_LTP_UPSTREAM_PEER_ID", "100")
+                        .env("RUST_BPNODE_LTP_UPSTREAM_LISTEN", &addr[1])
+                        .env("RUST_BPNODE_LTP_UPSTREAM_PEER", &addr[0]);
+                    drop(sockets[1].take());
+                } else {
+                    cmd.env("RUST_BPNODE_LTP_BCB_KEY_FILE", root.join("payload"));
+                }
+                if i == 0 {
+                    cmd.env("RUST_BPNODE_LTP_TX_WINDOW", "2");
+                }
+                if i != 0 {
+                    cmd.env(
+                        "RUST_BPNODE_LTP_UPSTREAM_BIB_KEY_FILE",
+                        root.join(if i == 1 { "first" } else { "second" }),
+                    )
+                    .env("RUST_BPNODE_LTP_REPLY_BATCH", "2")
+                    .env("RUST_BPNODE_LTP_REPLY_WAIT_MS", "4");
+                }
+                if i != 2 {
+                    cmd.env(
+                        "RUST_BPNODE_LTP_DOWNSTREAM_BIB_KEY_FILE",
+                        root.join(if i == 0 { "first" } else { "second" }),
+                    );
+                }
+                drop(sockets[[0, 2, 3][i]].take());
+                nodes.0.push((dir.clone(), cmd.spawn().unwrap()));
+                let start = Instant::now();
+                while !dir.join("ready").exists() {
+                    assert!(
+                        nodes.0.last_mut().unwrap().1.try_wait().unwrap().is_none()
+                            && start.elapsed() < Duration::from_secs(10),
+                        "startup {:?}",
+                        dir
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let start = Instant::now();
+            loop {
+                assert!(nodes
+                    .0
+                    .iter_mut()
+                    .all(|(_, c)| c.try_wait().unwrap().is_none()));
+                assert!(!root.join("destination/duplicate").exists());
+                if (1..=3).all(|i| {
+                    fs::read(root.join(format!("destination/received-{i}"))).ok()
+                        == Some(payload(i))
+                }) && roles.iter().all(|role| {
+                    ["rust-bpnode.db", INBOX]
+                        .iter()
+                        .all(|db| state(&root.join(role).join(db)) == Some([0; 5]))
+                }) {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(25),
+                    "chain failed to drain {root:?}"
+                );
+                thread::sleep(Duration::from_millis(15));
+            }
+            nodes.stop();
+            assert!(!root.join("destination/duplicate").exists());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+}

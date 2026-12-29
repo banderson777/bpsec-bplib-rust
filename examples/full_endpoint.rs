@@ -1456,3 +1456,160 @@ fn every_record_header_field_is_required_before_admission() {
         assert!(!valid_record(&record, 0, too_many, 4));
     }
 }
+
+#[cfg(test)]
+mod assurance {
+    use super::*;
+    fn data() -> Vec<u8> {
+        let mut d = vec![0u8; 44];
+        d[..4].copy_from_slice(b"BPD1");
+        d[31] = 1;
+        d[35] = 1;
+        d[39] = 4;
+        d
+    }
+    #[test]
+    fn bind_opened_payload_to_authenticated_envelope() {
+        let session = [0u8; 16];
+        for field in 0..=6 {
+            let mut payload = data();
+            let mut frame = vec![0; 16];
+            if field == 3 {
+                payload[0] = 0;
+            }
+            if field == 4 {
+                frame[0] = 1;
+            }
+            if field == 5 {
+                frame[15] = 1;
+            }
+            if field == 6 {
+                payload[19] = 1;
+            }
+            let wire = Bundle {
+                source: Ipn(if field == 1 { 11 } else { 10 }, 1),
+                destination: Ipn(if field == 2 { 49 } else { 50 }, 1),
+                sequence: 0,
+                creation_time_ms: 9,
+                lifetime_ms: 1000,
+                report_to: Some(Ipn(10, 0)),
+                payload: &payload,
+            }
+            .encode_with_primary_crc();
+            let plain = [wire];
+            let frames = [frame];
+            let result = Opened::records(&frames, &plain, 2, 4, Some(&session));
+            assert_eq!(result.len(), usize::from(field == 0));
+        }
+    }
+    #[test]
+    fn no_partial_commit_on_early_eof_or_conflict() {
+        let db = Store::open(Path::new(":memory:")).unwrap();
+        let mut group = Opened {
+            links: vec![],
+            frames: vec![vec![1; 17], vec![2; 17]],
+            plaintext: vec![],
+        };
+        let record = data();
+        let rows = [(0, &record[..]), (1, &record[..])];
+        assert!(!group.admit(&db, &rows[..1], 2).unwrap());
+        assert!(!group
+            .admit(&db, &[(1, &record[..]), (0, &record[..])], 2)
+            .unwrap());
+        assert!(db.pending_sequences(-1, 5).unwrap().is_empty());
+        assert!(group.admit(&db, &rows, 2).unwrap());
+        group.frames[0] = vec![3; 17];
+        group.frames[1][16] = 4;
+        assert!(!group.admit(&db, &rows, 2).unwrap());
+        assert_eq!(db.pending_sequences(-1, 5).unwrap().len(), 2);
+    }
+    #[test]
+    fn synchronization_limits_and_conflicting_publication() {
+        let root = std::env::temp_dir().join(format!("sync-limits-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for name in ["receipts", "output"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        let mut pool = SyncPool::default();
+        pool.limit = 16;
+        pool.account(64, None);
+        pool.account(64, None);
+        assert_eq!(pool.limit, 8);
+        let data = vec![7; 256 * 1024 + 41];
+        let files = vec![(root.join("temp"), root.join("final"), data.as_slice()); 33];
+        assert!(pool.stage(&files).is_err());
+        let records = [(0, &data[..]), (0, &data[..])];
+        publish_group(&root, &records, 2, &mut pool).unwrap();
+        assert_eq!(
+            fs::read(root.join("output/ground-000000.ts")).unwrap(),
+            data[40..]
+        );
+        assert!(stage_group(&root, &[(0, &data), (0, &[3; 44])], 2, &mut pool).is_err());
+        let path = root.to_str().unwrap();
+        publish(path, "done", b"one").unwrap();
+        publish(path, "done", b"one").unwrap();
+        assert!(publish(path, "done", b"two").is_err());
+        assert_eq!(fs::read(root.join("done")).unwrap(), b"one");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn receipt_and_session_consistency() {
+        if std::env::var_os("QUAL_RECEIPTS").is_none() {
+            let root = std::env::temp_dir().join(format!("receipts-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "assurance::receipt_and_session_consistency",
+                    "--nocapture",
+                ])
+                .current_dir(&root)
+                .env("QUAL_RECEIPTS", "1")
+                .output()
+                .unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        fs::create_dir("output").unwrap();
+        fs::create_dir("receipts").unwrap();
+        let expected = data();
+        for field in 0..4 {
+            let mut d = data();
+            if field == 1 {
+                d[0] = 0;
+            }
+            if field == 2 {
+                d[19] = 1;
+            }
+            fs::write("receipts/000000-00000.adu", &d).unwrap();
+            if field == 3 {
+                d[42] = 1;
+            }
+            fs::write("output/ground-000000.ts", &d[40..]).unwrap();
+            assert_eq!(verify_receipts(1, &expected, 2, 4).is_ok(), field == 0);
+        }
+    }
+    #[test]
+    fn truncated_transport_identity_has_no_admission() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cfg = ReceiveConfig {
+            frame_limit: 128,
+            timeout: Duration::from_secs(2),
+            batched: false,
+            batch_size: 16,
+            sec: Ipn(10, 0),
+        };
+        for size in [15, 16, 17] {
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut link = StcpConnection::new(client, 128, cfg.timeout).unwrap();
+            link.send(&vec![4; size]).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            assert_eq!(cfg.first(stream).is_some(), size >= 16);
+        }
+    }
+}

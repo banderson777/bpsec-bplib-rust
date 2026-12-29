@@ -7037,3 +7037,203 @@ fn mission_epoch_rejects_invalid_calendar_boundaries() {
         assert_eq!(epoch_offset_ms(y, d, t), None);
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "ltp",
+    feature = "epp",
+    feature = "tcpcl",
+    feature = "spp"
+))]
+mod assurance {
+    use super::*;
+    use std::{env, fs, process::Command};
+    // Give each configuration its own process, singleton settings and private store.
+    pub(super) fn cases(name: &str, rows: &[(&str, &str)], check: impl FnOnce(&str)) {
+        const CASE: &str = "DTN_QUALIFY_SCENARIO";
+        if let Ok(case) = env::var(CASE) {
+            check(&case);
+            return;
+        }
+        let dir = env::temp_dir().join(format!(
+            "dtn-assurance-{}-{}",
+            std::process::id(),
+            name.replace("::", "-")
+        ));
+        fs::create_dir(&dir).unwrap();
+        for (i, (label, fields)) in rows.iter().enumerate() {
+            let sub = dir.join(i.to_string());
+            fs::create_dir(&sub).unwrap();
+            let mut command = Command::new(env::current_exe().unwrap());
+            command
+                .args(["--exact", name, "--nocapture"])
+                .env(CASE, label)
+                .current_dir(&sub);
+            for (key, _) in env::vars_os() {
+                if key.to_string_lossy().starts_with("RUST_BPNODE_")
+                    || key.to_string_lossy().starts_with("BPNODE_")
+                {
+                    command.env_remove(key);
+                }
+            }
+            for kv in fields.split_ascii_whitespace() {
+                let (key, value) = kv.split_once('=').unwrap();
+                command.env(format!("RUST_BPNODE_{key}"), value);
+            }
+            let out = command.output().unwrap();
+            assert!(
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout).contains("1 passed; 0 failed"),
+                "{name} {label} {fields}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn mission_limits_and_admission() {
+        cases(
+            "assurance::mission_limits_and_admission",
+            &[
+                ("good", "ADU_LIFETIME_MS=3000"),
+                ("bad", "ADU_LIFETIME_MS=0"),
+                ("bad", "ADU_LIFETIME_MS=no"),
+                ("good", "LTP_ENGINE_ID=10"),
+                ("good", "SPP_CONTACTS=table"),
+            ],
+            |case| {
+                assert_eq!(RustBpNode_ContactDestination(0, 0, 50), 50);
+                assert_eq!(RustBpNode_ContactDestination(0, 1, 50), 0);
+                RustBpNode_SetContacts(0);
+                RustBpNode_SetContacts(0);
+                assert!(!contact_open(1));
+                RustBpNode_SetContacts(1);
+                for _ in 0..2 {
+                    RustBpNode_SetSchedule(0, 1, 2, 3);
+                }
+                assert!(!contact_open(1));
+                RustBpNode_SetSchedule(0, 0, 0, 0);
+                assert!(contact_open(1));
+                assert!(!ContactWindow { start: 0, end: 1 }.permits(None));
+                assert!(RustBpNode_SetTcpclBundleLimit(1024));
+                for n in [0, TCPCL_BUNDLE_LIMIT + 1] {
+                    assert!(!RustBpNode_SetTcpclBundleLimit(n));
+                    assert_eq!(RustBpNode_TcpclBundleLimit(), 1024);
+                }
+                let mut id = BundleIdentity {
+                    source_node: 0,
+                    source_service: 0,
+                    creation_time_ms: 0,
+                    sequence: 0,
+                };
+                let adu = b"rover";
+                // SAFETY: valid buffers for all nonempty input and a separate writable identity.
+                unsafe {
+                    assert!(!RustBpNode_Admit(adu.as_ptr(), 0, 10, 50));
+                    assert!(!RustBpNode_Admit(std::ptr::null(), 0, 10, 50));
+                    assert_eq!(
+                        RustBpNode_AdmitWithIdentity(adu.as_ptr(), adu.len(), 10, 50, &mut id),
+                        case == "good"
+                    );
+                }
+                if case == "good" {
+                    assert_eq!((id.source_node, id.source_service), (10, 1));
+                    assert!(id.creation_time_ms > 0);
+                    RustBpNode_CleanStorage();
+                } else {
+                    assert_eq!(id.source_node, 0);
+                    assert!(!std::path::Path::new("rust-bpnode.db").exists());
+                }
+            },
+        );
+    }
+    #[test]
+    fn incompatible_ingress_settings() {
+        cases(
+            "assurance::incompatible_ingress_settings",
+            &[
+                ("startup", "TCPCL_TLS_CA=unpaired"),
+                ("startup", "TCPCL_INGRESS_BUNDLES=0"),
+                ("startup", "TCPCL_FAIR_INBOX=2"),
+                ("startup", "TCPCL_SESSION_BUNDLES=33"),
+                ("startup", "TCPCL_TIMEOUT_MS=4294967296"),
+                ("startup", "CCS_FORMAT=unknown"),
+                ("startup", "LUNAR_PAIR=0"),
+                ("startup", "LTP_PEER_ID=2"),
+                ("startup", "LTP_PEER_IP=127.0.0.1"),
+                ("startup", "LTP_PEER_ID=2 LTP_PEER_IP=127.0.0.1"),
+                ("startup", "EPP=0"),
+                ("startup", "SPP_CONTACTS=table EPP=1"),
+                ("plan", "TCPCL_LOCAL_EID= TCPCL_PEER_EID=ipn:10.0"),
+                ("plan", "TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID="),
+                (
+                    "plan",
+                    "TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0 TCPCL_IN_PEER_EID=",
+                ),
+                ("plan", "TCPCL_EXTRA_IN_PEER_EIDS=ipn:40.0"),
+                ("plan", "TCPCL_IN_BCB_KEY_FILE=unset"),
+                ("plan", "RELAY_NODE=2"),
+                ("packet", "ACCEPT_TRANSIT_CUSTODY=1"),
+                ("packet", "ROUTING_TABLE=table"),
+                ("packet", "TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0"),
+                ("archive", "REPORT_ARCHIVE_NODE=40"),
+                ("retry", "CUSTODY_RETRY_MS=4294967296"),
+                ("legacy", "CCS_FORMAT=legacy LEGACY_CCS_PEER=ipn:10.0"),
+                ("strict", "CCS_FORMAT=ccsds"),
+                ("reject", "CCS_FORMAT=ccsds LEGACY_CCS_PEER=ipn:10.0"),
+            ],
+            |case| match case {
+                "startup" => assert!(!RustBpNode_StartIngress()),
+                "plan" => assert!(ingress_plan(false, None, Duration::ZERO).is_none()),
+                "packet" => assert!(ingress_plan(true, Some(2), Duration::ZERO).is_none()),
+                "retry" => assert!(custody_retry_ms().is_err()),
+                "archive" => assert!(inbound_archive(false).is_err()),
+                "legacy" => {
+                    let admin = Ipn(10, 0);
+                    assert_eq!(legacy_ccs().unwrap(), Some(admin));
+                    let transfer = bpsec_bplib_rust::custody::CustodyTransfer {
+                        admin,
+                        sequence_id: 1,
+                        sequence_number: 1,
+                    };
+                    assert!(custody_reply(Ipn(20, 0), transfer, Ipn(50, 1), 1, 1, true).is_ok());
+                }
+                "strict" => assert_eq!(legacy_ccs().unwrap(), None),
+                "reject" => assert!(legacy_ccs().is_err()),
+                _ => unreachable!(),
+            },
+        );
+    }
+    #[test]
+    fn custody_route_ownership() {
+        let local = "ipn:20.0";
+        let primary = "ipn:10.0";
+        let alt = "ipn:30.0";
+        cases("assurance::custody_route_ownership",&[
+ ("bad","ALT_RELAY_NODE=50"),("bad","RELAY_NODE=50 ALT_RELAY_NODE=50"),("bad","RELAY_NODE=40 ALT_RELAY_NODE=50"),
+ ("bad","RELAY_NODE=40 ALT_RELAY_NODE=50 ALT_NEXT_DESTINATION=60 ALT_PEER=127.0.0.1:1 TCPCL_ALT_PEER_EID=ipn:30.0 TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0"),
+ ("bad","RELAY_NODE=40 ALT_RELAY_NODE=50 ALT_NEXT_DESTINATION=50 ALT_PEER=127.0.0.1:1 TCPCL_ALT_PEER_EID=ipn:10.0 TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0"),
+ ("alt","RELAY_NODE=50 ALT_NEXT_DESTINATION=50 ALT_PEER=127.0.0.1:1 TCPCL_ALT_PEER_EID=ipn:30.0 TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0"),
+ ("deny","TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0"),
+ ("reverse","TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0 LISTEN=127.0.0.1:0 TCPCL_EXTRA_IN_PEER_EIDS=ipn:30.0,ipn:40.0"),
+ ],|case|match case{
+ "bad"=>assert!(relay_destinations().is_err()),
+ "alt"=>{
+ assert_eq!(peer_transit_destination(local,primary).unwrap(),None);
+ assert_eq!(peer_transit_destination(local,alt).unwrap(),Some(50));
+ assert_eq!(peer_transit_destination(primary,alt).unwrap(),None);
+ assert!(!return_route(50,primary).unwrap());assert!(!return_route(30,alt).unwrap());
+ assert!(return_route(50,alt).unwrap());
+ }
+ "deny"|"reverse"=>{
+ for (node,peer) in [(primary,alt),(local,"ipn:90.0"),(local,primary),(local,alt)]{
+ let mut reply=None;
+ let err=admit_reverse_transfer(&[],node,peer,&mut reply).unwrap_err();
+ assert_eq!(err.to_string()=="peer is not configured for data ingress",case=="deny"||node!=local||peer=="ipn:90.0");
+ assert!(reply.is_none());
+ }
+ }
+ _=>unreachable!()
+ });
+    }
+}
