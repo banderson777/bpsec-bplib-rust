@@ -28,9 +28,14 @@ The [decision summary](docs/npr7150/decision_summary.csv) shows independent
 effects and unresolved conditions by source file. The [site ledger](docs/npr7150/decisions.csv)
 records evaluated paths, including skipped operands. The [trace index](docs/npr7150/traces.csv)
 links each test to its result, source and proposed engineering objective.
-Review [the 39 priority conditions](docs/npr7150/priority.csv),
-[all condition gains and losses](docs/npr7150/condition_delta.csv) and
-[the individual replays](docs/npr7150/isolated.csv) for the seven new tests, ten lunar recovery trials and repeated worker shutdowns.
+[The 664-condition review](docs/npr7150/README.md#flight-paths-outside-the-four-priority-files)
+covers the gaps outside the first four components. Start with
+[per-file changes](docs/npr7150/outside_files.csv), then inspect the
+[expressions and outcomes](docs/npr7150/outside.csv) and the
+[procedures for each side of a pair](docs/npr7150/outside_paths.csv).
+The [39 earlier conditions](docs/npr7150/priority.csv) retain a separate history.
+[Individual replays](docs/npr7150/isolated.csv) include all 46 new tests, ten
+single and grouped custody release comparisons, ten lunar recovery trials and repeated worker shutdowns.
 The [feasibility review](docs/npr7150/README.md#feasibility-review) separates fixed build options, repeated inputs and unresolved operational paths.
 The [fault-injection tests](docs/npr7150/boundary.csv) cover expiry and ingress rollback in a disposable test harness.
 The [STCP-only measurements](docs/npr7150/reduced.csv) have their own evidence ledger.

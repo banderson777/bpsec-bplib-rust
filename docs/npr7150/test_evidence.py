@@ -74,18 +74,36 @@ class EvidenceTests(unittest.TestCase):
                 condition_delta.compare([site],[mutant])
 
     def test_priority_keeps_feature_builds_separate(self):
-        previous = [dict(site=str(i), operand='1', change='open', gpu_build_pair='')
-                    for i in range(3)]
-        previous[0]['change'] = 'gained'
-        previous[1]['gpu_build_pair'] = '0/1'
-        delta = [dict(r, file='example', line='10', column='2', previous_pair='',
-                      current_pair='', current_status='one-sided') for r in previous]
+        previous = [dict(site='2', operand='1')]
+        delta = [dict(site='2',operand='1',file='example',line='10',column='2',previous_pair='',
+                      change='open',current_pair='',current_status='one-sided')]
         cuda = [dict(id='2', conditions='1', demonstrated='1', witnesses='1:0/1')]
         with patch.object(condition_delta, 'PRIORITY', {'example': 1}):
             table = condition_delta.priority(delta, [], cuda, previous)
             self.assertEqual(table.splitlines()[1:], ['example,10,2,2,1,open,,one-sided,,0/1,,'])
-            with self.assertRaisesRegex(ValueError,'prior unresolved inventory'):
-                condition_delta.priority(delta, [], cuda, previous[:2])
+            with self.assertRaisesRegex(ValueError,'prior review inventory'):
+                condition_delta.priority(delta, [], cuda, previous*2)
+
+    def test_cross_procedure_paths_are_not_single_test_pairs(self):
+        sites = [dict(conditions='2')]
+        gaps = [dict(site='0',operand='1',current_pair='0-/11')]
+        events = [('A','0','1','0'), ('B','0','10','1'), ('C','0','10','1')]
+        self.assertEqual(condition_delta.replay_paths(sites,gaps,events,{'A','B'}).splitlines()[1],
+                         '0,1,0-,A,11,B,')
+        events.append(('A','0','10','1'))
+        self.assertEqual(condition_delta.replay_paths(sites,gaps,events,{'A','B'}).splitlines()[1],
+                         '0,1,0-,A,11,A B,A')
+
+    def test_backlog_is_frozen_before_gains_and_losses(self):
+        rows = verify.rows('condition_delta.csv')
+        with self.assertRaisesRegex(ValueError, 'changed outside inventory'):
+            condition_delta.outside([r for r in rows if r['previous_pair']], [], [], [], [], {})
+        initial = verify.rows('outside.csv')
+        self.assertEqual({(r['site'],r['operand']) for r in initial},
+                         {(r['site'],r['operand']) for r in rows if not r['previous_pair']
+                          and r['file'] not in condition_delta.PRIORITY})
+        with self.assertRaisesRegex(ValueError, 'inconsistent coverage'):
+            condition_delta.by_file(rows, initial[1:])
 
     def test_repeated_input_review_rejects_inconsistent_evidence(self):
         import feasibility
@@ -119,6 +137,15 @@ class EvidenceTests(unittest.TestCase):
         observations.extend([('T450','932','1','0'),('T450','932','2','1')])
         with self.assertRaisesRegex(ValueError, 'signed response shutdown'):
             isolate.summarize(verify.rows('decisions.csv'),traces,observations)
+
+    def test_every_group_replay_requires_the_older_offer(self):
+        import csv
+        import gzip
+        for name, site in [('GROUP-7','1517'), ('GROUP-7','1527'), ('SINGLE-7','1527')]:
+            with self.subTest(name=name,site=site), gzip.open(verify.ROOT/'isolated.gz','rt') as f:
+                stream = (row for row in csv.reader(f) if row[:2] != [name,site])
+                with self.assertRaisesRegex(ValueError,'missing staged custody group path GROUP-7'):
+                    isolate.summarize(verify.rows('decisions.csv'),verify.rows('traces.csv'),stream)
 
     def test_window_requires_both_outcomes(self):
         sites = verify.rows('decisions.csv')
@@ -170,6 +197,9 @@ class EvidenceTests(unittest.TestCase):
             ('cuda','rx_splits','12'),
             ('cuda_decisions','shape','bogus'),
             ('priority','change','incorrect'),
+            ('outside','current_pair','fabricated'),
+            ('outside_files','gained','incorrect'),
+            ('outside_paths','left_traces','invented'),
             ('condition_delta','change','fabricated'),
             ('isolated','trace','absent'),
             ('reduced','paths','bad'),

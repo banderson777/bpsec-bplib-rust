@@ -16,10 +16,15 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in [394,450,*range(461,468)]]
+    ids = [f'T{i}' for i in [394,450,*range(461,514)]]
     items = {r['id']:r for r in traces}
     selected = [(key,items[key]['target'],items[key]['name']) for key in ids]
     stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
+    # Explicit older-offer and empty-peer transitions must be reproducible.
+    selected.extend((f'GROUP-{i}', items['T485']['target'], items['T485']['name'])
+                    for i in range(2,11))
+    selected.extend((('DB09' if i==1 else f'SINGLE-{i}'),items['DB09']['target'],items['DB09']['name'])
+                    for i in range(1,11))
     # Keep both signed-chain schedules individually attributable.
     for key in ('T384','T411'):
         selected.extend((key if i == 1 else f'{key}-{i}', items[key]['target'],
@@ -83,6 +88,21 @@ def summarize(sites, traces, events):
             check(sites[1192]['file']=='src/bin/lunar_node.rs' and
                   {'1192.1','1192.2'} <= set(pairs), 'missing lunar hold or contact')
         writer.writerow([key,target,name,counts[key],len(candidate),len(pairs),' '.join(pairs)])
+    # Check all ten staged-group passes separately so a fast-path-only run
+    # cannot borrow its missing fallback path from a different execution.
+    for i in range(1,11):
+        key = 'T485' if i==1 else f'GROUP-{i}'
+        single = 'DB09' if i==1 else f'SINGLE-{i}'
+        # T485 deliberately stages two dispatches. Only DB09 exercises the
+        # singleton guard. Never credit either procedure with the other's paths.
+        group_paths = seen[key].get(1527,set())
+        single_paths = seen[single].get(1527,set())
+        check(sites[1517]['file']==sites[1527]['file']=='src/host_custody.rs' and
+              sites[1517]['shape']=='x' and sites[1527]['shape']=='&&xxx' and
+              set(witnesses('x',seen[key].get(1517,())))=={0} and
+              {'10-', '110', '111'} <= group_paths and '0--' in single_paths and
+              set(witnesses('&&xxx',group_paths | single_paths))=={0,1,2},
+              'missing staged custody group path '+key)
     return out.getvalue()
 
 

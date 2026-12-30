@@ -11,10 +11,10 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar 36a65075506262d95817f9338a2c81f8ef1f5689 >"$out/source.tar"
+    git -C "../.." archive --format=tar e83deeb1cb91c8da914209f434a902c8a938cb0c >"$out/source.tar"
 fi
 cd "$out"
-echo '62b48efa518e89da2d1c9e341caa46f9ce3cbd3a407bcf3943e6fd8eb030b091  source.tar' | sha256sum -c -
+echo 'a03f265f3b3f1ecba45b353d01e5f4c1e89deb01fcc63c971cb8b278ca7d2357  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
@@ -32,7 +32,11 @@ python3 - "$out/summary" <<'PY'
 import csv, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 with (root/'decisions.csv').open() as f:
-    site = list(csv.DictReader(f))[1192]
+    sites = list(csv.DictReader(f))
+    site = sites[1192]
+for index in (1517,1527):
+    if sites[index]['file']!='src/host_custody.rs' or sites[index]['status']!='complete':
+        sys.exit('staged custody group regression')
 with (root/'coverage.csv').open() as f:
     row, = [r for r in csv.DictReader(f) if r['file']=='src/bin/lunar_node.rs']
 missed = set()

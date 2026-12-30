@@ -7,4 +7,4 @@ NVIDIA GeForce RTX 3070 Ti, 621.14
 test qualification::gpu_configuration_boundaries ... ok
 test qualification::gpu_group_rejects_unmatched_inputs ... ok
 test qualification::gpu_open_stops_before_admission_on_invalid_group ... ok
-afc1e7b7201663bd05100eef1ea1597452a8a803df2dc0dd73bed082632c6651  events
+1b80f569719d38620ae17e52a26a0fa4de8658ad0b2f967b465e3cb5fb2ad54f  events

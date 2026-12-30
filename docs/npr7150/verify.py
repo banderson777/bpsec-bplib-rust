@@ -31,7 +31,7 @@ dependencies.csv runs.csv tests.csv clippy.csv routes.csv mtls.txt toolchain.txt
 collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py mcdc.py mcdc.csv mcdc_vectors.csv
 complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.csv coverage.csv
 instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 repeat_cli.sh cli-repeats.sha256 faults.py faults.csv comparison.py comparison.csv endpoint.py endpoint.csv apps.sh probe.sh decisions.py decisions.csv
-condition_delta.py condition_delta.csv priority.csv variant.py feasibility.py boundary.py boundary.rs boundary.csv boundary.gz reduced.csv reduced.gz window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
+condition_delta.py condition_delta.csv priority.csv outside.csv outside_files.csv outside_paths.csv pilot.gz pilot.sha256 variant.py feasibility.py boundary.py boundary.rs boundary.csv boundary.gz reduced.csv reduced.gz window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
 
 
 def require(valid, detail):
@@ -121,7 +121,7 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 468 and len(observed) == 463 and
+    require(len(tests) == 514 and len(observed) == 509 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
@@ -131,7 +131,7 @@ def verify(args):
     inventory = {test_key(t):t['result'] for t in tests}
     require(len(traces)==len({r['id'] for r in traces})==len(tests)
             and {test_key(r):r['result'] for r in traces}==inventory
-            and len(prior_tests)==461 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
+            and len(prior_tests)==468 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
             'full trace inventory and outcome consistency')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
@@ -159,7 +159,7 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','468','5'),('test2.log','468','5'),('doc.log','3','0'),
+            [('test1.log','514','5'),('test2.log','514','5'),('doc.log','3','0'),
              ('minimal.log','42','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -225,13 +225,28 @@ def verify(args):
             list(csv.DictReader(io.StringIO(rendered)))==sites and
             decision_summary(sites).encode()==bundle['decision_summary.csv'],
             'decision outcomes, pairs or summary')
+    # The initial run showed a missing older-offer fallback. Recompute
+    # differences on the matching site map without pooling observations.
+    initial = gzip.decompress(bundle['pilot.gz'])
+    manifest = bundle['pilot.sha256'].decode().splitlines()
+    require(manifest[1]==logs[1] and manifest[2]==digest(initial)+'  observations.log',
+            'initial probe provenance')
+    pilot = decisions.render(sites,csv.reader(io.StringIO(initial.decode('ascii'))),src)
+    change = condition_delta.compare(list(csv.DictReader(io.StringIO(pilot))),sites)
+    transitions = {(r['site'],r['operand'],r['change']) for r in csv.DictReader(io.StringIO(change))
+                   if r['change'] in ('gained','lost')}
+    require(transitions=={('1517','1','gained'),('1527','3','gained'),('644','1','lost')},
+            'initial to final probe differences')
     delta = condition_delta.compare(before,sites)
     require(delta.encode()==bundle['condition_delta.csv'] and
             list(csv.DictReader(io.StringIO(delta)))==rows('condition_delta.csv'),
             'condition movement')
     moved = rows('condition_delta.csv')
-    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==720,
+    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==705,
             'candidate baseline')
+    require(sum(r['change']=='gained' for r in moved)==289 and not any(r['change']=='lost' for r in moved),
+            'primary comparison to the published baseline')
+    require(sites[1517]['status']==sites[1527]['status']=='complete', 'staged custody group coverage')
     events = csv.reader(io.StringIO(gzip.decompress(bundle['isolated.gz']).decode('ascii')))
     replay = isolate.summarize(sites,traces,events)
     require(replay.encode()==bundle['isolated.csv'] and
@@ -273,10 +288,29 @@ def verify(args):
                 ('T466','941','6','0'), ('T467','941','10','1')}
     data = gzip.decompress(bundle['isolated.gz']).decode('ascii')
     require(expected <= set(map(tuple,csv.reader(io.StringIO(data)))), 'cross-test paths')
-    gained = [r for r in rows('priority.csv') if r['current_pair']]
-    require(len(gained)==13 and {r['site'] for r in gained if not r['isolated_pairs']}
-            == {'257','888','941'} and sum(bool(r['stcp_build_pair']) and not r['current_pair']
-            for r in rows('priority.csv'))==7, 'priority replay inventory')
+    outside = condition_delta.outside(moved,rows('isolated.csv'),rows('cuda_decisions.csv'),
+                                      rows('reduced.csv'),sites,src)
+    for name, text in [('outside.csv',outside),
+                       ('outside_files.csv',condition_delta.by_file(moved,rows('outside.csv')))]:
+        require(text.encode()==bundle[name] and list(csv.DictReader(io.StringIO(text)))==rows(name),
+                'flight backlog reconciliation '+name)
+    selected = {r['trace'] for r in rows('isolated.csv')}
+    previous_keys = {test_key(p) for p in prior_tests}
+    added = [t for t in traces if test_key(t) not in previous_keys]
+    require(len(added)==46 and all(t['result']=='ok' and t['id'] in selected and
+            'flight_checks::' in t['name'] for t in added), 'new flight test isolation')
+    attribution = condition_delta.replay_paths(sites, rows('outside.csv'), csv.reader(io.StringIO(data)),
+                                               {t['id'] for t in added})
+    require(attribution.encode()==bundle['outside_paths.csv'] and
+            list(csv.DictReader(io.StringIO(attribution)))==rows('outside_paths.csv'), 'replay attribution')
+    # Keep prior guarantees while allowing a new choice of primary witness.
+    former = {(p['site'],p['operand']) for p in previous_priority if p['current_pair']}
+    reviewed = rows('priority.csv')
+    retained = [r for r in reviewed if r['change']=='retained']
+    require(len(former)==13 and {(r['site'],r['operand']) for r in retained}==former
+            and {r['site'] for r in retained if not r['isolated_pairs']} <= {'257','888','941'}
+            and sum(bool(r['stcp_build_pair']) and not r['current_pair'] for r in reviewed)==7,
+            'priority replay regression')
     scores = rows('complexity.csv')
     require(len(scores) == 2122 and max(int(r['score']) for r in scores) == 15,
             'complexity inventory')

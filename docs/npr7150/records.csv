@@ -30,11 +30,15 @@ ENDPOINT,endpoint.csv,Encrypted full_endpoint source and sink executions,Pre-pro
 PATHS,decisions.csv,Per-expression evaluation paths and condition pairs,Source instrumentation on host with unallocated safety scope
 PROBE,decision.sha256,Probe run and five-node application trace digests,Private raw files and schedule-dependent observations
 PAIRS,condition_delta.csv,Matched candidate condition pairs by expression and operand,Only identical source expressions compared
-ISOLATED,isolated.csv,Isolated T461 through T467 plus repeated BP11 and signed chain and shutdown checks and endpoint drivers,Additional host observations excluded from full suite totals
-PRIORITY,priority.csv,39 conditions open in both prior builds,Each build reports its own pairs
+ISOLATED,isolated.csv,Isolated T461 through T513 plus repeated staged release and BP11 and signed chain and shutdown checks and endpoint drivers,Additional host observations excluded from full suite totals
+PRIORITY,priority.csv,Recheck of the prior 39-condition review,Each build reports its own pairs
 REPLAY,cli-repeats.sha256,Ten repeated custody CLI transfers on the plain STCP feature set,Loopback with service shutdown and store reopen
 CUDA,cuda.csv,Authenticated endpoint transfers and device counters,WSL release GPU build with software control and lost acknowledgment
 CUDAOBS,cuda_decisions.csv,Endpoint condition witnesses for the GPU build,Separate feature set and measurement host
 REDUCED,reduced.csv,STCP-only AlmaLinux observations with handoff batching,No pooling with primary or CUDA builds
 COUPLED,feasibility.py,Enumerated role and extent dependencies for two source expressions,Logical review without test credit or exclusion
 INJECT,boundary.csv,SQLite interleaving and simulated startup errors in a disposable instrumented example,Separate test harness excluded from CPU and feature-build totals
+OUTSIDE,outside.csv,664 baseline gaps outside the four original priority files,Host outcomes separated from feature evidence
+OUTFILES,outside_files.csv,Per-file gains and losses outside the four prior components,Includes files with no prior gaps
+OUTPATHS,outside_paths.csv,New isolated test IDs for each side of a gained primary pair,Single sides alone earn no credit
+PILOT,pilot.gz,Initial probe efa871a with the same measured site map,Diagnostic paths excluded from final results
