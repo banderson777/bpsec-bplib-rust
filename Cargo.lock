@@ -95,6 +95,7 @@ version = "0.1.0"
 dependencies = [
  "bpsec-cuda-gcm",
  "bpsec-kem",
+ "foreign-types",
  "getrandom",
  "openssl",
  "ring",

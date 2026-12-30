@@ -337,6 +337,15 @@ impl Contact<'_> {
         let dispatch = plan
             .as_ref()
             .and_then(|p| wire_dispatch(p, self.store, frame, checked_at, wire.len()));
+        #[cfg(all(
+            test,
+            feature = "stcp",
+            feature = "tcpcl",
+            feature = "ltp",
+            feature = "epp",
+            feature = "spp"
+        ))]
+        let dispatch = dispatch.map(|r| super::egress::graph_boundary::checked_route(r, checked_at));
         let may_start = || {
             let same = match (&plan, native_routes::active()) {
                 (Some(old), Some(current)) => std::sync::Arc::ptr_eq(old, &current),

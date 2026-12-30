@@ -65,6 +65,8 @@ fn create(session: &[u8; 16], sign: &PKey<Private>) -> Result<(Vec<u8>, Zeroizin
     packet.resize(SIGNED, 0);
     let secret = bpsec_kem::encapsulate(&kem, (&mut packet[88..SIGNED]).try_into()?)?;
     let sig = Signer::new_without_digest(sign)?.sign_oneshot_to_vec(&packet)?;
+    #[cfg(all(test, unix))]
+    let sig = contract::signature(sig);
     if sig.len() != SIGNATURE {
         return Err("wrong signature size".into());
     }
@@ -117,6 +119,8 @@ fn signed_cache(
     state.extend_from_slice(&timestamp.to_be_bytes());
     let signature =
         Signer::new_without_digest(sign)?.sign_oneshot_to_vec(&cache_message(&state))?;
+    #[cfg(all(test, unix))]
+    let signature = contract::signature(signature);
     if signature.len() != SIGNATURE {
         return Err("wrong cache signature size".into());
     }
@@ -299,5 +303,73 @@ mod recovery_checks {
             check_source(&[0; 16], &[0; 1]).unwrap_err().to_string(),
             "stale or invalid BPK1 source package"
         );
+    }
+}
+
+// The real signing operation must complete before a test can shorten its output.
+#[cfg(all(test, unix))]
+mod contract {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static SHORT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Remove one output byte only for the calling unit test, once.
+    pub(super) fn signature(mut bytes: Vec<u8>) -> Vec<u8> {
+        if SHORT.replace(false) {
+            bytes.pop();
+        }
+        bytes
+    }
+
+    /// Generate a fresh test key through the installed OpenSSL provider.
+    fn key(algorithm: &str) -> PKey<Private> {
+        let output = std::process::Command::new("openssl")
+            .args(["genpkey", "-algorithm", algorithm])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        PKey::private_key_from_pem(&Zeroizing::new(output.stdout)).unwrap()
+    }
+
+    /// A short source or cache signature must stop publication, even though signing succeeded.
+    #[test]
+    fn reject_short_signatures_before_publication() {
+        let name = "bpk1::contract::reject_short_signatures_before_publication";
+        if std::env::var_os("BPK_CONTRACT_CHILD").is_none() {
+            use std::os::unix::fs::DirBuilderExt;
+            let dir = std::env::temp_dir().join(format!("contract-{}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(&dir)
+                .env("BPK_CONTRACT_CHILD", "1")
+                .args(["--exact", name])
+                .output()
+                .unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+        let signer = key("ML-DSA-65");
+        let recipient = key("ML-KEM-768");
+        fs::write("kem.pub", recipient.public_key_to_pem().unwrap()).unwrap();
+        let session = [5; 16];
+        SHORT.set(true);
+        assert!(
+            matches!(create(&session, &signer), Err(e) if e.to_string() == "wrong signature size")
+        );
+        let (packet, keys) = create(&session, &signer).unwrap();
+        SHORT.set(true);
+        assert!(matches!(signed_cache(&signer, &packet, &keys, 1),
+            Err(e) if e.to_string() == "wrong cache signature size"));
+        assert!(!std::path::Path::new("pq.source").exists());
+        let cache = signed_cache(&signer, &packet, &keys, 1).unwrap();
+        assert!(verify_source_signatures(&signer, &cache).unwrap());
     }
 }

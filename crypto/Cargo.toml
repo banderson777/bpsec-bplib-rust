@@ -22,3 +22,13 @@ ring = { version = "0.17", optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
 openssl = { version = "0.10.82", optional = true }
+
+# Exercise the same fixed-length adapter as a standalone test crate.
+# Its production dependency remains gated by pq.
+[dev-dependencies]
+foreign-types = "0.3"
+
+[[test]]
+name = "provider_contract"
+path = "../bpsec-kem/src/lib.rs"
+required-features = ["pq"]

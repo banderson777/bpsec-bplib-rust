@@ -827,6 +827,15 @@ impl Workers {
         name: String,
         run: impl FnOnce(mpsc::Receiver<()>) + Send + 'static,
     ) -> std::io::Result<()> {
+        #[cfg(all(
+            test,
+            feature = "stcp",
+            feature = "tcpcl",
+            feature = "ltp",
+            feature = "epp",
+            feature = "spp"
+        ))]
+        egress::graph_boundary::spawning(&name)?;
         let (stop, receiver) = mpsc::channel();
         let handle = thread::Builder::new()
             .name(name)

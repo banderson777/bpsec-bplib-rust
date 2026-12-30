@@ -539,6 +539,15 @@ impl TcpPlan {
                                 break;
                             }
                             let Ok(mut ids) = receiver.recv() else { break };
+                            #[cfg(all(
+                                test,
+                                feature = "stcp",
+                                feature = "tcpcl",
+                                feature = "ltp",
+                                feature = "epp",
+                                feature = "spp"
+                            ))]
+                            graph_boundary::dequeued();
                             if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                                 break;
                             }
@@ -1437,6 +1446,208 @@ mod contact_checks {
                 }
                 drop(workers);
                 assert!(Instant::now() < deadline);
+                assert_eq!(store.oldest().unwrap().unwrap(), saved);
+            },
+        );
+    }
+}
+
+// All coordination is confined to a single child process in this test target.
+#[cfg(all(
+    test,
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+pub(super) mod graph_boundary {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static EXPIRE: AtomicBool = AtomicBool::new(false);
+    static EXPIRED: AtomicBool = AtomicBool::new(false);
+
+    /// Simulate the end of the selected window between lookup and the first write.
+    pub(crate) fn checked_route(
+        mut route: native_routes::Dispatch,
+        checked: u64,
+    ) -> native_routes::Dispatch {
+        if EXPIRE.load(Ordering::SeqCst) {
+            route.latest_start = checked - 1;
+            EXPIRED.store(true, Ordering::SeqCst);
+        }
+        route
+    }
+
+    static DENY: AtomicBool = AtomicBool::new(false);
+    type Rendezvous = (mpsc::Sender<()>, mpsc::Receiver<()>);
+    static PAUSE: Mutex<Option<Rendezvous>> = Mutex::new(None);
+
+    /// Exercise partial startup after the egress worker has been registered.
+    pub(crate) fn spawning(name: &str) -> std::io::Result<()> {
+        if name == "bpnode-graph-dispatch" && DENY.swap(false, Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    /// Suspend one selected lane between channel receive and the normal stop check.
+    pub(super) fn dequeued() {
+        let pending = PAUSE.lock().unwrap().take();
+        if let Some((arrived, resume)) = pending {
+            arrived.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(6)).unwrap();
+        }
+    }
+
+    /// Failed dispatcher launch and shutdown after dequeue must preserve the original
+    /// database record. Neither interrupted generation may open a TCP connection.
+    #[test]
+    fn interrupted_dispatch_preserves_ownership() {
+        crate::assurance::cases(
+            "egress::graph_boundary::interrupted_dispatch_preserves_ownership",
+            &[(
+                "graph",
+                "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:10.0 TCPCL_CUSTODY_WINDOW=4",
+            )],
+            |_| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let peer = listener.local_addr().unwrap();
+                let routes = format!(
+                    "cgr 10\nlink 10 20 0 9999999999999 1000000 1\nipn:20.0 {peer} send 20"
+                );
+                std::fs::write("routes", routes).unwrap();
+                native_routes::load().unwrap();
+                let store = Store::open(OUTBOX.as_ref()).unwrap();
+                let msg = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(20, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"retain on shutdown",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &msg).unwrap();
+                let saved = store.oldest().unwrap().unwrap();
+                RustBpNode_SetContacts(1);
+                let plan = || {
+                    Plan::load(
+                        peer,
+                        Duration::from_millis(2),
+                        false,
+                        None,
+                        native_routes::active(),
+                    )
+                    .unwrap()
+                };
+                let mut first = Workers::default();
+                DENY.store(true, Ordering::SeqCst);
+                assert!(!plan().start(&mut first));
+                assert!(!DENY.load(Ordering::SeqCst));
+                assert!(!first.threads.is_empty());
+                drop(first);
+                assert_eq!(store.oldest().unwrap().unwrap(), saved);
+
+                let (arrived, wait) = mpsc::channel();
+                let (resume, held) = mpsc::channel();
+                *PAUSE.lock().unwrap() = Some((arrived, held));
+                let mut second = Workers::default();
+                assert!(plan().start(&mut second));
+                events::SEND.notify();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                for (stop, _) in &second.threads {
+                    stop.send(()).unwrap();
+                }
+                resume.send(()).unwrap();
+                events::HANDOFF.notify();
+                events::SEND.notify();
+                for (_, handle) in second.threads.drain(..) {
+                    handle.join().unwrap();
+                }
+                drop(second);
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                assert_eq!(store.oldest().unwrap().unwrap(), saved);
+            },
+        );
+    }
+
+    /// Finish TCPCL negotiation, expire the selected route before writing a transfer
+    /// and require a closed stream with no transfer bytes and an unchanged outbox.
+    #[test]
+    fn expired_dispatch_sends_no_transfer() {
+        use bpsec_bplib_rust::{
+            connection::DeadlineStream,
+            tcpcl::{handshake, SessionInit},
+        };
+        use std::io::Read;
+        crate::assurance::cases(
+            "egress::graph_boundary::expired_dispatch_sends_no_transfer",
+            &[(
+                "graph",
+                "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:10.0 TCPCL_CUSTODY_WINDOW=4",
+            )],
+            |_| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let peer = listener.local_addr().unwrap();
+                std::fs::write(
+                    "routes",
+                    format!(
+                        "cgr 10\nlink 10 20 0 9999999999999 1000000 1\nipn:20.0 {peer} send 20"
+                    ),
+                )
+                .unwrap();
+                native_routes::load().unwrap();
+                let store = Store::open(OUTBOX.as_ref()).unwrap();
+                let msg = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(20, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"retain on expiry",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &msg).unwrap();
+                let saved = store.oldest().unwrap().unwrap();
+                RustBpNode_SetContacts(1);
+                let plan = Plan::load(
+                    peer,
+                    Duration::from_millis(2),
+                    false,
+                    None,
+                    native_routes::active(),
+                )
+                .unwrap();
+                EXPIRE.store(true, Ordering::SeqCst);
+                let mut workers = Workers::default();
+                assert!(plan.start(&mut workers));
+                events::SEND.notify();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    if let Ok((socket, _)) = listener.accept() {
+                        break socket;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(2));
+                };
+                let local = SessionInit {
+                    node_id: "ipn:20.0".into(),
+                    keepalive_seconds: 0,
+                    segment_mru: 4096,
+                    transfer_mru: 17000,
+                };
+                let mut stream = DeadlineStream::new(&mut socket, Duration::from_secs(4)).unwrap();
+                handshake(&mut stream, false, &local).unwrap();
+                assert_eq!(stream.read(&mut [0u8; 1]).unwrap(), 0);
+                assert!(EXPIRED.load(Ordering::SeqCst));
+                RustBpNode_SetContacts(0);
+                drop(workers);
                 assert_eq!(store.oldest().unwrap().unwrap(), saved);
             },
         );

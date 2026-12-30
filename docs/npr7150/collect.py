@@ -34,6 +34,12 @@ def read_tests(file):
         # The supervised service can stop just before or just after
         # printing the numeric part of its final receive diagnostic.
         if target == 'tests/standalone.rs':
+            # The supervised process can be stopped within its final diagnostic.
+            # Separate only a prefix of this exact message followed by a complete result.
+            body = re.sub(
+                r'^receive [0-9]+: ([^\n]*?)(?=test recovery_checks::lunar_ingress_window_rolls_over_before_a_new_contact \.\.\. ok$)',
+                lambda m: 'receive (interrupted)\n'
+                if 'failed to fill whole buffer'.startswith(m[1]) else m[0], body, flags=re.M)
             body = re.sub(r'^receive (?:[0-9]+: )?(?=test [\w:]+ \.\.\. (?:ok|ignored)$)',
                           'receive (interrupted)\n', body, flags=re.M)
         # The cFE library writes directly to stdout, outside libtest capture.

@@ -880,6 +880,20 @@ mod flight_checks {
             payload: b"sample",
         }
     }
+    /// A validated primary cannot be reused with a different decoded subject for full-scope signing.
+    #[test]
+    fn bind_primary_to_decoded_subject() {
+        let bundle = sample();
+        let wire = bundle.encode_with_crc32c();
+        let (primary, _, crc) = split_signable_primary(&wire).unwrap();
+        let input = |data: &Bundle<'_>| {
+            scoped_input(data, primary, crc, IntegrityScope::FULL, HEADER)
+        };
+        assert!(input(&bundle).is_ok());
+        let other = Bundle { sequence: 2, ..sample() };
+        assert_eq!(input(&other).unwrap_err(), "BIB requires deterministic primary encoding");
+    }
+
     // [T468] Enforce BIB signing preconditions and wire size limits.
     #[test]
     fn signing_prerequisites_and_size() {
