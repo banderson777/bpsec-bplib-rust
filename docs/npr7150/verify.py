@@ -81,8 +81,10 @@ def verify(args):
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tf:
         previous = tf.extractfile('docs/npr7150/complexity.csv').read().decode()
         before = list(csv.DictReader(io.StringIO(tf.extractfile('docs/npr7150/decisions.csv').read().decode())))
+        previous_priority = list(csv.DictReader(io.StringIO(
+            tf.extractfile('docs/npr7150/priority.csv').read().decode())))
         prior_tests = list(csv.DictReader(io.StringIO(tf.extractfile('docs/npr7150/tests.csv').read().decode())))
-        for tool in ('probe.sh','apps.sh','endpoint.py','window.py','qualify.sh','coverage.sh','decisions.py',
+        for tool in ('probe.sh','apps.sh','endpoint.py','window.py','gpu.sh','gpu.py','qualify.sh','coverage.sh','decisions.py',
                      'complexity/src/main.rs','complexity/src/decisions.rs','complexity/src/runtime.in'):
             require(tf.extractfile('docs/npr7150/'+tool).read()==bundle[tool],tool)
         files = {f.name for f in tf if f.isfile()}
@@ -116,7 +118,7 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 438 and len(observed) == 433 and
+    require(len(tests) == 461 and len(observed) == 456 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
@@ -126,7 +128,7 @@ def verify(args):
     inventory = {test_key(t):t['result'] for t in tests}
     require(len(traces)==len({r['id'] for r in traces})==len(tests)
             and {test_key(r):r['result'] for r in traces}==inventory
-            and len(prior_tests)==417 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
+            and len(prior_tests)==438 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
             'full trace inventory and outcome consistency')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
@@ -154,7 +156,7 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','438','5'),('test2.log','438','5'),('doc.log','3','0'),
+            [('test1.log','461','5'),('test2.log','461','5'),('doc.log','3','0'),
              ('minimal.log','42','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -221,7 +223,7 @@ def verify(args):
             list(csv.DictReader(io.StringIO(delta)))==rows('condition_delta.csv'),
             'condition movement')
     moved = rows('condition_delta.csv')
-    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==838,
+    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==775,
             'candidate baseline')
     events = csv.reader(io.StringIO(gzip.decompress(bundle['isolated.gz']).decode('ascii')))
     replay = isolate.summarize(sites,traces,events)
@@ -233,6 +235,7 @@ def verify(args):
     require(logs[1][:64]+'  sites.csv' in manifest and
             digest(device)+'  events' in manifest and
             base['lock_sha256']+'  Cargo.lock' in manifest and
+            'test qualification::gpu_configuration_boundaries ... ok' in manifest and
             'test qualification::gpu_group_rejects_unmatched_inputs ... ok' in manifest and
             'test qualification::gpu_open_stops_before_admission_on_invalid_group ... ok' in manifest,
             'CUDA run identity')
@@ -243,7 +246,7 @@ def verify(args):
     cuda_results = gpu.counters(bundle['cuda.txt'].decode())
     require(cuda_results.encode() == bundle['cuda.csv'] and
             list(csv.DictReader(io.StringIO(cuda_results)))==rows('cuda.csv'), 'CUDA execution counters')
-    priority = condition_delta.priority(moved,rows('isolated.csv'),rows('cuda_decisions.csv'))
+    priority = condition_delta.priority(moved,rows('isolated.csv'),rows('cuda_decisions.csv'),previous_priority)
     require(priority.encode()==bundle['priority.csv'] and
             list(csv.DictReader(io.StringIO(priority)))==rows('priority.csv'),
             'priority condition evidence')

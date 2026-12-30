@@ -5,15 +5,15 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 304,examples/full_endpoint.rs,73,12,2462,2469,if,x,candidate,0fcd568a5cb9bdb4677b69354b11ee415af8f784519cff3da49a26f84eaee7f2,1,0,unobserved,,
 305,examples/full_endpoint.rs,77,16,2670,2729,if,|xx,candidate,d9cc3ef0c3338e9aead127e6020c76c706786388f33eba81701bc315c87f640b,2,0,unobserved,,
 306,examples/full_endpoint.rs,85,16,2961,3043,if,||xxx,candidate,527d7c18bf7a303cd6a1817519d7d613f54a866c25e9c4c7bade87d03d450898,3,0,unobserved,,
-307,examples/full_endpoint.rs,120,8,3874,4010,if,&x||x!xx,candidate,64ba2181b4a34262b1c56a1ea97e0f6ddecb84fa221798d794b8bb968ea78321,4,0,one-sided,0---=0 1010=0,
+307,examples/full_endpoint.rs,120,8,3874,4010,if,&x||x!xx,candidate,64ba2181b4a34262b1c56a1ea97e0f6ddecb84fa221798d794b8bb968ea78321,4,3,partial,0---=0 1010=0 1011=1 11--=1,1:0---/1011 2:1010/11-- 4:1010/1011
 308,examples/full_endpoint.rs,129,20,4219,4239,guard,&x!x,candidate,c024914819d62ebb48236db36fec40491d1926d4f8293d45ac2b663ce3a68abb,2,0,one-sided,10=1,
 309,examples/full_endpoint.rs,134,20,4449,4467,guard,&xx,candidate,d5629a72d2d61413fff8574f31d55a6256afe4eed282ca90ccdcf6e6b7ec39eb,2,0,one-sided,11=1,
 310,examples/full_endpoint.rs,137,8,4566,4574,if,x,candidate,23bf0d244a4cb62c85fc3aa0e8ebf8eb7eb970522a51326adf1ac015fc738c7c,1,1,complete,0=0 1=1,1:0/1
-311,examples/full_endpoint.rs,145,20,4828,4844,guard,&xx,candidate,adc0167d7553b9df3e21b2599e178ae42443be3a5a83fa1ef6a43429c7621427,2,0,one-sided,11=1,
-312,examples/full_endpoint.rs,150,20,5045,5064,guard,&xx,candidate,f6b32c6181f4aca119bf2a76122c072d8ccce9158a91357a93e5038faa3eda5c,2,0,one-sided,11=1,
+311,examples/full_endpoint.rs,145,20,4828,4844,guard,&xx,candidate,adc0167d7553b9df3e21b2599e178ae42443be3a5a83fa1ef6a43429c7621427,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
+312,examples/full_endpoint.rs,150,20,5045,5064,guard,&xx,candidate,f6b32c6181f4aca119bf2a76122c072d8ccce9158a91357a93e5038faa3eda5c,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 313,examples/full_endpoint.rs,153,8,5169,5181,if,x,candidate,ea9d393cdf1e28b32c375805ad61ca72773ad7d86117a18ce21cf4cf0decdc60,1,1,complete,0=0 1=1,1:0/1
 314,examples/full_endpoint.rs,161,24,5456,5463,guard,!x,candidate,4527649a5ac29677560a585f863cddff59dfefcae439b2324fca673705271ab8,1,0,one-sided,0=1,
-315,examples/full_endpoint.rs,169,24,5883,5890,guard,x,candidate,8425f902b3b0be3e8e9e528485bd05cd114f96d3d7d715e49be5fa3f440e6fc2,1,0,one-sided,1=1,
+315,examples/full_endpoint.rs,169,24,5883,5890,guard,x,candidate,8425f902b3b0be3e8e9e528485bd05cd114f96d3d7d715e49be5fa3f440e6fc2,1,1,complete,0=0 1=1,1:0/1
 316,examples/full_endpoint.rs,183,22,6513,6519,if,x,candidate,f7697782237d734a515051af532e8c05dc293d765f6b4b047c9f2880314bcde3,1,0,one-sided,0=0,
 317,examples/full_endpoint.rs,188,22,6677,6682,if,x,candidate,da52e866e5c8ee1ee0923d07ea5ae479f41bbc405f521d3a3b73f3fde57716aa,1,1,complete,0=0 1=1,1:0/1
 318,examples/full_endpoint.rs,211,32,7556,7562,if,x,candidate,f7697782237d734a515051af532e8c05dc293d765f6b4b047c9f2880314bcde3,1,0,one-sided,0=0,
@@ -51,7 +51,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 350,examples/full_endpoint.rs,652,10,23336,23353,comparison,x,candidate,9a2244bfa722b9158b320b64cf6d30b80ecebd00a19897900e7293bfdb75b767,1,0,one-sided,1=1,
 351,examples/full_endpoint.rs,670,32,24128,24155,if,x,candidate,a03a29911181f84ac78c6a30299d2dd75bc87b053b26eec296969053d3d523d8,1,0,one-sided,0=0,
 352,examples/full_endpoint.rs,704,12,25119,25125,if,x,candidate,44ff7b02c80d38b26dd6aa31d9470aed81b32e10331a3c994fb1a9945fd847ba,1,1,complete,0=0 1=1,1:0/1
-353,examples/full_endpoint.rs,706,19,25191,25207,while,x,candidate,30a81e80b16aeb5fd9a50ba8870027160d96f7741039a762d869558668aef7e4,1,1,complete,0=0 1=1,1:0/1
+353,examples/full_endpoint.rs,706,19,25191,25207,while,x,candidate,30a81e80b16aeb5fd9a50ba8870027160d96f7741039a762d869558668aef7e4,1,0,one-sided,1=1,
 354,examples/full_endpoint.rs,709,31,25342,25384,guard,x,candidate,4e5326042455aa14bd77e9891b40d0fdd650dee160de3ceca406f21b8546f451,1,0,one-sided,1=1,
 355,examples/full_endpoint.rs,716,20,25678,25694,if,x,candidate,e63d31ecc99aabae0eb796b98385e81570d8daff280cadeab3d51a3d57f6c105,1,0,one-sided,0=0,
 356,examples/full_endpoint.rs,724,28,25917,25924,if,x,candidate,8425f902b3b0be3e8e9e528485bd05cd114f96d3d7d715e49be5fa3f440e6fc2,1,1,complete,0=0 1=1,1:0/1

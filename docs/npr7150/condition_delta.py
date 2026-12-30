@@ -47,12 +47,16 @@ def compare(before, after):
     return out.getvalue()
 
 
-PRIORITY = {'examples/cfs_bpnode_app.rs':64, 'examples/support/secure_epp.rs':36,
-            'src/ltp.rs':24, 'examples/full_endpoint.rs':44}
+PRIORITY = {'examples/cfs_bpnode_app.rs':36, 'examples/support/secure_epp.rs':27,
+            'src/ltp.rs':10, 'examples/full_endpoint.rs':18}
 
 
-def priority(delta, isolated, cuda):
+def priority(delta, isolated, cuda, previous):
     """Freeze the original four backlogs and link individually observed pairs."""
+    remaining = {(r['site'],r['operand']) for r in previous
+                 if r['change']=='open' and not r['gpu_build_pair']}
+    if len(remaining) != sum(PRIORITY.values()):
+        raise ValueError('prior unresolved inventory')
     device = {(r['id'], str(i)): pair for r in cuda for i, pair in pairs(r).items()}
     by_operand = {}
     for procedure in isolated:
@@ -63,7 +67,8 @@ def priority(delta, isolated, cuda):
     fields = 'file line column site operand change current_pair current_status'.split()
     writer.writerow(fields + ['isolated_pairs', 'gpu_build_pair'])
     for path, count in PRIORITY.items():
-        gaps = [r for r in delta if r['file'] == path and not r['previous_pair']]
+        gaps = [r for r in delta if r['file'] == path and not r['previous_pair']
+                and (r['site'],r['operand']) in remaining]
         if len(gaps) != count:
             raise ValueError('changed priority inventory for ' + path)
         for r in gaps:

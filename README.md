@@ -28,10 +28,10 @@ The [decision summary](docs/npr7150/decision_summary.csv) shows independent
 effects and unresolved conditions by source file. The [site ledger](docs/npr7150/decisions.csv)
 records evaluated paths, including skipped operands. The [trace index](docs/npr7150/traces.csv)
 links each test to its result, source and proposed engineering objective.
-Review [the 168 original priority gaps](docs/npr7150/priority.csv),
+Review [the 91 priority gaps](docs/npr7150/priority.csv),
 [all condition gains and losses](docs/npr7150/condition_delta.csv) and
-[the individual replays](docs/npr7150/isolated.csv) for the 21 newest host tests and repeated shutdown trials.
-The [WSL build](docs/npr7150/cuda_host.txt) ran two GPU-only tests
+[the individual replays](docs/npr7150/isolated.csv) for the 23 newest host tests and repeated listener and signed response shutdown trials.
+The [WSL build](docs/npr7150/cuda_host.txt) ran one shared configuration test, two GPU-only tests
 and [five endpoint scenarios](docs/npr7150/cuda.csv).
 The Class A/B views are engineering review aids. Mission approval remains open.
 

@@ -73,6 +73,20 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 condition_delta.compare([site],[mutant])
 
+    def test_priority_keeps_feature_builds_separate(self):
+        previous = [dict(site=str(i), operand='1', change='open', gpu_build_pair='')
+                    for i in range(3)]
+        previous[0]['change'] = 'gained'
+        previous[1]['gpu_build_pair'] = '0/1'
+        delta = [dict(r, file='example', line='10', column='2', previous_pair='',
+                      current_pair='', current_status='one-sided') for r in previous]
+        cuda = [dict(id='2', conditions='1', demonstrated='1', witnesses='1:0/1')]
+        with patch.object(condition_delta, 'PRIORITY', {'example': 1}):
+            table = condition_delta.priority(delta, [], cuda, previous)
+            self.assertEqual(table.splitlines()[1:], ['example,10,2,2,1,open,,one-sided,,0/1'])
+            with self.assertRaisesRegex(ValueError,'prior unresolved inventory'):
+                condition_delta.priority(delta, [], cuda, previous[:2])
+
     def test_no_credit_for_missing_replay(self):
         with self.assertRaisesRegex(ValueError,'isolated case inventory'):
             isolate.summarize([],verify.rows('traces.csv'),[])
@@ -84,11 +98,22 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'listener shutdown'):
             isolate.summarize(sites,traces,observations)
 
+    def test_response_worker_requires_both_generations(self):
+        traces = verify.rows('traces.csv')
+        observations = [(key,'251','1','1') for key,_,_ in isolate.cases(traces)
+                        for _ in range(4)]
+        observations.extend([('T450','932','1','0'),('T450','932','2','1')])
+        with self.assertRaisesRegex(ValueError, 'signed response shutdown'):
+            isolate.summarize(verify.rows('decisions.csv'),traces,observations)
+
     def test_window_requires_both_outcomes(self):
         sites = verify.rows('decisions.csv')
         traces = verify.rows('traces.csv')
         observations = [(key, '251', '1', '1') for key,_,_ in isolate.cases(traces)
                         for _ in range(4)]
+        for key,_,name in isolate.cases(traces):
+            if name.endswith('::idle_response_worker_stops_with_queue_connected'):
+                observations.extend([(key,'932','1','0')]*2+[(key,'932','2','1')]*2)
         observations.append(('WINDOW-1', '353', '2', '1'))
         with self.assertRaisesRegex(ValueError,'receive window boundary'):
             isolate.summarize(sites,traces,observations)

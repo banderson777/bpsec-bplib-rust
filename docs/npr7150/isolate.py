@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in [394,*range(417,438)]]
+    ids = [f'T{i}' for i in [394,*range(438,461)]]
     items = {r['id']:r for r in traces}
     selected = [(key,items[key]['target'],items[key]['name']) for key in ids]
     stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
@@ -24,6 +24,8 @@ def cases(traces):
     for key in ('T384','T411'):
         selected.extend((key if i == 1 else f'{key}-{i}', items[key]['target'],
                          items[key]['name']) for i in range(1,6))
+    worker, = [row for row in selected if row[2].endswith('::idle_response_worker_stops_with_queue_connected')]
+    selected.extend((f'REPLY-{i}',*worker[1:]) for i in range(2,11))
     return selected + [(f'STOP-{i}',*stop[1:]) for i in range(2,11)] + [
         *[(f'WINDOW-{i}','full_endpoint','sixteen queued transfers and EOF') for i in range(1,4)],
         ('ENDPOINT','full_endpoint','serial + pipeline + pq-restart + ack-reset')]
@@ -34,6 +36,8 @@ def summarize(sites, traces, events):
     counts = {}
     seen = {}
     exits = {}
+    replies = {}
+    entered = {}
     for key, index, bits, outcome in events:
         i, bits = int(index), int(bits)
         check(0 <= i < len(sites) and bits >= 0, 'unknown isolated observation')
@@ -44,6 +48,10 @@ def summarize(sites, traces, events):
         check(evaluate(shape,v)==int(outcome), 'isolated result')
         if i == 251 and v == '0' and outcome == '1':
             exits[key] = exits.get(key,0) + 1
+        if i == 932 and v == '1' and outcome == '1':
+            entered[key] = entered.get(key,0)+1
+        if i == 932 and v == '0' and outcome == '0':
+            replies[key] = replies.get(key,0)+1
         seen.setdefault(key,{}).setdefault(i,set()).add(v)
         counts[key] = counts.get(key,0)+1
     out = io.StringIO()
@@ -60,6 +68,11 @@ def summarize(sites, traces, events):
         candidate = [i for i in sorted(seen[key]) if sites[i]['scope']=='candidate']
         pairs = [f'{i}.{j+1}' for i in candidate
                  for j in sorted(witnesses(sites[i]['shape'],seen[key][i]))]
+        if name.endswith('::idle_response_worker_stops_with_queue_connected'):
+            check(sites[932]['file']=='examples/support/secure_epp.rs' and
+                  sites[932]['line']=='1625' and sites[932]['shape']=='x' and
+                  entered.get(key,0) >= 2 and replies.get(key,0) >= 2 and '932.1' in pairs,
+                  'missing signed response shutdown')
         if key.startswith('WINDOW-'):
             check(sites[353]['file'] == 'examples/full_endpoint.rs' and
                   sites[353]['line'] == '706' and '353.1' in pairs,
@@ -119,9 +132,9 @@ def run(out, folder='isolated'):
                 writer.writerow([key,*event])
             print('passed',key,flush=True)
     data = output.getvalue()
+    (work/'isolated.gz').write_bytes(gzip.compress(data.encode('ascii'),mtime=0))
     result = summarize(sites,traces,csv.reader(io.StringIO(data)))
     (work/'isolated.csv').write_text(result)
-    (work/'isolated.gz').write_bytes(gzip.compress(data.encode('ascii'),mtime=0))
 
 
 if __name__ == '__main__':
