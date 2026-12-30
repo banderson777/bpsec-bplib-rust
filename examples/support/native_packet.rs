@@ -566,3 +566,117 @@ mod dispatch_checks {
         );
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn stop_during_ltp_checkpoint_retains_source() {
+        crate::assurance::cases(
+            "native_packet::resilience_checks::stop_during_ltp_checkpoint_retains_source",
+            &[("stop", "")],
+            |_| {
+                let dst = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                dst.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let std::net::SocketAddr::V4(peer) = dst.local_addr().unwrap() else {
+                    unreachable!()
+                };
+                let mut workers = Workers::default();
+                let store = Store::open("rust-bpnode.db".as_ref()).unwrap();
+                let msg = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(20, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"checkpoint",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &msg).unwrap();
+                let original = store.oldest().unwrap().unwrap();
+                RustBpNode_SetContacts(1);
+                sender(
+                    &mut workers,
+                    store,
+                    peer,
+                    Some(10),
+                    false,
+                    None,
+                    Duration::from_millis(2),
+                )
+                .unwrap();
+                assert!(dst.recv(&mut [0; 2048]).unwrap() > 0);
+                drop(workers);
+                let reopened = Store::open("rust-bpnode.db".as_ref()).unwrap();
+                assert_eq!(reopened.oldest().unwrap().unwrap(), original);
+            },
+        );
+    }
+    #[test]
+    fn paced_and_automatic_induct_recover_after_bad_datagram() {
+        use std::{fs, net::UdpSocket, path::Path, process::Command};
+        if std::env::var_os("DTN_INDUCT_CHILD").is_none() {
+            for mode in ["paced", "automatic"] {
+                let root = std::env::temp_dir()
+                    .join(format!("induct-retry-{}-{mode}", std::process::id()));
+                fs::create_dir(&root).unwrap();
+                let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+                let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.current_dir(&root).args(["--exact","native_packet::resilience_checks::paced_and_automatic_induct_recover_after_bad_datagram","--nocapture"]).env("DTN_INDUCT_CHILD",mode)
+.env("RUST_BPNODE_LISTEN",local.local_addr().unwrap().to_string())
+.env("RUST_BPNODE_PEER",peer.local_addr().unwrap().to_string())
+.env_remove("BPNODE_WORKER_SLEEP_MS");
+                if mode == "paced" {
+                    cmd.env("BPNODE_WORKER_SLEEP_MS", "2");
+                }
+                drop((local, peer));
+                let out = cmd.output().unwrap();
+                fs::remove_dir_all(root).unwrap();
+                let log = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success() && log.contains("BPNode packet receive:"),
+                    "{mode} {log}"
+                );
+            }
+            return;
+        }
+        let addr = |k| std::env::var(k).unwrap().parse::<SocketAddrV4>().unwrap();
+        let local = addr("RUST_BPNODE_LISTEN");
+        let peer = addr("RUST_BPNODE_PEER");
+        let sender = epp::Channel::open(peer, local).unwrap();
+        RustBpNode_SetContacts(1);
+        let worker = receiver(local, None, true, Duration::from_millis(2)).unwrap();
+        sender.send(&[0xff]).unwrap();
+        let wire = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 2,
+            lifetime_ms: 60000,
+            payload: b"recovered",
+        }
+        .encode_with_crc32c();
+        sender.send(&wire).unwrap();
+        let store = Store::open(Path::new(INBOX)).unwrap();
+        let start = Instant::now();
+        while store.oldest().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(4));
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(worker);
+        assert_eq!(store.pending_sequences(0, 4).unwrap().len(), 1);
+        assert_eq!(&store.oldest().unwrap().unwrap()[16..], wire);
+    }
+}

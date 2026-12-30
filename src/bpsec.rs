@@ -2438,3 +2438,38 @@ mod recovery_checks {
         );
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn local_age_rejects_residual_custody_metadata() {
+        let bundle = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 0,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"relay",
+        };
+        let mut wire = bundle.encode_with_custody(1, 2, Ipn(20, 0));
+        let offset = 1 + parse(&wire).unwrap().primary.len();
+        wire.splice(offset..offset, [0x85, 7, 3, 0, 0, 0x41, 13]);
+        assert_eq!(bundle_age_ms(&wire), Ok(Some(13)));
+        assert_eq!(
+            delivery_age(&wire).err(),
+            Some("security or custody block requires the protected profile")
+        );
+    }
+}

@@ -427,3 +427,35 @@ mod dispatch_checks {
         }
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn relay_requires_an_outbound_contact() {
+        let start = Instant::now();
+        let e = {
+            let port = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            verify(port - 3)
+                .unwrap_err()
+                .downcast::<io::Error>()
+                .unwrap()
+        };
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        assert!(start.elapsed() >= Duration::from_secs(12));
+    }
+}

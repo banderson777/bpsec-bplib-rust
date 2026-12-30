@@ -1024,3 +1024,228 @@ mod recovery_checks {
         );
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn capacity_release_resumes_the_same_frame() {
+        crate::assurance::cases(
+            "egress::resilience_checks::capacity_release_resumes_the_same_frame",
+            &[
+                ("handoff", "MEMORY_BYTES=65536"),
+                ("stream", "MEMORY_BYTES=65536"),
+            ],
+            |mode| {
+                let budget = bpsec_bplib_rust::memory::Budget::node().unwrap();
+                let mut workers = Workers::default();
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let peer = listener.local_addr().unwrap();
+                let mut payload = [0u8; 2048];
+                payload[0] = 42;
+                let wire = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: &payload,
+                }
+                .encode_with_crc32c();
+                let stream = mode == "stream";
+                let input = Store::open(if stream {
+                    OUTBOX.as_ref()
+                } else {
+                    INBOX.as_ref()
+                })
+                .unwrap();
+                store_incoming_wire(&input, &wire).unwrap();
+                let frame = input.oldest().unwrap().unwrap();
+                let pacing = Duration::from_millis(2);
+                let lease = budget.reserve(14336).unwrap();
+                let reserve = budget.reserve(2048).unwrap();
+                RustBpNode_SetContacts(1);
+                if stream {
+                    assert!(start_stream(
+                        &mut workers,
+                        Store::open(OUTBOX.as_ref()).unwrap(),
+                        peer,
+                        pacing,
+                        None
+                    ));
+                } else {
+                    input.stage_transit_handoff(&frame).unwrap();
+                    assert!(start_handoff(&mut workers, pacing, None));
+                }
+                let until = Instant::now() + Duration::from_secs(6);
+                let tick = || {
+                    assert!(Instant::now() < until, "{mode} {:?}", budget.usage());
+                    std::thread::sleep(Duration::from_millis(1));
+                };
+                while budget.usage().waits == 0 {
+                    tick();
+                }
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                drop((lease, reserve));
+                if stream {
+                    let mut socket = loop {
+                        match listener.accept() {
+                            Ok((s, _)) => break s,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => tick(),
+                            Err(e) => panic!("{e}"),
+                        }
+                    };
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut bytes = vec![0; 4 + frame.len()];
+                    std::io::Read::read_exact(&mut socket, &mut bytes).unwrap();
+                    assert_eq!(&bytes[4..], frame);
+                    std::io::Write::write_all(
+                        &mut socket,
+                        &[&20u32.to_be_bytes()[..], b"ACK1", &frame[..16]].concat(),
+                    )
+                    .unwrap();
+                    while input.is_pending(&frame).unwrap() {
+                        tick();
+                    }
+                } else {
+                    let out = Store::open(OUTBOX.as_ref()).unwrap();
+                    while out.oldest().unwrap().is_none() {
+                        tick();
+                    }
+                    assert_eq!(out.oldest().unwrap().unwrap(), frame);
+                }
+                drop(workers);
+                assert_eq!(budget.usage().current, 0);
+            },
+        );
+    }
+    #[test]
+    fn rolling_graph_delivers_and_releases_the_admitted_frame() {
+        use bpsec_bplib_rust::{
+            connection::DeadlineStream,
+            tcpcl::{handshake, receive_bundle, SessionInit},
+        };
+        use std::thread;
+        crate::assurance::cases(
+            "egress::resilience_checks::rolling_graph_delivers_and_releases_the_admitted_frame",
+            &[(
+                "graph",
+                "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:10.0 TCPCL_CUSTODY_WINDOW=4",
+            )],
+            |_| {
+                let mut workers = Workers::default();
+                assert_eq!(redial(false), Some(Duration::ZERO));
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let peer = listener.local_addr().unwrap();
+                let routes = format!(
+                    "cgr 10\nlink 10 20 0 9999999999999 1000000 1\nipn:20.0 {peer} send 20"
+                );
+                std::fs::write("routes", routes).unwrap();
+                native_routes::load().unwrap();
+                let store = Store::open(OUTBOX.as_ref()).unwrap();
+                let msg = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(20, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"work",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &msg).unwrap();
+                let saved = store.oldest().unwrap().unwrap();
+                RustBpNode_SetContacts(1);
+                let plan = Plan::load(
+                    peer,
+                    Duration::from_millis(2),
+                    false,
+                    None,
+                    native_routes::active(),
+                )
+                .unwrap();
+                assert!(plan.start(&mut workers));
+                events::SEND.notify();
+                let deadline = Instant::now() + Duration::from_secs(4);
+                let mut contact = loop {
+                    if let Ok((socket, _)) = listener.accept() {
+                        break socket;
+                    }
+                    assert!(Instant::now() < deadline, "no graph connection");
+                    thread::sleep(Duration::from_millis(5));
+                };
+                let local = SessionInit {
+                    node_id: "ipn:20.0".into(),
+                    keepalive_seconds: 0,
+                    segment_mru: 4096,
+                    transfer_mru: 17000,
+                };
+                let mut stream = DeadlineStream::new(&mut contact, Duration::from_secs(4)).unwrap();
+                assert_eq!(
+                    handshake(&mut stream, false, &local).unwrap().node_id,
+                    "ipn:10.0"
+                );
+                let (_, wire) = receive_bundle(&mut stream, &local, 17000).unwrap();
+                assert_eq!(wire, &saved[16..]);
+                while store.is_pending(&saved).unwrap() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                RustBpNode_SetContacts(0);
+                drop(workers);
+                assert!(store.oldest().unwrap().is_none());
+            },
+        );
+    }
+    #[test]
+    fn explicitly_paced_ltp_relay_stops_cleanly() {
+        use std::{fs, process::Command};
+        if std::env::var_os("DTN_PACED_RELAY").is_some() {
+            let mut workers = Workers::default();
+            assert!(start_handoff(&mut workers, Duration::from_millis(2), None));
+            events::HANDOFF.notify();
+            drop(workers);
+            let queue = Store::open(OUTBOX.as_ref()).unwrap();
+            assert!(queue.oldest().unwrap().is_none());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("paced-handoff-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .current_dir(&root)
+            .args([
+                "--exact",
+                "egress::resilience_checks::explicitly_paced_ltp_relay_stops_cleanly",
+                "--nocapture",
+            ])
+            .env("DTN_PACED_RELAY", "1")
+            .env("RUST_BPNODE_LTP_ROLE", "relay")
+            .env("BPNODE_WORKER_SLEEP_MS", "2")
+            .output()
+            .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(
+            result.status.success()
+                && String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

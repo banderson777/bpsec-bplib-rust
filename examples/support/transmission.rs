@@ -1022,3 +1022,194 @@ mod mission_checks {
         );
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn interrupted_offers_and_first_write_checks() {
+        crate::assurance::cases(
+            "transmission::resilience_checks::interrupted_offers_and_first_write_checks",
+            &[
+                ("age", ""),
+                ("busy", ""),
+                ("reverse", ""),
+                ("eof", ""),
+                ("reset", ""),
+                ("wrong-lane", "ROUTING_TABLE=routes"),
+                ("right-lane", "ROUTING_TABLE=routes"),
+            ],
+            |mode| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let mut tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let probe = tcp.try_clone().unwrap();
+                let (mut peer, _) = listener.accept().unwrap();
+                let timeout = Duration::from_secs(10);
+                let end = Instant::now() + timeout;
+                let exchange = Mutex::new(end);
+                let rolling = RollingWindow::parse(Some(4), Some(5000), Default::default())
+                    .unwrap()
+                    .unwrap();
+                let store = Store::open("queue.db".as_ref()).unwrap();
+                let init = |node_id: &str| SessionInit {
+                    node_id: node_id.into(),
+                    segment_mru: 4096,
+                    transfer_mru: 4096,
+                    keepalive_seconds: 0,
+                };
+                let mut c = Contact {
+                    store: &store,
+                    session: Session::Plain(DeadlineStream::new(&mut tcp, timeout).unwrap()),
+                    local: init("ipn:10.0"),
+                    peer: init("ipn:20.0"),
+                    duplex: DuplexInbox::default(),
+                    id: 0,
+                    contact: 1,
+                    key: None,
+                    end,
+                    timeout,
+                    exchange: &exchange,
+                    probe: Some(&probe),
+                    rolling: Some(&rolling),
+                    burst: 4,
+                    report_node: None,
+                    source_batch: None,
+                    relay_node: None,
+                    alternate: None,
+                    feedback: Feedback::default(),
+                    offered: vec![],
+                    claims: vec![],
+                    writer_retries: 0,
+                };
+                let now = now_ms().unwrap();
+                let sample = |n| {
+                    incoming_frame(
+                        &Bundle {
+                            source: Ipn(10, 1),
+                            destination: Ipn(50, 1),
+                            report_to: Some(Ipn(10, 0)),
+                            creation_time_ms: now,
+                            sequence: n,
+                            lifetime_ms: 60000,
+                            payload: b"science",
+                        }
+                        .encode_with_custody(1, n, Ipn(10, 0)),
+                    )
+                };
+                let frame = sample(1);
+                store.accept(&frame).unwrap();
+                let image = egress_image(&store, &frame, now, None).unwrap();
+                RustBpNode_SetContacts(3);
+                match mode {
+                    "age" => {
+                        let data = Bundle {
+                            source: Ipn(10, 1),
+                            destination: Ipn(50, 1),
+                            report_to: Some(Ipn(0, 0)),
+                            creation_time_ms: 0,
+                            sequence: 2,
+                            lifetime_ms: 60000,
+                            payload: b"clockless",
+                        };
+                        let mut plain = data.encode_with_custody_crc32c(
+                            bpsec_bplib_rust::custody::CustodyTransfer {
+                                admin: Ipn(10, 0),
+                                sequence_id: 1,
+                                sequence_number: 2,
+                            },
+                        );
+                        let index = plain.windows(3).position(|w| w == [0x86, 13, 2]).unwrap();
+                        plain.splice(index..index, [0x85, 7, 3, 0, 0, 0x41, 13]);
+                        let aged = incoming_frame(&plain);
+                        store.accept(&aged).unwrap();
+                        let built = egress_image(&store, &aged, now + 100, None).unwrap();
+                        assert!(matches!(built.subject, std::borrow::Cow::Owned(_)));
+                        assert!(built.custody.is_some());
+                        RustBpNode_SetContacts(0);
+                        assert!(matches!(c.transmit(&aged), Ok(Step::Drain)));
+                        assert!(store.is_pending(&aged).unwrap());
+                        assert!(c.feedback.outstanding.is_empty());
+                    }
+                    "busy" => {
+                        let writer = rusqlite::Connection::open("queue.db").unwrap();
+                        let other = sample(2);
+                        store.accept(&other).unwrap();
+                        let second = egress_image(&store, &other, now, None).unwrap();
+                        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        assert_eq!(
+                            c.arm(&frame, &image, now, None).err().unwrap().kind(),
+                            io::ErrorKind::WouldBlock
+                        );
+                        assert!(c.feedback.outstanding.is_empty());
+                        writer.execute_batch("ROLLBACK").unwrap();
+                        assert!(c.arm(&frame, &image, now, None).unwrap().is_none());
+                        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        assert!(matches!(
+                            c.arm(&other, &second, now, None),
+                            Ok(Some(Step::Drain))
+                        ));
+                        writer.execute_batch("ROLLBACK").unwrap();
+                        let bad = EgressImage {
+                            subject: std::borrow::Cow::Borrowed(&[0]),
+                            ..second
+                        };
+                        assert_ne!(
+                            c.arm(&other, &bad, now, None).err().unwrap().kind(),
+                            io::ErrorKind::WouldBlock
+                        );
+                        assert_eq!(c.feedback.outstanding.len(), 1);
+                        assert!(store.is_pending(&other).unwrap());
+                    }
+                    "reverse" => {
+                        std::io::Write::write_all(&mut peer, &[0xff]).unwrap();
+                        peer.shutdown(std::net::Shutdown::Write).unwrap();
+                        assert!(c.busy(&frame, true).is_err());
+                        assert_eq!(c.writer_retries, 0);
+                    }
+                    "eof" | "reset" => {
+                        if mode == "reset" {
+                            socket2::SockRef::from(&peer)
+                                .set_linger(Some(Duration::ZERO))
+                                .unwrap();
+                        }
+                        drop(peer);
+                        let result = c.poll(true, &mut (Instant::now() + timeout));
+                        if mode == "eof" {
+                            assert!(matches!(result, Ok(false)));
+                        } else {
+                            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+                        }
+                    }
+                    _ => {
+                        std::fs::write("routes", "ipn:20.0 127.0.0.1:39001 transit 50").unwrap();
+                        native_routes::load().unwrap();
+                        if mode == "wrong-lane" {
+                            c.contact = 2;
+                        } else {
+                            peer.shutdown(std::net::Shutdown::Write).unwrap();
+                        }
+                        assert!(c.send_wire(&frame, &image.subject).is_err());
+                        peer.set_nonblocking(true).unwrap();
+                        let read = peer.peek(&mut [0]);
+                        if mode == "wrong-lane" {
+                            assert_eq!(read.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                        } else {
+                            assert_eq!(read.unwrap(), 1);
+                        }
+                    }
+                }
+                assert!(store.is_pending(&frame).unwrap());
+            },
+        );
+    }
+}

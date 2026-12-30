@@ -372,3 +372,69 @@ assert!(start.elapsed()<Duration::from_secs(3));
 });
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn listener_hangup_and_poll_resource_failure() {
+        crate::assurance::cases(
+            "events::resilience_checks::listener_hangup_and_poll_resource_failure",
+            &[("poll", "")],
+            |_| {
+                use std::net::{SocketAddr, TcpListener, UdpSocket};
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let (_tx, rx) = std::os::unix::net::UnixStream::pair().unwrap();
+                socket2::SockRef::from(&listener)
+                    .shutdown(std::net::Shutdown::Both)
+                    .unwrap();
+                assert!(!readable(&listener, &rx));
+                let reserve = || match UdpSocket::bind("127.0.0.1:0")
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                {
+                    SocketAddr::V4(addr) => addr,
+                    _ => unreachable!(),
+                };
+                let channel = bpsec_bplib_rust::epp::Channel::open(reserve(), reserve()).unwrap();
+                // Linux rejects a two-entry poll above the process's soft descriptor limit.
+                // Only this single-test subprocess changes the limit. Keep one descriptor
+                // available for the evidence logger and restore stdin before asserting.
+                let mut old = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                // SAFETY: live rlimit structures, stdin unused in the child, dup owns
+                // its copy until close. No listener or channel descriptor is replaced.
+                let (ready, error) = unsafe {
+                    assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut old), 0);
+                    let saved = libc::dup(0);
+                    assert!(saved > 0);
+                    let limit = libc::rlimit { rlim_cur: 1, ..old };
+                    assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+                    assert_eq!(libc::close(0), 0);
+                    let ready = readable(&listener, &rx);
+                    let error = channel.wait_readable(Duration::ZERO);
+                    assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &old), 0);
+                    assert_eq!(libc::dup2(saved, 0), 0);
+                    assert_eq!(libc::close(saved), 0);
+                    (ready, error)
+                };
+                assert!(!ready);
+                assert_eq!(error.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+                assert!(!channel.wait_readable(Duration::ZERO).unwrap());
+            },
+        );
+    }
+}

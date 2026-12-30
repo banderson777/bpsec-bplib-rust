@@ -805,3 +805,37 @@ mod flight_checks {
         assert!(aggregate(&build(&payload).encode_admin()).is_err());
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn clockless_signal_age_accepts_unchecksummed_block_only_with_exact_data() {
+        let mut wire = Bundle {
+            source: Ipn(50, 0),
+            destination: Ipn(40, 0),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: 0,
+            sequence: 3,
+            lifetime_ms: 60000,
+            payload: &[0x82, 13, 0xa1, 1, 0x81, 0x83, 7, 1, 0x81, 1],
+        }
+        .encode_admin();
+        let at = crate::bib::split_signable_primary(&wire).unwrap().0.len();
+        wire.splice(at..at, [0x85, 7, 2, 0, 0, 0x41, 13]);
+        assert_eq!(clockless_ccs_age(&wire), Ok(13));
+        assert!(decode_ccs_bundle(&wire, Ipn(50, 0), Ipn(40, 0)).unwrap()[0].accepted);
+        wire.splice(at + 5..at + 7, [0x42, 13, 0]);
+        assert!(clockless_ccs_age(&wire).is_err());
+    }
+}

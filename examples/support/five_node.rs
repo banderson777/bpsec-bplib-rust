@@ -737,3 +737,45 @@ mod recovery_checks {
         });
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn source_stops_when_protected_outbox_cannot_be_created() {
+        let root = std::env::temp_dir().join(format!("outbox-failure-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let key = root.join("source.key");
+        fs::write(&key, [7; 32]).unwrap();
+        // The short ADU and key remain readable. Only protected-outbox crosses PATH_MAX.
+        let mut dir = root.canonicalize().unwrap();
+        while dir.as_os_str().len() < 4082 {
+            let n = (4082 - dir.as_os_str().len() - 1).min(200);
+            if n == 0 {
+                break;
+            }
+            dir.push("d".repeat(n));
+        }
+        let input = dir.join("i");
+        fs::create_dir_all(&input).unwrap();
+        fs::write(input.join("a.adu"), b"payload").unwrap();
+        let err = send_run(&input, &key, 0).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<io::Error>().unwrap().raw_os_error(),
+            Some(libc::ENAMETOOLONG)
+        );
+        assert_eq!(fs::read(input.join("a.adu")).unwrap(), b"payload");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

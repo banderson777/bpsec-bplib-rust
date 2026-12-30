@@ -113,6 +113,7 @@ fn accelerator_batch_limits_preserve_scalar_results() {
     let data = vec![0; 10 * 1024 * 1024 + 1];
     let small = b"x".as_slice();
     for inputs in [
+        vec![],
         vec![small; 17],
         vec![data.as_slice()],
         vec![&data[..9 * 1024 * 1024]; 4],

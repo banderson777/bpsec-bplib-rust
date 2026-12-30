@@ -572,3 +572,78 @@ mod dispatch_checks {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn racing_archive_creation_and_publication_failure() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("archive-resilience-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dangling = root.join("broken");
+        symlink("missing", &dangling).unwrap();
+        assert_eq!(
+            create_archive_directory(&dangling).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let blocked = root.join("readonly");
+        fs::create_dir(&blocked).unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+        let res = create_archive_directory(&blocked.join("reports"));
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        // A privileged runner can override discretionary access controls.
+        if let Err(e) = res {
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        }
+        let mut path = root.canonicalize().unwrap();
+        for _ in 0..24 {
+            path.push("level");
+        }
+        let barrier = std::sync::Barrier::new(6);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    barrier.wait();
+                    create_archive_directory(&path).unwrap();
+                });
+            }
+        });
+        assert!(path.is_dir());
+        // Linux allows the staging name but rejects the longer content-addressed name.
+        while path.as_os_str().len() < 4032 {
+            let n = (4032 - path.as_os_str().len() - 1).min(200);
+            if n == 0 {
+                break;
+            }
+            path.push("r".repeat(n));
+        }
+        let archive = ReportArchive::open(&path, Ipn(50, 0)).unwrap();
+        let wire = crate::bundle::Bundle {
+            source: Ipn(40, 0),
+            report_to: Some(Ipn(40, 0)),
+            destination: Ipn(50, 0),
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 600000,
+            payload: &[0x82, 3, 0x80],
+        }
+        .encode_admin();
+        assert_eq!(
+            archive.save(&wire).unwrap_err().raw_os_error(),
+            Some(libc::ENAMETOOLONG)
+        );
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -127,3 +127,25 @@ mod dispatch_checks {
         }
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn stcp_peer_expires_without_a_source() {
+        let start = Instant::now();
+        let e = accept_peer().unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+        assert!(start.elapsed() >= Duration::from_secs(10));
+    }
+}

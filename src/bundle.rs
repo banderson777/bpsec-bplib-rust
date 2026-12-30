@@ -1100,3 +1100,34 @@ mod dispatch_checks {
         }
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::*;
+    #[test]
+    fn extension_boundary_and_reserved_types() {
+        let parse = |bytes: &'static [u8]| skip_extensions(bytes, false, false, &mut None);
+        assert_eq!(parse(&[]), Ok(&[][..]));
+        assert_eq!(parse(&[0xff]), Ok(&[0xff][..]));
+        assert_eq!(parse(&[0x86, 1]), Ok(&[0x86, 1][..]));
+        assert_eq!(
+            parse(&[0x85, 0, 2]),
+            Err("invalid extension block type or number")
+        );
+        assert_eq!(
+            parse(&[0x85, 7, 1]),
+            Err("invalid extension block type or number")
+        );
+        assert!(parse(&[0x85, 7, 2]).is_err());
+    }
+}

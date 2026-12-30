@@ -2025,3 +2025,116 @@ mod recovery_checks {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+// Supplemental resilience qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod resilience_checks {
+    use super::dispatch_checks::{contact, fixture, peer};
+    use super::*;
+    use std::{fs, thread};
+
+    #[test]
+    fn invalid_downstream_scope_is_not_retried() {
+        // A link-local IPv6 address without an interface is rejected locally by Linux.
+        let bad = "[fe80::1]:4556".parse().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let check = |e: Box<dyn std::error::Error>| {
+            let code = e
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .raw_os_error()
+                .unwrap();
+            assert!(
+                matches!(
+                    code,
+                    libc::EINVAL | libc::EAFNOSUPPORT | libc::ENETUNREACH | libc::EADDRNOTAVAIL
+                ),
+                "{e}"
+            );
+        };
+        check(DownstreamContact::connect(bad, &peer(30)).err().unwrap());
+        check(
+            run_contacts(
+                None,
+                &l,
+                (bad, 40),
+                1,
+                ContactPolicy {
+                    gate: None,
+                    report_policy: None,
+                    routes: &ReportRoutes::default(),
+                    data_routes: None,
+                },
+            )
+            .unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn missing_route_and_closed_gate_preserve_pending_custody() {
+        let root = std::env::temp_dir().join(format!("dtn-expiry-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("store");
+        let routes = root.join("routes");
+        fs::write(&routes, "").unwrap();
+        let store = RelayStore::open(&path).unwrap();
+        let wire = fixture(20, 1);
+        let first = store
+            .accept(
+                &wire,
+                CustodyTransfer {
+                    sequence_id: 30,
+                    sequence_number: 0,
+                    admin: NODE,
+                },
+            )
+            .unwrap();
+        let a = TcpListener::bind("127.0.0.1:0").unwrap();
+        let b = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dst = b.local_addr().unwrap();
+        thread::scope(|scope| {
+            let gate = scope.spawn(|| wait_gate(&root.join("gate")));
+            let run = scope.spawn(|| {
+                run_contacts(
+                    Some(&store),
+                    &a,
+                    (dst, 40),
+                    1,
+                    ContactPolicy {
+                        gate: None,
+                        report_policy: None,
+                        routes: &ReportRoutes::default(),
+                        data_routes: Some(&routes),
+                    },
+                )
+                .map_err(|e| e.to_string())
+            });
+            let (mut down, _) = b.accept().unwrap();
+            contact(&mut down, false, 40);
+            let mut up = TcpStream::connect(a.local_addr().unwrap()).unwrap();
+            contact(&mut up, true, 20);
+            assert_eq!(
+                run.join().unwrap().unwrap_err(),
+                "data route wait expired with custody pending"
+            );
+            assert_eq!(
+                gate.join().unwrap().unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+        });
+        drop(store);
+        let recovered = RelayStore::open(&path).unwrap();
+        assert_eq!(recovered.pending().unwrap(), vec![first]);
+        assert!(recovered.accepted().unwrap().is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
