@@ -1,4 +1,6 @@
 commit,author_date,subject
+289a3ad3423c99f2b6127a7e7a370ed2758ff365,2026-12-30T07:57:49-05:00,"Test OS errors, worker stop ordering, exceptional custody and GPU endpoint boundaries"
+cc2b75b646316a794b0c81802f7888c03807a015,2026-12-29T18:35:21-05:00,"Publish AlmaLinux decision evidence, 280-condition ledger and repeatable shutdown and window checks"
 7167254ff002e9fffe595b1465cad09b06b52f65,2026-12-29T18:26:53-05:00,Read pending CLI frames in one snapshot during concurrent custody drain
 4479c9d83457b573ec60b7f42e75907ef2d3824f,2026-12-29T18:23:50-05:00,"Exercise deterministic listener shutdown, LTP recovery and signed custody and STCP restart boundaries"
 ed629d448b6d7e2f45493944cad65cdbc48fdb0b,2026-12-29T17:44:55-05:00,"Publish matched condition changes, isolated witnesses and AlmaLinux qualification for 21da298"

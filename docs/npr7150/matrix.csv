@@ -29,7 +29,7 @@ section,id,action,authority_A_to_E,A,B,C,D,E,authority_F,F,evidence_state,record
 3.7.1,SWE-205,Assess safety criticality with safety and mission assurance,Center,X,X,X,X,X,,,Open,,Pending,,,
 3.7.2,SWE-023,Implement the applicable software safety requirements,Center,X,X,X,X,,,,Open,,Pending,,,
 3.7.3,SWE-134,Demonstrate safety and mission-critical design protections,Center,X,X,X,X,,,,Open,,Pending,,,
-3.7.4,SWE-219,Measure MC/DC on the applicable safety-critical elements and disposition exceptions,Center,X,X,X,X,,,,Supporting,MCDC VECTORS PATHS PROBE PAIRS ISOLATED PRIORITY,Pending,,,
+3.7.4,SWE-219,Measure MC/DC on the applicable safety-critical elements and disposition exceptions,Center,X,X,X,X,,,,Supporting,MCDC VECTORS PATHS PROBE PAIRS ISOLATED PRIORITY CUDA CUDAOBS,Pending,,,
 3.7.5,SWE-220,Measure safety-critical complexity and review any exceedances,Center,X,X,X,X,,,,Supporting,CC DELTA,Pending,,,
 3.8.1,SWE-146,Document the generated-code process and verification,Center,X,X,X,,,CIO,X,Supporting,GEN,Pending,,,
 3.8.2,SWE-206,"Provide models, data and generation inputs to NASA",Center,X,X,X,X,,CIO,X,Open,,Pending,,,

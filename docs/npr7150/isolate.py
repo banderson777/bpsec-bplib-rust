@@ -16,10 +16,14 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in range(394,417)]
+    ids = [f'T{i}' for i in [394,*range(417,438)]]
     items = {r['id']:r for r in traces}
     selected = [(key,items[key]['target'],items[key]['name']) for key in ids]
     stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
+    # Keep both signed-chain schedules individually attributable.
+    for key in ('T384','T411'):
+        selected.extend((key if i == 1 else f'{key}-{i}', items[key]['target'],
+                         items[key]['name']) for i in range(1,6))
     return selected + [(f'STOP-{i}',*stop[1:]) for i in range(2,11)] + [
         *[(f'WINDOW-{i}','full_endpoint','sixteen queued transfers and EOF') for i in range(1,4)],
         ('ENDPOINT','full_endpoint','serial + pipeline + pq-restart + ack-reset')]
@@ -64,12 +68,12 @@ def summarize(sites, traces, events):
     return out.getvalue()
 
 
-def run(out):
-    work = out/'isolated'
+def run(out, folder='isolated'):
+    work = out/folder
     work.mkdir()
     probe = out/'probe'
     raw = work/'events'
-    env = dict(os.environ, DECISION_FILE=str(raw), CARGO_TARGET_DIR=str(work/'target'),
+    env = dict(os.environ, DECISION_FILE=str(raw), CARGO_TARGET_DIR=str(out/'isolated'/'target'),
                CARGO_BUILD_JOBS='2', RUSTFLAGS='-A unused-parens')
     flags = ['--locked','--offline','--features','epp,ltp,spp,pq','--message-format=json']
     def build(*args):

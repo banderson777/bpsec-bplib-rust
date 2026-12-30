@@ -110,6 +110,17 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(ranges({9,3,5,1,2,6}), '1-3 5-6 9')
         self.assertEqual(ranges(set()), '')
 
+    def test_cuda_requires_device_work_and_replay(self):
+        log = (verify.ROOT/'cuda.txt').read_text()
+        for original, replacement in [
+            ('CUDA_SPLITS rx=3', 'CUDA_SPLITS rx=0'),
+            ('CUDA_GCM replay=0\n', ''),
+            ('CUDA_LAUNCHES tx=38', 'CUDA_LAUNCHES tx=0'),
+        ]:
+            self.assertIn(original, log)
+            with self.subTest(original=original), self.assertRaises(ValueError):
+                verify.gpu.counters(log.replace(original, replacement))
+
     def test_reject_bad_ledger(self):
         original = verify.rows
         for file, field, value in [
@@ -117,6 +128,8 @@ class EvidenceTests(unittest.TestCase):
             ('traces','hazard_links','unreviewed'),
             ('traces','SWE_links','SWE-999'),
             ('traces','result','ignored'),
+            ('cuda','rx_splits','12'),
+            ('cuda_decisions','shape','bogus'),
             ('priority','change','incorrect'),
             ('condition_delta','change','fabricated'),
             ('isolated','trace','absent'),

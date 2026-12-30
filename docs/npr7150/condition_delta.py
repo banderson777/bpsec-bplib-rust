@@ -47,12 +47,13 @@ def compare(before, after):
     return out.getvalue()
 
 
-PRIORITY = {'examples/cfs_bpnode_app.rs':94, 'examples/support/secure_epp.rs':61,
-            'src/ltp.rs':59, 'examples/full_endpoint.rs':66}
+PRIORITY = {'examples/cfs_bpnode_app.rs':64, 'examples/support/secure_epp.rs':36,
+            'src/ltp.rs':24, 'examples/full_endpoint.rs':44}
 
 
-def priority(delta, isolated):
+def priority(delta, isolated, cuda):
     """Freeze the original four backlogs and link individually observed pairs."""
+    device = {(r['id'], str(i)): pair for r in cuda for i, pair in pairs(r).items()}
     by_operand = {}
     for procedure in isolated:
         for key in procedure['site_operands'].split():
@@ -60,14 +61,15 @@ def priority(delta, isolated):
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     fields = 'file line column site operand change current_pair current_status'.split()
-    writer.writerow(fields + ['isolated_pairs'])
+    writer.writerow(fields + ['isolated_pairs', 'gpu_build_pair'])
     for path, count in PRIORITY.items():
         gaps = [r for r in delta if r['file'] == path and not r['previous_pair']]
         if len(gaps) != count:
             raise ValueError('changed priority inventory for ' + path)
         for r in gaps:
             key = r['site'] + '.' + r['operand']
-            writer.writerow([r[k] for k in fields] + [' '.join(by_operand.get(key, []))])
+            writer.writerow([r[k] for k in fields] + [
+                ' '.join(by_operand.get(key, [])), device.get((r['site'], r['operand']), '')])
     return output.getvalue()
 
 
