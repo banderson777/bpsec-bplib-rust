@@ -1,0 +1,4 @@
+log,sha256,LTP15,LTP16,LTP17,LTP18,DB18,DB19,DB20
+faults/pass1.log,8541bce1306c7c0cecd291c89e7286c775b97423f5543808907d763a1ba38c4f,1,1,1,1,1,1,1
+faults/pass2.log,5a4cdca0fbcc1add1e653db4e9a9935567e3e0c0eda49595c217783edf2a3076,1,1,1,1,1,1,1
+faults/pass3.log,8ebd0cb706dbab174531979dc8c7eeedc49f4a09a8ae0b731ff4cee0997f7850,1,1,1,1,1,1,1

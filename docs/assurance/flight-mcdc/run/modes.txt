@@ -1,0 +1,4 @@
+Error: "usage: custody_node enqueue DB HEX_ID FILE | run DB LISTEN NEXT_ADDR_OR_sink"
+Rust cFE smoke application: requested lab task requires the tcpcl feature
+Rust cFE smoke application: invalid relay test configuration
+Rust cFE smoke application: RUST_BPSEC_RELAY_PAUSE_CONFIG requires the Cargo feature `pause`

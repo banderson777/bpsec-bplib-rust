@@ -1,0 +1,187 @@
+selection,profile,STCP,TCPCL,LTP,EPP,SPP,PAUSE,configuration,features,status,warnings,log_sha256
+dev-000010,dev,0,0,0,0,1,0,dev-epp-software-spp,epp native-node software spp,checked,0,ffd3eae2d3531839aee668f85da4e1d2a30b79b9e3319db7a4ad23b607718db0
+dev-000011,dev,0,0,0,0,1,1,dev-epp-pause-software-spp,epp native-node pause software spp,checked,0,7a5db2f99fda517f22abb2e6bc63868af6f5ec52bd64a25df509bde79c6a1675
+dev-000100,dev,0,0,0,1,0,0,dev-epp-software,epp native-node software,checked,0,bf028a59ed01b61a3e5beeee14f2257fc7ef5277d0ae53422975d4e4be5f445a
+dev-000101,dev,0,0,0,1,0,1,dev-epp-pause-software,epp native-node pause software,checked,0,8f247baa430017ac2d452ba22030e64ac6abb56b3189343f565ee32f7469f805
+dev-000110,dev,0,0,0,1,1,0,dev-epp-software-spp,epp native-node software spp,checked,0,ffd3eae2d3531839aee668f85da4e1d2a30b79b9e3319db7a4ad23b607718db0
+dev-000111,dev,0,0,0,1,1,1,dev-epp-pause-software-spp,epp native-node pause software spp,checked,0,7a5db2f99fda517f22abb2e6bc63868af6f5ec52bd64a25df509bde79c6a1675
+dev-001000,dev,0,0,1,0,0,0,dev-ltp-software,ltp native-node software,checked,0,6b076588479b1290b4f415329bfb7c72e6fdcf8266d146f06b91fd07253f099f
+dev-001001,dev,0,0,1,0,0,1,dev-ltp-pause-software,ltp native-node pause software,checked,0,003adcead27bb1232eb59079cf0fe35188febf60e3399be281389483f49db63f
+dev-001010,dev,0,0,1,0,1,0,dev-epp-ltp-software-spp,epp ltp native-node software spp,checked,0,833b3a81bf066941745fe6b35dc265d0699f42eaa913f351bf3299d1a8022e27
+dev-001011,dev,0,0,1,0,1,1,dev-epp-ltp-pause-software-spp,epp ltp native-node pause software spp,checked,0,1b01ed4551c9a53a3fa89a18d7b8a623ccf0a03ff76da37fcced365880959e78
+dev-001100,dev,0,0,1,1,0,0,dev-epp-ltp-software,epp ltp native-node software,checked,0,583847a21ae393944c4b5d42338f58c20dd8c9ce743c5deb94cd04a91fdf1846
+dev-001101,dev,0,0,1,1,0,1,dev-epp-ltp-pause-software,epp ltp native-node pause software,checked,0,52490c3d35b689b1cac88b0eb64d142fcb63913131900e508f3b778f34eeac9d
+dev-001110,dev,0,0,1,1,1,0,dev-epp-ltp-software-spp,epp ltp native-node software spp,checked,0,833b3a81bf066941745fe6b35dc265d0699f42eaa913f351bf3299d1a8022e27
+dev-001111,dev,0,0,1,1,1,1,dev-epp-ltp-pause-software-spp,epp ltp native-node pause software spp,checked,0,1b01ed4551c9a53a3fa89a18d7b8a623ccf0a03ff76da37fcced365880959e78
+dev-010000,dev,0,1,0,0,0,0,dev-software-tcpcl,native-node software tcpcl,checked,0,ecdb8f36da102b20fffc09b5fdb67c1dd5980ecf30b455205eba1127db694b2e
+dev-010001,dev,0,1,0,0,0,1,dev-pause-software-tcpcl,native-node pause software tcpcl,checked,0,e6ace13325b1ceff351878f76ada4926a8a205949ca40611dfe92486e2864079
+dev-010010,dev,0,1,0,0,1,0,dev-epp-software-spp-tcpcl,epp native-node software spp tcpcl,checked,0,c87efc866a9e4d457fd7812c74221195d10ba46dfcab177317899fd871dc33e3
+dev-010011,dev,0,1,0,0,1,1,dev-epp-pause-software-spp-tcpcl,epp native-node pause software spp tcpcl,checked,0,d2432266d46d8e8b82336465f874c48dbc0ce88c63f94c2ef39dba5b0e21d06c
+dev-010100,dev,0,1,0,1,0,0,dev-epp-software-tcpcl,epp native-node software tcpcl,checked,0,43ef74e4f22396c5dd2f8cef5106de22297cbed0cc53e6e6502d85c8448214f6
+dev-010101,dev,0,1,0,1,0,1,dev-epp-pause-software-tcpcl,epp native-node pause software tcpcl,checked,0,2f45f250ed7e9736efeaab407bbf81a1551915eaa7a5a1dcecd6db01f467a1bb
+dev-010110,dev,0,1,0,1,1,0,dev-epp-software-spp-tcpcl,epp native-node software spp tcpcl,checked,0,c87efc866a9e4d457fd7812c74221195d10ba46dfcab177317899fd871dc33e3
+dev-010111,dev,0,1,0,1,1,1,dev-epp-pause-software-spp-tcpcl,epp native-node pause software spp tcpcl,checked,0,d2432266d46d8e8b82336465f874c48dbc0ce88c63f94c2ef39dba5b0e21d06c
+dev-011000,dev,0,1,1,0,0,0,dev-ltp-software-tcpcl,ltp native-node software tcpcl,checked,0,40bb19da0fb07e9278cea062c40756713aa88c1562217e92f4092204004677f5
+dev-011001,dev,0,1,1,0,0,1,dev-ltp-pause-software-tcpcl,ltp native-node pause software tcpcl,checked,0,858ce740282be6ac447ec6a72198c05a1078074166721f3016f913962a30556c
+dev-011010,dev,0,1,1,0,1,0,dev-epp-ltp-software-spp-tcpcl,epp ltp native-node software spp tcpcl,checked,0,2ae360ac39100f8bd9bc5495d406c251c472976c634b32db3bf0f12e0bd1b217
+dev-011011,dev,0,1,1,0,1,1,dev-epp-ltp-pause-software-spp-tcpcl,epp ltp native-node pause software spp tcpcl,checked,0,4fcd4b0346e40b01737eaf18f737fc0786de8cfec04ac98a98ec127e4f866b0d
+dev-011100,dev,0,1,1,1,0,0,dev-epp-ltp-software-tcpcl,epp ltp native-node software tcpcl,checked,0,441ccc57a5dac119490bf7c6ee46db64342383bb13d2d527c5c123f54a089add
+dev-011101,dev,0,1,1,1,0,1,dev-epp-ltp-pause-software-tcpcl,epp ltp native-node pause software tcpcl,checked,0,f52421daee38acb388901f6e7bb70b8c0d910144176ae9d3ec1df9ce7017f8f6
+dev-011110,dev,0,1,1,1,1,0,dev-epp-ltp-software-spp-tcpcl,epp ltp native-node software spp tcpcl,checked,0,2ae360ac39100f8bd9bc5495d406c251c472976c634b32db3bf0f12e0bd1b217
+dev-011111,dev,0,1,1,1,1,1,dev-epp-ltp-pause-software-spp-tcpcl,epp ltp native-node pause software spp tcpcl,checked,0,4fcd4b0346e40b01737eaf18f737fc0786de8cfec04ac98a98ec127e4f866b0d
+dev-100000,dev,1,0,0,0,0,0,dev-software-stcp,native-node software stcp,checked,0,5511a25bcb1173959513d01be8cab60f3410fea3494550b6630459a39e501740
+dev-100001,dev,1,0,0,0,0,1,dev-pause-software-stcp,native-node pause software stcp,checked,0,3dd66063142b9bf956b31b05fa5e549f5acd58afd191a37d79eaa4763db689ba
+dev-100010,dev,1,0,0,0,1,0,dev-epp-software-spp-stcp,epp native-node software spp stcp,checked,0,357925e2cb9bf92df0802841644b5658e8eec86d1e13355733d610dee849c9aa
+dev-100011,dev,1,0,0,0,1,1,dev-epp-pause-software-spp-stcp,epp native-node pause software spp stcp,checked,0,8a05d2e98d401c48ea05e43498895befc49a76281c7b96e23576a59750403226
+dev-100100,dev,1,0,0,1,0,0,dev-epp-software-stcp,epp native-node software stcp,checked,0,f53271732c128660db5a26ade0faa5320a583380efad4072bda4801bddf57872
+dev-100101,dev,1,0,0,1,0,1,dev-epp-pause-software-stcp,epp native-node pause software stcp,checked,0,ba891212cf2ef9c3c6f5be9eea6b8a853835e0609b927139530524d7f7fce6c8
+dev-100110,dev,1,0,0,1,1,0,dev-epp-software-spp-stcp,epp native-node software spp stcp,checked,0,357925e2cb9bf92df0802841644b5658e8eec86d1e13355733d610dee849c9aa
+dev-100111,dev,1,0,0,1,1,1,dev-epp-pause-software-spp-stcp,epp native-node pause software spp stcp,checked,0,8a05d2e98d401c48ea05e43498895befc49a76281c7b96e23576a59750403226
+dev-101000,dev,1,0,1,0,0,0,dev-ltp-software-stcp,ltp native-node software stcp,checked,0,3ba2c1d0fe7b3301b66a1a189fb9a3900d0649ea0c57e4b1ffa384aa78240a16
+dev-101001,dev,1,0,1,0,0,1,dev-ltp-pause-software-stcp,ltp native-node pause software stcp,checked,0,1cbd5983fe10c36b595ed3e8768bdf8c53b7fa5e5e1270aef32a0a218b111cdb
+dev-101010,dev,1,0,1,0,1,0,dev-epp-ltp-software-spp-stcp,epp ltp native-node software spp stcp,checked,0,e054a3ea4e8072a2bd485433c51769afe4871971b1d4632cea6814a2cea669fa
+dev-101011,dev,1,0,1,0,1,1,dev-epp-ltp-pause-software-spp-stcp,epp ltp native-node pause software spp stcp,checked,0,02b21e08f47ac42216046b4832a7063cf22fc4d378206e081c5d3e158082a073
+dev-101100,dev,1,0,1,1,0,0,dev-epp-ltp-software-stcp,epp ltp native-node software stcp,checked,0,6d28836aade3d0538be6a1b75666efffced0e8831bc62b63609af9e952e84dfc
+dev-101101,dev,1,0,1,1,0,1,dev-epp-ltp-pause-software-stcp,epp ltp native-node pause software stcp,checked,0,3c02f95b0eed24df67706f1a195da4d1465887ed765e2edebc375b33b45fbe9b
+dev-101110,dev,1,0,1,1,1,0,dev-epp-ltp-software-spp-stcp,epp ltp native-node software spp stcp,checked,0,e054a3ea4e8072a2bd485433c51769afe4871971b1d4632cea6814a2cea669fa
+dev-101111,dev,1,0,1,1,1,1,dev-epp-ltp-pause-software-spp-stcp,epp ltp native-node pause software spp stcp,checked,0,02b21e08f47ac42216046b4832a7063cf22fc4d378206e081c5d3e158082a073
+dev-110000,dev,1,1,0,0,0,0,dev-software-stcp-tcpcl,native-node software stcp tcpcl,checked,0,6bc9ce79b047c8e67e358a5cf92969885305c01ed280c28929905fcd19309e90
+dev-110001,dev,1,1,0,0,0,1,dev-pause-software-stcp-tcpcl,native-node pause software stcp tcpcl,checked,0,bb9af5b4fa52a5d526565b82afab09d851bbcf3e3761b8822d95d1e642a7f4a0
+dev-110010,dev,1,1,0,0,1,0,dev-epp-software-spp-stcp-tcpcl,epp native-node software spp stcp tcpcl,checked,0,869f8974f254bf78ec309d894a567302dea9110795fcbd078d5a56cdec57c9ed
+dev-110011,dev,1,1,0,0,1,1,dev-epp-pause-software-spp-stcp-tcpcl,epp native-node pause software spp stcp tcpcl,checked,0,6ceeed2f8356f048e68dbdde6355a74bbc22c37ffe5bfadc43961031f6f32f31
+dev-110100,dev,1,1,0,1,0,0,dev-epp-software-stcp-tcpcl,epp native-node software stcp tcpcl,checked,0,ad070c398f72b3ff9552a50fdb5210aa9151d802d334c94a80d89fc79c949209
+dev-110101,dev,1,1,0,1,0,1,dev-epp-pause-software-stcp-tcpcl,epp native-node pause software stcp tcpcl,checked,0,ef4e5c81967ba78c2427752369e8193168f58bd918706abcadebd7f77bb0a938
+dev-110110,dev,1,1,0,1,1,0,dev-epp-software-spp-stcp-tcpcl,epp native-node software spp stcp tcpcl,checked,0,869f8974f254bf78ec309d894a567302dea9110795fcbd078d5a56cdec57c9ed
+dev-110111,dev,1,1,0,1,1,1,dev-epp-pause-software-spp-stcp-tcpcl,epp native-node pause software spp stcp tcpcl,checked,0,6ceeed2f8356f048e68dbdde6355a74bbc22c37ffe5bfadc43961031f6f32f31
+dev-111000,dev,1,1,1,0,0,0,dev-ltp-software-stcp-tcpcl,ltp native-node software stcp tcpcl,checked,0,338c02c42c17581440b8a42cdb4b239ffc6a949d5dea2c406c4e0ed150756988
+dev-111001,dev,1,1,1,0,0,1,dev-ltp-pause-software-stcp-tcpcl,ltp native-node pause software stcp tcpcl,checked,0,aee6fa68443c9aeae0d207b2485172fa4ac80d8b153cd144bb962b366ded4287
+dev-111010,dev,1,1,1,0,1,0,dev-epp-ltp-software-spp-stcp-tcpcl,epp ltp native-node software spp stcp tcpcl,checked,0,6058c78a071d40a94d0ccfcc07b7cf23dd1ddd37b10ef8bf55f1994d290b2365
+dev-111011,dev,1,1,1,0,1,1,dev-epp-ltp-pause-software-spp-stcp-tcpcl,epp ltp native-node pause software spp stcp tcpcl,checked,0,a5936c7f164e6983dc9beeb1b3c55de54d0dee60ed6a977d4a0854e5ec94a183
+dev-111100,dev,1,1,1,1,0,0,dev-epp-ltp-software-stcp-tcpcl,epp ltp native-node software stcp tcpcl,checked,0,ae74ffedbaee23d9290e7915b26acfcf075343e630c3dac50e987d1f5aaa8117
+dev-111101,dev,1,1,1,1,0,1,dev-epp-ltp-pause-software-stcp-tcpcl,epp ltp native-node pause software stcp tcpcl,checked,0,328ac3b4aa266418123199dcea5380a9afdfe336a1817223239a711a3357e4d4
+dev-111110,dev,1,1,1,1,1,0,dev-epp-ltp-software-spp-stcp-tcpcl,epp ltp native-node software spp stcp tcpcl,checked,0,6058c78a071d40a94d0ccfcc07b7cf23dd1ddd37b10ef8bf55f1994d290b2365
+dev-111111,dev,1,1,1,1,1,1,dev-epp-ltp-pause-software-spp-stcp-tcpcl,epp ltp native-node pause software spp stcp tcpcl,checked,0,a5936c7f164e6983dc9beeb1b3c55de54d0dee60ed6a977d4a0854e5ec94a183
+release-000010,release,0,0,0,0,1,0,release-epp-software-spp,epp native-node software spp,checked,0,03354b7fd8cf5a5f096fc9661e07e739e7b74c8fb74edc8f0857c4accece528d
+release-000011,release,0,0,0,0,1,1,release-epp-pause-software-spp,epp native-node pause software spp,checked,0,8145561189ad3c0f6f5158234fd0a06833a9689a9ae1b4f685c8ae650f50fe6d
+release-000100,release,0,0,0,1,0,0,release-epp-software,epp native-node software,checked,0,5b09ba9fabc6e57470052113e41f246b54e09023db242396b83d187fe63561b2
+release-000101,release,0,0,0,1,0,1,release-epp-pause-software,epp native-node pause software,checked,0,3db10dd0f039752dcd9a03615685316019c22800523b3200b4d30eff59cec676
+release-000110,release,0,0,0,1,1,0,release-epp-software-spp,epp native-node software spp,checked,0,03354b7fd8cf5a5f096fc9661e07e739e7b74c8fb74edc8f0857c4accece528d
+release-000111,release,0,0,0,1,1,1,release-epp-pause-software-spp,epp native-node pause software spp,checked,0,8145561189ad3c0f6f5158234fd0a06833a9689a9ae1b4f685c8ae650f50fe6d
+release-001000,release,0,0,1,0,0,0,release-ltp-software,ltp native-node software,checked,0,038f591ef8cc9c20a3cbe0d0cfe2b6b938bbe46d66320e8309af8b644a40b05f
+release-001001,release,0,0,1,0,0,1,release-ltp-pause-software,ltp native-node pause software,checked,0,26f305527b52627c5067ab0d680305f62c0e8e4dab92abb648c577163fbf6c96
+release-001010,release,0,0,1,0,1,0,release-epp-ltp-software-spp,epp ltp native-node software spp,checked,0,b812e21b57a004772905bad9a979446d329a222d2237183343a8f045db8d976c
+release-001011,release,0,0,1,0,1,1,release-epp-ltp-pause-software-spp,epp ltp native-node pause software spp,checked,0,85cdadc0a12a3f5e4ad8cf4f7badd02652a5b81a861c63bb068b8cdac9c1456e
+release-001100,release,0,0,1,1,0,0,release-epp-ltp-software,epp ltp native-node software,checked,0,fab37619a5e830cca2675249e1fa4c29796b1ddeda5bb84aacaac18c8b836817
+release-001101,release,0,0,1,1,0,1,release-epp-ltp-pause-software,epp ltp native-node pause software,checked,0,f6270114d8a7de37a36608bf39ba9271f2f774c2f23eb8bb7e29039cdda00e71
+release-001110,release,0,0,1,1,1,0,release-epp-ltp-software-spp,epp ltp native-node software spp,checked,0,b812e21b57a004772905bad9a979446d329a222d2237183343a8f045db8d976c
+release-001111,release,0,0,1,1,1,1,release-epp-ltp-pause-software-spp,epp ltp native-node pause software spp,checked,0,85cdadc0a12a3f5e4ad8cf4f7badd02652a5b81a861c63bb068b8cdac9c1456e
+release-010000,release,0,1,0,0,0,0,release-software-tcpcl,native-node software tcpcl,checked,0,1753af66af56fe88bc6f028363c8d10e0a12984389896988d8e0f5e45fa38157
+release-010001,release,0,1,0,0,0,1,release-pause-software-tcpcl,native-node pause software tcpcl,checked,0,0083ec830377e76daea707fb7b7522b98d44a8f350b72b59bcb7386976676040
+release-010010,release,0,1,0,0,1,0,release-epp-software-spp-tcpcl,epp native-node software spp tcpcl,checked,0,4164f4ecb2e202b7085c7b3edd4eb4850946b95d3536928d0f25a06884f4204b
+release-010011,release,0,1,0,0,1,1,release-epp-pause-software-spp-tcpcl,epp native-node pause software spp tcpcl,checked,0,0a946fcb4c1973c7ba142059ad8532dfd265188fd5ce5083bd16d9ae3c72eb74
+release-010100,release,0,1,0,1,0,0,release-epp-software-tcpcl,epp native-node software tcpcl,checked,0,c44cb4a700aaa1cd57ab56f2718cfdae649598c4e6af7f2ba664c5352bdf17e4
+release-010101,release,0,1,0,1,0,1,release-epp-pause-software-tcpcl,epp native-node pause software tcpcl,checked,0,9563e3b5865a50a4e455726e14c2115932e8b5a310ba951272b02d02396fd576
+release-010110,release,0,1,0,1,1,0,release-epp-software-spp-tcpcl,epp native-node software spp tcpcl,checked,0,4164f4ecb2e202b7085c7b3edd4eb4850946b95d3536928d0f25a06884f4204b
+release-010111,release,0,1,0,1,1,1,release-epp-pause-software-spp-tcpcl,epp native-node pause software spp tcpcl,checked,0,0a946fcb4c1973c7ba142059ad8532dfd265188fd5ce5083bd16d9ae3c72eb74
+release-011000,release,0,1,1,0,0,0,release-ltp-software-tcpcl,ltp native-node software tcpcl,checked,0,cc48dfdc44ac35d165e656a8385a2d62ad62f169e51fb1639b946b3aad84189a
+release-011001,release,0,1,1,0,0,1,release-ltp-pause-software-tcpcl,ltp native-node pause software tcpcl,checked,0,4810a01a68320ca189dcbe24cffcc9d7ab8b28c25b12c415ae40309eccd22fe1
+release-011010,release,0,1,1,0,1,0,release-epp-ltp-software-spp-tcpcl,epp ltp native-node software spp tcpcl,checked,0,2023e15ff14c1edf84db5fc97ab0650c56f15ceec892a31a2a597765c478451f
+release-011011,release,0,1,1,0,1,1,release-epp-ltp-pause-software-spp-tcpcl,epp ltp native-node pause software spp tcpcl,checked,0,aa854ac75179d7bb0d16ad6998e8db7a619c23de5b48ce8d1e736feb767fa5d0
+release-011100,release,0,1,1,1,0,0,release-epp-ltp-software-tcpcl,epp ltp native-node software tcpcl,checked,0,2ef04a211d25f58be37c9b72891df07523be575be64195dc1b068076a54b2b0c
+release-011101,release,0,1,1,1,0,1,release-epp-ltp-pause-software-tcpcl,epp ltp native-node pause software tcpcl,checked,0,105cefefa283199e5fb891199a81be71d65d927530b1d0ac4096438fc1f64aac
+release-011110,release,0,1,1,1,1,0,release-epp-ltp-software-spp-tcpcl,epp ltp native-node software spp tcpcl,checked,0,2023e15ff14c1edf84db5fc97ab0650c56f15ceec892a31a2a597765c478451f
+release-011111,release,0,1,1,1,1,1,release-epp-ltp-pause-software-spp-tcpcl,epp ltp native-node pause software spp tcpcl,checked,0,aa854ac75179d7bb0d16ad6998e8db7a619c23de5b48ce8d1e736feb767fa5d0
+release-100000,release,1,0,0,0,0,0,release-software-stcp,native-node software stcp,checked,0,b5bf223cb3d23a5f6e1fe3b63a03e1630de8dfa1e53a05f8720c3aa59ccbb3eb
+release-100001,release,1,0,0,0,0,1,release-pause-software-stcp,native-node pause software stcp,checked,0,e6024e54d3585907bcb4e8444cc065822a5dc21b8a9cec93b5f8aaa0e135ae68
+release-100010,release,1,0,0,0,1,0,release-epp-software-spp-stcp,epp native-node software spp stcp,checked,0,f5ace5c69d721cdbd9d65e99ab6d2b10da7382cf7b01d4a3ef7f2e32adb55ebb
+release-100011,release,1,0,0,0,1,1,release-epp-pause-software-spp-stcp,epp native-node pause software spp stcp,checked,0,77cdd78295621e176cea15c126c60068d9438ff20c32773d5758598b06a2caab
+release-100100,release,1,0,0,1,0,0,release-epp-software-stcp,epp native-node software stcp,checked,0,eac6cafe45633c7790a838880e5f27ac25c24c0521acfbad3e7828391c6b7a64
+release-100101,release,1,0,0,1,0,1,release-epp-pause-software-stcp,epp native-node pause software stcp,checked,0,d6df7f15ae617fdf3f5c514556736fa516308a350c7685bda808bf5e3cca967e
+release-100110,release,1,0,0,1,1,0,release-epp-software-spp-stcp,epp native-node software spp stcp,checked,0,f5ace5c69d721cdbd9d65e99ab6d2b10da7382cf7b01d4a3ef7f2e32adb55ebb
+release-100111,release,1,0,0,1,1,1,release-epp-pause-software-spp-stcp,epp native-node pause software spp stcp,checked,0,77cdd78295621e176cea15c126c60068d9438ff20c32773d5758598b06a2caab
+release-101000,release,1,0,1,0,0,0,release-ltp-software-stcp,ltp native-node software stcp,checked,0,4fad376433c0e86a87863326de41493a45bd0da7a91b489172d7d8da00610527
+release-101001,release,1,0,1,0,0,1,release-ltp-pause-software-stcp,ltp native-node pause software stcp,checked,0,4be5886f9b9b0485de5c31edf97250bb4c57627a3cbff9f1a951a2d0c6df0047
+release-101010,release,1,0,1,0,1,0,release-epp-ltp-software-spp-stcp,epp ltp native-node software spp stcp,checked,0,44c1b4fcbd7e6396988950cbd1c78b745d53d47f57c3cc5f71d4bf155d87b1c9
+release-101011,release,1,0,1,0,1,1,release-epp-ltp-pause-software-spp-stcp,epp ltp native-node pause software spp stcp,checked,0,7708c04dcb9661d13b4b45d0f720c85a52c69821974def676d06107c6963db8c
+release-101100,release,1,0,1,1,0,0,release-epp-ltp-software-stcp,epp ltp native-node software stcp,checked,0,8f03ce1260254be3bdd4067449a91e7a361e41075c0d0e9d0ad46fd91488930f
+release-101101,release,1,0,1,1,0,1,release-epp-ltp-pause-software-stcp,epp ltp native-node pause software stcp,checked,0,d1ebeffdbf3ce1881a0b6373ed803017bac7559b9086bee46fa569e9acbb79a8
+release-101110,release,1,0,1,1,1,0,release-epp-ltp-software-spp-stcp,epp ltp native-node software spp stcp,checked,0,44c1b4fcbd7e6396988950cbd1c78b745d53d47f57c3cc5f71d4bf155d87b1c9
+release-101111,release,1,0,1,1,1,1,release-epp-ltp-pause-software-spp-stcp,epp ltp native-node pause software spp stcp,checked,0,7708c04dcb9661d13b4b45d0f720c85a52c69821974def676d06107c6963db8c
+release-110000,release,1,1,0,0,0,0,release-software-stcp-tcpcl,native-node software stcp tcpcl,checked,0,c1a05cd45c49f6006156cc3dc5a89917c98da4512574bf8445e21db329e02140
+release-110001,release,1,1,0,0,0,1,release-pause-software-stcp-tcpcl,native-node pause software stcp tcpcl,checked,0,5ab59730186cb0d1ec34ca707f51c26e737a684539786d32fe60888ed7330fa8
+release-110010,release,1,1,0,0,1,0,release-epp-software-spp-stcp-tcpcl,epp native-node software spp stcp tcpcl,checked,0,e447fceac865d6938f06fdc31991d1525f351fe517a0eeed62d389d8823eec45
+release-110011,release,1,1,0,0,1,1,release-epp-pause-software-spp-stcp-tcpcl,epp native-node pause software spp stcp tcpcl,checked,0,d3efa5cb6eb25cb05cb4f2fdc7b413d551f5163647e40f65a5070f6e8a509ff3
+release-110100,release,1,1,0,1,0,0,release-epp-software-stcp-tcpcl,epp native-node software stcp tcpcl,checked,0,213182bed2afa68983955783a304058d72ff11d45bce2dc43163647e72bdeeb9
+release-110101,release,1,1,0,1,0,1,release-epp-pause-software-stcp-tcpcl,epp native-node pause software stcp tcpcl,checked,0,5bd5907b65c5dacb5fdbf5eaea4388fd4dc84dc412672e7d949a8fe136a13614
+release-110110,release,1,1,0,1,1,0,release-epp-software-spp-stcp-tcpcl,epp native-node software spp stcp tcpcl,checked,0,e447fceac865d6938f06fdc31991d1525f351fe517a0eeed62d389d8823eec45
+release-110111,release,1,1,0,1,1,1,release-epp-pause-software-spp-stcp-tcpcl,epp native-node pause software spp stcp tcpcl,checked,0,d3efa5cb6eb25cb05cb4f2fdc7b413d551f5163647e40f65a5070f6e8a509ff3
+release-111000,release,1,1,1,0,0,0,release-ltp-software-stcp-tcpcl,ltp native-node software stcp tcpcl,checked,0,f402a5dd75eef858d91d881d837b8b75a61cc6d1359b2b1b9469d12472bff0c4
+release-111001,release,1,1,1,0,0,1,release-ltp-pause-software-stcp-tcpcl,ltp native-node pause software stcp tcpcl,checked,0,faf18792433adeb7c9044a9a47f3188864e89143d8206e3b1cb32cf6facb7317
+release-111010,release,1,1,1,0,1,0,release-epp-ltp-software-spp-stcp-tcpcl,epp ltp native-node software spp stcp tcpcl,checked,0,559d63a53108e6bb348744909c3d75012eb4682f9852a7b5c72efde04a43721f
+release-111011,release,1,1,1,0,1,1,release-epp-ltp-pause-software-spp-stcp-tcpcl,epp ltp native-node pause software spp stcp tcpcl,checked,0,a40ea2ec2ae9e3faf61c20bdcc0404af8bfe0655a4ed54eb0f7b7a67c53f9c1f
+release-111100,release,1,1,1,1,0,0,release-epp-ltp-software-stcp-tcpcl,epp ltp native-node software stcp tcpcl,checked,0,1100b89298084a58d647e9c0e14177c8052ec5dbac97fc8cb42b8bec35db8e1f
+release-111101,release,1,1,1,1,0,1,release-epp-ltp-pause-software-stcp-tcpcl,epp ltp native-node pause software stcp tcpcl,checked,0,9df4449d4778546a1f407d58f238ed4ad1e0d5390a0cc02416c26df40f80c578
+release-111110,release,1,1,1,1,1,0,release-epp-ltp-software-spp-stcp-tcpcl,epp ltp native-node software spp stcp tcpcl,checked,0,559d63a53108e6bb348744909c3d75012eb4682f9852a7b5c72efde04a43721f
+release-111111,release,1,1,1,1,1,1,release-epp-ltp-pause-software-spp-stcp-tcpcl,epp ltp native-node pause software spp stcp tcpcl,checked,0,a40ea2ec2ae9e3faf61c20bdcc0404af8bfe0655a4ed54eb0f7b7a67c53f9c1f
+compact-000010,compact,0,0,0,0,1,0,compact-epp-software-spp,epp native-node software spp,checked,0,45d0e1a077d1b6b6954fec4ff00ab26b1272b33b4016ea4e46435e53d37a6105
+compact-000011,compact,0,0,0,0,1,1,compact-epp-pause-software-spp,epp native-node pause software spp,checked,0,bb3491b7817a58a2d88169c8bedb789aedc251caa237c88cd91f964da02f9ab7
+compact-000100,compact,0,0,0,1,0,0,compact-epp-software,epp native-node software,checked,0,298c08ffe9b8a27dab0d10821fbc04a53d4f10140ad7c161e9c5c6e5d24a6ae0
+compact-000101,compact,0,0,0,1,0,1,compact-epp-pause-software,epp native-node pause software,checked,0,0655cf6ca82ccb61d66a86b2a1510cdea6838c1df75db59adfed63cfcf4da910
+compact-000110,compact,0,0,0,1,1,0,compact-epp-software-spp,epp native-node software spp,checked,0,45d0e1a077d1b6b6954fec4ff00ab26b1272b33b4016ea4e46435e53d37a6105
+compact-000111,compact,0,0,0,1,1,1,compact-epp-pause-software-spp,epp native-node pause software spp,checked,0,bb3491b7817a58a2d88169c8bedb789aedc251caa237c88cd91f964da02f9ab7
+compact-001000,compact,0,0,1,0,0,0,compact-ltp-software,ltp native-node software,checked,0,3527057e78a424bbfdb9712dea0560cc1f7a5558e92eaa814a368f9ef86cfb86
+compact-001001,compact,0,0,1,0,0,1,compact-ltp-pause-software,ltp native-node pause software,checked,0,c4f17293f860046f88d0d2a5479820fc630b6aa3a39c0bfe695b5535506ce9de
+compact-001010,compact,0,0,1,0,1,0,compact-epp-ltp-software-spp,epp ltp native-node software spp,checked,0,e764faf4c414928dc2181d7794c535fcd48bfba6a0eb8eb7d52a98e2f6dff5fb
+compact-001011,compact,0,0,1,0,1,1,compact-epp-ltp-pause-software-spp,epp ltp native-node pause software spp,checked,0,c34f01ea3c150171fca921fca3e2a729ce7d47d532282eb8691630f5f385e142
+compact-001100,compact,0,0,1,1,0,0,compact-epp-ltp-software,epp ltp native-node software,checked,0,57319d1d59767ec73eae36434fd584fa61548a44945a0f0e00b899c5a0db8e1a
+compact-001101,compact,0,0,1,1,0,1,compact-epp-ltp-pause-software,epp ltp native-node pause software,checked,0,fb68444f6993df406ac216c653a4016920f1c90032633740c468d7a3a72bdb7e
+compact-001110,compact,0,0,1,1,1,0,compact-epp-ltp-software-spp,epp ltp native-node software spp,checked,0,e764faf4c414928dc2181d7794c535fcd48bfba6a0eb8eb7d52a98e2f6dff5fb
+compact-001111,compact,0,0,1,1,1,1,compact-epp-ltp-pause-software-spp,epp ltp native-node pause software spp,checked,0,c34f01ea3c150171fca921fca3e2a729ce7d47d532282eb8691630f5f385e142
+compact-010000,compact,0,1,0,0,0,0,compact-software-tcpcl,native-node software tcpcl,checked,0,c39aebe443b4c1746e9e835eb428b1c4d73f1d0bd2b54fabfaad485f49e80edd
+compact-010001,compact,0,1,0,0,0,1,compact-pause-software-tcpcl,native-node pause software tcpcl,checked,0,7d0147a36cbba35738aa6ad754c0e9b169c89aa269719289c191794764516080
+compact-010010,compact,0,1,0,0,1,0,compact-epp-software-spp-tcpcl,epp native-node software spp tcpcl,checked,0,8d5a4a45dd96566f2e5f005c61b05e782c2b8ba0e74268c67d16803979df0ef4
+compact-010011,compact,0,1,0,0,1,1,compact-epp-pause-software-spp-tcpcl,epp native-node pause software spp tcpcl,checked,0,738b1ed3a8ef25931502871d3b51457534d7db263a5538e2ef2ae2c11a94e0c8
+compact-010100,compact,0,1,0,1,0,0,compact-epp-software-tcpcl,epp native-node software tcpcl,checked,0,2617c59e8d0c25f5edf35d5883173f06050967cafbcd974dbae9f7c9c0546676
+compact-010101,compact,0,1,0,1,0,1,compact-epp-pause-software-tcpcl,epp native-node pause software tcpcl,checked,0,906201b6d9aba6ed83c0a83cd0a5f14d889c09c91f1a40a07e51e4bb431ce1c2
+compact-010110,compact,0,1,0,1,1,0,compact-epp-software-spp-tcpcl,epp native-node software spp tcpcl,checked,0,8d5a4a45dd96566f2e5f005c61b05e782c2b8ba0e74268c67d16803979df0ef4
+compact-010111,compact,0,1,0,1,1,1,compact-epp-pause-software-spp-tcpcl,epp native-node pause software spp tcpcl,checked,0,738b1ed3a8ef25931502871d3b51457534d7db263a5538e2ef2ae2c11a94e0c8
+compact-011000,compact,0,1,1,0,0,0,compact-ltp-software-tcpcl,ltp native-node software tcpcl,checked,0,42fafb20b9751379fa65a0a7aa67bdfb5f0bc028395966927147f267d126316d
+compact-011001,compact,0,1,1,0,0,1,compact-ltp-pause-software-tcpcl,ltp native-node pause software tcpcl,checked,0,82c0ae2812898b21f1253e834e9d80a33428dfda5dfd04eac8c1dc57aa175142
+compact-011010,compact,0,1,1,0,1,0,compact-epp-ltp-software-spp-tcpcl,epp ltp native-node software spp tcpcl,checked,0,8aea0f9282dbe376ae7223d1ce579ef80ce5b8dfef1b89638498d5c4cb1abea4
+compact-011011,compact,0,1,1,0,1,1,compact-epp-ltp-pause-software-spp-tcpcl,epp ltp native-node pause software spp tcpcl,checked,0,38383ec6cb6d9e30581d08b8709711e4d14f3f5cb271997adc8e678eea4aed30
+compact-011100,compact,0,1,1,1,0,0,compact-epp-ltp-software-tcpcl,epp ltp native-node software tcpcl,checked,0,9aa1a5844d5e202e3b64fdf4424a35ae9316ba9415263737e8ac3a6994fa365a
+compact-011101,compact,0,1,1,1,0,1,compact-epp-ltp-pause-software-tcpcl,epp ltp native-node pause software tcpcl,checked,0,3a921bdae05c8e42e515710265c592651b306df7ac991ae8665b8495a551d1d0
+compact-011110,compact,0,1,1,1,1,0,compact-epp-ltp-software-spp-tcpcl,epp ltp native-node software spp tcpcl,checked,0,8aea0f9282dbe376ae7223d1ce579ef80ce5b8dfef1b89638498d5c4cb1abea4
+compact-011111,compact,0,1,1,1,1,1,compact-epp-ltp-pause-software-spp-tcpcl,epp ltp native-node pause software spp tcpcl,checked,0,38383ec6cb6d9e30581d08b8709711e4d14f3f5cb271997adc8e678eea4aed30
+compact-100000,compact,1,0,0,0,0,0,compact-software-stcp,native-node software stcp,checked,0,e6629927aaf52cdb7935fc0541a56155be8285e452bec1291a97ef71eb5a8392
+compact-100001,compact,1,0,0,0,0,1,compact-pause-software-stcp,native-node pause software stcp,checked,0,d2cf486ee4bee24da53a48f64ce2eb5828f5722f9d68bdd8adf4776c38f8b87f
+compact-100010,compact,1,0,0,0,1,0,compact-epp-software-spp-stcp,epp native-node software spp stcp,checked,0,9fd8c4e6119a429a4546343cf21716f246c6d127515663d7a948f50a8f5de389
+compact-100011,compact,1,0,0,0,1,1,compact-epp-pause-software-spp-stcp,epp native-node pause software spp stcp,checked,0,28ecf5eec01df79262d43b22587e55fb02ba73421131ab506b5ea7b88781a268
+compact-100100,compact,1,0,0,1,0,0,compact-epp-software-stcp,epp native-node software stcp,checked,0,87aeda22841ffa76d087cd73f4fe1b8820898d4a07d710a2d5f082669ddd3afd
+compact-100101,compact,1,0,0,1,0,1,compact-epp-pause-software-stcp,epp native-node pause software stcp,checked,0,bfdc77b1dc52b1e2baad2a120daa39c392302293ffc6ac9c6a39e59612df8fd6
+compact-100110,compact,1,0,0,1,1,0,compact-epp-software-spp-stcp,epp native-node software spp stcp,checked,0,9fd8c4e6119a429a4546343cf21716f246c6d127515663d7a948f50a8f5de389
+compact-100111,compact,1,0,0,1,1,1,compact-epp-pause-software-spp-stcp,epp native-node pause software spp stcp,checked,0,28ecf5eec01df79262d43b22587e55fb02ba73421131ab506b5ea7b88781a268
+compact-101000,compact,1,0,1,0,0,0,compact-ltp-software-stcp,ltp native-node software stcp,checked,0,a23e460f37dc929ac35cbe64c4ed8c18bfd2a3a261913f4edfa6d3026e6a92df
+compact-101001,compact,1,0,1,0,0,1,compact-ltp-pause-software-stcp,ltp native-node pause software stcp,checked,0,f71ee9ef20cce0ec5178ebc62c6d39e47d34681a3efeab0559e293cda72cc275
+compact-101010,compact,1,0,1,0,1,0,compact-epp-ltp-software-spp-stcp,epp ltp native-node software spp stcp,checked,0,f9e99c52d4030e7cdc32ee06845273783826e72b7c8f82372e10016d81bc41a8
+compact-101011,compact,1,0,1,0,1,1,compact-epp-ltp-pause-software-spp-stcp,epp ltp native-node pause software spp stcp,checked,0,56ffdfdf6dc8dc9b3dc1c0f18b037736e34191e388d806f5b34606cc6786bd02
+compact-101100,compact,1,0,1,1,0,0,compact-epp-ltp-software-stcp,epp ltp native-node software stcp,checked,0,89340515308c5538dcb2c5bf72de3881f86f42854bb3f4ea655660f468c5daa0
+compact-101101,compact,1,0,1,1,0,1,compact-epp-ltp-pause-software-stcp,epp ltp native-node pause software stcp,checked,0,bb187923955a201b117d728424268a666798faa407d02a0b9c06152bdfcdb8a9
+compact-101110,compact,1,0,1,1,1,0,compact-epp-ltp-software-spp-stcp,epp ltp native-node software spp stcp,checked,0,f9e99c52d4030e7cdc32ee06845273783826e72b7c8f82372e10016d81bc41a8
+compact-101111,compact,1,0,1,1,1,1,compact-epp-ltp-pause-software-spp-stcp,epp ltp native-node pause software spp stcp,checked,0,56ffdfdf6dc8dc9b3dc1c0f18b037736e34191e388d806f5b34606cc6786bd02
+compact-110000,compact,1,1,0,0,0,0,compact-software-stcp-tcpcl,native-node software stcp tcpcl,checked,0,d12610a89d05316c1acb1ba387c2a10bf46494cc735ad4354834ed39a37459ec
+compact-110001,compact,1,1,0,0,0,1,compact-pause-software-stcp-tcpcl,native-node pause software stcp tcpcl,checked,0,ad369b0ef1becc95a4f29f947ad696b05bda71a8f29b9df1bec9e6ca36d2eb25
+compact-110010,compact,1,1,0,0,1,0,compact-epp-software-spp-stcp-tcpcl,epp native-node software spp stcp tcpcl,checked,0,47949243a06f30c2c716eeef008ebebd13faf4d0e0afd66c9b8d42710c048c1d
+compact-110011,compact,1,1,0,0,1,1,compact-epp-pause-software-spp-stcp-tcpcl,epp native-node pause software spp stcp tcpcl,checked,0,46dc95aa1c709051dc235bfa00deafaea40b04f0f0066c4a6b23ddae95cb103c
+compact-110100,compact,1,1,0,1,0,0,compact-epp-software-stcp-tcpcl,epp native-node software stcp tcpcl,checked,0,8b3ab62a26aad9de954ce7347d0195cc8ec6d6fd285b28522b5ec524afee69a2
+compact-110101,compact,1,1,0,1,0,1,compact-epp-pause-software-stcp-tcpcl,epp native-node pause software stcp tcpcl,checked,0,005d1577dbd8941547e2945f57ad12ba17e790b69a82cdd50dc28a6efb46f434
+compact-110110,compact,1,1,0,1,1,0,compact-epp-software-spp-stcp-tcpcl,epp native-node software spp stcp tcpcl,checked,0,47949243a06f30c2c716eeef008ebebd13faf4d0e0afd66c9b8d42710c048c1d
+compact-110111,compact,1,1,0,1,1,1,compact-epp-pause-software-spp-stcp-tcpcl,epp native-node pause software spp stcp tcpcl,checked,0,46dc95aa1c709051dc235bfa00deafaea40b04f0f0066c4a6b23ddae95cb103c
+compact-111000,compact,1,1,1,0,0,0,compact-ltp-software-stcp-tcpcl,ltp native-node software stcp tcpcl,checked,0,6efc2cbacf25809593cfb9291052fcb525623110db7aee1d691951265a1546f9
+compact-111001,compact,1,1,1,0,0,1,compact-ltp-pause-software-stcp-tcpcl,ltp native-node pause software stcp tcpcl,checked,0,0683b39ef359c6b8788bb3c61c8ee59d11f5b2ee0ea77073810d1bbc1e020199
+compact-111010,compact,1,1,1,0,1,0,compact-epp-ltp-software-spp-stcp-tcpcl,epp ltp native-node software spp stcp tcpcl,checked,0,b24b6750e59567f31b6e5aa9b8769ab46fb11ca2d452bebe22d3937c5f2e032a
+compact-111011,compact,1,1,1,0,1,1,compact-epp-ltp-pause-software-spp-stcp-tcpcl,epp ltp native-node pause software spp stcp tcpcl,checked,0,e0d16afe28927462af8e03b736d5dbaad5817f0d2e6d527994ecc6fe7dc37948
+compact-111100,compact,1,1,1,1,0,0,compact-epp-ltp-software-stcp-tcpcl,epp ltp native-node software stcp tcpcl,checked,0,7905ed01ee10c379220c33f907e11d5bbaec86ebcb11f4a5efb2d8bf4e288369
+compact-111101,compact,1,1,1,1,0,1,compact-epp-ltp-pause-software-stcp-tcpcl,epp ltp native-node pause software stcp tcpcl,checked,0,8ea4ad60d942bdd48351211899b536856c02754fc5772f4ec8c69c0cea824d45
+compact-111110,compact,1,1,1,1,1,0,compact-epp-ltp-software-spp-stcp-tcpcl,epp ltp native-node software spp stcp tcpcl,checked,0,b24b6750e59567f31b6e5aa9b8769ab46fb11ca2d452bebe22d3937c5f2e032a
+compact-111111,compact,1,1,1,1,1,1,compact-epp-ltp-pause-software-spp-stcp-tcpcl,epp ltp native-node pause software spp stcp tcpcl,checked,0,e0d16afe28927462af8e03b736d5dbaad5817f0d2e6d527994ecc6fe7dc37948

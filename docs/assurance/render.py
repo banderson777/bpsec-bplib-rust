@@ -86,6 +86,10 @@ def render():
             n=sum(r['id'] in t['SWE_links'].split() for t in traces)
             if n:
                 evidence+=f' · [{n} traces](../npr7150/traces.csv)'
+            if cls in 'AB' and r['id'] in {'SWE-219','SWE-070','SWE-136','SWE-189'}:
+                # Later source assessment is supplementary. Retain the original baseline status.
+                page = 'by-build.csv' if r['id']=='SWE-219' else 'README.md'
+                evidence += f' · [8765181 review](flight-mcdc/{page})'
             todo=CHECKS[group] if r[cls]=='X' else 'Confirm classification and applicability with the project authority.'
             c_record = ('[Partial]('+shared+c_links[r['id']]+')' if r['id'] in c_links else 'Open')
             if r['id']=='SWE-219':
@@ -99,6 +103,10 @@ Choose the assigned class to inspect the project requirements. Each view retains
 | Class | Marked | Rust supporting evidence | Marked without Rust evidence | Unmarked |
 |---|---:|---:|---:|---:|
 """+'\n'.join(summary)+"""
+
+## Rust flight build review
+
+For Class A or B, use the [instrumentation assessment](flight-mcdc/README.md), [per-build gap counts](flight-mcdc/by-build.csv) and [66-condition register](flight-mcdc/register.csv) for source 8765181. Issue a separate review sheet for each release. This later engineering evidence leaves the pinned matrix counts and project approval status unchanged.
 
 ## Reading the two evidence columns
 

@@ -9,6 +9,10 @@ Choose the assigned class to inspect the project requirements. Each view retains
 | [Class C](class-C.md) | 92 | 50 | 42 | 8 |
 | [Class D](class-D.md) | 64 | 35 | 29 | 36 |
 
+## Rust flight build review
+
+For Class A or B, use the [instrumentation assessment](flight-mcdc/README.md), [per-build gap counts](flight-mcdc/by-build.csv) and [66-condition register](flight-mcdc/register.csv) for source 8765181. Issue a separate review sheet for each release. This later engineering evidence leaves the pinned matrix counts and project approval status unchanged.
+
 ## Reading the two evidence columns
 
 The counts above refer to the measured Rust revision. The C column records partial engineering artifacts against SWE-052, SWE-062, SWE-066 and SWE-191. It has no separately evaluated C MC/DC, design approval or full lifecycle record. Open means this register lacks evidence for the implementation. Unmarked requirements still need an applicability review. Neither a linked record nor a passing procedure validates the operational mission.

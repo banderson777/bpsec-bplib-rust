@@ -1,0 +1,11 @@
+code,basis,required_evidence
+other-target,Different executable or lab adapter,Confirm exclusion from the mission link map and command manifest. Reopen if packaged or reused.
+gpu-gated,GPU feature absent from this native target,Confirm CPU-only dependency graph and linked objects. Reopen for gpu or gpu-gcm.
+windows-gated,Windows helper on Linux target,Check target triple and object map. Require filesystem retest if ported.
+tcpcl-gated,TCPCL replaces the disabled-transport guard,Check the selected TLS implementation and its tests in the actual image.
+stream-gated,No stream transport compiled,Confirm listener and worker exclusion in the linked image and exercise packet intake.
+constant-accept,Both stream selectors compiled,Prove the unsupported-stream outcome is deactivated for both identity choices. Retest after selection changes.
+constant-refuse,Neither stream selector compiled,Prove both stream choices are rejected and packet ingress bypasses this check in the delivered build.
+prior-guard,TCPCL validates the same option before this guard,Confirm stable configuration and trace the earlier refusal at site 239. Review redundancy and any required deviation.
+target-test,Missing target-specific test evidence,Execute both controls in the selected linked build with reviewed inputs and retain the exact-build traces.
+fault-test,Controlled fault evidence only,Reproduce with an approved target fault method. Review injection fidelity and cleanup independently.

@@ -13,6 +13,8 @@
 
 Each of the 66 primary gaps has a pair in a separate configuration or fault-injection experiment. No alternate results count toward the primary percentage. No conditions were waived. [All 91 original gaps](review.csv) link previous and current site and operand numbers. [All 2,324 operands](delta.csv) include retained conditions.
 
+The [follow-up assessment](../assurance/flight-mcdc/README.md) reproduces this result, checks the instrumentation with a second algorithm and assigns each of the 66 gaps a proposed disposition per native cFE selection. Review the short-circuit limitations there before interpreting this score.
+
 ## Which builds cover the 47 outside conditions?
 
 These are distinct observations from the current revision. The same groups accounted for 47 gaps in the previous review. The [supplemental table](supplemental.csv) gives file, line, original and current IDs, build and exact pair. Filter `component` to `outside` for just these rows.

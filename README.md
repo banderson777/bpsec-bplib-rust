@@ -27,7 +27,13 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
-The [latest qualification](docs/qualification-3/README.md) demonstrated 25 additional
+The [flight build assessment](docs/assurance/flight-mcdc/README.md) maps the
+66 open conditions to all 186 native Linux cFE build selections. The AlmaLinux
+rerun reproduced 2,258 pairs. Of those, 1,597 have fully observed operands
+and 661 need review of skipped values. The [build register](docs/assurance/flight-mcdc/by-build.csv)
+and unsigned Class A/B worksheets support mission review. Flight acceptance remains open.
+
+The [preceding qualification](docs/qualification-3/README.md) demonstrated 25 additional
 independent effects and retained all 2,233 previously paired conditions. The primary
 AlmaLinux build reached **2,258 of 2,324 candidate conditions (97.16%)**.
 All 642 active tests and five external checks passed. The three previously

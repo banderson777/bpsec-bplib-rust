@@ -1,0 +1,6 @@
+file,line,kind,start,end
+src/bundle.rs,611,while_expression,22881,22890
+src/bundle.rs,623,while_expression,23230,23237
+src/bundle.rs,634,while_expression,23500,23507
+src/bundle/batch.rs,51,while_expression,1965,1972
+src/bundle/batch.rs,54,while_expression,2056,2064
