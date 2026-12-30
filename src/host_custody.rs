@@ -137,15 +137,40 @@ fn creation_page_bytes(
     }
 }
 
+/// Apply the LTP page hint only to a supported protected packet role.
+fn protected_ltp_store(compiled: bool, role: Option<&str>) -> bool {
+    compiled && matches!(role, Some("source" | "relay" | "destination"))
+}
+
+/// [T639] Compare page creation hints with constant roles, caps and overrides.
+#[test]
+fn storage_profile_requires_ltp_and_known_role() {
+    for role in ["relay", "source", "destination"] {
+        let enabled = protected_ltp_store(true, Some(role));
+        let absent = protected_ltp_store(false, Some(role));
+        assert_eq!(
+            creation_page_bytes(None, enabled, false).unwrap(),
+            Some(1024)
+        );
+        assert_eq!(creation_page_bytes(None, absent, false).unwrap(), None);
+        assert_eq!(creation_page_bytes(None, enabled, true).unwrap(), None);
+        assert_eq!(
+            creation_page_bytes(Some("4096".as_ref()), enabled, true).unwrap(),
+            Some(4096)
+        );
+    }
+    assert!(!protected_ltp_store(true, None));
+    assert!(!protected_ltp_store(true, Some("unknown")));
+}
+
 impl Store {
     /// Open a queue under the process storage policy. Reject invalid limits.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let policy = StoragePolicy::from_environment()?;
-        let ltp = cfg!(feature = "ltp")
-            && matches!(
-                std::env::var("RUST_BPNODE_LTP_ROLE").as_deref(),
-                Ok("source" | "relay" | "destination")
-            );
+        let ltp = protected_ltp_store(
+            cfg!(feature = "ltp"),
+            std::env::var("RUST_BPNODE_LTP_ROLE").ok().as_deref(),
+        );
         let page_bytes = creation_page_bytes(
             std::env::var_os("RUST_BPNODE_DB_CREATE_PAGE_BYTES").as_deref(),
             ltp,

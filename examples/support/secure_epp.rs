@@ -183,8 +183,12 @@ impl Plan {
             || b.destination != self.dest
             || (self.role == Role::Source && b.creation_time_ms == 0)
             || b.lifetime_ms == 0
-            || (b.report_to != Some(Ipn(0, 0))
-                && !(self.role != Role::Source && b.report_to == Some(Ipn(self.source.0, 0))))
+        {
+            return Err(invalid());
+        }
+        // Check report authority separately from the role-specific clock rule.
+        if b.report_to != Some(Ipn(0, 0))
+            && !(self.role != Role::Source && b.report_to == Some(Ipn(self.source.0, 0)))
         {
             return Err(invalid());
         }
@@ -358,8 +362,14 @@ fn pace_refusal(
 /// relay workers. Zero disables the extra wait.
 #[cfg(feature = "ltp")]
 fn release_wait(relay: bool) -> io::Result<Duration> {
+    release_wait_for(relay, cfg!(unix))
+}
+
+/// A host without the wait facility may never accept an explicit pairing delay.
+#[cfg(feature = "ltp")]
+fn release_wait_for(relay: bool, supported: bool) -> io::Result<Duration> {
     let value = env::var_os("RUST_BPNODE_LTP_RELEASE_WAIT_US");
-    if !cfg!(unix)
+    if !supported
         || !relay
         || handoff_interval(relay)?.is_zero()
         || native_packet::ltp_options()?.one_way_ms != 0
@@ -391,6 +401,11 @@ pub(super) fn destination_write<T>(write: impl FnOnce() -> io::Result<T>) -> io:
     write()
 }
 
+/// Coalesce when either automatic pacing or the build policy requests it.
+fn batch_handoffs(automatic: bool, configured: bool) -> bool {
+    automatic || configured
+}
+
 /// The owner commits to the outbox, then retires the inbox copy. Give
 /// each database its own turn so unrelated commits can still overlap.
 pub(super) fn relay_handoff(
@@ -401,7 +416,7 @@ pub(super) fn relay_handoff(
     let wait = Duration::from_secs(10);
     let (count, limited) = input.handoff_pass(
         output,
-        batch || cfg!(feature = "handoff-batching"),
+        batch_handoffs(batch, cfg!(feature = "handoff-batching")),
         || OUTBOX_WRITES.enter(wait),
         || INBOX_WRITES.enter(wait),
     )?;

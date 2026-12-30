@@ -47,15 +47,27 @@ fn main() -> Result<(), Box<dyn Error>> {
             run(db, listen, next, config)?;
         }
         _ => {
-            let option = if cfg!(feature = "pause") {
-                " [PAUSE_CONFIG]"
-            } else {
-                ""
-            };
+            let option = pause_usage(cfg!(feature = "pause"));
             return Err(format!("usage: custody_node enqueue DB HEX_ID FILE | run DB LISTEN NEXT_ADDR_OR_sink{option}").into());
         }
     }
     Ok(())
+}
+
+/// Advertise the optional argument only for a PAUSE-enabled executable.
+fn pause_usage(compiled: bool) -> &'static str {
+    if compiled {
+        " [PAUSE_CONFIG]"
+    } else {
+        ""
+    }
+}
+
+/// [T640] Keep the exact optional syntax and omit its separator in reduced builds.
+#[test]
+fn usage_matches_pause_capability() {
+    assert_eq!(pause_usage(true), " [PAUSE_CONFIG]");
+    assert_eq!(pause_usage(false), "");
 }
 
 // Read the input file and queue it under the supplied transfer identifier.

@@ -1062,6 +1062,31 @@ mod assurance {
             },
         );
     }
+    // [T644] Keep optional pairing disabled when unsupported. Exercise every
+    // combination of automatic pacing and configured handoff batching.
+    #[test]
+    fn protected_handoff_and_release() {
+        assert!(!batch_handoffs(false, false));
+        assert!(batch_handoffs(true, false));
+        assert!(batch_handoffs(false, true));
+        assert!(batch_handoffs(true, true));
+        crate::assurance::cases(
+            "secure_epp::tests::assurance::protected_handoff_and_release",
+            &[("default", ""), ("explicit", "LTP_RELEASE_WAIT_US=500")],
+            |label| {
+                assert_eq!(
+                    release_wait_for(true, true).unwrap(),
+                    Duration::from_micros(500)
+                );
+                if label == "explicit" {
+                    assert!(release_wait_for(true, false).is_err());
+                } else {
+                    assert_eq!(release_wait_for(true, false).unwrap(), Duration::ZERO);
+                }
+            },
+        );
+    }
+
     // [T382] Check payload identities and report addresses against the selected role.
     #[test]
     fn application_pair_and_reporting_rules() {

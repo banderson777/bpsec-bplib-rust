@@ -343,6 +343,14 @@ enum Link {
     #[cfg(feature = "epp")]
     Encapsulated,
 }
+/// A successful datagram write must account for the entire segment.
+fn sent_segment(sent: usize, expected: usize) -> io::Result<()> {
+    if sent != expected {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
+    Ok(())
+}
+
 impl Link {
     /// Wrap one complete LTP segment, including control traffic (734.1-B-1 B2).
     fn packet(self, data: Vec<u8>) -> io::Result<Vec<u8>> {
@@ -366,10 +374,7 @@ impl Link {
                 if !retry {
                     packet.extend_from_slice(payload);
                 }
-                if socket.send(packet)? != packet.len() {
-                    return Err(io::ErrorKind::WriteZero.into());
-                }
-                Ok(())
+                sent_segment(socket.send(packet)?, packet.len())
             }
             #[cfg(feature = "epp")]
             Self::Encapsulated => {
@@ -881,9 +886,15 @@ impl SenderIo {
 impl Pending {
     // Prepare bounded outstanding state for the requested number of simultaneous transfers.
     fn window(count: usize) -> io::Result<Vec<Self>> {
+        Self::allocate(count, session_id)
+    }
+
+    /// Build the whole window before sending anything. A repeated ID would
+    /// make report attribution ambiguous, even for two identical bundles.
+    fn allocate(count: usize, mut next: impl FnMut() -> io::Result<u64>) -> io::Result<Vec<Self>> {
         let mut sessions = Vec::<Self>::with_capacity(count);
         for _ in 0..count {
-            let id = session_id()?;
+            let id = next()?;
             if sessions.iter().any(|s| s.id == id) {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
@@ -933,6 +944,11 @@ impl Pending {
         let Some((serial, progress)) = self.reports.add(raw, ctx) else {
             return Ok(());
         };
+        self.apply_report(io, serial, progress)
+    }
+
+    /// Only gap-free completion can retire a single-segment checkpoint.
+    fn apply_report(&mut self, io: &SenderIo, serial: u64, progress: Progress) -> io::Result<()> {
         if matches!(&progress,Progress::Complete(g) if !g.is_empty()) {
             return Ok(());
         }
@@ -1726,9 +1742,12 @@ impl Block {
     // Check that the proposed segment fits the receiver's accepted extent.
     fn allows_extent(&self, d: &RedData<'_>) -> bool {
         let end = d.extent.end;
-        self.cancellation.is_none()
-            && (self.size == 0 || end <= self.size)
-            && (d.kind != RED || (end >= self.bytes.len() && (self.size == 0 || end == self.size)))
+        if self.cancellation.is_some() || (self.size != 0 && end > self.size) {
+            return false;
+        }
+        // The first final checkpoint can establish size. A later one must
+        // agree with it and cannot truncate data already buffered.
+        d.kind != RED || (end >= self.bytes.len() && (self.size == 0 || end == self.size))
     }
 
     // Check receive limits before allocating state for another segment.
@@ -3539,6 +3558,46 @@ mod recovery {
         early.kind = DATA;
         assert!(partial.allows_extent(&early));
     }
+    // [T641] Reject incomplete datagram results and duplicate session IDs
+    // before a frame can be counted as sent or assigned to the wrong slot.
+    #[test]
+    fn verify_datagram_and_window_admission() {
+        sent_segment(64, 64).unwrap();
+        for sent in [0, 63, 65] {
+            assert_eq!(
+                sent_segment(sent, 64).unwrap_err().kind(),
+                io::ErrorKind::WriteZero
+            );
+        }
+        let mut ids = [9, 10, 9].into_iter();
+        let result = Pending::allocate(3, || Ok(ids.next().unwrap()));
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
+        let mut ids = [9, 10, 11].into_iter();
+        let window = Pending::allocate(3, || Ok(ids.next().unwrap())).unwrap();
+        assert_eq!(window.iter().map(|s| s.id).collect::<Vec<_>>(), [9, 10, 11]);
+    }
+
+    // [T642] Hold the proposed final extent constant while varying the known
+    // size. Accept discovery or an exact match, never truncation or overflow.
+    #[test]
+    fn final_extent_must_match_known_size() {
+        let mut block = Block::new("127.0.0.1:1".parse().unwrap(), 1);
+        let d = RedData {
+            kind: RED,
+            extent: 0..3,
+            bytes: b"abc",
+            cp: 1,
+            trigger: 0,
+        };
+        for (size, allowed) in [(0, true), (2, false), (3, true), (4, false)] {
+            block.size = size;
+            assert_eq!(block.allows_extent(&d), allowed);
+        }
+        block.size = 0;
+        assert!(block.insert(0, b"abcd"));
+        assert!(!block.allows_extent(&d));
+    }
+
     // [T439] Do not acknowledge or complete a pending window on a claim with a gap.
     #[test]
     fn incomplete_window_claim_cannot_retire_session() {
@@ -3546,12 +3605,21 @@ mod recovery {
         let mut p = Pending::window(1).unwrap().pop().unwrap();
         let report = header(REPORT, &[1, p.id, 1, p.checkpoint, 6, 0, 1, 3, 3]);
         p.report(&io, &report, 6).unwrap();
+        // The decoder rejects checkpoint overlap first. Also check the
+        // retirement boundary with a complete scope that still has a hole.
+        let gaps = std::iter::once(0..3).collect();
+        p.apply_report(&io, 1, Progress::Complete(gaps)).unwrap();
         assert!(!p.complete);
         peer.set_nonblocking(true).unwrap();
         assert_eq!(
             peer.recv(&mut [0; CONTROL]).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
+        let full = header(REPORT, &[1, p.id, 2, p.checkpoint, 6, 0, 1, 0, 6]);
+        p.report(&io, &full, 6).unwrap();
+        assert!(p.complete);
+        peer.set_nonblocking(false).unwrap();
+        assert_eq!(recv(&peer), header(ACK, &[1, p.id, 2]));
     }
     // [T440] Draw only a nonzero initial serial in a one-bit field.
     #[test]

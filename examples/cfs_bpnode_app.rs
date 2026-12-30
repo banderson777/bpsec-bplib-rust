@@ -2227,17 +2227,22 @@ fn fair_tcpcl_inbox() -> std::io::Result<bool> {
 /// but longer writer occupancy can compete with receiving time-limited traffic.
 /// Signal the senders only after a complete copy and retirement.
 fn flush_native_handoffs(input: &Store, output: &Store) -> std::io::Result<bool> {
+    flush_handoffs(input, output, cfg!(feature = "handoff-batching"))
+}
+
+/// Use the same batching policy on coordinated and independent handoffs.
+fn flush_handoffs(input: &Store, output: &Store, batch: bool) -> std::io::Result<bool> {
     #[cfg(feature = "tcpcl")]
     if fair_tcpcl_inbox()? {
         let count = input.flush_coordinated_handoffs(
             output,
-            cfg!(feature = "handoff-batching"),
+            batch,
             || Ok(()),
             || TCPCL_INBOX.enter(Duration::from_secs(10)),
         )?;
         return Ok(count != 0);
     }
-    if cfg!(feature = "handoff-batching") {
+    if batch {
         Ok(input.flush_ready_handoffs(output)? != 0)
     } else {
         input.try_flush_report_handoff(output)
@@ -2277,7 +2282,7 @@ pub extern "C" fn RustBpNode_PacketRoute(local: u64, destination: u64) -> bool {
 }
 
 // Resolve the selected packet adapter's configuration at startup.
-fn packet_settings() -> Result<(bool, bool), ()> {
+fn packet_settings(ltp_compiled: bool) -> Result<(bool, bool), ()> {
     let mut direct_security = false;
     let mut ltp_security = false;
     for (name, _) in std::env::vars_os() {
@@ -2286,7 +2291,7 @@ fn packet_settings() -> Result<(bool, bool), ()> {
             direct_security = true;
         }
         if let Some(suffix) = name.strip_prefix("RUST_BPNODE_LTP_") {
-            if !cfg!(feature = "ltp") {
+            if !ltp_compiled {
                 return Err(());
             }
             match suffix {
@@ -2328,6 +2333,11 @@ fn packet_settings() -> Result<(bool, bool), ()> {
 /// Only these transport settings are meaningful without a custody role.
 /// An orphan key, misspelled role or missing feature must never select plaintext.
 fn packet_mode() -> Result<bool, ()> {
+    packet_mode_for(cfg!(feature = "epp"), cfg!(feature = "ltp"))
+}
+
+/// Validate all packet options against the available adapters before startup.
+fn packet_mode_for(epp_compiled: bool, ltp_compiled: bool) -> Result<bool, ()> {
     if !valid_spp_mode(
         spp_requested(),
         cfg!(all(feature = "spp", feature = "epp")),
@@ -2337,11 +2347,11 @@ fn packet_mode() -> Result<bool, ()> {
         return Err(());
     }
     let epp = match std::env::var("RUST_BPNODE_EPP") {
-        Ok(v) if v == "1" && cfg!(feature = "epp") => true,
+        Ok(v) if v == "1" && epp_compiled => true,
         Err(std::env::VarError::NotPresent) => false,
         _ => return Err(()),
     };
-    let (direct_security, ltp_security) = packet_settings()?;
+    let (direct_security, ltp_security) = packet_settings(ltp_compiled)?;
     if direct_security || ltp_security {
         if (direct_security && ltp_security) || !protected_packet() {
             return Err(());
@@ -2356,7 +2366,12 @@ fn packet_mode() -> Result<bool, ()> {
 
 /// Disallow a silent downgrade from TCPCL security or routing to plaintext UDP.
 fn packet_allowed(tcpcl: bool, engine: Option<u64>) -> bool {
-    (engine.is_none() || cfg!(feature = "ltp"))
+    packet_policy(tcpcl, engine, cfg!(feature = "ltp"))
+}
+
+/// An engine requires LTP. In either mode reject conflicting stream settings.
+fn packet_policy(tcpcl: bool, engine: Option<u64>, ltp_compiled: bool) -> bool {
+    (engine.is_none() || ltp_compiled)
         && !tcpcl
         && !transit_custody_enabled()
         && ![
@@ -7137,6 +7152,42 @@ mod assurance {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+    // [T643] Require the selected adapter and exercise both native handoff policies.
+    #[test]
+    fn packet_build_policy() {
+        cases(
+            "assurance::packet_build_policy",
+            &[("ltp", "LTP_ENGINE_ID=3"), ("epp", "EPP=1"), ("queue", "")],
+            |label| match label {
+                "ltp" => {
+                    assert!(packet_mode_for(true, false).is_err());
+                    assert_eq!(packet_mode_for(true, true), Ok(false));
+                    assert!(!packet_policy(false, Some(3), false));
+                    assert!(packet_policy(false, Some(3), true));
+                    assert!(packet_policy(false, None, false));
+                }
+                "epp" => {
+                    assert!(packet_mode_for(false, true).is_err());
+                    assert_eq!(packet_mode_for(true, true), Ok(true));
+                }
+                _ => {
+                    let input = Store::open(":memory:".as_ref()).unwrap();
+                    let output = Store::open(":memory:".as_ref()).unwrap();
+                    for batch in [false, true] {
+                        assert!(!flush_handoffs(&input, &output, batch).unwrap());
+                    }
+                    for frame in &[[1; 40], [2; 40]] {
+                        input.accept(frame).unwrap();
+                        input.stage_transit_handoff(frame).unwrap();
+                    }
+                    assert!(flush_handoffs(&input, &output, true).unwrap());
+                    assert!(!flush_handoffs(&input, &output, true).unwrap());
+                    assert_eq!(output.pending_sequences(0, 3).unwrap().len(), 2);
+                }
+            },
+        );
+    }
+
     // [T377] Check schedule replacement and return identity only after valid admission.
     #[test]
     fn mission_limits_and_admission() {

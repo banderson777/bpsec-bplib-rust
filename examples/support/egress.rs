@@ -363,12 +363,29 @@ fn static_delay(
     })
 }
 
+/// Only a compiled LTP transport with the relay role uses automatic handoff.
+fn ltp_relay_enabled(compiled: bool, role: Option<&str>) -> bool {
+    compiled && role == Some("relay")
+}
+
+/// [T638] A stale relay setting cannot activate LTP on an STCP-only node.
+#[test]
+fn relay_handoff_requires_transport_and_role() {
+    assert!(ltp_relay_enabled(true, Some("relay")));
+    assert!(!ltp_relay_enabled(false, Some("relay")));
+    for role in [None, Some("source"), Some("destination"), Some("Relay")] {
+        assert!(!ltp_relay_enabled(true, role));
+    }
+}
+
 // Start a single inbox-to-outbox owner for committed relay work.
 fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u64>) -> bool {
     let outbox = std::path::Path::new(OUTBOX);
     // A single handoff owner copies committed inbox work to the outbox.
-    let ltp_relay =
-        cfg!(feature = "ltp") && std::env::var("RUST_BPNODE_LTP_ROLE").as_deref() == Ok("relay");
+    let ltp_relay = ltp_relay_enabled(
+        cfg!(feature = "ltp"),
+        std::env::var("RUST_BPNODE_LTP_ROLE").ok().as_deref(),
+    );
     let automatic = ltp_relay && std::env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
     #[cfg(feature = "ltp")]
     let Ok(interval) = secure_epp::handoff_interval(ltp_relay) else {

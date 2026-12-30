@@ -117,16 +117,26 @@ struct Endpoint {
     timeout: Duration,
     sec: Ipn,
 }
-// Resolve transport options before opening a contact.
-fn transport_settings(use_pq: bool) -> EndpointResult<(bool, bool, bool)> {
-    let cuda = std::env::var_os("BPNODE_CUDA_GCM").is_some();
-    if cuda
-        && (std::env::var("BPNODE_CUDA_GCM").as_deref() != Ok("1")
-            || !cfg!(feature = "gpu-gcm")
-            || use_pq)
-    {
+/// Check one snapshot of the device setting before opening a contact.
+fn cuda_requested(
+    setting: Option<&std::ffi::OsStr>,
+    compiled: bool,
+    use_pq: bool,
+) -> EndpointResult<bool> {
+    let cuda = setting.is_some();
+    if cuda && (setting != Some("1".as_ref()) || !compiled || use_pq) {
         return Err("BPNODE_CUDA_GCM=1 requires gpu-gcm and pre-provisioned keys".into());
     }
+    Ok(cuda)
+}
+
+// Resolve transport options before opening a contact.
+fn transport_settings(use_pq: bool) -> EndpointResult<(bool, bool, bool)> {
+    let cuda = cuda_requested(
+        std::env::var_os("BPNODE_CUDA_GCM").as_deref(),
+        cfg!(feature = "gpu-gcm"),
+        use_pq,
+    )?;
     let window = match std::env::var_os("BPNODE_STCP_WINDOW") {
         None => false,
         Some(v) if v == "16" && !use_pq => true,
@@ -516,9 +526,7 @@ impl Endpoint {
             );
             let finalize_group = || -> EndpointResult<bool> {
                 if let Some((files, linked)) = staged {
-                    if records.len() != opened.frames.len() {
-                        return Err("inconsistent staged records".into());
-                    }
+                    check_staged_records(records.len(), opened.frames.len())?;
                     files.link()?;
                     // The next group can now reuse temporary names. Its final
                     // links still wait for this publisher to finish every ACK.
@@ -1433,6 +1441,14 @@ fn ack_record(link: &mut StcpConnection, frame: &[u8], i: usize) -> EndpointResu
     }
     Ok(())
 }
+/// A partial decode must never authorize linking any staged files.
+fn check_staged_records(records: usize, frames: usize) -> EndpointResult<()> {
+    if records != frames {
+        return Err("inconsistent staged records".into());
+    }
+    Ok(())
+}
+
 // Encrypt and authenticate a group before transmission.
 #[cfg(feature = "gpu-gcm")]
 fn seal_group(
@@ -1444,9 +1460,7 @@ fn seal_group(
     sec: Ipn,
 ) -> EndpointResult<()> {
     // Keep durable transaction grouping independent of the GPU limit.
-    if unsealed.len() != ready.len() {
-        return Err("missing input bundle".into());
-    }
+    check_inputs(unsealed.len(), ready.len())?;
     for (frames, inputs) in ready
         .chunks_mut(batch_size)
         .zip(unsealed.chunks_mut(batch_size))
@@ -1457,14 +1471,30 @@ fn seal_group(
         for input in inputs {
             drop(std::mem::take(input));
         }
-        if sealed.len() != frames.len() {
-            return Err("missing protected bundle".into());
-        }
-        for (frame, wire) in frames.iter_mut().zip(sealed) {
-            frame.extend(wire);
-        }
+        append_sealed(frames, sealed)?;
     }
     unsealed.clear();
+    Ok(())
+}
+
+/// Reject unmatched input before calling the device.
+#[cfg(any(feature = "gpu-gcm", test))]
+fn check_inputs(inputs: usize, frames: usize) -> EndpointResult<()> {
+    if inputs != frames {
+        return Err("missing input bundle".into());
+    }
+    Ok(())
+}
+
+/// Check the complete return count before modifying any header in this chunk.
+#[cfg(any(feature = "gpu-gcm", test))]
+fn append_sealed(frames: &mut [Vec<u8>], sealed: Vec<Vec<u8>>) -> EndpointResult<()> {
+    if sealed.len() != frames.len() {
+        return Err("missing protected bundle".into());
+    }
+    for (frame, wire) in frames.iter_mut().zip(sealed) {
+        frame.extend(wire);
+    }
     Ok(())
 }
 
@@ -1479,10 +1509,47 @@ fn arguments() -> EndpointResult<(Vec<String>, usize, bool)> {
         return Err("invalid record count including EOF".into());
     }
     let use_pq = std::env::var_os("BPNODE_DEMO_PQ").is_some();
-    if use_pq && !cfg!(feature = "pq") {
+    require_pq_support(use_pq, cfg!(feature = "pq"))?;
+    Ok((args, count, use_pq))
+}
+
+/// Reject a requested key package when the implementation is absent.
+fn require_pq_support(use_pq: bool, compiled: bool) -> EndpointResult<()> {
+    if use_pq && !compiled {
         return Err("build with --features pq".into());
     }
-    Ok((args, count, use_pq))
+    Ok(())
+}
+
+/// [T645] Reject unsupported key and device combinations before starting I/O.
+#[test]
+fn endpoint_capability_policy() {
+    let on = Some("1".as_ref());
+    assert!(cuda_requested(on, true, false).unwrap());
+    assert!(!cuda_requested(None, true, false).unwrap());
+    assert!(cuda_requested(Some("0".as_ref()), true, false).is_err());
+    assert!(cuda_requested(on, false, false).is_err());
+    assert!(cuda_requested(on, true, true).is_err());
+    require_pq_support(false, false).unwrap();
+    require_pq_support(true, true).unwrap();
+    assert!(require_pq_support(true, false).is_err());
+}
+
+/// [T646] Reject missing or surplus records before publishing a chunk.
+/// These sentinel bytes exercise framing only, without invoking encryption.
+#[test]
+fn reject_incomplete_publication() {
+    let mut frames = vec![vec![1], vec![2]];
+    for count in [0, 1, 3] {
+        assert!(check_staged_records(count, 2).is_err());
+        assert!(check_inputs(count, 2).is_err());
+        assert!(append_sealed(&mut frames, vec![vec![9]; count]).is_err());
+        assert_eq!(frames, [vec![1], vec![2]]);
+    }
+    check_staged_records(2, 2).unwrap();
+    check_inputs(2, 2).unwrap();
+    append_sealed(&mut frames, vec![vec![3], vec![4]]).unwrap();
+    assert_eq!(frames, [vec![1, 3], vec![2, 4]]);
 }
 
 // [T365] Enforce every segment header field before custody admission.
