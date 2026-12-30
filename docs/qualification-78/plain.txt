@@ -1,0 +1,11 @@
+window rejected before storage
+pipeline rejected before storage
+setting rejected before storage
+policy rejected before storage
+lunar rejected before storage
+empty lunar plan opened without PAUSE
+batch delivered exactly once and drained both senders and rejected conflicting replay
+window delivered exactly once and drained both senders and rejected conflicting replay
+pipeline delivered exactly once and drained both senders and rejected conflicting replay
+37ce8c690c5f7e65c58caa5ab7b343fbe74fa7c71645e0088caed17c2988d973  sites.csv
+8dd9ad0b6470c588a0cc09d1063ba0179906f6457eb7e83b69f6cf86b2d3ff72  plain.log

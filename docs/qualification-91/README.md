@@ -3,6 +3,8 @@
 
 AlmaLinux 10.3 · 30 December 2026 · [Measured source c7ba258](https://github.com/banderson777/bpsec-bplib-rust/tree/c7ba25878966dde1da5e317c80638fa237347eea) · [Previous measurement b2a471b](../npr7150/README.md)
 
+For the next run, see the [78-condition review](../qualification-78/README.md). This snapshot remains pinned to c7ba258.
+
 **15 of the 91 original gaps gained primary pairs.** All 91 expressions could be matched across revisions. Of the 76 still open on that list, 28 have separate GPU evidence and 10 have separate plain STCP evidence. The other 38 remain unresolved across these runs. The current source also introduces two new open conditions outside the priority group, making **78 open outside** in the primary build.
 
 | Primary scope | Previous pairs | Current pairs | Current open |

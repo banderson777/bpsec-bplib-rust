@@ -1,0 +1,3 @@
+id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demonstrated,status,paths,witnesses
+699,examples/support/live_relay.rs,118,8,4592,4651,if,x,candidate,a212fbda4ff4aefb58ba283d7d0dc8909d8ff7b4be543f6fc474a056fcec53e8,1,1,complete,0=0 1=1,1:0/1
+700,examples/support/live_relay.rs,121,8,4762,4807,if,|!xx,candidate,5eb7ff3085160175148a1316a5cd3e4f779311d85d50cb5bfbc9a92ab73a9c80,2,0,one-sided,11=1,

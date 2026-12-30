@@ -1,0 +1,13 @@
+id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demonstrated,status,paths,witnesses
+273,examples/cfs_stcp_app.rs,47,8,1325,1616,if,x,candidate,eaedf1b2511a4c28876d793f09949e4977bc2cf1616a4360e517b17666c23c0e,1,1,complete,0=0 1=1,1:0/1
+289,examples/cfs_stcp_app.rs,278,8,10368,10393,if,x,candidate,7637d864e70633a2e3509bf59c59a5be6f65747a474921497c50c6c5922434e2,1,0,one-sided,0=0,
+291,examples/cfs_stcp_app.rs,313,8,11703,11731,if,x,candidate,d0b2b75781f380622bc5e2dcfab47f3a84e0fe10ab1a8cb7b51f088201a54990,1,0,one-sided,0=0,
+1383,src/connection.rs,22,12,695,728,if,|xx,candidate,2681f9a51c15ce55ecddec90c8c699548ffa7b21a0eebbdc75eb966cf735087a,2,0,one-sided,00=0,
+1384,src/connection.rs,79,12,3041,3102,if,||xxx,candidate,5fe4faf23b31e7449176352f2a18f3dd55eb84b6e67007031a2e72e84fd403a0,3,0,one-sided,000=0,
+1385,src/connection.rs,101,12,3800,3815,if,x,candidate,32c4f8372559059e63292446c2011811f141d4182e56d7bbbc9c6c9ee439d3df,1,0,one-sided,0=0,
+1386,src/connection.rs,121,12,4514,4531,if,x,candidate,43d94ab003930b446084429621ad98ee90fa24c4a31e2c4cfd825cd5df05da8d,1,0,one-sided,0=0,
+1387,src/connection.rs,155,12,5818,5837,if,x,candidate,f25dadf48851f5e4f5f09181f30d109e3a80bb32b06e6e7844013ace5263902b,1,0,one-sided,0=0,
+1843,src/memory.rs,202,23,7957,7985,logic,&xx,candidate,bd0a5fdeedd8265e37edebd2b88ad9343eb51bd89adedfdd6829bf0b6e161f43,2,0,one-sided,0-=0,
+1968,src/stcp.rs,58,8,1951,1982,if,|xx,candidate,525084963b2aa615b2fd507a7a571254d434cf607672280f746948b5c0a6706b,2,0,one-sided,00=0,
+1970,src/stcp.rs,79,21,2728,2773,logic,&!xx,candidate,e65e08af3db830a3d009e9665a48fe16dfbdf5c328b254e2b18fd640efedffa8,2,0,one-sided,01=1,
+1971,src/stcp.rs,84,11,3034,3055,while,!x,candidate,1ba1e9085f2ca49bec6a324a5e5ff798f6bacc1a569dc2cdfd5d48fd09b78c34,1,1,complete,0=1 1=0,1:0/1

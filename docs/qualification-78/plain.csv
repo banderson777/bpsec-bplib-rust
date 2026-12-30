@@ -1,0 +1,50 @@
+id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demonstrated,status,paths,witnesses
+1165,src/bin/custody_node.rs,18,22,591,599,if,x,candidate,23bf0d244a4cb62c85fc3aa0e8ebf8eb7eb970522a51326adf1ac015fc738c7c,1,1,complete,0=0 1=1,1:0/1
+1166,src/bin/custody_node.rs,20,15,652,658,if,x,candidate,44ff7b02c80d38b26dd6aa31d9470aed81b32e10331a3c994fb1a9945fd847ba,1,1,complete,0=0 1=1,1:0/1
+1167,src/bin/custody_node.rs,43,33,1372,1388,guard,x,candidate,42046ab39f296cf79727fa4d1a89122fad714b5279e456a02a009d86a1493090,1,1,complete,0=0 1=1,1:0/1
+1168,src/bin/custody_node.rs,46,49,1489,1522,guard,&xx,candidate,15bb780764895887f81f49f7ebc46dcedc70a3057015949ff6236a6940b2b6a6,2,0,one-sided,11=1,
+1170,src/bin/custody_node.rs,63,8,2057,2119,if,|x!x,candidate,7a299355ea6509558ee9d942cef44f3471d3eba6cefbbf0c875001a06f01670f,2,0,one-sided,01=0,
+1171,src/bin/custody_node.rs,81,20,2760,2769,guard,x,candidate,e23d05108a531158d12fcf79f8c9df32e47a14d458f6e10d2e3d8c2bad424e4e,1,1,complete,0=0 1=1,1:0/1
+1172,src/bin/custody_node.rs,86,20,2953,2971,guard,&xx,candidate,d5629a72d2d61413fff8574f31d55a6256afe4eed282ca90ccdcf6e6b7ec39eb,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
+1173,src/bin/custody_node.rs,89,8,3070,3078,if,x,candidate,23bf0d244a4cb62c85fc3aa0e8ebf8eb7eb970522a51326adf1ac015fc738c7c,1,1,complete,0=0 1=1,1:0/1
+1174,src/bin/custody_node.rs,98,8,3402,3420,if,!x,candidate,a1b0dbbe53801355108d32d6091469bdb76d5c2668451f7f28dcdd118c8ba9af,1,1,complete,0=1 1=0,1:0/1
+1175,src/bin/custody_node.rs,107,39,3734,3748,if,x,candidate,3c9ae05b3b9c3b513519a351c59d3389b279c1484d2c386e316d0c4153ef285f,1,1,complete,0=0 1=1,1:0/1
+1179,src/bin/custody_node.rs,162,37,5849,5857,if,x,candidate,23bf0d244a4cb62c85fc3aa0e8ebf8eb7eb970522a51326adf1ac015fc738c7c,1,1,complete,0=0 1=1,1:0/1
+1180,src/bin/custody_node.rs,166,32,6086,6095,if,x,candidate,cc962289af2873dd6dad32931554372a7d2d2de5bd5859c8265eb58b5197a88e,1,1,complete,0=0 1=1,1:0/1
+1191,src/bin/lunar_node.rs,85,8,2797,2833,if,x,candidate,4139d825021912f762cc56e0670ffa4fa31eaad334a372a383dbc6568b4efd3c,1,1,complete,0=0 1=1,1:0/1
+1383,src/connection.rs,22,12,695,728,if,|xx,candidate,2681f9a51c15ce55ecddec90c8c699548ffa7b21a0eebbdc75eb966cf735087a,2,0,one-sided,00=0,
+1384,src/connection.rs,79,12,3041,3102,if,||xxx,candidate,5fe4faf23b31e7449176352f2a18f3dd55eb84b6e67007031a2e72e84fd403a0,3,0,one-sided,000=0,
+1385,src/connection.rs,101,12,3800,3815,if,x,candidate,32c4f8372559059e63292446c2011811f141d4182e56d7bbbc9c6c9ee439d3df,1,1,complete,0=0 1=1,1:0/1
+1386,src/connection.rs,121,12,4514,4531,if,x,candidate,43d94ab003930b446084429621ad98ee90fa24c4a31e2c4cfd825cd5df05da8d,1,0,one-sided,0=0,
+1387,src/connection.rs,155,12,5818,5837,if,x,candidate,f25dadf48851f5e4f5f09181f30d109e3a80bb32b06e6e7844013ace5263902b,1,0,one-sided,0=0,
+1475,src/host_custody.rs,31,12,1114,1191,if,x,candidate,fd4e4816da540a0aebd13ead3d6618c2f0c1cfe76f4db19a689dedaad273285a,1,0,one-sided,0=0,
+1476,src/host_custody.rs,45,8,1629,1679,if,|xx,candidate,288f0edd84bd60aeee00ada1226c5e67b990d37d1cd2650b5c0631c643686516,2,0,one-sided,00=0,
+1477,src/host_custody.rs,85,20,3037,3045,if,x,candidate,fed5e6c7d987981b00e0c8ce3f8b6ee59d4eacfb3e45b05b750b952ba6c6e81f,1,0,one-sided,1=1,
+1478,src/host_custody.rs,128,21,4269,4293,logic,&x!x,candidate,745575ca1a6b2895639e9013fe24b858a917950e5bb2deee443848f2580b2a5f,2,0,one-sided,0-=0,
+1479,src/host_custody.rs,144,19,4865,5046,logic,&xx,candidate,8b444ee06594bc1d5303e16bf43a628374049a3ebe86d8308520f7fb0bb5f95a,2,0,one-sided,0-=0,
+1486,src/host_custody.rs,457,12,18969,18982,if,x,candidate,319498e1a0ad2ce03dfba318fd3ff970f84657cceb2214ecb570a95efe258d81,1,1,complete,0=0 1=1,1:0/1
+1487,src/host_custody.rs,464,16,19236,19256,if,x,candidate,023062cc3ba71c9478f202c018d262b29b04a49c15ef21d5f3ea3346f9fdbbc6,1,0,one-sided,1=1,
+1488,src/host_custody.rs,489,22,20159,20177,if,x,candidate,9dfe527ed74111ce0b0d5ba97e23ea559548851f5b587827632c04474bd21004,1,0,one-sided,1=1,
+1545,src/host_custody.rs,1404,12,57301,57337,if,x,candidate,512c77b1a09ed03701151d994177bdc20103e905be4da6c6fe81a814d79e155b,1,0,one-sided,0=0,
+1546,src/host_custody.rs,1418,19,57973,57992,while,x,candidate,3128c05b0ac9988d0fd13efe8e4686f4cf9bba609e121c330ca8aaf1ddb92811,1,0,one-sided,1=1,
+1547,src/host_custody.rs,1441,12,58863,58883,if,!x,candidate,c94a1baf6cb6b089a4a6c317af9d069097031cc8f1eae215d3b7fe5b7e81eb80,1,1,complete,0=1 1=0,1:0/1
+1548,src/host_custody.rs,1472,28,60233,60241,if,x,candidate,bcbd8c4a0284ead0ab3f7eb77abd8ab50a530919df4376b25c0a497c9fe1bfb1,1,1,complete,0=0 1=1,1:0/1
+1549,src/host_custody.rs,1475,16,60405,60420,if,x,candidate,0652bf00503e4534d9b3227ae43358502f054e9c15c2dde9910247f27c7ba719,1,1,complete,0=0 1=1,1:0/1
+1550,src/host_custody.rs,1478,16,60485,60512,if,&xx,candidate,eee895efe145f29dd3dbc0d1667174e20bf5bd13b89e6a1786e64a11c68af858,2,1,partial,0-=0 11=1,1:0-/11
+1551,src/host_custody.rs,1485,12,60724,60739,if,x,candidate,0652bf00503e4534d9b3227ae43358502f054e9c15c2dde9910247f27c7ba719,1,1,complete,0=0 1=1,1:0/1
+1552,src/host_custody.rs,1488,42,60823,60831,if,x,candidate,bcbd8c4a0284ead0ab3f7eb77abd8ab50a530919df4376b25c0a497c9fe1bfb1,1,1,complete,0=0 1=1,1:0/1
+1553,src/host_custody.rs,1496,19,61189,61330,while,&xx,candidate,01ba04c353a3d99204052b17f7fea769f19e086621a5cec18d0b6665ab2895f2,2,1,partial,10=0 11=1,2:10/11
+1554,src/host_custody.rs,1499,42,61298,61329,comparison,x,candidate,d1c15e6341edd2c7e1d4ce84066b76714385d83b9929c46587989e9183dd2d22,1,0,one-sided,1=1,
+1555,src/host_custody.rs,1514,16,61840,61860,if,x,candidate,69c5873cd19d1c3417dae0f4ad6bdfc13155b4223eaf84f3a655519d30d976d4,1,0,one-sided,0=0,
+1556,src/host_custody.rs,1521,12,62069,62089,if,!x,candidate,c94a1baf6cb6b089a4a6c317af9d069097031cc8f1eae215d3b7fe5b7e81eb80,1,0,one-sided,0=1,
+1557,src/host_custody.rs,1539,12,62679,62698,if,x,candidate,e25e6f817b65af843dddeff64c868d67c2db5345a88534a57ce918d90b64be64,1,0,one-sided,0=0,
+1562,src/host_custody.rs,1688,12,68900,68919,if,x,candidate,09cdd8c3881e2d7d6c389ab14c3a8dfc37be70762991873f05fecb32947c08d3,1,0,one-sided,0=0,
+1563,src/host_custody.rs,1697,19,69202,69246,logic,&xx,candidate,21b93f42898069cfde646ec201ca90c5eba91fcee3a242c1d970850abf573e71,2,0,one-sided,0-=0,
+1595,src/host_custody.rs,2260,16,93601,93737,if,||xxx,candidate,05cb25293f183c1891b38920ead62626e1685736e1be6464d9071e556317388c,3,0,one-sided,000=0,
+1596,src/host_custody.rs,2271,27,94015,94052,guard,x,candidate,694ed0dbf2c42bfdaca7088537bd4e70e7aa19dc523d67bd608743ffbb254477,1,0,one-sided,1=1,
+1615,src/host_custody/retention.rs,60,12,2668,2711,if,&!xx,candidate,4b6447a91e72ec6036def6f340347791f9be194fc8c1d6dc90d10ee210947a37,2,0,one-sided,00=0,
+1616,src/host_custody/retention.rs,87,12,4462,4504,if,|xx,candidate,f8ebf41c3e401b6195ec5282ae75a1be01d79c77808cd967ca63b821e0e40a22,2,0,one-sided,00=0,
+1843,src/memory.rs,202,23,7957,7985,logic,&xx,candidate,bd0a5fdeedd8265e37edebd2b88ad9343eb51bd89adedfdd6829bf0b6e161f43,2,1,partial,0-=0 11=1,1:0-/11
+1968,src/stcp.rs,58,8,1951,1982,if,|xx,candidate,525084963b2aa615b2fd507a7a571254d434cf607672280f746948b5c0a6706b,2,0,one-sided,00=0,
+1970,src/stcp.rs,79,21,2728,2773,logic,&!xx,candidate,e65e08af3db830a3d009e9665a48fe16dfbdf5c328b254e2b18fd640efedffa8,2,0,one-sided,01=1,
+1971,src/stcp.rs,84,11,3034,3055,while,!x,candidate,1ba1e9085f2ca49bec6a324a5e5ff798f6bacc1a569dc2cdfd5d48fd09b78c34,1,1,complete,0=1 1=0,1:0/1

@@ -1,0 +1,4 @@
+site,file,previous_line,line,previous_sha256,sha256,rationale
+6,crypto/src/bpk1.rs,41,44,1aaffecaaef40cc312b5aeb94d9eae64b6a15a67220b211a1e570728df5b05d0,0c0ecb7ca17ee2a26d2b7d8767ef8fbe2686f948f1829e47c596c2bb6f37ca44,Compare the captured HKDF result with the same output length
+41,crypto/src/software.rs,410,413,befd1f4bacc2256f297caef692c0f55cf2b31223fba9d6309527ce534a0c1d15,1dbe9947ea969d37b32de6607ebcda14c2f391e77f1b5a2a9dd6618d080cb311,Compare the captured HMAC result with the same 64-byte requirement
+1384,src/connection.rs,73,79,250a01748f5fbad18307cc9f82b29cd860c366e1010328097bc7807bb8669e2e,5fe4faf23b31e7449176352f2a18f3dd55eb84b6e67007031a2e72e84fd403a0,"Pass the original slice length to a helper. Empty, local limit and wire bound retain order"

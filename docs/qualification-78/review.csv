@@ -1,0 +1,79 @@
+file,previous_line,line,site,operand,previous_pair,pair,primary,isolated_pairs,other_builds,paths,remaining_check
+crypto/src/bpk1.rs,41,44,6,1,,0/1,gained,T631,,0=0 1=1,
+crypto/src/software.rs,104,104,36,1,,,open,,accelerator,,
+crypto/src/software.rs,193,193,37,1,,,open,,accelerator,,
+crypto/src/software.rs,193,193,37,2,,,open,,accelerator,,
+crypto/src/software.rs,223,223,38,1,,,open,,accelerator,,
+crypto/src/software.rs,223,223,38,2,,,open,,accelerator,,
+crypto/src/software.rs,251,251,39,1,,,open,,accelerator,,
+crypto/src/software.rs,271,271,40,1,,,open,,accelerator,,
+crypto/src/software.rs,410,413,41,1,,0/1,gained,T632,,0=0 1=1,
+examples/cfs_stcp_app.rs,47,47,273,1,,,open,,mode-stcp,,
+examples/cfs_stcp_app.rs,157,157,283,1,,,open,,,0000=0 0001=1 001-=1 01--=1,Bundle::decode already requires a CRC-bearing primary. Review duplicate sink check.
+examples/cfs_stcp_app.rs,271,278,289,1,,0/1,gained,T548,,0=0 1=1,
+examples/cfs_stcp_smoke.rs,25,31,299,1,,00/1-,gained,,,00=0 01=1 1-=1,
+examples/cfs_stcp_smoke.rs,25,31,299,2,,00/01,gained,,,00=0 01=1 1-=1,
+examples/support/egress.rs,106,106,584,1,,,open,,,1=1,configured_node rejects zero before redial. Retain a configuration rejection test.
+examples/support/egress.rs,365,365,604,1,,,open,,,10=0 11=1,LTP selection is a build constant. Check handoff behavior on both builds separately.
+examples/support/five_node.rs,160,174,662,1,,0/1,gained,T529,,0=0 1=1,
+examples/support/live_relay.rs,118,118,699,1,,,open,,mode-tcpcl,,
+examples/support/native_routes.rs,127,127,764,1,,,open,,,00=0 01=1,Ipn::administrative_uri rejects a null peer first. Review overlapping route guard.
+examples/support/relay.rs,131,131,796,1,,,open,,,0=0,Exact wire equality and successful opening precede comparison. Review fixture invariant.
+examples/support/relay.rs,167,167,797,3,,000/001,gained,T559 T560,,000=0 001=1 01-=1 1--=1,
+examples/support/relay.rs,194,194,798,2,,,open,,,00=0 1-=1,The unchanged plain fixture has deterministic decoded fields. Review invariant.
+examples/support/video_sink.rs,247,247,1067,1,,,open,,,,Exercise Windows file identity lookup errors on a disposable volume.
+examples/support/video_sink.rs,263,263,1068,1,,,open,,,,Compare Windows handles to same and different files.
+src/bib.rs,64,64,1122,1,,,open,,,00=0 01=1,The signable bundle decoder rejects missing primary CRC before this check.
+src/bib.rs,199,199,1133,4,,11001/1101-,gained,T629,,0----=0 10---=0 11000=1 11001=0 1101-=1 111--=1,
+src/bin/custody_node.rs,18,18,1165,1,,,open,,plain,,
+src/bin/custody_node.rs,20,20,1166,1,,,open,,plain,,
+src/bin/custody_node.rs,50,50,1169,1,,,open,,,1=1,PAUSE selection is a build constant. Compare usage in separate CLI builds.
+src/bin/custody_node.rs,81,81,1171,1,,,open,,plain,,
+src/bin/custody_node.rs,86,86,1172,1,,,open,,plain,,
+src/bin/custody_node.rs,86,86,1172,2,,,open,,plain,,
+src/bin/custody_node.rs,89,89,1173,1,,,open,,plain,,
+src/bin/custody_node.rs,98,98,1174,1,,,open,,plain,,
+src/bin/custody_node.rs,157,162,1179,1,,,open,,plain,,
+src/bin/custody_node.rs,161,166,1180,1,,,open,,plain,,
+src/bin/custody_node.rs,186,191,1183,1,,0/1,gained,T616,,0=0 1=1,
+src/bin/lunar_node.rs,85,85,1191,1,,,open,,plain,,
+src/bin/lunar_node.rs,196,196,1198,1,,,open,,accelerator,,
+src/bin/lunar_node.rs,196,196,1198,2,,,open,,accelerator,,
+src/bin/lunar_node.rs,228,228,1199,1,,,open,,accelerator,,
+src/bpsec.rs,37,37,1201,1,,000/1--,gained,T628,,000=0 001=1 01-=1 1--=1,
+src/bpsec.rs,37,37,1201,2,,000/01-,gained,T628,,000=0 001=1 01-=1 1--=1,
+src/bpsec.rs,229,229,1209,3,,010/011,gained,T626,,00-=0 010=1 011=0 1--=1,
+src/bpsec.rs,563,563,1237,2,,,open,,,0-=1 10=0,Duplicate ages fail singleton validation before normalization.
+src/bpsec.rs,655,655,1240,5,,00110/00111,gained,T625,,000--=1 0010-=1 00110=0 00111=1 01---=1 1----=1,
+src/bpsec.rs,697,697,1243,2,,,open,,,00=0 1-=1,Plain parsing excludes custody before local age lookup.
+src/bpsec.rs,769,769,1249,2,,,open,,,0-=1 10=0,Duplicate ages fail singleton validation before age extraction.
+src/bpsec.rs,1161,1161,1288,1,,0/1,gained,T627,,0=0 1=1,
+src/bpsec.rs,1208,1208,1294,1,,,open,,,0=0,The singleton check rejects a second custody block before recording it.
+src/bundle.rs,653,653,1331,2,,,open,,,0-=0 11=1,Repeat long CRC inputs on an x86 CPU without SSE4.2. Keep measurements separate.
+src/bundle/batch.rs,73,99,1350,1,,,open,,accelerator,,
+src/bundle/batch.rs,107,133,1351,1,,,open,,accelerator,,
+src/bundle/batch.rs,131,157,1353,1,,,open,,accelerator,,
+src/bundle/batch.rs,137,163,1354,1,,,open,,accelerator,,
+src/bundle/batch.rs,137,163,1354,2,,,open,,accelerator,,
+src/bundle/batch.rs,147,173,1355,1,,,open,,accelerator,,
+src/bundle/batch.rs,147,173,1355,2,,,open,,accelerator,,
+src/bundle/batch.rs,153,179,1356,1,,,open,,accelerator,,
+src/bundle/batch.rs,156,182,1357,1,,,open,,accelerator,,
+src/bundle/batch.rs,183,209,1359,1,,,open,,accelerator,,
+src/bundle/batch.rs,183,209,1359,2,,,open,,accelerator,,
+src/bundle/batch.rs,183,209,1359,3,,,open,,accelerator,,
+src/bundle/batch.rs,185,211,1360,1,,,open,,accelerator,,
+src/bundle/batch.rs,242,268,1361,1,,,open,,accelerator,,
+src/bundle/batch.rs,292,320,1363,1,,,open,,accelerator,,
+src/combined.rs,217,217,1368,1,,,open,,accelerator,,
+src/combined.rs,217,217,1368,2,,,open,,accelerator,,
+src/combined.rs,217,217,1368,3,,,open,,accelerator,,
+src/combined.rs,217,217,1368,4,,,open,,accelerator,,
+src/combined.rs,219,219,1369,1,,,open,,accelerator,,
+src/combined.rs,295,297,1370,1,,,open,,accelerator,,
+src/connection.rs,73,79,1384,3,,000/001,gained,T390,,000=0 001=1 01-=1 1--=1,
+src/custody.rs,332,332,1409,1,,,open,,,1=0,validate_admin_extension rejects trailing age bytes before clockless_ccs_age. See T589.
+src/host_custody.rs,144,144,1479,1,,,open,,,10=0 11=1,LTP selection is a build constant. Compare storage policy on each feature set.
+src/host_custody/delivery.rs,68,86,1612,1,,0/1,gained,T630,,0=0 1=1,
+src/relay_store.rs,74,74,1869,1,,,open,,,,Exercise an embedded NUL on the Windows publication path.
+src/relay_store.rs,84,84,1870,1,,,open,,,,Exercise failed Windows file replacement while verifying the retained file.

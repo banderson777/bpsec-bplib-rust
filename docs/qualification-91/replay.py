@@ -27,6 +27,13 @@ def cases(traces):
         item = items[key]
         prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
         selected.append((key, prefix + item['target'], item['name']))
+    # The subsequent 78-condition review also replays the loader control,
+    # four-byte frame boundary and all new CPU procedures from its own traces.
+    if 'T625' in items:
+        for key in ['T366', 'T390', *(f'T{i}' for i in range(625,634))]:
+            item = items[key]
+            prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
+            selected.append((key, prefix + item['target'], item['name']))
     stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
     # Explicit older-offer and empty-peer transitions must be reproducible.
     selected.extend((f'GROUP-{i}', items['T485']['target'], items['T485']['name'])
@@ -125,7 +132,7 @@ def summarize(sites, traces, events):
     return out.getvalue()
 
 
-def run(out, folder='isolated'):
+def run(out, folder='isolated', trace_path=ROOT/'traces.csv'):
     """Build the probed targets and record event boundaries after each isolated exit."""
     work = out/folder
     work.mkdir()
@@ -152,7 +159,7 @@ def run(out, folder='isolated'):
     targets = build('test', '--no-run', '--workspace', '--test', 'standalone', '--test', 'provider_contract', '--test', 'endpoint_policy', '--lib', '--bin', 'lunar_node', '--bin', 'custody_node',
                     *(arg for name in examples for arg in ('--example', name)))
     app = build('build','--example','full_endpoint')['examples/full_endpoint.rs']
-    with (ROOT/'traces.csv').open() as f:
+    with trace_path.open() as f:
         traces = list(csv.DictReader(f))
     with (out/'summary/decisions.csv').open() as f:
         sites = list(csv.DictReader(f))
