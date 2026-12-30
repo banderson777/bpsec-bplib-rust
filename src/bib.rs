@@ -425,6 +425,7 @@ fn scoped_input(
     Ok(input)
 }
 
+// Prepare the forwarding header for the ION exchange.
 fn ion_relay_header(standard: bool, full: bool, sha512: bool, previous: bool) -> bool {
     standard && full && sha512 && previous
 }
@@ -553,6 +554,7 @@ mod tests {
         );
     }
 
+    // [T114] Reject unbound administrative flags and block number collisions.
     #[test]
     fn administrative_bib_rejects_unbound_target_flags_and_block_collisions() {
         let source = Ipn(10, 0);
@@ -845,6 +847,7 @@ mod algorithm_policy_tests {
     }
 }
 
+// [SEC17] Restrict previous node processing to the approved BIB header shape.
 #[test]
 fn mcdc_bib_policy() {
     crate::decision::observe(
@@ -865,6 +868,7 @@ fn mcdc_bib_policy() {
 ))]
 mod flight_checks {
     use super::*;
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -876,6 +880,7 @@ mod flight_checks {
             payload: b"sample",
         }
     }
+    // [T468] Enforce BIB signing preconditions and wire size limits.
     #[test]
     fn signing_prerequisites_and_size() {
         let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
@@ -913,6 +918,7 @@ mod flight_checks {
         )
         .is_err());
     }
+    // [T469] Check integrity parameters and bind the age extension.
     #[test]
     fn strict_bib_parameters_and_age_binding() {
         let source = Ipn(10, 0);
@@ -976,6 +982,7 @@ mod flight_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T575] Check legacy administrative integrity target with and without payload checksum and reject a changed CRC.
     #[test]
     fn archived_admin_target_still_requires_its_crc_and_mac() {
         let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;

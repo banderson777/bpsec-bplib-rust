@@ -45,6 +45,7 @@ fn payload(index: u8) -> Vec<u8> {
 fn node() {
     node_records(3);
 }
+// Read the records saved for the specified test node.
 fn node_records(records: u8) {
     let p = Plan::read().unwrap();
     assert!(RustBpNode_PacketRoute(p.local.0, p.dest.0));
@@ -257,7 +258,7 @@ fn protected_chain() {
                     let opened = bpsec::unprotect_for_pair_delivery(
                         &payload_key,
                         wire,
-                        lunar_pair().unwrap(),
+                        endpoint_pair().unwrap(),
                     )
                     .unwrap();
                     let b = decode_local_data(&opened).unwrap();
@@ -541,6 +542,7 @@ extern "C" fn file_delivery(data: *const u8, len: usize) -> i32 {
     len as i32
 }
 
+// Check the delivery path against the expected node identities.
 fn verify_delivery_route(frame: &[u8], node: u64) -> io::Result<()> {
     if frame.len() <= 16 || configured_transit(&frame[16..])?.is_some_and(|d| d != node) {
         return Err(invalid());
@@ -548,6 +550,7 @@ fn verify_delivery_route(frame: &[u8], node: u64) -> io::Result<()> {
     Ok(())
 }
 
+// Prepare one delivery record for the test path.
 fn delivery_record(frame: &[u8], node: u64) -> io::Result<(u64, &[u8])> {
     let bundle = decode_local_data(&frame[16..])?;
     if bundle.destination != Ipn(node, 1) {
@@ -594,7 +597,7 @@ fn deliver_files(store: &Store, node: u64, limit: u32) -> io::Result<bool> {
 /// Read a complete group before opening a transaction. A deliberate
 /// contact gap follows the first committed record, even in grouped runs.
 fn admit_files(role: Role, count: usize) {
-    let (src, dst) = lunar_pair().unwrap().endpoints();
+    let (src, dst) = endpoint_pair().unwrap().endpoints();
     assert!((1..=4096).contains(&count));
     let (limit, release) = source_limits(role).unwrap();
     eprintln!("BPNode SQL admit={limit} release={release}");
@@ -717,6 +720,7 @@ fn source_connection_is_reused_only_after_success() {
     assert_eq!(with_admission(&Mutex::new(None), path, reserve).unwrap(), 1);
 }
 
+// [T032] Limit elapsed work credit to the default source burst.
 #[test]
 fn only_default_source_bursts_credit_elapsed_work() {
     let ms = Duration::from_millis(1);
@@ -733,11 +737,13 @@ fn interrupted_burst_only_authorizes_started_sessions() {
     check_interrupted_burst(false, None);
 }
 
+// [T028] Limit authority after a failed window to started sessions.
 #[test]
 fn failed_window_only_authorizes_started_sessions() {
     check_interrupted_burst(true, None);
 }
 
+// [T033] Keep deferred tail records outside pacing authorization.
 #[test]
 fn pacing_cannot_authorize_a_deferred_tail() {
     // At one bit per second the next launch would exceed the retry
@@ -745,6 +751,7 @@ fn pacing_cannot_authorize_a_deferred_tail() {
     check_interrupted_burst(false, Some(1));
 }
 
+// [T034] Respect pipeline pacing and stop promptly on shutdown.
 #[test]
 fn pipeline_pacing_limits_and_shutdown() {
     assert_eq!(tx_rate(None, 1).unwrap(), None);
@@ -772,6 +779,7 @@ fn pipeline_pacing_limits_and_shutdown() {
     assert!(pacer.stopped);
 }
 
+// [T036] Bound outstanding sessions per contact.
 #[test]
 fn session_window_is_bounded() {
     assert_eq!(tx_width(None).unwrap(), 1);
@@ -877,6 +885,7 @@ mod assurance {
     use super::*;
     use crate::assurance::cases;
 
+    // [T380] Enforce rover identities and the order of adjacent custodians.
     #[test]
     fn profile_roles_and_neighbors() {
         cases(
@@ -944,6 +953,7 @@ mod assurance {
             },
         );
     }
+    // [T381] Require distinct static packet endpoints and separate engine identities.
     #[test]
     fn packet_channel_configuration() {
         let mut rows = vec![];
@@ -992,6 +1002,7 @@ mod assurance {
             },
         );
     }
+    // [T383] Reject an invalid group without committing an earlier descriptor.
     #[test]
     fn protected_group_admission_is_atomic() {
         cases(
@@ -1051,6 +1062,7 @@ mod assurance {
             },
         );
     }
+    // [T382] Check payload identities and report addresses against the selected role.
     #[test]
     fn application_pair_and_reporting_rules() {
         let mut p = Plan {
@@ -1089,10 +1101,12 @@ mod assurance {
             }
         }
     }
+    // [T384] Deliver one copy and drain durable custody across protected raw and encapsulated LTP.
     #[test]
     fn signed_ltp_chain() {
         chain("secure_epp::tests::assurance::signed_ltp_chain", true, 3);
     }
+    // Set up the ordered peers for a multi-hop exchange.
     pub(super) fn chain(name: &str, window: bool, records: u8) {
         if env::var_os("QUAL_LTP_NODE").is_some() {
             node_records(records);
@@ -1227,6 +1241,7 @@ mod assurance {
 mod recovery {
     use super::*;
     use crate::assurance::cases;
+    // Prepare a test contact plan for the selected role.
     fn plan() -> Plan {
         Plan {
             role: Role::Source,
@@ -1237,6 +1252,7 @@ mod recovery {
             downstream: Some(Ipn(50, 0)),
         }
     }
+    // Construct a framed test message for the peer.
     fn frame(seq: u64, admin: Ipn, dest: Ipn, time: u64) -> Vec<u8> {
         let ct = CustodyTransfer {
             admin,
@@ -1254,6 +1270,7 @@ mod recovery {
         };
         incoming_frame(&b.encode_with_custody_crc32c(ct))
     }
+    // [T407] Preserve occupied signed release slot across mismatched owner and destination.
     #[test]
     fn release_slot_cannot_change_owner_or_destination() {
         let p = plan();
@@ -1272,6 +1289,7 @@ mod recovery {
             );
         }
     }
+    // [T408] Stop invalid expired and closed-contact prefixes before sending or arming the suffix.
     #[test]
     fn failed_prefix_leaves_no_dispatch_authority() {
         cases(
@@ -1336,6 +1354,7 @@ mod recovery {
             },
         );
     }
+    // [T409] Recover durable ciphertext after contact loss and require actual dispatch before signed release.
     #[test]
     fn closed_contact_recovers_pinned_tail() {
         cases(
@@ -1430,6 +1449,7 @@ mod recovery {
             },
         );
     }
+    // [T410] Reject role mismatches and out of range admission and response settings before dispatch.
     #[test]
     fn role_and_aggregation_limits_before_launch() {
         cases(
@@ -1477,6 +1497,7 @@ mod recovery {
             },
         );
     }
+    // [T411] Verify signed custody and delivery through three nodes using serial LTP and encapsulated LTP with individual responses.
     #[test]
     fn single_session_chain() {
         super::assurance::chain(
@@ -1491,11 +1512,13 @@ mod recovery {
 mod qualification {
     use super::*;
     use crate::assurance::cases;
+    // Build the test input with the identities and sequence supplied by the caller.
     fn fixture(role: &str) -> String {
         let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
         let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
         format!("LTP_ROLE={role} LTP_ENGINE_ID=100 LTP_PEER_ID=101 LTP_PEER_IP=127.0.0.1 PEER={} LISTEN={}",receiver.local_addr().unwrap(),listener.local_addr().unwrap())
     }
+    // Build the peer settings used for the local protocol exchange.
     fn peer() -> UdpSocket {
         let socket = UdpSocket::bind(address("RUST_BPNODE_PEER").unwrap()).unwrap();
         socket
@@ -1503,6 +1526,7 @@ mod qualification {
             .unwrap();
         socket
     }
+    // [T429] Interrupt session slots before and after data start while recording only real dispatches.
     #[test]
     fn session_stop_before_and_after_send() {
         let fields = fixture("source");
@@ -1552,6 +1576,7 @@ mod qualification {
             },
         );
     }
+    // [T430] Stop the signed response worker with an outstanding checkpoint and recover its reservations.
     #[test]
     fn response_stop_during_checkpoint_wait() {
         let fields = fixture("destination");
@@ -1582,6 +1607,7 @@ mod qualification {
             },
         );
     }
+    // [T431] Recheck staged custody and expiry before launching each later record.
     #[test]
     fn invalidated_tail_never_leaves_the_outduct() {
         let fields = fixture("source");
@@ -1642,6 +1668,7 @@ mod qualification {
             },
         );
     }
+    // [T432] Respect zero release wait and reject an incompatible source window before worker startup.
     #[test]
     fn relay_coalescing_and_source_worker_limits() {
         let base = fixture("source");
@@ -1669,6 +1696,7 @@ mod qualification {
             },
         );
     }
+    // [T433] Reject release group tuning on ineligible roles and direct transport.
     #[test]
     fn source_group_limits_require_reliable_transport() {
         cases(
@@ -1686,6 +1714,7 @@ mod qualification {
         );
     }
 
+    // [T450] Observe stop on the live signed reply queue and release both worker generations.
     #[test]
     fn idle_response_worker_stops_with_queue_connected() {
         let fields = fixture("destination") + " MEMORY_BYTES=8388608";
@@ -1724,6 +1753,7 @@ mod qualification {
             },
         );
     }
+    // [T451] Reject absent descriptors and payloads before any group commit.
     #[test]
     fn null_group_and_payload_leave_no_admission() {
         let fields = fixture("source");
@@ -1752,6 +1782,7 @@ mod qualification {
             },
         );
     }
+    // Prepare a data transfer frame for the receiver fixture.
     fn data_frame(p: &Plan, now: u64, number: u64, bytes: &[u8]) -> Vec<u8> {
         let b = Bundle {
             source: p.source,
@@ -1768,6 +1799,7 @@ mod qualification {
             sequence_number: number,
         }))
     }
+    // [T452] Retain expired launch slots and oversized offers without dispatching the suffix.
     #[test]
     fn burst_deadline_and_closed_contact_keep_custody() {
         let fields = fixture("source");
@@ -1825,6 +1857,7 @@ mod qualification {
             },
         );
     }
+    // [T453] Ignore release state from the wrong role and keep unoffered frames pending.
     #[test]
     fn signed_signal_never_uses_another_roles_slot() {
         let fields = fixture("source");
@@ -1870,6 +1903,7 @@ mod qualification {
             },
         );
     }
+    // [T454] Check SPP gates and routed replies across receiver restart and bound the LTP relay worker count.
     #[test]
     fn managed_induct_contacts_and_restart() {
         let sockets: Vec<_> = (0..4)
@@ -1955,6 +1989,7 @@ mod qualification {
             },
         );
     }
+    // [T455] Recheck contact and record ownership after a competing SQLite writer releases its turn.
     #[test]
     fn writer_queue_revalidates_before_arm() {
         let fields = fixture("source");
@@ -2024,6 +2059,7 @@ mod qualification {
             },
         );
     }
+    // [T456] Stop serial and grouped and paced source workers after data dispatch without losing custody.
     #[test]
     fn sender_shutdown_during_dispatch() {
         let base = fixture("source") + " LTP_BCB_KEY_FILE=payload";
@@ -2066,6 +2102,7 @@ mod qualification {
         );
     }
 
+    // [T466] Join an idle induct and honor explicit sender pacing without grouping.
     #[test]
     fn idle_induct_and_explicit_sender_pacing() {
         let fields = fixture("source") + " LTP_BCB_KEY_FILE=payload";
@@ -2104,6 +2141,7 @@ mod qualification {
             },
         );
     }
+    // [T467] Drain eight signed custody transfers through the last burst slot over raw and encapsulated LTP.
     #[test]
     fn eight_record_signed_chain() {
         super::assurance::chain(

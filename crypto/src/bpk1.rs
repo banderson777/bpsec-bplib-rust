@@ -45,6 +45,7 @@ fn derive(secret: &[u8; 32], packet: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     Ok(keys)
 }
 
+// Read the configured private key for the selected algorithm.
 fn private_key(path: &str) -> Result<PKey<Private>> {
     let pem = Zeroizing::new(fs::read(path)?);
     Ok(PKey::private_key_from_pem(&pem)?)
@@ -103,6 +104,7 @@ fn cache_message(body: &[u8]) -> Zeroizing<Vec<u8>> {
     message
 }
 
+// Locate the cached signed package for reuse after restart.
 fn signed_cache(
     sign: &PKey<Private>,
     packet: &[u8],
@@ -144,6 +146,7 @@ fn check_source(session: &[u8; 16], state: &[u8]) -> Result<()> {
 
 /// Confidentiality and integrity capabilities, in BPK1 derivation order.
 pub type Keys = (KeyHandle, KeyHandle);
+// Bind the supplied key material to the requested operation before use.
 fn bind(bytes: &[u8]) -> Result<Keys> {
     if bytes.len() != 96 {
         return Err("invalid BPK1 key length".into());
@@ -226,6 +229,7 @@ pub fn probe(session: &[u8; 16], received: Option<&[u8]>) -> Result<(Vec<u8>, [u
     Ok((packet, sha256(&keys)))
 }
 
+// Authenticate the source signatures before accepting a package.
 fn verify_source_signatures(sign: &PKey<openssl::pkey::Private>, state: &[u8]) -> Result<bool> {
     Ok(Verifier::new_without_digest(sign)?
         .verify_oneshot(&state[SIGNED..SIZE], &state[..SIGNED])?
@@ -237,6 +241,7 @@ fn verify_source_signatures(sign: &PKey<openssl::pkey::Private>, state: &[u8]) -
 #[cfg(all(test, target_os = "linux", feature = "pq"))]
 mod recovery_checks {
     use super::*;
+    // [T572] Reject an unrelated key type before KEM operations and enforce the derived key length.
     #[test]
     fn reject_unrelated_keys_and_partial_material() {
         for length in [0, 95, 97] {
@@ -261,6 +266,7 @@ mod recovery_checks {
             "wrong KEM type"
         );
     }
+    // [T573] Treat only absence as an empty source cache and reject a truncated prepared state.
     #[test]
     fn distinguish_missing_cache_from_unreadable_cache() {
         use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};

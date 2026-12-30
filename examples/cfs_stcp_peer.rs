@@ -33,6 +33,7 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
+// Wait for an inbound loopback peer until the fixture deadline.
 fn accept_peer() -> io::Result<std::net::TcpStream> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
@@ -69,6 +70,7 @@ fn accept_peer() -> io::Result<std::net::TcpStream> {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T549] Check complete STCP fixture and advertised length over loopback.
     #[test]
     fn peer_checks_length_and_exact_fixture() {
         use std::{
@@ -141,6 +143,7 @@ mod dispatch_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T605] Bound the STCP fixture lifetime when no source connects.
     #[test]
     fn stcp_peer_expires_without_a_source() {
         let start = Instant::now();

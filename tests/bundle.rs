@@ -65,6 +65,7 @@ fn legacy_payload_crc_is_optional_and_must_match_its_array_length() {
     assert_eq!(Bundle::decode_legacy_lab(&bundle.encode()).unwrap(), bundle);
 }
 
+// [T240] Reverse the reply endpoints and use its own sequence.
 #[test]
 fn reply_fixture_reverses_endpoints_and_has_its_own_sequence() {
     let request = Bundle::decode(include_bytes!("fixtures/bpv7-block-crc16.cbor")).unwrap();
@@ -92,6 +93,7 @@ fn validates_legacy_lab_bundle_with_extensions() {
         Err("invalid extension CRC-16")
     );
 }
+// [T237] Distinguish null endpoints from IPN zero and limit their use.
 #[test]
 fn null_endpoint_is_distinct_from_ipn_zero_and_only_allowed_for_reports() {
     let fixture = include_bytes!("fixtures/bpv7-primary-crc16.cbor");

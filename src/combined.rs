@@ -51,6 +51,7 @@ pub fn seal(
 
 type SignedParts<'a> = (&'a [u8], &'a [u8], &'a [u8]);
 
+// Locate the signed regions needed to check the combined profile.
 fn split_signed(signed: &[u8]) -> Result<SignedParts<'_>, &'static str> {
     let (primary, mut rest, _) = split_primary(signed)?;
     expect(&mut rest, BIB)?;
@@ -64,6 +65,7 @@ fn split_signed(signed: &[u8]) -> Result<SignedParts<'_>, &'static str> {
     Ok((primary, payload, bib))
 }
 
+// Reconstruct the bundle from the processed blocks.
 fn assemble(
     primary: &[u8],
     security_source: Ipn,
@@ -122,6 +124,7 @@ pub fn open_for_delivery(
     ))
 }
 
+// Carry the protected bytes and metadata until assembly.
 struct Encrypted<'a> {
     aad: Vec<u8>,
     iv: &'a [u8],
@@ -129,6 +132,7 @@ struct Encrypted<'a> {
     data: &'a [u8],
 }
 
+// Preserve checked inputs for the next security operation.
 struct Prepared<'a> {
     primary: &'a [u8],
     bib_header: &'a [u8],
@@ -137,6 +141,7 @@ struct Prepared<'a> {
     age: Option<u64>,
 }
 
+// Validate the protected layout before attempting decryption.
 fn prepare_open(wire: &[u8], expected_source: Ipn) -> Result<Prepared<'_>, &'static str> {
     let (primary, mut rest, _) = split_primary(wire)?;
     let (security, previous) = read_security_prefix(&mut rest, expected_source)?;
@@ -180,6 +185,7 @@ fn prepare_open(wire: &[u8], expected_source: Ipn) -> Result<Prepared<'_>, &'sta
 }
 
 impl Prepared<'_> {
+    // Check the supplied authentication or integrity data before accepting the result.
     fn verify(
         &self,
         integrity_key: &KeyHandle,
@@ -205,6 +211,7 @@ impl Prepared<'_> {
     }
 }
 
+// Enforce the per-record, total byte and item limits before GPU submission.
 #[cfg(feature = "gpu-gcm")]
 fn check_group(wires: &[&[u8]]) -> Result<(), &'static str> {
     if wires.is_empty()
@@ -471,6 +478,7 @@ impl Operation<'_> {
     }
 }
 
+// Read the bundle age extension for lifetime processing.
 fn extension_age(wire: &mut &[u8], kind: u64, start: &[u8]) -> Result<Option<u64>, &'static str> {
     let mut age = None;
     decode_uint(wire, 0)?;
@@ -605,6 +613,7 @@ mod tests {
 mod flight_checks {
     use super::*;
     use crate::bundle::Bundle;
+    // [T481] Reject overlapping Previous Node numbers and trailing protected data.
     #[test]
     fn combined_layout_requires_distinct_numbers_and_exact_termination() {
         let plain = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
@@ -629,6 +638,7 @@ mod flight_checks {
         assert!(prepare_open(&sealed, source).is_err());
         assert!(relay_extension_offset(&sealed, source).is_err());
     }
+    // [T482] Reject duplicate extensions and trailing age or EID fields.
     #[test]
     fn exact_mutable_extensions() {
         let node = &[0x86, 6, 5, 16, 2, 0x47, 0x82, 2, 0x82, 0x18, 40, 0, 0];
@@ -669,6 +679,7 @@ mod flight_checks {
 mod dispatch_checks {
     use super::*;
     use crate::bundle::Bundle;
+    // [T542] Require exact HMAC length and message binding and reject inconsistent combined block headers and repeated IVs.
     #[test]
     fn short_macs_and_combined_header_identity() {
         let (key, encryption) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
@@ -734,6 +745,7 @@ mod dispatch_checks {
 mod recovery_checks {
     use super::*;
     use crate::bundle::Bundle;
+    // [T576] Extract the archived CRC target without changing bytes and reject combined wire growth past the limit.
     #[test]
     fn legacy_crc_target_and_combined_wire_ceiling() {
         let (key, enc) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();

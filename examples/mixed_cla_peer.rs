@@ -410,6 +410,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Resolve the next contact address for this peer.
 fn neighbor(node: u16, base: u16, active: bool, reverse: bool) -> (u16, u16) {
     let higher = if node == 28 { 50 } else { node + 1 };
     let next = if reverse { node - 1 } else { higher };
@@ -423,6 +424,7 @@ fn neighbor(node: u16, base: u16, active: bool, reverse: bool) -> (u16, u16) {
     let port = base + 2 * if active { next } else { node };
     (peer, port)
 }
+// Bind the datagram socket used for the selected packet service.
 fn open_datagram(address: SocketAddrV4, active: bool) -> io::Result<Link> {
     let socket = UdpSocket::bind(if active {
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
@@ -435,6 +437,7 @@ fn open_datagram(address: SocketAddrV4, active: bool) -> io::Result<Link> {
     socket.set_read_timeout(Some(WAIT))?;
     Ok(Link::Datagram(socket))
 }
+// Configure an outbound LTP engine for the test peer.
 fn ltp_sender(mode: &str, node: u16, address: SocketAddrV4) -> io::Result<Link> {
     let wrapped = mode == "ltpepp";
     Ok(match env::var_os("LAB_LTP_REUSE").as_deref() {
@@ -453,6 +456,7 @@ fn ltp_sender(mode: &str, node: u16, address: SocketAddrV4) -> io::Result<Link> 
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "LAB_LTP_REUSE")),
     })
 }
+// Set up the receive side of the LTP exchange.
 fn ltp_induct(mode: &str, peer: u16, address: SocketAddrV4) -> io::Result<Link> {
     let bind = if mode == "ltpepp" {
         ltp::Receiver::bind_epp
@@ -470,6 +474,7 @@ fn ltp_induct(mode: &str, peer: u16, address: SocketAddrV4) -> io::Result<Link> 
         Duration::from_millis(setting("BPLTP_RX_WAIT_MS", 1000, 30000)? as u64),
     ))
 }
+// Open the stream transport for the requested peer direction.
 fn open_stream(
     mode: &str,
     node: u16,
@@ -497,6 +502,7 @@ fn open_stream(
     }
     tcp_link(mode, node, peer, active, stream)
 }
+// Resolve the stream contact used for this exchange.
 fn tcp_link(mode: &str, node: u16, peer: u16, active: bool, stream: TcpStream) -> io::Result<Link> {
     let tls = if mode == "tls" {
         Some(credentials(
@@ -525,6 +531,7 @@ fn tcp_link(mode: &str, node: u16, peer: u16, active: bool, stream: TcpStream) -
     ))
 }
 
+// Read one datagram from the active contact.
 fn receive_datagram(socket: &UdpSocket) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; LIMIT + 1];
     let size = socket.recv(&mut bytes)?;
@@ -535,11 +542,13 @@ fn receive_datagram(socket: &UdpSocket) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+// Receive traffic from the ION interoperability peer.
 fn receive_ion(socket: &mut TcpStream) -> io::Result<Vec<u8>> {
     let mut reader = bpsec_bplib_rust::connection::DeadlineStream::new(socket, WAIT)?;
     bpsec_bplib_rust::read_ion_stcp_frame(&mut reader, LIMIT)
 }
 
+// Determine whether the configured path needs queued forwarding.
 fn use_queue(slots: usize, relay: bool, output: &str) -> bool {
     slots > 0 && relay && matches!(output, "ltp" | "ltpepp")
 }

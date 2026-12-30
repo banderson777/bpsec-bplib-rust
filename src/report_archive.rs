@@ -275,6 +275,7 @@ fn serve_connections(
     })
 }
 
+// Load the key used to authenticate archived reports.
 fn load_report_key(path: &Path) -> io::Result<bpsec_crypto::KeyHandle> {
     let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
     #[cfg(feature = "software")]
@@ -289,6 +290,7 @@ fn load_report_key(path: &Path) -> io::Result<bpsec_crypto::KeyHandle> {
     }
 }
 
+// Encode the report in its compressed archive form.
 fn compress_report(file: &File, wire: &[u8]) -> io::Result<()> {
     let mut child = Command::new("gzip")
         .arg("-n")
@@ -458,6 +460,7 @@ mod tests {
 mod flight_checks {
     use super::*;
     use crate::bundle::Bundle;
+    // Prepare a report for the archive test.
     fn report(payload: &[u8]) -> Bundle<'_> {
         Bundle {
             source: Ipn(40, 0),
@@ -469,6 +472,7 @@ mod flight_checks {
             payload,
         }
     }
+    // [T494] Require a bounded administrative bundle with the report envelope.
     #[test]
     fn report_envelope_and_type_are_mandatory() {
         let endpoint = Ipn(50, 0);
@@ -483,6 +487,7 @@ mod flight_checks {
             assert!(verify_report(&wire, endpoint).is_err());
         }
     }
+    // [T493] Accept repeated report publication only on a regular file.
     #[test]
     fn duplicate_publication_requires_regular_file() {
         let root = std::env::temp_dir().join(format!("rust-report-check-{}", std::process::id()));
@@ -516,6 +521,7 @@ mod flight_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T544] Reject empty key directory and non-administrative envelope and unavailable report credentials.
     #[test]
     fn keyed_report_requires_an_administrative_source() {
         use std::process::Command;
@@ -556,6 +562,7 @@ mod dispatch_checks {
             );
         }
     }
+    // [T545] Propagate compressor failure on a full device.
     #[test]
     fn failed_compression_is_not_a_published_report() {
         let path = std::env::temp_dir().join(format!("zip-write-{}", std::process::id()));
@@ -586,6 +593,7 @@ mod dispatch_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T590] Converge on the same private archive and clean up staged reports on publication failure.
     #[test]
     fn racing_archive_creation_and_publication_failure() {
         use std::os::unix::fs::{symlink, PermissionsExt};

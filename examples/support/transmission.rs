@@ -11,26 +11,32 @@ use bpsec_bplib_rust::{
 };
 use std::{collections::VecDeque, io, net::TcpStream};
 
+// Read the DTN clock in milliseconds and fail if it is unavailable.
 fn now_ms() -> io::Result<u64> {
     dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))
 }
 
+// Restrict batching to compatible local sources and active scheduling policies.
 fn batch_allowed(relay: bool, rolling: bool, scheduled: bool, multiple: bool) -> bool {
     !relay && (rolling || (scheduled && multiple))
 }
 
+// Allow a bounded retry only when no claim or route change requires reselection.
 fn retry_allowed(budget: bool, transit: bool, claimed: bool, routed: bool) -> bool {
     budget && transit && !claimed && !routed
 }
 
+// Check that an open contact can accept another custodial batch member.
 fn can_refill(batchable: bool, custodial: bool, refused: bool, open: bool) -> bool {
     batchable && custodial && !refused && open
 }
 
+// Recheck the contact and selected route immediately before the first write.
 fn can_start(unchanged: bool, open: bool, routed: bool, permitted: bool) -> bool {
     unchanged && open && (!routed || permitted)
 }
 
+// Associate a worker result with the pending transmission.
 #[derive(Default)]
 struct Feedback {
     outstanding: Vec<CustodyOffer>,
@@ -39,10 +45,12 @@ struct Feedback {
 }
 
 impl Feedback {
+    // Check whether the current contact still has work awaiting completion.
     fn pending(&self) -> bool {
         !self.outstanding.is_empty() || !self.replies.is_empty()
     }
 
+    // Apply the completed transmission result to the stored state.
     fn commit(
         &mut self,
         store: &Store,
@@ -76,6 +84,7 @@ impl Feedback {
         Ok(())
     }
 
+    // Determine whether this transfer has a matching acknowledgment.
     fn acknowledged(&mut self, frame: &[u8]) {
         if let Some(i) = self
             .outstanding
@@ -93,18 +102,21 @@ impl Feedback {
     }
 }
 
+// Describe a queued item being evaluated for transmission.
 enum Candidate {
     Ready(QueuedFrame),
     End,
     Idle,
 }
 
+// Indicate the next action after one scheduling iteration.
 enum Step {
     Retry,
     Drain,
     Sent { batchable: bool, custodial: bool },
 }
 
+// Describe a peer and the state needed to use its contact.
 struct Contact<'a> {
     store: &'a Store,
     session: Session<DeadlineStream<'a>>,
@@ -131,6 +143,7 @@ struct Contact<'a> {
 }
 
 impl Contact<'_> {
+    // Bound the next I/O deadline by the contact lifetime and oldest outstanding offer.
     fn renew(&self, idle: Instant) -> io::Result<Instant> {
         // The oldest live offer bounds even reverse-channel exchanges.
         let deadline = self
@@ -148,6 +161,7 @@ impl Contact<'_> {
         Ok(deadline)
     }
 
+    // Read incoming data for the current exchange.
     fn receive(&mut self, phase: &str) -> io::Result<()> {
         trace_tcpcl(phase, || {
             self.duplex
@@ -158,6 +172,7 @@ impl Contact<'_> {
         })
     }
 
+    // Send queued return traffic before requesting more outbound data.
     fn send_reply(&mut self) -> io::Result<bool> {
         let Some(reply) = self.feedback.replies.pop_front() else {
             return Ok(false);
@@ -178,6 +193,7 @@ impl Contact<'_> {
         Ok(true)
     }
 
+    // Process outstanding work before leaving this scheduling step.
     fn drain(&mut self) -> io::Result<()> {
         while self.feedback.pending() {
             if !self.send_reply()? {
@@ -190,6 +206,7 @@ impl Contact<'_> {
         Ok(())
     }
 
+    // Check whether pending work can be dispatched now.
     fn ready(&self, len: usize) -> io::Result<bool> {
         if let Some(w) = self.rolling {
             if w.stopping.load(Ordering::Acquire) || !contact_open(self.contact) {
@@ -205,6 +222,7 @@ impl Contact<'_> {
             ))
     }
 
+    // Reserve dispatch ownership only if the selected route still matches this contact.
     fn claim(&mut self, frame: &[u8], now: u64, len: usize) -> io::Result<bool> {
         let Some(plan) = native_routes::active() else {
             return Ok(true);
@@ -260,6 +278,7 @@ impl Contact<'_> {
         Ok(Step::Retry)
     }
 
+    // Register the custody offer before transmission so a reply cannot outrun durable state.
     fn arm(
         &mut self,
         frame: &[u8],
@@ -355,6 +374,7 @@ impl Contact<'_> {
         })
     }
 
+    // Serialize the current data extent and update send progress after submission.
     fn transmit(&mut self, frame: &[u8]) -> io::Result<Step> {
         let image = egress_image(self.store, frame, now_ms()?, self.relay_node)?;
         // Pin only immutable local subjects. Clockless age and transit
@@ -383,6 +403,7 @@ impl Contact<'_> {
         )
     }
 
+    // Process one scheduled transfer on the active contact.
     fn transfer(
         &mut self,
         frame: &[u8],
@@ -415,6 +436,7 @@ impl Contact<'_> {
         })
     }
 
+    // Check that the pending work can use this contact.
     fn compatible(&self, candidate: &[u8]) -> bool {
         let Some(wire) = candidate.get(16..) else {
             return false;
@@ -428,6 +450,7 @@ impl Contact<'_> {
         }
     }
 
+    // Choose eligible work for the next dispatch.
     fn select(
         &self,
         scheduled: Option<&mut VecDeque<i64>>,
@@ -452,6 +475,7 @@ impl Contact<'_> {
         }))
     }
 
+    // Filter queued records against the active contact and existing offers.
     fn eligible(&self, candidate: &[u8], plan: Option<&native_routes::Routes>, now: u64) -> bool {
         if self.offered.iter().any(|id| candidate.starts_with(id))
             || self
@@ -474,6 +498,7 @@ impl Contact<'_> {
         }
     }
 
+    // Check whether the contact is currently usable.
     fn live(&self, idle: Instant) -> io::Result<bool> {
         if let Some(w) = self.rolling {
             if w.stopping.load(Ordering::Acquire) {
@@ -489,6 +514,7 @@ impl Contact<'_> {
         Ok(true)
     }
 
+    // Check the active contact for new data or control events.
     fn poll(&mut self, room: bool, idle: &mut Instant) -> io::Result<bool> {
         let Some(probe) = self.probe else {
             return Ok(false);
@@ -517,6 +543,7 @@ impl Contact<'_> {
         Ok(true)
     }
 
+    // Select the next eligible frame without duplicating an outstanding offer.
     fn next_candidate(&self, scheduled: Option<&mut VecDeque<i64>>) -> io::Result<Candidate> {
         let now = now_ms()?;
         let Some(next) = self.select(scheduled, now)? else {
@@ -531,6 +558,7 @@ impl Contact<'_> {
         Ok(Candidate::Ready(next))
     }
 
+    // Add eligible work while the negotiated window has capacity.
     fn refill(
         &mut self,
         mut scheduled: Option<&mut VecDeque<i64>>,
@@ -568,6 +596,7 @@ impl Contact<'_> {
         Ok(None)
     }
 
+    // Drive the selected protocol operation until completion or error.
     fn run(
         &mut self,
         initial: impl AsRef<[u8]>,
@@ -606,6 +635,7 @@ impl Contact<'_> {
 
 /// Release ordinary traffic after TCPCL ACK and custodial traffic after matching CCS.
 #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
+// Negotiate the expected peer, exchange the selected frame and honor custody before release.
 pub(super) fn send_connected_frame(
     store: &Store,
     initial: impl AsRef<[u8]>,
@@ -630,6 +660,7 @@ pub(super) fn send_connected_frame(
     struct EndContact<'a>(&'a std::net::TcpStream);
     #[cfg(windows)]
     impl Drop for EndContact<'_> {
+        // Release owned resources when the value leaves scope.
         fn drop(&mut self) {
             let _ = self.0.shutdown(std::net::Shutdown::Write);
         }
@@ -718,6 +749,7 @@ pub(super) fn send_connected_frame(
 #[path = "../../tests/support/mcdc.rs"]
 mod mcdc;
 
+// [TCP11] Demonstrate independent effects on contact eligibility and writer backoff.
 #[test]
 fn mcdc_contact_decisions() {
     mcdc::observe("batch_allowed", batch_allowed, &[3, 4, 5, 6, 7]);
@@ -738,6 +770,7 @@ fn mcdc_contact_decisions() {
 mod flight_checks {
     use super::*;
     use crate::assurance::cases;
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -749,6 +782,7 @@ mod flight_checks {
             payload: b"sample",
         }
     }
+    // [T513] Gate rolling contact claims on availability and pending state and bound reply backlog.
     #[test]
     fn rolling_contact_claims_and_feedback() {
         cases(
@@ -881,6 +915,7 @@ mod flight_checks {
 mod mission_checks {
     use super::*;
     use crate::assurance::cases;
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -892,6 +927,7 @@ mod mission_checks {
             payload: b"sample",
         }
     }
+    // [T523] Bound retries against pending state and deadlines and drain reverse control replies in order.
     #[test]
     fn writer_pressure_and_reverse_replies() {
         cases(
@@ -1036,6 +1072,7 @@ mod mission_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T591] Preserve pending offers across writer contention, clockless rebuild, wrong route, reset and reverse traffic.
     #[test]
     fn interrupted_offers_and_first_write_checks() {
         crate::assurance::cases(

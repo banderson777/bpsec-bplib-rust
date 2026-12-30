@@ -80,6 +80,7 @@ fn receive(
     Ok(())
 }
 
+// Prepare signed input with the fixture's source identity.
 fn sign_fixture(
     key: &KeyHandle,
     encryption: Option<&KeyHandle>,
@@ -108,6 +109,7 @@ fn sign_fixture(
     Ok(wire)
 }
 
+// Wait for an inbound loopback peer until the fixture deadline.
 fn accept_peer() -> Result<TcpStream, Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
@@ -131,6 +133,7 @@ fn accept_peer() -> Result<TcpStream, Box<dyn std::error::Error>> {
     Ok(socket)
 }
 
+// Authenticate the returned record before accepting it.
 fn verify_response(
     result: io::Result<Vec<u8>>,
     expect_rejection: bool,
@@ -163,6 +166,7 @@ fn verify_response(
 ))]
 mod mission_checks {
     use super::*;
+    // [T526] Distinguish a clean peer close from a timeout or unexpected delivery.
     #[test]
     fn rejection_requires_clean_peer_close() {
         if std::env::var_os("BP_CLOSE_TEST").is_none() {
@@ -192,6 +196,7 @@ mod mission_checks {
             assert!(verify_response(Err(io::ErrorKind::TimedOut.into()), expected).is_err());
         }
     }
+    // [T524] Bind signed exchange to a loopback peer and require explicit combined mode.
     #[test]
     fn enforce_signed_exchange_configuration() {
         use std::process::Command;
@@ -275,6 +280,7 @@ mod mission_checks {
             );
         }
     }
+    // Create a temporary path for this test's private files.
     fn temp() -> std::path::PathBuf {
         let mut token = [0; 8];
         bpsec_crypto::random(&mut token).unwrap();
@@ -297,6 +303,7 @@ mod mission_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T550] Require both signed bundle addresses before responding to the sender.
     #[test]
     fn signed_exchange_checks_both_endpoints() {
         use std::{
@@ -378,6 +385,7 @@ mod dispatch_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T601] Require the BIB destination to stop waiting at its admission deadline.
     #[test]
     fn bib_destination_expires_without_a_source() {
         let start = Instant::now();

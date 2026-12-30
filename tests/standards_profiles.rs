@@ -98,6 +98,7 @@ fn gcm_iv_lengths_with_detached_and_appended_tags() {
     }
 }
 
+// [SEC02] Authenticate both protected targets.
 #[cfg(feature = "software")]
 #[test]
 fn combined_gcm_iv_lengths_authenticate_both_targets() {

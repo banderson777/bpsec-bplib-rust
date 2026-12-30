@@ -16,6 +16,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(feature = "stcp")]
 const ACK: &[u8] = b"ACK1";
 
+// Retain custody response state until it can be sent.
 #[cfg(feature = "stcp")]
 struct PendingAck {
     link: StcpConnection,
@@ -25,6 +26,7 @@ struct PendingAck {
 
 #[cfg(feature = "stcp")]
 impl PendingAck {
+    // Validate the returned acknowledgment against the outstanding transfer identity.
     fn confirm(mut self) -> io::Result<([u8; ID_BYTES], [u8; 32])> {
         if self.link.receive_bounded(20)?.strip_prefix(ACK) != Some(self.key.as_slice()) {
             return Err(invalid("incorrect custody ACK"));
@@ -157,6 +159,7 @@ impl Store {
         Self::open_queue(path, policy, None)
     }
 
+    // Open the durable queue with the requested storage policy and schema checks.
     fn open_queue(
         path: &Path,
         policy: StoragePolicy,
@@ -440,6 +443,7 @@ impl Store {
         self.record_hashed(frame, keep_payload, &bpsec_crypto::sha256(frame))
     }
 
+    // Store the record with its digest so later replays can be compared.
     fn record_hashed(&self, frame: &[u8], keep_payload: bool, digest: &[u8; 32]) -> io::Result<()> {
         let key = id(frame)?;
         let inserted = self
@@ -560,6 +564,7 @@ impl Store {
         self.release_matching_limited(peer, matches, 32)
     }
 
+    // Retire only matching custody records within the caller's release budget.
     fn release_matching_limited(
         &self,
         peer: &str,
@@ -578,6 +583,7 @@ impl Store {
         }
     }
 
+    // Collect eligible matches before changing the outstanding custody set.
     fn collect_matches(
         &self,
         peer: Option<&str>,
@@ -878,6 +884,7 @@ impl Store {
         )
     }
 
+    // Begin the writer transaction before recording custody offer metadata.
     fn begin_arm(&self, wait: Duration) -> io::Result<rusqlite::Transaction<'_>> {
         let bounded = wait < WRITE_TIMEOUT;
         if bounded {
@@ -899,6 +906,7 @@ impl Store {
         })?;
         Ok(tx)
     }
+    // Register a bounded set of offers under a single writer transaction.
     fn arm_group(
         &self,
         group: &[(&[u8], Option<&[u8]>)],
@@ -1026,6 +1034,7 @@ impl Store {
         self.publish_ltp_and_release_limited(peer, sent, matches, 32)
     }
 
+    // Apply previously checked custody releases within the active transaction.
     fn release_staged(&self, key: [u8; 16], digest: [u8; 32], due: u64) -> io::Result<()> {
         i64::try_from(due).map_err(|_| invalid("retry deadline overflow"))?;
         self.release_custody_batch(&[(key, digest)])?;
@@ -1034,6 +1043,7 @@ impl Store {
         }
         Ok(())
     }
+    // Commit the first ready group without including unconfirmed later records.
     fn release_first_group(
         &self,
         peer: &str,
@@ -1075,6 +1085,7 @@ impl Store {
         }
         Ok(true)
     }
+    // Retire the first confirmed record using the single-record path.
     fn release_first_single(
         &self,
         peer: &str,
@@ -1448,6 +1459,7 @@ impl Store {
         self.forward_window(peer, timeout, false)
     }
 
+    // Keep a bounded set of transfers in flight and retire only confirmed identities.
     fn forward_window(
         &self,
         peer: SocketAddr,
@@ -2073,6 +2085,7 @@ impl Store {
             .map(|(n, _)| n)
     }
 
+    // Load pending handoff records for ordered replay.
     fn read_handoffs(&self, limit: usize) -> io::Result<(Vec<Handoff>, bool)> {
         let mut limited = false;
         let mut batch = Vec::new();
@@ -2110,6 +2123,7 @@ impl Store {
         }
         Ok((batch, limited))
     }
+    // Remove handoff records only after the destination queue owns them.
     fn retire_handoffs(&self, batch: &[Handoff]) -> io::Result<()> {
         // Commit the outbox before opening the inbox writer. An interruption
         // here replays the same IDs. Delete only the exact version copied so
@@ -2326,6 +2340,7 @@ impl Store {
     }
 }
 
+// Borrow the handoff bytes from the current SQLite row without outliving the row.
 fn handoff_bytes<'a>(row: &'a rusqlite::Row<'_>) -> io::Result<&'a [u8]> {
     row.get_ref(1)
         .map_err(io::Error::other)?
@@ -2333,10 +2348,12 @@ fn handoff_bytes<'a>(row: &'a rusqlite::Row<'_>) -> io::Result<&'a [u8]> {
         .map_err(io::Error::other)
 }
 
+// Check whether the pending handoff can be divided without changing ordering.
 fn can_split_handoff(multiple: bool, full: bool, invalid: bool) -> bool {
     multiple && (full || invalid)
 }
 
+// Validate retry identities and metadata against the durable offer history.
 fn validate_retries(group: &[(&[u8], Option<&[u8]>)]) -> io::Result<()> {
     for &(frame, protected) in group {
         id(frame)?;
@@ -2347,6 +2364,7 @@ fn validate_retries(group: &[(&[u8], Option<&[u8]>)]) -> io::Result<()> {
     Ok(())
 }
 
+// Compute the digests used to distinguish a retry from a different offer.
 fn offer_digests(
     peer: &str,
     offers: &[(&[u8], &[u8])],
@@ -2367,6 +2385,7 @@ fn offer_digests(
     Ok(digests)
 }
 
+// Check group membership and limits before opening the writer transaction.
 fn valid_offer_group(identified: bool, future: bool, bounded: bool) -> bool {
     identified && future && bounded
 }
@@ -2432,6 +2451,7 @@ mod tests {
         std::fs::remove_dir(root).unwrap();
     }
 
+    // [T172] Retire only the matching dispatched prefix of a group.
     #[test]
     fn group_dispatch_releases_only_matching_dispatched_prefix() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -2472,6 +2492,7 @@ mod tests {
         }
     }
 
+    // [T179] Preserve retry images when protected group processing fails.
     #[test]
     fn protected_groups_fail_closed_and_keep_retry_images() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -2583,6 +2604,7 @@ mod tests {
         }
     }
 
+    // [DB10] Prevent staged data from authorizing release after restart.
     #[test]
     fn staged_ltp_is_atomic_and_not_release_authority_after_restart() {
         let root = std::env::temp_dir().join(format!(
@@ -2644,6 +2666,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // [DB09] Require peer and digest and matching custody signal.
     #[test]
     fn single_dispatch_release_checks_peer_digest_and_matching_ccs() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -2688,6 +2711,7 @@ mod tests {
         assert_eq!(db.oldest_offered_match(peer, |_| true).unwrap().unwrap(), b);
     }
 
+    // [T180] Avoid redundant deadline writes and persist later dispatch.
     #[test]
     fn publish_skips_unchanged_deadline_but_updates_later_dispatch() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -2721,6 +2745,7 @@ mod tests {
         assert_eq!(db.next_retry_after(0).unwrap(), None);
     }
 
+    // [T175] Enforce LTP publication bounds and rollback on failure.
     #[test]
     fn ltp_group_respects_bounds_and_publication_rollback() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -2814,6 +2839,7 @@ mod tests {
         assert!(db.oldest().unwrap().is_none());
     }
 
+    // [T168] Preserve existing queues while enforcing creation caps.
     #[test]
     fn creation_sizes_preserve_capped_defaults_and_existing_queues() {
         for (ltp, capped, want) in [
@@ -2910,6 +2936,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // [T182] Limit grouped sequence allocations and undo failed reservations.
     #[test]
     fn sequenced_groups_bound_and_rollback_allocations() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -2945,6 +2972,7 @@ mod tests {
         assert_eq!(db.pending_sequences(0, 65).unwrap().len(), 64);
     }
 
+    // [T174] Commit only verified complete release chunks.
     #[test]
     fn limited_release_commits_only_complete_verified_chunks() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -2976,6 +3004,7 @@ mod tests {
         assert!(db.next_retry_after(0).unwrap().is_none());
     }
 
+    // [T171] Avoid publishing a sequence after a build or insert failure.
     #[test]
     fn failed_local_build_or_insert_does_not_publish_a_sequence() {
         let root = std::env::temp_dir().join(format!(
@@ -3006,6 +3035,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // [DB08] Retain unrelated or unconfirmed custody records.
     #[test]
     fn grouped_release_keeps_other_peers_and_unconfirmed_frames() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -3028,6 +3058,7 @@ mod tests {
         assert_eq!(retries, 2);
     }
 
+    // [DB07] Roll back the complete failed release batch.
     #[test]
     fn release_batch_rolls_back_if_a_member_fails() {
         let db = Store::open(":memory:".as_ref()).unwrap();
@@ -3046,6 +3077,7 @@ mod tests {
         }
     }
 
+    // [T176] Treat invalid saved digests as local cache misses.
     #[test]
     fn malformed_digest_is_a_local_cache_miss() {
         let store = Store::open(":memory:".as_ref()).unwrap();
@@ -3078,6 +3110,7 @@ mod tests {
     }
 }
 
+// [DB22] Check handoff fallback and protected offer eligibility.
 #[test]
 fn mcdc_host_custody_policy() {
     crate::decision::observe(
@@ -3092,6 +3125,7 @@ fn mcdc_host_custody_policy() {
     );
 }
 
+// [T391] Reject invalid peer deadline or wire length before a custody transition.
 #[test]
 fn invalid_offer_parameters_leave_custody_untouched() {
     let db = Store::open(std::path::Path::new(":memory:")).unwrap();
@@ -3128,6 +3162,7 @@ fn invalid_offer_parameters_leave_custody_untouched() {
 mod flight_checks {
     use super::*;
     use crate::bundle::{Bundle, Ipn};
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -3139,9 +3174,11 @@ mod flight_checks {
             payload: b"sample",
         }
     }
+    // Open an in-memory store to isolate this fixture from persistent node state.
     fn memory() -> Store {
         Store::open(":memory:".as_ref()).unwrap()
     }
+    // [T487] Roll back suppression of any protected offer insert and bound retry length.
     #[test]
     fn protected_group_is_indivisible() {
         let frame = [1; 40];
@@ -3174,6 +3211,7 @@ mod flight_checks {
             assert!(db.protected_retry(&frame).is_err());
         }
     }
+    // [T486] Refuse stale handoffs and retirement of held BP custody on packet completion.
     #[test]
     fn handoff_requires_current_non_custodial_frame() {
         let db = memory();
@@ -3189,6 +3227,7 @@ mod flight_checks {
         assert!(db.complete_ltp(&frame).is_err());
         assert_eq!(db.oldest().unwrap().unwrap(), frame);
     }
+    // [T485] Check staged release with an older offer and a split limit and require transactional age restoration.
     #[test]
     fn custody_batch_bounds_and_transaction_ownership() {
         let db = memory();
@@ -3248,6 +3287,7 @@ mod flight_checks {
 ))]
 mod mission_checks {
     use super::*;
+    // Create a temporary path for this test's private files.
     fn temp() -> std::path::PathBuf {
         let mut token = [0; 8];
         bpsec_crypto::random(&mut token).unwrap();
@@ -3255,6 +3295,7 @@ mod mission_checks {
         std::fs::create_dir(&dir).unwrap();
         dir
     }
+    // [T517] Distinguish writer contention from transaction misuse and recover after rollback.
     #[test]
     fn writer_conflict_rolls_back_and_recovers() {
         let root = temp();
@@ -3274,6 +3315,7 @@ mod mission_checks {
         drop(waiting);
         std::fs::remove_dir_all(root).unwrap();
     }
+    // [T516] Retain a short and full window when the downstream socket is unavailable.
     #[test]
     fn window_pressure_preserves_pending_frames() {
         let root = temp();
@@ -3309,10 +3351,12 @@ mod mission_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // Open an in-memory store to isolate this fixture from persistent node state.
     fn memory() -> Store {
         Store::open(":memory:".as_ref()).unwrap()
     }
 
+    // [T537] Abort an invalid source sequence allocation before encoding and preserve ownership on nested transactions.
     #[test]
     fn sequence_zero_and_nested_arms_fail_closed() {
         let db = memory();
@@ -3334,6 +3378,7 @@ mod dispatch_checks {
         outer.rollback().unwrap();
         db.begin_arm(Duration::ZERO).unwrap().commit().unwrap();
     }
+    // [T538] Recover only the valid queue head on SQLite capacity exhaustion and retry the remaining record once.
     #[test]
     fn full_handoff_preserves_oversized_tail() {
         let input = memory();
@@ -3364,6 +3409,7 @@ mod dispatch_checks {
         assert_eq!(turn().unwrap(), (0, false));
         assert_eq!(output.pending_sequences(0, 8).unwrap().len(), 2);
     }
+    // [T539] Acknowledge committed records up to the 16 frame limit and defer the next one.
     #[test]
     fn receive_window_commits_only_the_bounded_prefix() {
         use std::{
@@ -3399,6 +3445,7 @@ mod dispatch_checks {
             }
         }
     }
+    // [T540] Commit one frame at a time while the node reservation limit is configured.
     #[test]
     fn exhausted_memory_budget_commits_one_frame() {
         use std::{io::Write, net::TcpListener, process::Command};
@@ -3450,6 +3497,7 @@ mod dispatch_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T565] Roll back both pending handoffs on an aborted insert and replay the group after recovery.
     #[test]
     fn sqlite_abort_is_not_a_capacity_retry() {
         let src = Store::open(":memory:".as_ref()).unwrap();
@@ -3466,6 +3514,7 @@ mod recovery_checks {
         assert_eq!(flush().unwrap().0, 2);
         assert_eq!(dst.pending_sequences(0, 3).unwrap().len(), 2);
     }
+    // [T566] Reject an invalid accept operation without acknowledging the staged window.
     #[test]
     fn accept_failure_prevents_window_commit() {
         use std::io::Write;

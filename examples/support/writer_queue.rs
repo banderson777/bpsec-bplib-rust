@@ -10,9 +10,11 @@ pub(super) struct WriteQueue {
     changed: std::sync::Condvar,
 }
 
+// Track which writer may enter the protected section.
 pub(super) struct Turn<'a>(&'a WriteQueue);
 
 impl WriteQueue {
+    // Initialize the writer queue in its idle state.
     pub(super) const fn new() -> Self {
         Self {
             turns: Mutex::new(std::collections::VecDeque::new()),
@@ -20,6 +22,7 @@ impl WriteQueue {
         }
     }
 
+    // Read the queue depth for scheduling or backpressure.
     #[cfg(all(test, any(feature = "tcpcl", feature = "epp")))]
     pub(super) fn depth(&self) -> usize {
         self.turns.lock().unwrap().len()
@@ -49,6 +52,7 @@ impl WriteQueue {
 }
 
 impl Drop for Turn<'_> {
+    // Release owned resources when the value leaves scope.
     fn drop(&mut self) {
         let mut queue = self.0.turns.lock().unwrap_or_else(|e| e.into_inner());
         queue.pop_front();

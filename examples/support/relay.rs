@@ -263,6 +263,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
 ))]
 mod dispatch_checks {
     use super::*;
+    // Obtain the identity used to correlate incoming data.
     fn identity(id: u64) -> SessionInit {
         SessionInit {
             node_id: format!("ipn:{id}.0"),
@@ -271,6 +272,7 @@ mod dispatch_checks {
             keepalive_seconds: 0,
         }
     }
+    // Exercise one relay configuration in isolation.
     fn trial(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
         // Reserve consecutive loopback endpoints for the existing two-contact probe.
         let (listener, base) = (0..64)
@@ -384,6 +386,7 @@ mod dispatch_checks {
             result
         })
     }
+    // [T559] Check relay identity and forward payload flags plus reverse deletion report contents and hop advancement.
     #[test]
     fn reverse_report_and_forwarding_contract() {
         if let Ok(mode) = std::env::var("VERIFY_RELAY_CHILD") {
@@ -441,6 +444,7 @@ mod dispatch_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T603] Bound the wait for an absent relay contact before verifying forwarded bundles.
     #[test]
     fn relay_requires_an_outbound_contact() {
         let start = Instant::now();

@@ -432,6 +432,7 @@ pub fn aggregate_acceptances<'a>(
     .encode_admin())
 }
 
+// Decode the disposition collection before applying any custody response.
 fn ccs_collection(
     wire: &mut &[u8],
     format: CcsFormat,
@@ -456,6 +457,7 @@ fn ccs_collection(
     }
     Ok((accepted, legacy, items))
 }
+// Parse one custody signal, retaining its scope and acceptance decision.
 fn ccs_signal(
     wire: &mut &[u8],
     legacy: bool,
@@ -492,6 +494,7 @@ fn ccs_signal(
         ranges,
     })
 }
+// Decode the bounded custody sequence ranges for one disposition.
 fn ccs_ranges(
     wire: &mut &[u8],
     first: u64,
@@ -515,6 +518,7 @@ fn ccs_ranges(
     }
     Ok(ranges)
 }
+// Reject conflicting custody sequence ranges before applying a disposition.
 fn validate_disjoint(signals: &[CustodySignal]) -> Result<(), &'static str> {
     // Compare included runs only. A gap in one disposition can carry the
     // other. Sort by authority so different IPN destinations never alias.
@@ -535,10 +539,12 @@ fn validate_disjoint(signals: &[CustodySignal]) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Count consecutive sequence runs for sizing the compressed response.
 fn ccs_run_count(nonempty: bool, odd: bool, fits: bool, legacy: bool, bounded: bool) -> bool {
     nonempty && odd && fits && (!legacy || bounded)
 }
 
+// Require compatible administrative metadata before combining responses.
 fn compatible_envelope(
     source: bool,
     destination: bool,
@@ -549,6 +555,7 @@ fn compatible_envelope(
     source && destination && silent && dated && lifetime
 }
 
+// Build a custody acceptance collection for compatible records.
 fn encode_acceptances(id: u64, dest: Option<Ipn>, numbers: &mut [u64]) -> Vec<u8> {
     numbers.sort_unstable();
     let mut payload = vec![0x82, 13, 0xa1, 1, 0x81, 0x83];
@@ -670,6 +677,7 @@ mod tests {
     }
 }
 
+// [DB21] Bound CCS ranges and require compatible acceptance envelopes.
 #[test]
 fn mcdc_custody_policy() {
     crate::decision::observe(
@@ -688,6 +696,7 @@ fn mcdc_custody_policy() {
     );
 }
 
+// [T392] Encode positive and negative dispositions under explicit routed and legacy profiles.
 #[test]
 fn disposition_and_signal_boundaries() {
     let relay = Ipn(3, 0);
@@ -745,6 +754,7 @@ fn disposition_and_signal_boundaries() {
 ))]
 mod flight_checks {
     use super::*;
+    // [T479] Enforce custody scope and range limits.
     #[test]
     fn scope_and_range_constraints() {
         let mut block = vec![0x83, 2, 1, 0x82, 2, 0x82, 10, 0];
@@ -767,11 +777,13 @@ mod flight_checks {
             assert!(ccs_signal(&mut { wire }, false, true).is_err());
         }
     }
+    // [T478] Bound singleton and aggregate custody envelopes.
     #[test]
     fn aggregate_envelope_and_singleton_limits() {
         let local = Ipn(10, 0);
         let peer = Ipn(50, 0);
         let mut payload = [0x82, 13, 0xa1, 1, 0x81, 0x83, 1, 1, 1];
+        // Construct a custody message from the selected fields.
         fn build(payload: &[u8]) -> Bundle<'_> {
             Bundle {
                 source: Ipn(10, 0),
@@ -819,6 +831,7 @@ mod flight_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T589] Decode a CRC-free age block in a checked custody signal and reject trailing age data.
     #[test]
     fn clockless_signal_age_accepts_unchecksummed_block_only_with_exact_data() {
         let mut wire = Bundle {

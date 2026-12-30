@@ -3,6 +3,7 @@
 use bpsec_bplib_rust::memory::Budget;
 use std::sync::Mutex;
 
+// Collect node activity for reporting through the flight interface.
 #[derive(Default)]
 struct Counters {
     accepted: u32,
@@ -454,7 +455,8 @@ fn planned_contact(
     let _lease = Budget::node().ok()?.reserve(frame.len()).ok()?;
     let image = egress_image(store, frame, now, relay).ok()?;
     let len = if key.is_some() && image.apply_bcb {
-        bpsec_bplib_rust::bpsec::protected_len_for_pair(&image.subject, lunar_pair().ok()?).ok()?
+        bpsec_bplib_rust::bpsec::protected_len_for_pair(&image.subject, endpoint_pair().ok()?)
+            .ok()?
     } else {
         image.subject.len()
     };
@@ -496,12 +498,14 @@ struct ExpiryScan {
 impl ExpiryScan {
     const SLOTS: usize = 1024;
 
+    // Read the current value without applying an update.
     fn current(&self, seq: i64, digest: &[u8; 32], now: u64) -> bool {
         self.deadlines
             .get(seq as usize % Self::SLOTS)
             .is_some_and(|(known, until)| *until != 0 && now <= *until && known == digest)
     }
 
+    // Retain the latest state for subsequent calls.
     fn remember(&mut self, seq: i64, frame: &[u8], bundle: &Bundle<'_>) {
         if frame.len() < 65536 || bundle.creation_time_ms == 0 {
             return;
@@ -688,6 +692,7 @@ mod native_routes;
 #[path = "support/spp_contacts.rs"]
 mod spp_contacts;
 
+// Check for explicit selection of the Space Packet Protocol adapter.
 fn spp_requested() -> bool {
     std::env::var_os("RUST_BPNODE_SPP_CONTACTS").is_some()
 }
@@ -729,6 +734,7 @@ pub extern "C" fn RustBpNode_SetContacts(mask: u32) {
     }
 }
 
+// Constrain transmission to an interval in the contact plan.
 #[derive(Clone, Copy, PartialEq)]
 struct ContactWindow {
     start: u64,
@@ -1001,6 +1007,7 @@ fn return_route(node: u64, peer: &str) -> std::io::Result<bool> {
     Ok(alternate_peer()?.is_some_and(|r| r.destination == node && r.eid == peer))
 }
 
+// Identify the custody state associated with this transfer.
 #[derive(Copy, Clone)]
 #[cfg(any(feature = "tcpcl", feature = "epp", feature = "ltp"))]
 enum CustodyScope {
@@ -1080,22 +1087,26 @@ fn tcpcl_admin_eid(value: &str) -> std::io::Result<Ipn> {
         .ok_or_else(|| std::io::Error::other("custody requires an IPN administrative EID"))
 }
 
-/// Read the deployment's matched LUN/MOC BCB policy. Invalid settings fail closed.
-fn lunar_pair() -> std::io::Result<bpsec_bplib_rust::bpsec::LunarPair> {
-    use bpsec_bplib_rust::bpsec::LunarPair;
-    if let Some(flow) = std::env::var_os("RUST_BPNODE_ROVER_FLOW") {
-        if std::env::var_os("RUST_BPNODE_LUNAR_PAIR").is_some()
-            || std::env::var_os("RUST_BPNODE_LTP_ROLE").is_none()
-        {
-            return Err(std::io::Error::other("rover requires a dedicated LTP role"));
+#[path = "support/legacy_profiles.rs"]
+mod profile_compat;
+
+/// Load an explicit local security policy, rejecting partial or conflicting profiles.
+fn endpoint_pair() -> std::io::Result<bpsec_bplib_rust::bpsec::EndpointPair> {
+    use std::io::{Error, ErrorKind};
+    let src = configured_node("RUST_BPNODE_SOURCE_NODE")?;
+    let dst = configured_node("RUST_BPNODE_DESTINATION_NODE")?;
+    match (src, dst) {
+        (None, None) => profile_compat::legacy_pair(),
+        (Some(a), Some(b)) if !profile_compat::selected() => {
+            let pair = bpsec_bplib_rust::bpsec::EndpointPair::nodes(
+                u32::try_from(a).map_err(Error::other)?,
+                u32::try_from(b).map_err(Error::other)?,
+            )
+            .map_err(Error::other)?;
+            bpsec_bplib_rust::bpsec::pin_transit_policy(pair).map_err(Error::other)?;
+            Ok(pair)
         }
-        return LunarPair::rover(flow.to_str().unwrap_or_default()).map_err(std::io::Error::other);
-    }
-    match std::env::var("RUST_BPNODE_LUNAR_PAIR") {
-        Err(std::env::VarError::NotPresent) => Ok(LunarPair::DEFAULT),
-        Ok(value) => LunarPair::new(value.parse().map_err(std::io::Error::other)?)
-            .map_err(std::io::Error::other),
-        Err(error) => Err(std::io::Error::other(error)),
+        _ => Err(ErrorKind::InvalidInput.into()),
     }
 }
 
@@ -1466,6 +1477,7 @@ impl CustodyOffer {
 
     /// Keep the original residence-time and expiration rules for every offer in a batch.
     #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
+    // Register the custody offer before transmission so a reply cannot outrun durable state.
     fn arm(
         store: &Store,
         frame: &[u8],
@@ -1661,7 +1673,7 @@ fn protected_source_image(
     pin: bool,
 ) -> std::io::Result<Vec<u8>> {
     use bpsec_bplib_rust::bpsec::{protect_for_pair, validate_protected_retry};
-    let pair = lunar_pair()?;
+    let pair = endpoint_pair()?;
     if pin {
         if let Some(wire) = store.protected_retry(frame)? {
             validate_protected_retry(key, subject, &wire, pair).map_err(std::io::Error::other)?;
@@ -1704,6 +1716,7 @@ struct ContactClosed;
 
 #[cfg(feature = "tcpcl")]
 impl std::fmt::Display for ContactClosed {
+    // Format a diagnostic for the caller's output stream.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("contact closed before TCPCL transfer")
     }
@@ -1712,6 +1725,7 @@ impl std::fmt::Display for ContactClosed {
 #[cfg(feature = "tcpcl")]
 impl std::error::Error for ContactClosed {}
 
+// Classify deferral before the first byte so custody can be retried safely.
 #[cfg(feature = "tcpcl")]
 fn contact_deferred(e: &std::io::Error) -> bool {
     e.get_ref().is_some_and(|cause| cause.is::<ContactClosed>())
@@ -1728,6 +1742,7 @@ struct ContactWriter<'a> {
 
 #[cfg(feature = "tcpcl")]
 impl std::io::Write for ContactWriter<'_> {
+    // Write the supplied bytes to the active stream and report the number consumed.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.may_start.is_some_and(|check| !check()) {
             return Err(std::io::Error::other(ContactClosed));
@@ -1739,6 +1754,7 @@ impl std::io::Write for ContactWriter<'_> {
         Ok(n)
     }
 
+    // Flush pending output and propagate the underlying I/O result.
     fn flush(&mut self) -> std::io::Result<()> {
         self.stream.flush()
     }
@@ -1746,6 +1762,7 @@ impl std::io::Write for ContactWriter<'_> {
 
 #[cfg(feature = "tcpcl")]
 impl std::io::Read for ContactWriter<'_> {
+    // Read available bytes into the caller's buffer and report progress.
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         self.stream.read(bytes)
     }
@@ -1838,6 +1855,7 @@ fn transit_ccs_match(
     })
 }
 
+// Keep alternate contact addressing separate from the primary peer.
 struct AlternatePeer {
     destination: u64,
     address: std::net::SocketAddr,
@@ -2002,6 +2020,7 @@ fn dispatch_graph(
 /// Expire the selected frame or offer it on an open contact when a dial is due.
 #[cfg(feature = "tcpcl")]
 #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
+// Apply expiry, contact and redial checks before starting a TCPCL transfer.
 fn forward_tcpcl_route(
     store: &Store,
     frame: Option<impl AsRef<[u8]>>,
@@ -2248,6 +2267,7 @@ pub extern "C" fn RustBpNode_PacketRoute(local: u64, destination: u64) -> bool {
     }
 }
 
+// Resolve the selected packet adapter's configuration at startup.
 fn packet_settings() -> Result<(bool, bool), ()> {
     let mut direct_security = false;
     let mut ltp_security = false;
@@ -2431,6 +2451,7 @@ fn receive_tcpcl(
     result
 }
 
+// Determine which inbound roles the configuration enables.
 #[cfg(feature = "tcpcl")]
 fn ingress_roles(
     local_node: &str,
@@ -2455,6 +2476,7 @@ fn ingress_roles(
 /// Admit successive transfers with one negotiated MRU snapshot and a single session deadline.
 #[cfg(feature = "tcpcl")]
 #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
+// Bound the size of incoming transfers before handing them to the node.
 fn receive_tcpcl_with_limit(
     store: &Store,
     mut socket: std::net::TcpStream,
@@ -2580,6 +2602,7 @@ fn receive_tcpcl_with_limit(
     }
 }
 
+// Check and stage a transit bundle without handing its payload to the local application.
 #[cfg(feature = "tcpcl")]
 fn admit_transit(
     store: &Store,
@@ -2627,6 +2650,7 @@ fn admit_transit(
         .map_err(io::Error::other)?;
     store_incoming_wire(store, wire)
 }
+// Open the destination payload under local endpoint policy before application delivery.
 #[cfg(feature = "tcpcl")]
 fn delivery_plaintext<'a>(
     key: Option<&bpsec_crypto::KeyHandle>,
@@ -2638,7 +2662,7 @@ fn delivery_plaintext<'a>(
     use std::io;
     if let Some(key) = key {
         let (opened, transfer) =
-            bpsec_bplib_rust::bpsec::open_delivery_with_custody(key, wire, lunar_pair()?)
+            bpsec_bplib_rust::bpsec::open_delivery_with_custody(key, wire, endpoint_pair()?)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         // The C lab source carries forwarding extensions. The local delivery
         // queue retains the verified application bundle without hop state.
@@ -2656,6 +2680,7 @@ fn delivery_plaintext<'a>(
         Ok((std::borrow::Cow::Borrowed(wire), transfer))
     }
 }
+// Validate local delivery settings before starting an endpoint.
 #[cfg(feature = "tcpcl")]
 fn check_local_delivery<'a>(wire: &'a [u8], local_node: &str) -> std::io::Result<Bundle<'a>> {
     use std::io;
@@ -2780,6 +2805,7 @@ fn stage_transit_custody(
 /// and must never cause the receiver to return an upstream acceptance.
 #[cfg(any(feature = "tcpcl", feature = "epp", feature = "ltp"))]
 #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
+// Stage relay work under the configured capacity limit before acknowledging admission.
 fn stage_bounded_transit(
     store: &Store,
     wire: &[u8],
@@ -2798,7 +2824,7 @@ fn stage_bounded_transit(
     use std::io;
 
     validate_reception(wire).map_err(io::Error::other)?;
-    let pair = lunar_pair()?;
+    let pair = endpoint_pair()?;
     let fingerprint = retry_key
         .map(|key| bpsec_bplib_rust::bpsec::transit_retry_fingerprint_for_pair(key, wire, pair))
         .transpose()
@@ -2981,6 +3007,7 @@ fn stage_custody_reply(
     }
 }
 
+// Reject conflicting receiver options before starting workers.
 fn ingress_settings_valid() -> bool {
     if let Err(error) = Budget::node() {
         eprintln!("BPNode: {error}");
@@ -3005,12 +3032,13 @@ fn ingress_settings_valid() -> bool {
     if tcpcl_session_bundles().is_err()
         || legacy_ccs().is_err()
         || tcpcl_timeout().is_err()
-        || lunar_pair().is_err()
+        || endpoint_pair().is_err()
     {
         return false;
     }
     true
 }
+// Keep validated receiver choices together for worker startup.
 struct IngressPlan {
     pacing: Duration,
     #[cfg(any(feature = "ltp", feature = "epp"))]
@@ -3024,6 +3052,7 @@ struct IngressPlan {
     #[cfg(feature = "tcpcl")]
     archive: Option<bpsec_bplib_rust::report_archive::ReportArchive>,
 }
+// Build the receive plan from the configured node and transport roles.
 fn ingress_plan(epp: bool, ltp_peer: Option<u64>, pacing: Duration) -> Option<IngressPlan> {
     let tcpcl = inbound_identities().ok()?;
     if ltp_peer.is_some() || epp {
@@ -3056,6 +3085,7 @@ fn ingress_plan(epp: bool, ltp_peer: Option<u64>, pacing: Duration) -> Option<In
         tcpcl,
     })
 }
+// Bind the configured inbound transport before publishing its worker.
 #[cfg(any(feature = "tcpcl", feature = "stcp"))]
 fn bind_ingress(
     address: std::net::SocketAddr,
@@ -3086,6 +3116,7 @@ fn bind_ingress(
     let listener = std::sync::Arc::new(listener);
     Some((listener, count))
 }
+// Run the stream receiver for the selected inbound contact.
 #[cfg(any(feature = "tcpcl", feature = "stcp"))]
 fn stream_ingress(
     plan: IngressPlan,
@@ -3187,6 +3218,7 @@ fn stream_ingress(
     });
     true
 }
+// Initialize the selected inbound path and report startup errors.
 fn start_ingress(plan: IngressPlan, address: String) -> bool {
     let mut worker = INGRESS.lock().unwrap_or_else(|e| e.into_inner());
     if worker.is_some() {
@@ -3389,14 +3421,17 @@ fn deliver_one(store: &Store, node: u64, publish: extern "C" fn(*const u8, usize
     result
 }
 
+// Accept incoming traffic for forwarding through the configured relay.
 fn relay_ingress(relay: bool, endpoint_key: bool, tcpcl: bool) -> bool {
     !relay || (!endpoint_key && tcpcl)
 }
 
+// Open the managed packet receiver with the selected settings.
 fn packet_listener(peer: bool, epp: bool, engine: bool, listening: bool) -> bool {
     !(peer || (epp && !engine)) || listening
 }
 
+// Check that packet settings select a supported SPP configuration.
 fn valid_spp_mode(spp: bool, compiled: bool, direct: bool, protected: bool) -> bool {
     !spp || (compiled && !direct && protected)
 }
@@ -6047,10 +6082,10 @@ mod tests {
             let frame = incoming_frame(&plain);
             let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
             let encoded =
-                bpsec_bplib_rust::bpsec::protect_for_pair(&key, &plain, lunar_pair().unwrap())
+                bpsec_bplib_rust::bpsec::protect_for_pair(&key, &plain, endpoint_pair().unwrap())
                     .unwrap();
             assert_eq!(
-                bpsec_bplib_rust::bpsec::protected_len_for_pair(&plain, lunar_pair().unwrap())
+                bpsec_bplib_rust::bpsec::protected_len_for_pair(&plain, endpoint_pair().unwrap())
                     .unwrap(),
                 encoded.len()
             );
@@ -6412,6 +6447,7 @@ mod tests {
         assert!(!fresh.current(seq, &digest, 1));
     }
 
+    // [T065] Drain a fixed batch before the transfer deadline.
     #[cfg(feature = "tcpcl")]
     #[test]
     fn large_fixed_batch_drains_before_deadline() {
@@ -7001,6 +7037,7 @@ fn missing_cla_rejects_both_workers() {
 #[cfg(test)]
 #[path = "../tests/support/decision.rs"]
 mod decision;
+// [OPS07] Check inbound relay permissions and packet listener and SPP settings.
 #[test]
 fn mcdc_cfs_bpnode_app_policy() {
     crate::decision::observe(
@@ -7020,6 +7057,7 @@ fn mcdc_cfs_bpnode_app_policy() {
     );
 }
 
+// [T364] Check leap years and the day and millisecond bounds at epoch conversion.
 #[test]
 fn mission_epoch_rejects_invalid_calendar_boundaries() {
     assert_eq!(epoch_offset_ms(2000, 1, 0), Some(0));
@@ -7090,6 +7128,7 @@ mod assurance {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+    // [T377] Check schedule replacement and return identity only after valid admission.
     #[test]
     fn mission_limits_and_admission() {
         cases(
@@ -7147,6 +7186,7 @@ mod assurance {
             },
         );
     }
+    // [T378] Reject mismatched transports and incomplete listener and peer policies.
     #[test]
     fn incompatible_ingress_settings() {
         cases(
@@ -7204,6 +7244,7 @@ mod assurance {
             },
         );
     }
+    // [T379] Restrict reverse admission and custody to configured peer and destination.
     #[test]
     fn custody_route_ownership() {
         let local = "ipn:20.0";
@@ -7257,9 +7298,11 @@ mod recovery {
         net::{TcpListener, TcpStream},
         path::Path,
     };
+    // Obtain the isolated database used for this test.
     fn db() -> Store {
         Store::open(Path::new(":memory:")).unwrap()
     }
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -7272,6 +7315,7 @@ mod recovery {
         }
     }
 
+    // [T394] Reject occupied or duplicate ingress then wake both workers and reuse the bound port across generations.
     #[test]
     fn ingress_shutdown_and_rebind() {
         cases(
@@ -7306,6 +7350,7 @@ mod recovery {
             },
         );
     }
+    // [T395] Separate zero deadline from EOF and busy conversion from permanent database failure.
     #[test]
     fn contact_deadlines_and_busy_reader() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7335,6 +7380,7 @@ mod recovery {
             }
         }
     }
+    // [T397] Suppress expiration reporting for unauthorized source destination or reporting node.
     #[test]
     fn expiry_requires_authorized_inbound_pair() {
         cases(
@@ -7366,6 +7412,7 @@ mod recovery {
             },
         );
     }
+    // [T398] Require protected local custody and a permitted return path before issuing a reply.
     #[test]
     fn local_acceptance_and_return_policy() {
         cases(
@@ -7422,6 +7469,7 @@ mod recovery {
             },
         );
     }
+    // [T396] Reject mismatched session and routing settings before listener startup.
     #[test]
     fn rejected_settings_precede_worker_start() {
         cases(
@@ -7447,6 +7495,7 @@ mod recovery {
             },
         );
     }
+    // [T399] Retain held and backpressured rows until a ready slot can receive the selection.
     #[test]
     fn stalled_dispatch_retains_ownership() {
         cases(
@@ -7500,9 +7549,11 @@ mod qualification {
         net::{TcpListener, TcpStream},
         path::Path,
     };
+    // Obtain the isolated database used for this test.
     fn db() -> Store {
         Store::open(Path::new(":memory:")).unwrap()
     }
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -7514,6 +7565,7 @@ mod qualification {
             payload: b"age",
         }
     }
+    // Process one scheduled transfer on the active contact.
     fn transfer() -> CustodyTransfer {
         CustodyTransfer {
             admin: Ipn(10, 0),
@@ -7521,6 +7573,7 @@ mod qualification {
             sequence_number: 19,
         }
     }
+    // Build a fixture with elapsed bundle lifetime.
     fn aged() -> Vec<u8> {
         let mut b = sample();
         b.creation_time_ms = 0;
@@ -7532,9 +7585,11 @@ mod qualification {
         wire.splice(index..index, [0x86, 7, 2, 0, 1, 0x41, 4, 0x42, 0xc4, 0xbe]);
         wire
     }
+    // Make the prepared result visible to the consumer.
     extern "C" fn publish(_: *const u8, size: usize) -> i32 {
         size as i32
     }
+    // [T423] Reopen after a failed release and retry the retained frame.
     #[test]
     fn failed_release_reopens_durable_reader() {
         cases(
@@ -7568,6 +7623,7 @@ mod qualification {
             },
         );
     }
+    // [T424] Count a failed storage command and recover on the next valid command.
     #[test]
     fn failed_compaction_counts_rejection() {
         cases(
@@ -7584,6 +7640,7 @@ mod qualification {
             },
         );
     }
+    // [T425] Enforce destination ownership for transit and reverse routes on a loaded table.
     #[test]
     fn route_snapshot_limits_delivery_and_return() {
         cases(
@@ -7625,6 +7682,7 @@ mod qualification {
             },
         );
     }
+    // [T426] Require age before clockless custody acceptance and suppress invalid receipts.
     #[test]
     fn clockless_delivery_and_missing_age() {
         cases(
@@ -7674,6 +7732,7 @@ mod qualification {
             },
         );
     }
+    // [T427] Match custody owner and destination before release and prevent concurrent rearming.
     #[test]
     fn exceptional_offer_and_signal_scope() {
         cases(
@@ -7734,6 +7793,7 @@ mod qualification {
             },
         );
     }
+    // [T428] Classify a stopped worker wrong peer EOF and timeout before admission.
     #[test]
     fn trace_distinguishes_shutdown_deadline_and_eof() {
         cases(
@@ -7803,6 +7863,7 @@ mod qualification {
         );
     }
 
+    // [T442] Keep the durable inbound record on handoff rollback then transfer once on reopen.
     #[test]
     fn transit_release_rollback_and_retry() {
         cases(
@@ -7829,6 +7890,7 @@ mod qualification {
             },
         );
     }
+    // [T443] Separate custody identities by destination when the sequence ID is zero.
     #[test]
     fn zero_sequence_is_scoped_by_destination() {
         let store = db();
@@ -7870,6 +7932,7 @@ mod qualification {
         }
         assert_eq!(ids.len(), 2);
     }
+    // [T444] Require a return path for transit custody and preserve plain forwarding.
     #[test]
     fn transit_return_path_and_plain_forwarding() {
         cases(
@@ -7905,6 +7968,7 @@ mod qualification {
             },
         );
     }
+    // [T445] Reject invalid session and timeout limits and expire only stale traffic before dialing.
     #[test]
     fn preflight_limits_and_closed_contact() {
         cases(
@@ -7949,6 +8013,7 @@ mod qualification {
             },
         );
     }
+    // [T446] Retain the contact check until the first nonempty write.
     #[test]
     fn zero_length_write_preserves_contact_gate() {
         use std::io::Write;
@@ -7962,6 +8027,7 @@ mod qualification {
         writer.write_all(b"data").unwrap();
         assert!(writer.may_start.is_none());
     }
+    // [T447] Reject a clockless acknowledgment without its Bundle Age.
     #[test]
     fn clockless_ccs_requires_an_age() {
         // The checked vector from custody::tests::reads_bundle_age_from_a_clockless_custody_signal.
@@ -7977,6 +8043,7 @@ mod qualification {
         assert!(Bundle::decode_legacy_admin(&wire).is_ok());
         assert!(check(&wire).is_err());
     }
+    // [T448] Stop dispatch on withdrawal of a scheduled contact and resume on reopen.
     #[test]
     fn graph_sizing_and_contact_recheck() {
         cases(
@@ -8022,6 +8089,7 @@ mod qualification {
             },
         );
     }
+    // [T449] Surface hard reset to the TCPCL duplex worker.
     #[test]
     fn duplex_peer_reset_propagates() {
         use std::os::fd::AsRawFd;
@@ -8053,6 +8121,7 @@ mod qualification {
             ErrorKind::ConnectionReset
         );
     }
+    // [T460] Reject non-administrative or zero custodians before local storage or acknowledgment.
     #[test]
     fn local_delivery_requires_a_custodian_admin_endpoint() {
         cases(
@@ -8084,7 +8153,7 @@ mod qualification {
         );
     }
 
-
+    // [T462] Route dual-role data and custody traffic and bound queued replies and expired exchanges.
     #[test]
     fn bounded_duplex_and_return_path() {
         use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
@@ -8220,6 +8289,7 @@ mod qualification {
             },
         );
     }
+    // [T464] Start and join direct packet ingress without protected roles.
     #[test]
     fn plain_packet_ingress_lifecycle() {
         let local = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -8240,6 +8310,7 @@ mod qualification {
         );
     }
 
+    // [T463] Defer graph dispatch under memory pressure and retry after release.
     #[test]
     fn graph_retry_after_reservation_release() {
         cases(
@@ -8292,6 +8363,7 @@ mod qualification {
         );
     }
 
+    // [T465] Accept the largest exchange bounds and reject oversized counts and timeouts.
     #[test]
     fn reject_excessive_exchange_limits() {
         cases(
@@ -8317,6 +8389,7 @@ mod qualification {
 ))]
 mod reduced {
     use super::*;
+    // Verify STCP-only policy enforcement and the durable handoff.
     #[test]
     fn stcp_only_policy_and_handoff() {
         let Some(case) = std::env::var_os("DTN_REDUCED_CASE") else {
@@ -8359,5 +8432,49 @@ mod reduced {
             "identity" => assert!(ingress_plan(false, None, Duration::ZERO).is_none()),
             _ => unreachable!(),
         }
+    }
+}
+
+/// Check explicit policy selection in isolated deployment environments.
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "tcpcl",
+    feature = "stcp",
+    feature = "epp",
+    feature = "ltp",
+    feature = "spp"
+))]
+mod configured_pairs {
+    use super::*;
+    /// Reject partial, conflicting, aliased and oversized assignments before startup.
+    #[test]
+    fn endpoint_identity_is_local_policy() {
+        assurance::cases(
+            "configured_pairs::endpoint_identity_is_local_policy",
+            &[
+                ("valid", "SOURCE_NODE=101 DESTINATION_NODE=4021"),
+                ("invalid", "SOURCE_NODE=101"),
+                ("invalid", "DESTINATION_NODE=4021"),
+                ("invalid", "SOURCE_NODE=101 DESTINATION_NODE=101"),
+                ("invalid", "SOURCE_NODE=101 DESTINATION_NODE=4294967296"),
+                ("invalid", "SOURCE_NODE=0 DESTINATION_NODE=4"),
+                ("invalid", "SOURCE_NODE=1 DESTINATION_NODE=2 LUNAR_PAIR=1"),
+                (
+                    "invalid",
+                    "SOURCE_NODE=1 DESTINATION_NODE=2 ROVER_FLOW=science LTP_ROLE=source",
+                ),
+            ],
+            |mode| {
+                if mode == "valid" {
+                    assert_eq!(
+                        endpoint_pair().unwrap().endpoints(),
+                        (Ipn(101, 1), Ipn(4021, 1))
+                    );
+                } else {
+                    assert!(endpoint_pair().is_err());
+                }
+            },
+        );
     }
 }

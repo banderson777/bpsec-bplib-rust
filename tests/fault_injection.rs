@@ -15,9 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Hold pending work in insertion order.
 struct Queue(PathBuf);
 
 impl Queue {
+    // Initialize the fault fixture before injecting errors.
     fn new() -> Self {
         let mut nonce = [0; 8];
         bpsec_crypto::random(&mut nonce).unwrap();
@@ -25,12 +27,15 @@ impl Queue {
         fs::create_dir(&path).unwrap();
         Self(path)
     }
+    // Obtain the isolated database used for this test.
     fn db(&self) -> PathBuf {
         self.0.join("test.db")
     }
+    // Initialize the requested resource before processing records.
     fn open(&self) -> Store {
         Store::open_with_policy(&self.db(), StoragePolicy::default()).unwrap()
     }
+    // Check whether the current contact still has work awaiting completion.
     fn pending(&self) -> Vec<Vec<u8>> {
         let db = self.open();
         db.pending_sequences(-1, 10)
@@ -42,11 +47,13 @@ impl Queue {
 }
 
 impl Drop for Queue {
+    // Release owned resources when the value leaves scope.
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap()
     }
 }
 
+// Extract the SQLite error code for fault assertions.
 fn sqlite_code(error: &io::Error) -> ErrorCode {
     error
         .get_ref()
@@ -114,6 +121,7 @@ fn fault_release_statement_preserves_whole_batch() {
     assert!(q.pending().is_empty());
 }
 
+// Create a local socket endpoint for an isolated exchange.
 fn local() -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
 }

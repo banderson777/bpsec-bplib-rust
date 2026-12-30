@@ -40,6 +40,7 @@ fn valid_record(data: &[u8], index: usize, count: usize, segment_bytes: u32) -> 
         && data[36..40] == size.to_be_bytes()
 }
 
+// Frame a key package for transmission before the protected records.
 #[cfg(feature = "pq")]
 fn package_frame(session: &[u8; 16], state: &pq::Source) -> Vec<u8> {
     let control = Bundle {
@@ -96,6 +97,7 @@ fn resume_index(
 }
 
 type EndpointResult<T> = Result<T, Box<dyn std::error::Error>>;
+// Select the local application role and its I/O settings.
 struct Endpoint {
     address: String,
     count: usize,
@@ -115,6 +117,7 @@ struct Endpoint {
     timeout: Duration,
     sec: Ipn,
 }
+// Resolve transport options before opening a contact.
 fn transport_settings(use_pq: bool) -> EndpointResult<(bool, bool, bool)> {
     let cuda = std::env::var_os("BPNODE_CUDA_GCM").is_some();
     if cuda
@@ -139,6 +142,7 @@ fn transport_settings(use_pq: bool) -> EndpointResult<(bool, bool, bool)> {
     }
     Ok((cuda, window, pipeline))
 }
+// Read host and accelerator options for record processing.
 fn device_settings(cuda: bool) -> EndpointResult<(bool, usize)> {
     let batched = match std::env::var_os("BPNODE_GCM_BATCH") {
         None => false,
@@ -155,6 +159,7 @@ fn device_settings(cuda: bool) -> EndpointResult<(bool, usize)> {
     }
     Ok((batched, streams))
 }
+// Determine record boundaries for the configured segment size.
 fn record_sizes(use_pq: bool, batched: bool) -> EndpointResult<(u32, usize)> {
     let segment_bytes = match std::env::var_os("BPNODE_SEGMENT_BYTES") {
         None => 4096u32,
@@ -178,6 +183,7 @@ fn record_sizes(use_pq: bool, batched: bool) -> EndpointResult<(u32, usize)> {
     );
     Ok((segment_bytes, batch_size))
 }
+// Prepare the cryptographic state needed by the selected endpoint.
 fn provision(use_pq: bool, _cuda: bool, _streams: usize) -> EndpointResult<Option<Keys>> {
     use bpsec_crypto::{SoftwareCryptoProvider as Software, Usage};
     let handles = if use_pq {
@@ -244,6 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 impl Endpoint {
+    // Launch forwarding after the contact settings have been resolved.
     fn start_forwarder(&self) -> EndpointResult<thread::JoinHandle<()>> {
         let peer = self.address.parse()?;
         let timeout = self.timeout;
@@ -269,6 +276,7 @@ impl Endpoint {
         }
         Ok(forwarder)
     }
+    // Read application input and submit protected records to the network.
     fn source(self, handles: Option<Keys>) -> EndpointResult<()> {
         #[cfg(feature = "pq")]
         let (use_pq, session) = (self.use_pq, self.session);
@@ -322,6 +330,7 @@ impl Endpoint {
             thread::park();
         }
     }
+    // Send the next input to the worker selected by the current configuration.
     fn dispatch(
         &self,
         first: usize,
@@ -364,6 +373,7 @@ impl Endpoint {
         }
         Ok(())
     }
+    // Read the next framed unit of application input.
     fn input_frame(&self, i: usize) -> EndpointResult<(Vec<u8>, Vec<u8>)> {
         let (segment_bytes, count, sec) = (self.segment_bytes, self.count, self.sec);
         #[cfg(feature = "pq")]
@@ -396,6 +406,7 @@ impl Endpoint {
         let wire = bundle.encode_with_primary_crc();
         Ok((frame, wire))
     }
+    // Receive protected records and publish verified output.
     fn sink(self, handles: Option<Keys>) -> EndpointResult<()> {
         let (pipeline, window, timeout, batched, batch_size, sec, segment_bytes) = (
             self.pipeline,
@@ -440,6 +451,7 @@ impl Endpoint {
         };
         self.receive_loop(listener, handles, config, progress, archive)
     }
+    // Process incoming records until completion or terminal failure.
     fn receive_loop(
         &self,
         listener: TcpListener,
@@ -537,6 +549,7 @@ impl Endpoint {
 
 type Keys = (bpsec_crypto::KeyHandle, bpsec_crypto::KeyHandle);
 
+// Keep authenticated plaintext associated with its record metadata.
 struct Opened {
     links: Vec<StcpConnection>,
     frames: Vec<Vec<u8>>,
@@ -544,6 +557,7 @@ struct Opened {
 }
 
 impl Opened {
+    // Obtain the records for the current processing group.
     fn records<'a>(
         frames: &[Vec<u8>],
         plaintext: &'a [Vec<u8>],
@@ -576,6 +590,7 @@ impl Opened {
             .collect()
     }
 
+    // Validate the incoming record before adding it to the receiving queue.
     fn admit(&self, db: &Store, records: &[(usize, &[u8])], count: usize) -> std::io::Result<bool> {
         if records.len() != self.frames.len()
             || records
@@ -636,6 +651,7 @@ fn start_admission(
     Ok(committed)
 }
 
+// Supply receiver limits and publication options to the delivery path.
 #[derive(Clone, Copy)]
 struct ReceiveConfig {
     frame_limit: usize,
@@ -646,12 +662,14 @@ struct ReceiveConfig {
 }
 
 impl ReceiveConfig {
+    // Read the first framed record from a newly accepted connection.
     fn first(self, stream: TcpStream) -> Option<(StcpConnection, Vec<u8>)> {
         let mut link = StcpConnection::new(stream, self.frame_limit, self.timeout).ok()?;
         let frame = link.receive().ok()?;
         (frame.len() >= 16).then_some((link, frame))
     }
 
+    // Start the configured operation after initialization.
     fn start(self, listener: TcpListener, keys: Arc<Keys>) -> std::io::Result<GroupReceiver> {
         let (tx, rx) = mpsc::sync_channel(0);
         thread::Builder::new()
@@ -681,6 +699,7 @@ impl ReceiveConfig {
         Ok(rx)
     }
 
+    // Authenticate the initial frame and any immediately available peers as one group.
     fn open(
         self,
         listener: &TcpListener,
@@ -771,17 +790,20 @@ fn sync_cpu() -> Option<Duration> {
         .then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
 }
 
+// Choose the processor for the file synchronization worker.
 #[cfg(not(target_os = "linux"))]
 fn sync_cpu() -> Option<Duration> {
     None
 }
 
+// Manage synchronization requests assigned to one background worker.
 struct SyncWorker {
     send: mpsc::SyncSender<fs::File>,
     done: mpsc::Receiver<std::io::Result<Option<Duration>>>,
 }
 
 impl SyncWorker {
+    // Start the configured operation after initialization.
     fn start() -> std::io::Result<Self> {
         // At least four workers for a full group of 32, so every
         // completion fits even if none have been collected yet.
@@ -804,6 +826,7 @@ impl SyncWorker {
     }
 }
 
+// Distribute file synchronization across a bounded set of workers.
 struct SyncPool {
     workers: Vec<SyncWorker>,
     limit: usize,
@@ -812,6 +835,7 @@ struct SyncPool {
 }
 
 impl Default for SyncPool {
+    // Use the initial state before receiving any records.
     fn default() -> Self {
         Self {
             workers: Vec::new(),
@@ -823,6 +847,7 @@ impl Default for SyncPool {
 }
 
 impl SyncPool {
+    // Update delivery accounting for the processed records.
     fn account(&mut self, count: u32, total: Option<Duration>) {
         // About 100 us per small file on the test host. Require at
         // least two full groups of evidence before each reduction.
@@ -849,6 +874,7 @@ impl SyncPool {
         eprintln!("SINK_SYNC_LIMIT={}", self.limit);
     }
 
+    // Prepare output before making the final file visible.
     fn stage(&mut self, files: &[(PathBuf, PathBuf, &[u8])]) -> std::io::Result<()> {
         if files.is_empty() {
             return Ok(());
@@ -904,6 +930,7 @@ struct Stager {
 }
 
 impl Stager {
+    // Start the configured operation after initialization.
     fn start(committed: GroupReceiver, count: usize, segment_bytes: u32) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(0);
         let (linked, released) = mpsc::sync_channel(1);
@@ -940,6 +967,7 @@ impl Stager {
 struct Staged(Vec<(PathBuf, PathBuf)>);
 
 impl Staged {
+    // Publish a staged file at its final name.
     fn link(self) -> std::io::Result<()> {
         for (tmp, path) in self.0 {
             bpsec_bplib_rust::relay_store::publish_new(&tmp, &path)?;
@@ -948,6 +976,7 @@ impl Staged {
     }
 }
 
+// Prepare a group of output records before publication.
 fn stage_group(
     root: &Path,
     records: &[(usize, &[u8])],
@@ -989,6 +1018,7 @@ fn stage_group(
     ))
 }
 
+// Apply the publication policy to all staged records in the group.
 fn publish_group(
     root: &Path,
     records: &[(usize, &[u8])],
@@ -999,6 +1029,7 @@ fn publish_group(
     sync_publication(root, records, count)
 }
 
+// Synchronize staged content and publication metadata before completing delivery.
 fn sync_publication(root: &Path, records: &[(usize, &[u8])], count: usize) -> std::io::Result<()> {
     // Include replayed files: a crash can occur after link but before sync.
     if records.iter().any(|(i, _)| i + 1 < count) {
@@ -1037,6 +1068,7 @@ fn publish(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     }
     bpsec_bplib_rust::relay_store::sync_directory(Path::new(dir))
 }
+// [T110] Validate the end record before accepting custody.
 #[test]
 fn validates_end_record_before_custody() {
     let mut end = [0; 40];
@@ -1049,6 +1081,7 @@ fn validates_end_record_before_custody() {
     assert!(!valid_record(&end, 1, 2, 4096));
 }
 
+// [T109] Require configured segment dimensions before durable admission.
 #[test]
 fn validates_configured_segment_before_custody() {
     for size in [4096u32, 16384, 65536, 262144, 1048576] {
@@ -1070,6 +1103,7 @@ fn validates_configured_segment_before_custody() {
     }
 }
 
+// [T106] Preserve published data during replay with stale staging links.
 #[test]
 fn publication_replays_and_stale_staging_links_preserve_files() {
     let root = std::env::temp_dir().join(format!(
@@ -1109,6 +1143,7 @@ fn publication_replays_and_stale_staging_links_preserve_files() {
     fs::remove_dir_all(root).unwrap();
 }
 
+// [T105] Drain pending publication jobs before replaying a failed group.
 #[test]
 fn publication_failure_drains_submitted_jobs_before_full_group_retry() {
     let root = std::env::temp_dir().join(format!(
@@ -1147,6 +1182,7 @@ fn publication_failure_drains_submitted_jobs_before_full_group_retry() {
     fs::remove_dir_all(root).unwrap();
 }
 
+// [T107] Isolate staging and preserve the winner of a publication race.
 #[test]
 fn staging_is_private_and_link_conflicts_never_replace_the_winner() {
     let root = std::env::temp_dir().join(format!(
@@ -1184,6 +1220,7 @@ fn staging_is_private_and_link_conflicts_never_replace_the_winner() {
     fs::remove_dir_all(root).unwrap();
 }
 
+// [T108] Keep groups intact under each synchronization worker budget.
 #[test]
 fn sync_budget_preserves_the_full_group_at_every_width() {
     let mut pool = SyncPool {
@@ -1226,11 +1263,13 @@ fn sync_budget_preserves_the_full_group_at_every_width() {
     assert_eq!(pool.limit, 8);
 }
 
+// Track output paths and state across the publication steps.
 struct Publication {
     first_seen: bool,
     wait_for_reset: bool,
 }
 impl Endpoint {
+    // Collect the next group for authenticated delivery.
     fn receive_group(
         &self,
         listener: &TcpListener,
@@ -1260,6 +1299,7 @@ impl Endpoint {
         };
         Ok(config.open(listener, link, frame, keys, self.window && !wait_for_reset)?)
     }
+    // Validate and install the transfer key package before opening protected records.
     #[cfg(feature = "pq")]
     fn install_package(
         &self,
@@ -1288,6 +1328,7 @@ impl Endpoint {
         }
         Ok(())
     }
+    // Make verified records available to the receiving application.
     fn publish_records(
         &self,
         links: Vec<StcpConnection>,
@@ -1313,6 +1354,7 @@ impl Endpoint {
         }
         Ok(())
     }
+    // Apply the receiver's acceptance checks to one record.
     fn accept_record(&self, frame: &[u8]) -> EndpointResult<bool> {
         if let Err(e) = self.db.accept(frame) {
             if e.kind() == std::io::ErrorKind::InvalidData {
@@ -1322,6 +1364,7 @@ impl Endpoint {
         }
         Ok(true)
     }
+    // Complete delivery of one verified record.
     fn publish_record(&self, i: usize, data: &[u8], _keys: Option<&Keys>) -> EndpointResult<()> {
         let (count, pipeline, segment_bytes) = (self.count, self.pipeline, self.segment_bytes);
         if i + 1 < count {
@@ -1346,6 +1389,7 @@ impl Endpoint {
         Ok(())
     }
 }
+// Compare durable receipt evidence with the records expected for this transfer.
 fn verify_receipts(i: usize, data: &[u8], count: usize, segment_bytes: u32) -> EndpointResult<()> {
     for j in 0..i {
         let receipt = fs::read(format!("receipts/{j:06}-00000.adu"))?;
@@ -1358,6 +1402,7 @@ fn verify_receipts(i: usize, data: &[u8], count: usize, segment_bytes: u32) -> E
     }
     Ok(())
 }
+// Bound the fault test and require a TCP reset before the first acknowledgment.
 fn verify_reset(probe: TcpStream, timeout: Duration) -> EndpointResult<()> {
     // Bound the test rendezvous and require a real reset. Still exercise
     // the normal send path below, including its handling of the error.
@@ -1370,6 +1415,7 @@ fn verify_reset(probe: TcpStream, timeout: Duration) -> EndpointResult<()> {
     }
     Ok(())
 }
+// Send the record identity after publication. A lost response permits durable replay.
 fn ack_record(link: &mut StcpConnection, frame: &[u8], i: usize) -> EndpointResult<()> {
     // The peer can disappear after publication but before receiving the ACK.
     // Leave the durable record intact. On replay, accept checks its digest
@@ -1387,6 +1433,7 @@ fn ack_record(link: &mut StcpConnection, frame: &[u8], i: usize) -> EndpointResu
     }
     Ok(())
 }
+// Encrypt and authenticate a group before transmission.
 #[cfg(feature = "gpu-gcm")]
 fn seal_group(
     ready: &mut [Vec<u8>],
@@ -1421,6 +1468,7 @@ fn seal_group(
     Ok(())
 }
 
+// Parse application options and reject invalid combinations.
 fn arguments() -> EndpointResult<(Vec<String>, usize, bool)> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 4 || !matches!(args[1].as_str(), "source" | "sink") {
@@ -1437,6 +1485,7 @@ fn arguments() -> EndpointResult<(Vec<String>, usize, bool)> {
     Ok((args, count, use_pq))
 }
 
+// [T365] Enforce every segment header field before custody admission.
 #[test]
 fn every_record_header_field_is_required_before_admission() {
     let mut record = [0; 44];
@@ -1460,6 +1509,7 @@ fn every_record_header_field_is_required_before_admission() {
 #[cfg(test)]
 mod assurance {
     use super::*;
+    // Obtain the bytes needed by the current operation.
     fn data() -> Vec<u8> {
         let mut d = vec![0u8; 44];
         d[..4].copy_from_slice(b"BPD1");
@@ -1468,6 +1518,7 @@ mod assurance {
         d[39] = 4;
         d
     }
+    // [T385] Match recovered bundle addresses and outer frame identity with the selected session.
     #[test]
     fn bind_opened_payload_to_authenticated_envelope() {
         let session = [0u8; 16];
@@ -1502,6 +1553,7 @@ mod assurance {
             assert_eq!(result.len(), usize::from(field == 0));
         }
     }
+    // [T386] Reject incomplete and misordered end records and roll back conflicting groups.
     #[test]
     fn no_partial_commit_on_early_eof_or_conflict() {
         let db = Store::open(Path::new(":memory:")).unwrap();
@@ -1523,6 +1575,7 @@ mod assurance {
         assert!(!group.admit(&db, &rows, 2).unwrap());
         assert_eq!(db.pending_sequences(-1, 5).unwrap().len(), 2);
     }
+    // [T387] Preserve published outputs on conflicting replay and enforce staging limits.
     #[test]
     fn synchronization_limits_and_conflicting_publication() {
         let root = std::env::temp_dir().join(format!("sync-limits-{}", std::process::id()));
@@ -1552,6 +1605,7 @@ mod assurance {
         assert_eq!(fs::read(root.join("done")).unwrap(), b"one");
         fs::remove_dir_all(root).unwrap();
     }
+    // [T388] Verify stored record session and output bytes before EOF publication.
     #[test]
     fn receipt_and_session_consistency() {
         if std::env::var_os("QUAL_RECEIPTS").is_none() {
@@ -1594,6 +1648,7 @@ mod assurance {
             assert_eq!(verify_receipts(1, &expected, 2, 4).is_ok(), field == 0);
         }
     }
+    // [T389] Require the complete transport identity before opening a record.
     #[test]
     fn truncated_transport_identity_has_no_admission() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1617,6 +1672,7 @@ mod assurance {
 #[cfg(all(test, feature = "pq"))]
 mod recovery {
     use super::*;
+    // Resolve the selected peer or endpoint for this exchange.
     fn endpoint() -> Endpoint {
         Endpoint {
             address: "127.0.0.1:0".into(),
@@ -1636,6 +1692,7 @@ mod recovery {
             sec: Ipn(10, 0),
         }
     }
+    // [T412] Match a persisted package receipt and contiguous session identifiers before resumption.
     #[test]
     fn resume_requires_exact_control_and_contiguous_ids() {
         let saved = pq::Source {
@@ -1678,6 +1735,7 @@ mod recovery {
             }
         }
     }
+    // [T413] Reject wrong session address and control sequence before package installation.
     #[test]
     fn control_envelope_binding_before_install() {
         let ep = endpoint();
@@ -1720,6 +1778,7 @@ mod recovery {
             assert!(handles.is_none() && ep.db.oldest().unwrap().is_none());
         }
     }
+    // [T415] Keep the original durable frame on exact replay and conflicting reuse.
     #[test]
     fn conflicting_receipt_preserves_first_frame() {
         let ep = endpoint();
@@ -1732,6 +1791,7 @@ mod recovery {
         frame[19] ^= 1;
         assert_eq!(ep.db.oldest().unwrap().unwrap(), frame);
     }
+    // Exercise end-of-input handling in the receiver.
     fn eof() -> Opened {
         let mut data = vec![0; 40];
         data[..4].copy_from_slice(b"BPE1");
@@ -1751,6 +1811,7 @@ mod recovery {
             plaintext: vec![plain],
         }
     }
+    // [T416] Stop admission and staging on downstream loss or an inconsistent group without publishing a partial record.
     #[test]
     fn stager_terminates_on_peer_loss_or_inconsistent_group() {
         let timeout = Duration::from_secs(3);
@@ -1798,6 +1859,7 @@ mod recovery {
         assert_eq!(done.recv_timeout(timeout), Ok(true));
         sync_publication(Path::new("absent"), &[(0, &[])], 1).unwrap();
     }
+    // [T414] Require valid source record format and session before constructing a bundle.
     #[test]
     fn source_rejects_wrong_session_before_enqueue() {
         if std::env::var_os("DTN_INPUT_TEST").is_none() {
@@ -1845,6 +1907,7 @@ mod recovery {
 mod libc {
     pub(super) use ::libc::{timespec, CLOCK_THREAD_CPUTIME_ID};
     thread_local! {pub(super) static BAD_CLOCK:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+    // Read the requested system clock into the caller-provided timespec.
     pub(super) unsafe fn clock_gettime(clock: ::libc::clockid_t, ts: *mut timespec) -> i32 {
         let which = if BAD_CLOCK.replace(false) { -1 } else { clock };
         // SAFETY: the caller provides writable timespec storage for the libc call.
@@ -1854,11 +1917,13 @@ mod libc {
 #[cfg(all(test, target_os = "linux", feature = "pq"))]
 mod qualification {
     use super::*;
+    // Allocate an isolated output directory for the test.
     fn directory(suffix: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("endpoint-{}-{suffix}", std::process::id()));
         fs::create_dir(&root).unwrap();
         root
     }
+    // [T434] Bound sync workers on CPU clock failure and terminate if the result receiver disappears.
     #[test]
     fn clock_failure_and_sync_receiver_loss() {
         super::libc::BAD_CLOCK.set(true);
@@ -1883,6 +1948,7 @@ mod qualification {
         wait.recv_timeout(Duration::from_secs(3)).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
+    // Resolve the selected peer or endpoint for this exchange.
     fn endpoint(db: Store) -> Endpoint {
         Endpoint {
             address: "127.0.0.1:0".into(),
@@ -1902,6 +1968,7 @@ mod qualification {
             sec: Ipn(10, 0),
         }
     }
+    // [T435] Propagate failed durable admission and distinguish a duplicate identity from failed storage.
     #[test]
     fn commit_error_is_not_a_duplicate() {
         let root = directory("commit");
@@ -1926,6 +1993,7 @@ mod qualification {
         drop(conn);
         fs::remove_dir_all(root).unwrap();
     }
+    // Prepare both sides of the local exchange.
     fn pair() -> (StcpConnection, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1935,6 +2003,7 @@ mod qualification {
             peer,
         )
     }
+    // [T436] Suppress publication and acknowledgment when a frame conflicts with a receipt.
     #[test]
     fn publication_stops_at_first_conflicting_receipt() {
         let ep = endpoint(Store::open(Path::new(":memory:")).unwrap());
@@ -1959,6 +2028,7 @@ mod qualification {
         assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
         assert_eq!(ep.db.oldest().unwrap().unwrap(), vec![2; 32]);
     }
+    // [T437] Close the inbound stream when the downstream worker no longer accepts opened groups.
     #[test]
     fn open_worker_releases_listener_on_consumer_exit() {
         let cfg = ReceiveConfig {
@@ -1984,6 +2054,7 @@ mod qualification {
         use std::io::Read;
         assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
     }
+    // Check that GPU group rejects unmatched inputs.
     #[cfg(feature = "gpu-gcm")]
     #[test]
     fn gpu_group_rejects_unmatched_inputs() {
@@ -1993,6 +2064,7 @@ mod qualification {
         assert!(seal_group(&mut frames, &mut Vec::new(), 1, &bib, &key, Ipn(10, 0)).is_err());
         assert_eq!(frames, before);
     }
+    // Check that GPU open stops before admission on invalid group.
     #[cfg(feature = "gpu-gcm")]
     #[test]
     fn gpu_open_stops_before_admission_on_invalid_group() {
@@ -2010,6 +2082,7 @@ mod qualification {
         assert!(opened.unwrap().is_none());
     }
 
+    // [T457] Enforce accelerator configuration dependencies for keys and batches and streams.
     #[test]
     fn gpu_configuration_boundaries() {
         use std::process::Command;
@@ -2065,6 +2138,7 @@ mod qualification {
             );
         }
     }
+    // [T458] Distinguish a read deadline from a connection reset before acknowledgment.
     #[test]
     fn reset_probe_timeout_is_not_a_reset() {
         if std::env::var_os("DTN_RESET_TIMEOUT_CHILD").is_some() {
@@ -2091,6 +2165,7 @@ mod qualification {
         assert!(out.status.success() && dir.join("reset-ready").exists());
         fs::remove_dir_all(dir).unwrap();
     }
+    // [T459] Propagate hard accept errors when gathering a receive window.
     #[test]
     fn window_accept_error_propagates() {
         // A shut-down Linux listener returns a hard error instead of an empty window.

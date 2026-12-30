@@ -5,18 +5,21 @@
 use bpsec_crypto::bpk1;
 use std::{env, fs, os::unix::fs::DirBuilderExt, path::PathBuf, process::Command};
 
+// Own the temporary files for one isolated integration test.
 struct Lab {
     original: PathBuf,
     private: PathBuf,
 }
 
 impl Drop for Lab {
+    // Release owned resources when the value leaves scope.
     fn drop(&mut self) {
         env::set_current_dir(&self.original).unwrap();
         fs::remove_dir_all(&self.private).unwrap();
     }
 }
 
+// [SEC15] Retain authenticated endpoint keys through restore and reject a mismatched session.
 #[test]
 fn bpk1_restart_preserves_endpoint_keys_and_session_binding() {
     let original = env::current_dir().unwrap();

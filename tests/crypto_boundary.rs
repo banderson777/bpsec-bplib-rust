@@ -8,6 +8,7 @@ use bpsec_bplib_rust::{
 use bpsec_crypto::{CryptoProvider, FlightCryptoProvider, Result, Sealed, Usage::*};
 use std::sync::{Arc, Mutex};
 
+// Keep observations from the mock provider for later assertions.
 #[derive(Default)]
 struct State {
     revoked: bool,
@@ -16,9 +17,11 @@ struct State {
     malformed: bool,
     calls: Vec<&'static str>,
 }
+// Supply predictable cryptographic responses to test the provider boundary.
 #[derive(Clone, Default)]
 struct MockCryptoProvider(Arc<Mutex<State>>);
 impl CryptoProvider for MockCryptoProvider {
+    // Check the required operation against the key's permitted usages.
     fn authorize(&self, id: u64, usage: bpsec_crypto::Usage) -> Result<()> {
         if self.0.lock().unwrap().revoked
             || !matches!((id, usage), (1, Integrity) | (2, Confidentiality) | (3, _))
@@ -27,6 +30,7 @@ impl CryptoProvider for MockCryptoProvider {
         }
         Ok(())
     }
+    // Seal the plaintext with the selected encryption key and authenticated context.
     fn encrypt(&self, id: u64, _: &[u8], plain: &[u8]) -> Result<Sealed> {
         assert_eq!(id, 2);
         let mut s = self.0.lock().unwrap();
@@ -38,6 +42,7 @@ impl CryptoProvider for MockCryptoProvider {
             ciphertext: if s.malformed { vec![] } else { plain.to_vec() },
         })
     }
+    // Authenticate the protected input before returning plaintext to the caller.
     fn decrypt(
         &self,
         id: u64,
@@ -54,11 +59,13 @@ impl CryptoProvider for MockCryptoProvider {
         }
         Ok(if s.malformed { vec![] } else { ct.to_vec() })
     }
+    // Calculate the integrity tag using the active provider and key.
     fn mac(&self, id: u64, _: &[u8]) -> Result<[u8; 64]> {
         assert_eq!(id, 1);
         self.0.lock().unwrap().calls.push("sign");
         Ok([2; 64])
     }
+    // Check the supplied authentication or integrity data before accepting the result.
     fn verify(&self, id: u64, _: &[u8], mac: &[u8; 64]) -> Result<()> {
         assert_eq!(id, 1);
         let mut s = self.0.lock().unwrap();
@@ -71,6 +78,7 @@ impl CryptoProvider for MockCryptoProvider {
 }
 
 const SOURCE: Ipn = Ipn(10, 0);
+// Build the unprotected input to the security test.
 fn plain() -> Vec<u8> {
     Bundle {
         source: SOURCE,
@@ -84,6 +92,7 @@ fn plain() -> Vec<u8> {
     .encode_with_crc32c()
 }
 
+// [T246] Use the bound session and separate verification for combined operations.
 #[test]
 fn combined_operations_use_the_bound_session_and_separate_verification() {
     let driver = MockCryptoProvider::default();
@@ -106,6 +115,7 @@ fn combined_operations_use_the_bound_session_and_separate_verification() {
     );
 }
 
+// [SEC03] Reject unauthorized roles and revoked handles.
 #[test]
 fn wrong_role_mixed_sessions_aliases_and_revocation_fail_closed() {
     let driver = MockCryptoProvider::default();
@@ -133,6 +143,7 @@ fn wrong_role_mixed_sessions_aliases_and_revocation_fail_closed() {
     assert!(driver.0.lock().unwrap().calls.is_empty());
 }
 
+// [SEC10] Reject malformed provider output.
 #[test]
 fn invalid_input_and_malformed_device_output_are_rejected() {
     let driver = MockCryptoProvider::default();
@@ -150,6 +161,7 @@ fn invalid_input_and_malformed_device_output_are_rejected() {
     assert!(bcb.decrypt(&[], &[0; 12], b"data", &[4; 16]).is_err());
 }
 
+// [T250] Prevent mixing device keys and software handles.
 #[cfg(feature = "software")]
 #[test]
 fn software_handles_cannot_be_mixed_with_device_keys() {
@@ -159,6 +171,7 @@ fn software_handles_cannot_be_mixed_with_device_keys() {
     assert!(experimental_combined::seal(&plain(), &bib, &bcb, SOURCE).is_err());
 }
 
+// [T247] Reject unsupported device HMAC variants without fallback.
 #[test]
 fn device_does_not_fall_back_for_unsupported_hmac_variants() {
     use bpsec_crypto::ShaVariant;
@@ -174,6 +187,7 @@ fn device_does_not_fall_back_for_unsupported_hmac_variants() {
     assert!(driver.0.lock().unwrap().calls.is_empty());
 }
 
+// [T248] Select handles authorized for the requested key role.
 #[test]
 fn endpoint_selection_requires_an_authorized_handle_for_the_selected_role() {
     use bpsec_bplib_rust::security_profile::Profile;

@@ -5,6 +5,7 @@ use std::{
     io,
 };
 
+// Hold peer and transport state for one contact.
 #[derive(Debug)]
 struct Link {
     to: u64,
@@ -23,6 +24,7 @@ struct Label {
     contact: usize,
 }
 
+// Store candidate links and contact constraints for route selection.
 #[derive(Debug)]
 pub(super) struct Graph {
     pub root: u64,
@@ -173,10 +175,12 @@ impl Graph {
     }
 }
 
+// Evaluate one next hop against the active contact plan.
 fn route_candidate(nonempty: bool, current: bool, remote: bool) -> bool {
     nonempty && current && remote
 }
 
+// [OPS08] Gate route search on remaining lifetime and nonlocal nonempty traffic.
 #[test]
 fn mcdc_contact_graph_policy() {
     crate::decision::observe(
@@ -186,6 +190,7 @@ fn mcdc_contact_graph_policy() {
     );
 }
 
+// [T363] Refuse each invalid edge before mutating the contact graph.
 #[test]
 fn invalid_edges_never_enter_dispatch() {
     let mut g = Graph::new(1);
@@ -213,6 +218,7 @@ fn invalid_edges_never_enter_dispatch() {
 ))]
 mod flight_checks {
     use super::*;
+    // [T509] Choose faster indirect links and reject stale labels or infeasible departures.
     #[test]
     fn reject_stale_labels_and_invalid_departures() {
         let mut g = Graph::new(10);

@@ -5,6 +5,7 @@ use std::{hint::black_box, time::Instant};
 
 const AAD: [u8; 64] = [0x35; 64];
 
+// Time the selected operation over repeated inputs.
 fn measure(handle: &KeyHandle, bytes: &[u8], iterations: u32) -> (f64, f64) {
     let warm = handle.encrypt(&AAD, bytes).unwrap();
     let open = || {
@@ -26,6 +27,7 @@ fn measure(handle: &KeyHandle, bytes: &[u8], iterations: u32) -> (f64, f64) {
     (seal_us, open_us)
 }
 
+// Run the AES-GCM cost benchmark and report failure to the caller.
 fn main() -> Result<(), &'static str> {
     let cpu = Software::generate(Usage::Confidentiality)?;
     let arg = std::env::args().nth(1);

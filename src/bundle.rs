@@ -93,6 +93,7 @@ struct ParsedBundle<'a> {
 }
 
 impl<'a> ParsedBundle<'a> {
+    // Check the supplied authentication or integrity data before accepting the result.
     fn verify(self, checksum: impl FnOnce(&[u8]) -> u16) -> Result<Bundle<'a>, &'static str> {
         if let Some((header, received)) = self.x25 {
             if checksum(header) != received {
@@ -118,6 +119,7 @@ fn read_x25<'a>(block: &'a [u8], wire: &mut &[u8]) -> Result<(&'a [u8], u16), &'
     Ok((header, u16::from_be_bytes(*crc)))
 }
 
+// Calculate the 16-bit block checksum for comparison.
 fn block_crc16(header: &[u8]) -> u16 {
     crc16(header.iter().copied().chain([0; 2]))
 }
@@ -193,6 +195,7 @@ impl Crc {
     }
 }
 
+// Select the reception rules applied to a bundle.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DecodeProfile {
     TwoBlock,
@@ -452,6 +455,7 @@ impl<'a> Bundle<'a> {
         Self::parse_profile(wire, profile, custody, local)?.verify(block_crc16)
     }
 
+    // Decode primary fields and check the selected CRC before exposing them.
     fn parse_primary(
         mut wire: &'a [u8],
         profile: DecodeProfile,
@@ -494,6 +498,7 @@ impl<'a> Bundle<'a> {
         };
         Ok((identity()?, wire))
     }
+    // Parse the bundle under the selected validation rules.
     fn parse_profile(
         mut wire: &'a [u8],
         profile: DecodeProfile,
@@ -652,6 +657,7 @@ fn block_crc32c(header: &[u8]) -> u32 {
     crc32c(header.iter().copied().chain([0; 4]))
 }
 
+// Compute CRC32C on a processor supporting SSE4.2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn block_crc32c_sse42(header: &[u8]) -> u32 {
@@ -677,6 +683,7 @@ fn crc32c(bytes: impl IntoIterator<Item = u8>) -> u32 {
     !crc
 }
 
+// Read the report destination, preserving the null endpoint representation.
 pub(crate) fn decode_report_to(wire: &mut &[u8]) -> Result<Option<Ipn>, &'static str> {
     if let Some(rest) = wire.strip_prefix(&[0x82, 1, 0]) {
         *wire = rest;
@@ -685,6 +692,7 @@ pub(crate) fn decode_report_to(wire: &mut &[u8]) -> Result<Option<Ipn>, &'static
         decode_ipn(wire).map(Some)
     }
 }
+// Append the payload block with the requested encoding.
 pub(crate) fn append_payload(out: &mut Vec<u8>, data: &[u8], flags: u64, crc: Crc) {
     let start = out.len();
     out.extend([0x85 + u8::from(crc != Crc::None), 1, 1]);
@@ -719,6 +727,7 @@ fn validate_admin_extension(kind: u64, flags: u64, mut data: &[u8]) -> Result<()
     Ok(())
 }
 
+// Validate block numbers and singleton constraints while advancing to the payload.
 fn skip_extensions<'a>(
     mut wire: &'a [u8],
     admin: bool,
@@ -747,6 +756,7 @@ fn skip_extensions<'a>(
     }
     Ok(wire)
 }
+// Check extension framing, flags and integrity before returning the remaining wire bytes.
 fn extension_data<'a>(
     block: &'a [u8],
     mut wire: &'a [u8],
@@ -777,10 +787,12 @@ fn extension_data<'a>(
     Ok(wire)
 }
 
+// Decide whether an unsupported local extension requires bundle deletion.
 fn delete_unprocessed(local: bool, known: bool, required: bool) -> bool {
     local && !known && required
 }
 
+// Check hop count and limit before accepting an administrative extension.
 fn check_admin_hops(mut data: &[u8]) -> Result<&[u8], &'static str> {
     expect(&mut data, &[0x82])?;
     let limit = decode_uint(&mut data, 0)?;
@@ -791,6 +803,7 @@ fn check_admin_hops(mut data: &[u8]) -> Result<&[u8], &'static str> {
     Ok(data)
 }
 
+// Parse the payload header under the selected CRC policy.
 fn payload_header(mut wire: &[u8], legacy: bool) -> Result<(Crc, &[u8]), &'static str> {
     let has_crc = wire.starts_with(&[0x86]);
     expect(&mut wire, &[if has_crc { 0x86 } else { 0x85 }])?;
@@ -832,6 +845,7 @@ mod crc_tests {
         }
     }
 
+    // [T144] Decode a CBOR unsigned IPN scheme identifier.
     #[test]
     fn accepts_ipn_scheme_encoded_as_a_cbor_unsigned_integer() {
         let canonical = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
@@ -852,6 +866,7 @@ mod crc_tests {
         }
     }
 
+    // [BP06] Validate administrative extension data before custody acceptance.
     #[test]
     fn checks_administrative_extension_data_before_custody_acceptance() {
         use crate::custody::{decode_ccs_bundle_for, CcsFormat};
@@ -894,6 +909,7 @@ mod crc_tests {
         }
     }
 
+    // [T149] Apply the legacy BPLib primary flag policy.
     #[test]
     fn legacy_primary_flag_combinations_match_bplib_reception() {
         let subject = Bundle {
@@ -976,6 +992,7 @@ mod crc_tests {
     }
 }
 
+// [BP12] Exercise deletion for required unprocessed local extensions.
 #[test]
 fn mcdc_bundle_policy() {
     crate::decision::observe(
@@ -996,6 +1013,7 @@ fn mcdc_bundle_policy() {
 ))]
 mod flight_checks {
     use super::*;
+    // [T476] Validate each administrative authority component.
     #[test]
     fn administrative_authority_components() {
         for uri in ["ipn:10.0", "IpN:0.10.0"] {
@@ -1015,6 +1033,7 @@ mod flight_checks {
             assert_eq!(Ipn::administrative_uri(uri), None, "{uri}");
         }
     }
+    // [T477] Check payload and hop block limits.
     #[test]
     fn checked_payload_and_hop_boundaries() {
         for data in [&[0x82, 0, 0][..], &[0x82, 2, 3]] {
@@ -1041,6 +1060,7 @@ mod flight_checks {
             assert!(Bundle::decode(&b.encode_profile(Crc::X25, Crc::X25, &ext, 0)).is_err());
         }
     }
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -1067,6 +1087,7 @@ mod flight_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T546] Enforce extension type and number constraints and require a primary CRC before originating a BIB.
     #[test]
     fn extension_boundaries_and_unsigned_primary() {
         let b = Bundle {
@@ -1114,6 +1135,7 @@ mod dispatch_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T587] Stop at a payload or outer terminator and reject reserved extension type and number fields.
     #[test]
     fn extension_boundary_and_reserved_types() {
         let parse = |bytes: &'static [u8]| skip_extensions(bytes, false, false, &mut None);

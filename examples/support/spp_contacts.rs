@@ -3,6 +3,7 @@
 use bpsec_bplib_rust::spp::Channel;
 use std::{io, net::SocketAddrV4, sync::OnceLock};
 
+// Represent one managed SPP contact table entry.
 #[derive(Clone, Copy, Debug)]
 struct Row {
     local: SocketAddrV4,
@@ -14,10 +15,12 @@ struct Row {
 type Table = [Option<Row>; 2];
 static TABLE: OnceLock<Table> = OnceLock::new();
 
+// Construct a table-validation error for the caller.
 fn bad() -> io::Error {
     io::ErrorKind::InvalidInput.into()
 }
 
+// Decode one configured contact and validate its fields.
 fn parse(text: &str) -> io::Result<Table> {
     let mut rows = [None, None];
     for line in text.lines() {
@@ -114,6 +117,7 @@ pub(super) fn load(path: std::ffi::OsString) -> io::Result<u32> {
     Ok(mask)
 }
 
+// Look up the selected managed contact.
 pub(super) fn get(id: usize, local: SocketAddrV4, peer: SocketAddrV4) -> io::Result<Channel> {
     let row = TABLE.get().and_then(|r| r[id]).ok_or_else(bad)?;
     if (local, peer) != (row.local, row.peer) {
@@ -129,6 +133,7 @@ pub(super) fn routed() -> bool {
         .is_some_and(|rows| rows.iter().flatten().any(|r| r.routed))
 }
 
+// [T039] Apply managed SPP channel settings during dispatch.
 #[test]
 fn managed_contacts() {
     let row = "0 127.0.0.1:1010 127.0.0.1:1011 123 0";
@@ -146,10 +151,12 @@ fn managed_contacts() {
     }
 }
 
+// Check the contact's configuration against the requested direction.
 fn usable_contact(vacant: bool, distinct: bool, bound: bool, port: bool, specified: bool) -> bool {
     vacant && distinct && bound && port && specified
 }
 
+// Load and validate the managed contact table before use.
 fn read_table(path: std::ffi::OsString) -> io::Result<Table> {
     use std::io::Read;
     let mut text = String::new();
@@ -162,6 +169,7 @@ fn read_table(path: std::ffi::OsString) -> io::Result<Table> {
     parse(&text)
 }
 
+// [SPP05] Require distinct usable endpoints and an available SPP contact slot.
 #[test]
 fn mcdc_spp_contacts_policy() {
     crate::decision::observe(
@@ -184,6 +192,7 @@ fn mcdc_spp_contacts_policy() {
 ))]
 mod flight_checks {
     use super::*;
+    // [T512] Enforce SPP managed channel binding policy.
     #[test]
     fn spp_binding_profile() {
         use crate::assurance::cases;
@@ -252,6 +261,7 @@ mod flight_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T547] Bound the SPP table file read independently of parser handling of whitespace.
     #[test]
     fn table_size_rejects_trailing_input() {
         let file = std::env::temp_dir().join(format!("spp-table-{}", std::process::id()));

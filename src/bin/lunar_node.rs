@@ -23,6 +23,7 @@ fn now() -> Result<u64> {
         .as_millis()
         .try_into()?)
 }
+// Identify the next hop available for this destination.
 struct Route {
     peer: u64,
     addr: SocketAddr,
@@ -30,10 +31,12 @@ struct Route {
     since: Instant,
     hold: Duration,
 }
+// Group the simulated links used by the node.
 struct Links {
     inputs: Vec<(u64, TcpListener)>,
     routes: Vec<Route>,
 }
+// Parse period and phase pairs. Reject unsupported phases and incomplete pairs.
 fn windows(fields: &[&str]) -> Result<Vec<(u64, u64)>> {
     let mut windows = Vec::new();
     for pair in fields.chunks(2) {
@@ -49,6 +52,7 @@ fn windows(fields: &[&str]) -> Result<Vec<(u64, u64)>> {
     }
     Ok(windows)
 }
+// Read inbound listeners and scheduled outbound routes from the local links file.
 fn read_links(dir: &Path) -> Result<Links> {
     let mut inputs = Vec::new();
     let mut routes = Vec::new();
@@ -255,6 +259,7 @@ fn main() -> Result<()> {
  _=>Err("expected run DIR EPOCH_MS | inject DIR SOURCE SEQUENCE SERVICE FILE | extract FRAME OUTPUT".into())}
 }
 
+// Admit an input file to the node's persistent source queue.
 fn inject(dir: &str, source: &str, seq: &str, service: &str, file: &str) -> Result<()> {
     let src: u64 = source.parse()?;
     let seq: u64 = seq.parse()?;
@@ -275,6 +280,7 @@ fn inject(dir: &str, source: &str, seq: &str, service: &str, file: &str) -> Resu
     Store::open(&Path::new(dir).join("store.db"))?.accept(&frame)?;
     Ok(())
 }
+// Read the stored transfer frame and write the recovered application payload.
 fn extract(file: &str, out: &str) -> Result<()> {
     let frame = fs::read(file)?;
     let b = Bundle::decode(frame.get(16..).ok_or("short frame")?)?;
@@ -303,6 +309,7 @@ mod tests {
     }
 }
 
+// [T369] Check period and phase independently on paired lunar windows.
 #[test]
 fn window_phase_and_period_boundaries() {
     for fields in [&["0", "0"][..], &["3", "0"], &["2", "2"], &["2"]] {

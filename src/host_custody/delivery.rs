@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+// Report a delivery conflict when saved output disagrees with incoming data.
 fn conflict() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "conflicting delivery")
 }
@@ -49,6 +50,7 @@ pub fn publish(dir: &Path, records: &[(u64, &[u8])]) -> io::Result<()> {
     directory.sync_all()
 }
 
+// Verify a prior publication or stage and sync the exact record before linking its final name.
 fn publish_one(dir: &Path, id: u64, data: &[u8]) -> io::Result<()> {
     let path = dir.join(format!("record-{id}.adu"));
     let tmp = dir.join(format!("record-{id}.adu.tmp"));
@@ -85,6 +87,7 @@ fn publish_one(dir: &Path, id: u64, data: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::host_custody::Store;
+    // [DB04] Commit grouped deliveries atomically.
     #[test]
     fn exact_group_or_rollback() {
         let db = Store::open(Path::new(":memory:")).unwrap();
@@ -101,6 +104,7 @@ mod tests {
         assert!(db.pending_sequences(0, 8).unwrap().is_empty());
     }
 
+    // [DB05] Prevent conflicting partial delivery replay.
     #[test]
     fn replay_partial_group_and_refuse_conflicts() {
         let root = std::env::temp_dir().join(format!("delivery-{}", std::process::id()));
@@ -138,6 +142,7 @@ mod tests {
 ))]
 mod flight_checks {
     use super::*;
+    // [T484] Fail closed on conflicting publication paths and replay exact data.
     #[test]
     fn no_replacement_on_directory_collision() {
         let dir = std::env::temp_dir().join(format!("rust-inbox-check-{}", std::process::id()));
@@ -171,6 +176,7 @@ mod flight_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T567] Detect more bytes than the metadata reports and preserve a published record on invalid path lookup.
     #[test]
     fn publication_rejects_inconsistent_length_and_failed_lookup() {
         // procfs supplies a regular file with a zero stat size but nonempty data.

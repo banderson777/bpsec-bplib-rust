@@ -18,48 +18,75 @@
 #include "cfe_tbl_fcncodes.h"
 #endif
 
+/* Install the contact settings used by the Rust workers. */
 extern void RustBpNode_SetContacts(uint32 mask);
+/* Load the forwarding table before routing starts. */
 extern uint32 RustBpNode_LoadRoutes(void);
+/* Resolve the destination for the requested contact. */
 extern uint64 RustBpNode_ContactDestination(uint32 contact, uint32 item, uint64 legacy);
 static uint32 ProvisionedContacts;
+/* Install the validated transmission schedule. */
 extern void RustBpNode_SetSchedule(uint64 primary_start, uint64 primary_end,
                                    uint64 alternate_start, uint64 alternate_end);
 #ifdef RUST_BPNODE_CONTACT_SMOKE
+/* Read the current time in DTN epoch units. */
 extern uint64 RustBpNode_DtnNow(void);
 #endif
+/* Start forwarding after contacts and storage are configured. */
 extern bool RustBpNode_StartEgress(void);
+/* Resolve the packet service for the selected contact. */
 extern bool RustBpNode_PacketRoute(uint64 local, uint64 destination);
+/* Advance the persistent restart discriminator before issuing identifiers. */
 extern uint32 RustBpNode_AdvanceBootEra(void);
+/* Stop outbound workers before releasing their state. */
 extern void RustBpNode_StopEgress(void);
+/* Read the forwarded bundle counter. */
 extern uint32 RustBpNode_Forwarded(void);
+/* Read the received bundle counter. */
 extern uint32 RustBpNode_Received(void);
+/* Read the bundle deletion counter. */
 extern uint64 RustBpNode_Deletions(void);
+/* Reset the selected node counter. */
 extern void RustBpNode_ResetCounter(uint32 counter);
+/* Request cleanup of the node's stored records. */
 extern void RustBpNode_CleanStorage(void);
+/* Read the encoded transfer limit for TCPCL. */
 extern uint32 RustBpNode_TcpclBundleLimit(void);
+/* Apply a new TCPCL transfer limit before reception. */
 extern bool RustBpNode_SetTcpclBundleLimit(uint32 limit);
+/* Transfer storage utilization across the C and Rust boundary. */
 typedef struct
 {
     int64 DatabaseKb;
     int64 BundleKb;
     uint32 BundleCount;
 } RustBpNode_StorageUsage_t;
+/* Fill the caller's storage utilization snapshot. */
 extern RustBpNode_StorageUsage_t RustBpNode_StorageUsage(void);
+/* Return transfer counters to the cFS telemetry adapter. */
 typedef struct
 {
     uint64 Bits;
     uint64 Count;
 } RustBpNode_TransferTotals_t;
+/* Collect outbound totals for the telemetry interval. */
 extern RustBpNode_TransferTotals_t RustBpNode_TakeEgressTotals(void);
+/* Collect accepted inbound totals for the telemetry interval. */
 extern RustBpNode_TransferTotals_t RustBpNode_TakeIngressTotals(void);
+/* Collect rejected inbound totals for the telemetry interval. */
 extern RustBpNode_TransferTotals_t RustBpNode_TakeRejectedIngressTotals(void);
+/* Submit a cFS request to the Rust node. */
 extern bool RustBpNode_Dispatch(uint32 command);
+/* Read the current node directives. */
 extern uint64 RustBpNode_Directives(void);
+/* Retrieve the identifier used to match a response. */
 extern int64 RustBpNode_Correlation(bool valid, int64 host_ms, int64 monotonic_ms,
                                     int64 epoch_year, int64 epoch_day, int64 epoch_time_ms);
 
 #ifdef RUST_BPNODE_ADU_MID
+/* Submit a bundle to the node's admission policy. */
 extern bool RustBpNode_Admit(const uint8 *data, size_t len, uint64 source, uint64 dest);
+/* Submit a bundle together with its associated identity. */
 extern bool RustBpNode_AdmitWithIdentity(const uint8 *data, size_t len, uint64 source, uint64 dest,
                                          RustBpNode_BundleIdentity_t *identity);
 
@@ -90,8 +117,11 @@ static void PublishSendIndication(const CFE_MSG_Message_t *request, CFE_SB_MsgId
 #endif
 
 #ifdef RUST_BPNODE_DELIVERY_MID
+/* Start reception after the local policy is installed. */
 extern bool RustBpNode_StartIngress(void);
+/* Stop the receiving workers before shutdown. */
 extern void RustBpNode_StopIngress(void);
+/* Transfer application data to the local consumer. */
 extern int32 RustBpNode_Deliver(uint64 node, int32 (*publish)(const uint8 *, size_t));
 
 /** Publish only complete Software Bus packets with the configured delivery message ID. */
@@ -169,6 +199,7 @@ static CFE_Status_t ReadRoute(CFE_TBL_Handle_t table, RustBpNode_Route_t *route)
 #endif
 
 #if defined(RUST_BPNODE_SMOKE) && defined(RUST_BPNODE_DELIVERY_MID) && defined(RUST_BPNODE_ADU_MID)
+/* Hold the delivery worker inputs for the local test. */
 typedef struct
 {
     CFE_MSG_CommandHeader_t Header;
@@ -241,6 +272,7 @@ typedef enum {
     CONTACT_STOPPED = BPLIB_CLA_STOPPED
 } ContactState;
 
+/* Apply a contact state change to the runtime. */
 static bool ChangeContact(ContactState states[32], uint32 id, CFE_MSG_FcnCode_t code)
 {
     if (id >= 32 || !(ProvisionedContacts & ((uint32)1 << id)))
@@ -646,6 +678,7 @@ static int32 ValidateContacts(void *data)
     return (*(const uint32 *)data & ~ProvisionedContacts) == 0 ? CFE_SUCCESS : -1;
 }
 
+/* Share the configured contact schedule across the language boundary. */
 typedef struct
 {
     uint64 PrimaryStart;
@@ -660,6 +693,7 @@ static bool ValidWindow(uint64 start, uint64 end)
     return (start == 0 && end == 0) || start < end;
 }
 
+/* Check table entries before enabling the new schedule. */
 static int32 ValidateSchedule(void *data)
 {
     const RustBpNode_Schedule_t *schedule = data;

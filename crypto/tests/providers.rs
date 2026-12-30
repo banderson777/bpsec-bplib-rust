@@ -4,8 +4,10 @@ use bpsec_crypto::{
     Usage::*,
 };
 
+// Supply controlled token responses to provider tests.
 struct TestToken;
 impl Session for TestToken {
+    // Read the token object's policy attributes before authorizing use.
     fn attributes(&self, id: u64) -> Result<Attributes> {
         if (256..512).contains(&id) {
             return Ok(Attributes {
@@ -34,9 +36,11 @@ impl Session for TestToken {
             decrypt: aes,
         })
     }
+    // Generate the initialization vector for a new authenticated encryption operation.
     fn generate_iv(&self) -> Result<[u8; 12]> {
         Ok([1; 12])
     }
+    // Seal the plaintext and associated data with the selected token key.
     fn encrypt_gcm(&self, id: u64, iv: &[u8; 12], aad: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
         assert_eq!(id, 2);
         assert_eq!(iv, &[1; 12]);
@@ -44,6 +48,7 @@ impl Session for TestToken {
         assert_eq!(plain, b"abc");
         Ok([b"xyz".as_slice(), &[3; 16]].concat())
     }
+    // Authenticate ciphertext and associated data before returning any plaintext.
     fn decrypt_gcm(&self, id: u64, iv: &[u8; 12], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
         assert_eq!(id, 2);
         if iv != &[1; 12] || aad != b"header" || sealed != [b"xyz".as_slice(), &[3; 16]].concat() {
@@ -51,9 +56,11 @@ impl Session for TestToken {
         }
         Ok(b"abc".to_vec())
     }
+    // Compute the requested HMAC with the configured integrity key.
     fn sign_sha512_hmac(&self, _: u64, _: &[u8]) -> Result<[u8; 64]> {
         panic!("verify-only object must never sign")
     }
+    // Verify the supplied HMAC before accepting the protected message.
     fn verify_sha512_hmac(&self, id: u64, input: &[u8], mac: &[u8; 64]) -> Result<()> {
         assert_eq!(id, 1);
         if input != b"abc" || mac != &[5; 64] {
@@ -63,6 +70,7 @@ impl Session for TestToken {
     }
 }
 
+// [T356] Enforce object permissions for verify-only keys.
 #[test]
 fn token_policy_and_verify_only_key() {
     let token = Pkcs11CryptoProvider::new(TestToken);
@@ -75,6 +83,7 @@ fn token_policy_and_verify_only_key() {
     assert!(bib.verify(b"abc", &[4; 64]).is_err());
 }
 
+// [T355] Validate token GCM framing and failed authentication.
 #[test]
 fn token_gcm_framing_and_failed_authentication() {
     let token = Pkcs11CryptoProvider::new(TestToken);
@@ -104,6 +113,7 @@ mod software {
     use bpsec_crypto::SoftwareCryptoProvider as Software;
     use std::fs;
 
+    // [T353] Require exact key length and independent handle lifetime.
     #[test]
     fn load_requires_exact_size_and_handle_outlives_file() {
         let mut nonce = [0; 16];
@@ -130,6 +140,7 @@ mod software {
         fs::remove_dir(&dir).unwrap();
     }
 
+    // [SEC11] Check IV bounds before decryption.
     #[test]
     fn receive_iv_policy_rejects_out_of_range_lengths_before_opening() {
         let key = Software::generate(Confidentiality).unwrap();
@@ -148,6 +159,7 @@ mod software {
         }
     }
 
+    // [SEC04] Reject changed authenticated data, ciphertext and tags.
     #[test]
     fn generated_keys_reject_modified_aad_ciphertext_and_tags() {
         let key = Software::generate(Confidentiality).unwrap();

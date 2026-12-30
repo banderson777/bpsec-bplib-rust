@@ -20,6 +20,7 @@ pub fn select(ready: u32, urgent: u32, controls: u32) -> u32 {
 mod tests {
     use super::select;
 
+    // [LTP10] Bound priority bypass under sustained load.
     #[test]
     fn bound_bypass_under_saturation() {
         let (mut high, mut control) = (0, 0);
@@ -46,6 +47,7 @@ mod tests {
 ))]
 mod flight_checks {
     use super::*;
+    // [T488] Choose the highest ready class for every unsaturated queue mask.
     #[test]
     fn work_conserving_all_ready_masks() {
         for (ready, class) in [3, 0, 1, 1, 2, 2, 2, 2].into_iter().enumerate() {

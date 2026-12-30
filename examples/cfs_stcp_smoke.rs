@@ -36,6 +36,7 @@ fn check_framing() -> io::Result<()> {
     stdout.flush()
 }
 
+// [T366] Report successful framing through the cFE load entry point.
 #[test]
 fn cfe_library_probe_reports_success() {
     assert_eq!(RustStcp_LibInit(0), 0);
@@ -54,6 +55,7 @@ fn cfe_library_probe_reports_success() {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T578] Return the loader failure code on a failed output device.
     #[test]
     fn loader_reports_output_failure() {
         if std::env::var_os("STCP_FULL_DEVICE").is_some() {

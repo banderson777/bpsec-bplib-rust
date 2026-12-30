@@ -3,10 +3,12 @@
 use bpsec_bplib_rust::spp::{Channel, HEADER, MAX_DATA, MAX_PACKET};
 use std::io::{self, Read, Write};
 
+// Construct an invalid-input error for rejected peer settings.
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid SPP record or channel")
 }
 
+// Parse a numeric setting within the supported range.
 fn number(s: &str) -> io::Result<u16> {
     if !s.bytes().all(|c| c.is_ascii_digit()) {
         return Err(invalid());
@@ -14,6 +16,7 @@ fn number(s: &str) -> io::Result<u16> {
     s.parse().map_err(|_| invalid())
 }
 
+// Run the configured SPP peer and report failure to the caller.
 fn main() -> io::Result<()> {
     let configuration = || {
         let args: Vec<_> = std::env::args().collect();
@@ -60,6 +63,7 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
+// Check the packet size against the managed length limit.
 fn valid_length(n: usize, tx: bool) -> bool {
     n != 0 && n <= if tx { MAX_DATA } else { MAX_PACKET }
 }

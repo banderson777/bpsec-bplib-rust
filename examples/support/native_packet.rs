@@ -102,6 +102,7 @@ impl Outbound {
         self.submit_started(wire, _stop, _stopping, || {})
     }
 
+    // Notify the caller when submission starts and observe shutdown during the link exchange.
     pub(super) fn submit_started(
         &mut self,
         wire: &[u8],
@@ -354,6 +355,7 @@ mod flight_checks {
     use super::*;
     use crate::assurance::cases;
     use std::{net::UdpSocket, path::Path};
+    // [T508] Validate packet transport selection and configuration limits.
     #[test]
     fn packet_limits_and_transport_selection() {
         cases(
@@ -373,6 +375,7 @@ mod flight_checks {
             },
         );
     }
+    // [T507] Drain direct EPP traffic and recover across a contact change.
     #[test]
     fn direct_epp_contact_drains_and_recovers() {
         let local = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -451,6 +454,7 @@ mod flight_checks {
 mod mission_checks {
     use super::*;
     use crate::assurance::cases;
+    // [T522] Open and restart raw and encapsulated LTP inducts across closed and open contacts.
     #[test]
     fn ltp_induct_modes_release_on_shutdown() {
         cases(
@@ -472,6 +476,7 @@ mod mission_checks {
             },
         );
     }
+    // [T521] Bound a paced packet turn without reducing the reliable budget.
     #[test]
     fn explicit_pacing_limits_only_datagram_turns() {
         if std::env::var_os("BP_PACE_TEST").is_some() {
@@ -508,6 +513,7 @@ mod mission_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T564] Stop a live raw or encapsulated LTP transfer without releasing its pending frame.
     #[test]
     fn withdraw_ltp_contact_before_shutdown() {
         crate::assurance::cases(
@@ -580,6 +586,7 @@ mod dispatch_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T595] Keep the original source frame durable on worker shutdown before a link report.
     #[test]
     fn stop_during_ltp_checkpoint_retains_source() {
         crate::assurance::cases(
@@ -622,6 +629,7 @@ mod resilience_checks {
             },
         );
     }
+    // [T596] Admit only the subsequent valid bundle after a rejected BP image under both receive policies.
     #[test]
     fn paced_and_automatic_induct_recover_after_bad_datagram() {
         use std::{fs, net::UdpSocket, path::Path, process::Command};

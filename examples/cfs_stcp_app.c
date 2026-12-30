@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/* Advance the Rust STCP application by one cFS step. */
 extern int32_t RustStcp_AppStep(void);
 
 /** Run one Rust work step on the cFE application task, then exit via ES. */

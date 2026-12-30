@@ -2,6 +2,7 @@
 use bpsec_bplib_rust::bundle::{batch::X25Batch, Bundle, Ipn};
 use std::{hint::black_box, time::Instant};
 
+// Return the middle timing sample after ordering the observations.
 fn median(mut run: impl FnMut() -> Vec<Vec<u8>>) -> f64 {
     let mut samples = [0.0; 9];
     for t in &mut samples {

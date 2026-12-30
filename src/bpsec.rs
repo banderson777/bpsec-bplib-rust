@@ -14,41 +14,38 @@ use crate::status::{
 use bpsec_crypto::{KeyHandle, Sealed};
 
 use crate::bundle::CCSDS_BUNDLE_LIMIT as LIMIT;
-/// A pinned application pair for the lunar and rover missions.
+mod legacy_profiles;
+pub use legacy_profiles::*;
+
+/// Directed, allocator-zero application endpoints selected by local policy.
+/// Security processing never learns this association from an incoming bundle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LunarPair(u8);
+pub struct EndpointPair {
+    source: u32,
+    destination: u32,
+}
 
-impl LunarPair {
-    /// Preserve the original LUN1 to MOC1 policy for existing callers.
-    pub const DEFAULT: Self = Self(1);
+impl EndpointPair {
+    /// Original default, retained for deployments without explicit settings.
+    pub const DEFAULT: Self = Self {
+        source: 10,
+        destination: 50,
+    };
 
-    /// Select one matched source/destination pair, numbered 1 through 4.
-    pub fn new(pair: u8) -> Result<Self, &'static str> {
-        (1..=4)
-            .contains(&pair)
-            .then_some(Self(pair))
-            .ok_or("lunar pair must be 1 through 4")
-    }
-
-    /// Select one directed rover flow. Never select the policy from received bytes.
-    pub fn rover(flow: &str) -> Result<Self, &'static str> {
-        match flow {
-            "science" => Ok(Self(5)),
-            "command" => Ok(Self(6)),
-            "suit" => Ok(Self(7)),
-            _ => Err("unknown rover flow"),
+    /// Pin distinct nonzero node numbers for the service-1 application profile.
+    pub fn nodes(source: u32, destination: u32) -> Result<Self, &'static str> {
+        if source == 0 || destination == 0 || source == destination {
+            return Err("expected distinct nonzero application nodes");
         }
+        Ok(Self {
+            source,
+            destination,
+        })
     }
 
-    /// Source and destination application EIDs for this mission pair.
-    /// Convergence layers use the same assignment as endpoint protection.
+    /// Return source then destination. Service 0 is reserved for administration.
     pub fn endpoints(self) -> (Ipn, Ipn) {
-        match self.0 {
-            5 => (Ipn(20, 1), Ipn(50, 1)),
-            6 => (Ipn(50, 1), Ipn(20, 1)),
-            7 => (Ipn(10, 1), Ipn(40, 1)),
-            n => (Ipn(9 + u64::from(n), 1), Ipn(49 + u64::from(n), 1)),
-        }
+        (Ipn(self.source.into(), 1), Ipn(self.destination.into(), 1))
     }
 
     /// Check both application services independently of the BCB security source.
@@ -60,6 +57,7 @@ const PARAMETERS: &[u8] = &[0x82, 2, 3, 0x82, 4, 7, 0x81, 0x81, 0x82, 1, 0x50];
 
 type CustodyLocation = (usize, usize, u64, u64, Crc, CustodyTransfer);
 
+// Identify the encoded regions used during bundle processing.
 struct Layout<'a> {
     primary: &'a [u8],
     destination: Ipn,
@@ -89,27 +87,28 @@ pub fn protect(key: &KeyHandle, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
 /// Protects the lab's single payload target using RFC 9173 CRC handling.
 /// The encrypted target is encoded with CRC type zero.
 pub fn protect_rfc9173(key: &KeyHandle, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
-    protect_for_pair(key, plain, LunarPair::DEFAULT)
+    protect_for_pair(key, plain, EndpointPair::DEFAULT)
 }
 
 /// Protect a payload only when both endpoints match the configured policy.
 pub fn protect_for_pair(
     key: &KeyHandle,
     plain: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
 ) -> Result<Vec<u8>, &'static str> {
     protect_profile(key, plain, pair, false)
 }
 
 /// Explicit compatibility mode for historical lab ciphertext with a CRC.
 pub fn protect_legacy_crc(key: &KeyHandle, plain: &[u8]) -> Result<Vec<u8>, &'static str> {
-    protect_profile(key, plain, LunarPair::DEFAULT, true)
+    protect_profile(key, plain, EndpointPair::DEFAULT, true)
 }
 
+// Validate both application endpoints before sealing the payload with the selected profile.
 fn protect_profile(
     key: &KeyHandle,
     plain: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
     legacy: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let (layout, number) = pair_layout(plain, pair)?;
@@ -144,7 +143,7 @@ pub fn validate_protected_retry(
     key: &KeyHandle,
     plain: &[u8],
     wire: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
 ) -> Result<(), &'static str> {
     let (original, _) = pair_layout(plain, pair)?;
     let opened = unprotect_for_pair(key, wire, pair)?;
@@ -160,7 +159,7 @@ pub fn validate_protected_retry(
 }
 
 /// Validate that the configured pair can protect this outbound bundle.
-fn pair_layout(plain: &[u8], pair: LunarPair) -> Result<(Layout<'_>, u64), &'static str> {
+fn pair_layout(plain: &[u8], pair: EndpointPair) -> Result<(Layout<'_>, u64), &'static str> {
     let layout = parse(plain)?;
     if layout.security.is_some() {
         return Err("bundle already has a security block");
@@ -181,7 +180,7 @@ fn pair_layout(plain: &[u8], pair: LunarPair) -> Result<(Layout<'_>, u64), &'sta
 /// Encode the prefix shared by transmission and exact graph capacity accounting.
 fn pair_prefix(
     layout: &Layout<'_>,
-    pair: LunarPair,
+    pair: EndpointPair,
     number: u64,
     iv: &[u8; 12],
     tag: &[u8; 16],
@@ -204,7 +203,7 @@ fn pair_prefix(
 
 /// Return the encoded BP length without generating a nonce or encrypting the payload.
 /// GCM preserves payload length. Fixed-width IV and tag contents do not change CBOR size.
-pub fn protected_len_for_pair(plain: &[u8], pair: LunarPair) -> Result<usize, &'static str> {
+pub fn protected_len_for_pair(plain: &[u8], pair: EndpointPair) -> Result<usize, &'static str> {
     let (layout, number) = pair_layout(plain, pair)?;
     let mut prefix = pair_prefix(&layout, pair, number, &[0; 12], &[0; 16]);
     append_payload_header(
@@ -249,14 +248,14 @@ pub fn custody_transfer(wire: &[u8]) -> Result<Option<CustodyTransfer>, &'static
 /// Opens a legacy BCB for the local application queue. Consume the validated
 /// hop-local custody block while preserving Bundle Age and the report request.
 pub fn unprotect_for_delivery(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
-    unprotect_for_pair_delivery(key, wire, LunarPair::DEFAULT)
+    unprotect_for_pair_delivery(key, wire, EndpointPair::DEFAULT)
 }
 
 /// Open the configured pair and consume hop-local custody metadata for delivery.
 pub fn unprotect_for_pair_delivery(
     key: &KeyHandle,
     wire: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
 ) -> Result<Vec<u8>, &'static str> {
     open_delivery_with_custody(key, wire, pair).map(|(opened, _)| opened)
 }
@@ -267,7 +266,7 @@ pub fn unprotect_for_pair_delivery(
 pub fn open_delivery_with_custody(
     key: &KeyHandle,
     wire: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
 ) -> Result<(Vec<u8>, Option<CustodyTransfer>), &'static str> {
     let mut opened = unprotect_for_pair(key, wire, pair)?;
     let custody = parse(&opened)?.custody;
@@ -280,27 +279,28 @@ pub fn open_delivery_with_custody(
 /// Authenticates the restricted RFC 9173 wire profile and restores a local
 /// plaintext CRC-16 for the lab's downstream bundle decoder.
 pub fn unprotect_rfc9173(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
-    unprotect_for_pair(key, wire, LunarPair::DEFAULT)
+    unprotect_for_pair(key, wire, EndpointPair::DEFAULT)
 }
 
 /// Authenticate the configured endpoints and security-source EID before returning plaintext.
 pub fn unprotect_for_pair(
     key: &KeyHandle,
     wire: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
 ) -> Result<Vec<u8>, &'static str> {
     unprotect_profile(key, wire, pair, false)
 }
 
 /// Open only the historical lab profile, with an explicit ciphertext CRC.
 pub fn unprotect_legacy_crc(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
-    unprotect_profile(key, wire, LunarPair::DEFAULT, true)
+    unprotect_profile(key, wire, EndpointPair::DEFAULT, true)
 }
 
+// Verify pinned endpoints, security source and authentication tag before returning plaintext.
 fn unprotect_profile(
     key: &KeyHandle,
     wire: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
     legacy: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let layout = parse_blocks(wire, Mode::OpenBcb, None)?;
@@ -311,7 +311,7 @@ fn unprotect_profile(
     if (layout.payload_crc != Crc::None) != legacy {
         return Err("encrypted payload CRC does not match the selected profile");
     }
-    let (iv, ciphertext, tag) = decode_lab_asb(asb, layout.subject.source, layout.payload)?;
+    let (iv, ciphertext, tag) = decode_bound_asb(asb, pair.endpoints().0, layout.payload)?;
     let plaintext = key
         .decrypt(
             &aad(layout.primary, number, layout.payload_flags),
@@ -336,15 +336,40 @@ fn unprotect_profile(
 }
 
 type EncryptedPayload<'a> = (&'a [u8], &'a [u8], &'a [u8]);
-/// Validates ASB syntax and the lab's single payload target without its key.
-fn decode_lab_asb<'a>(
+static TRANSIT_POLICY: std::sync::OnceLock<EndpointPair> = std::sync::OnceLock::new();
+
+/// Pin this worker process to one directed transit policy before admitting traffic.
+/// Repeating the same policy is safe. Run different associations in separate workers.
+pub fn pin_transit_policy(pair: EndpointPair) -> Result<(), &'static str> {
+    if TRANSIT_POLICY.get_or_init(|| pair) != &pair {
+        return Err("a different endpoint pair is already active");
+    }
+    Ok(())
+}
+
+/// Validate the configured application identities before checking the security source.
+fn decode_transit_asb<'a>(
+    asb: &'a [u8],
+    source: Ipn,
+    destination: Ipn,
+    payload: &'a [u8],
+) -> Result<EncryptedPayload<'a>, &'static str> {
+    let allowed = match TRANSIT_POLICY.get() {
+        Some(pair) => pair.permits(source, destination),
+        None => legacy_profiles::allowed_source(source),
+    };
+    if !allowed {
+        return Err("unexpected BCB security source");
+    }
+    decode_bound_asb(asb, source, payload)
+}
+
+/// Decode a single payload target only after local policy has approved its endpoints.
+fn decode_bound_asb<'a>(
     asb: &'a [u8],
     source: Ipn,
     payload: &'a [u8],
 ) -> Result<EncryptedPayload<'a>, &'static str> {
-    if !matches!(source.0, 10..=13 | 20 | 50) || source.1 != 1 {
-        return Err("unexpected BCB security source");
-    }
     let (iv, results) = bcb_fields(asb, 1, Ipn(source.0, 0))?;
     // RFC 9173 §§4.4, 4.8.2: exactly one empty result set selects a
     // trailing 128-bit tag. Never try another layout after a GCM failure.
@@ -437,9 +462,10 @@ pub fn validate_reception(wire: &[u8]) -> Result<(), &'static str> {
     let layout = parse_relay(wire)?;
     layout.custody.ok_or("missing custody block")?;
     if !layout.combined {
-        decode_lab_asb(
+        decode_transit_asb(
             layout.security.ok_or("missing BCB")?.1,
             layout.subject.source,
+            layout.destination,
             layout.payload,
         )?;
     }
@@ -499,14 +525,14 @@ pub(crate) fn matches_custody_retry(
 
 /// Authenticate a lab BCB and fingerprint the original data and forwarding metadata.
 pub fn transit_retry_fingerprint(key: &KeyHandle, wire: &[u8]) -> Result<[u8; 32], &'static str> {
-    transit_retry_fingerprint_for_pair(key, wire, LunarPair::DEFAULT)
+    transit_retry_fingerprint_for_pair(key, wire, EndpointPair::DEFAULT)
 }
 
 /// Compute a retry fingerprint only after authentication under the configured lunar pair.
 pub fn transit_retry_fingerprint_for_pair(
     key: &KeyHandle,
     wire: &[u8],
-    pair: LunarPair,
+    pair: EndpointPair,
 ) -> Result<[u8; 32], &'static str> {
     use sha2::{Digest, Sha256};
 
@@ -653,9 +679,10 @@ pub fn requested_deletion_report(
 pub(crate) fn transit_age(wire: &[u8]) -> Result<Option<TransitAge>, &'static str> {
     let layout = parse_relay(wire)?;
     if !layout.combined {
-        decode_lab_asb(
+        decode_transit_asb(
             layout.security.ok_or("missing BCB")?.1,
             layout.subject.source,
+            layout.destination,
             layout.payload,
         )?;
     }
@@ -786,7 +813,12 @@ fn rewrite_forwarding_layout(
                         if let Some((_, asb)) = layout.security {
                             // This implementation can only prove safe removal for
                             // the supported payload-only ASB.
-                            decode_lab_asb(asb, layout.subject.source, layout.payload)?;
+                            decode_transit_asb(
+                                asb,
+                                layout.subject.source,
+                                layout.destination,
+                                layout.payload,
+                            )?;
                         }
                         let start = block.as_ptr() as usize - wire.as_ptr() as usize;
                         out.extend(&wire[offset..start]);
@@ -969,7 +1001,7 @@ fn validate_ion_extensions(blocks: &[&[u8]]) -> Result<(), &'static str> {
 /// Keep validated extensions and use the local payload flags, as for BCB.
 pub(crate) fn open_ion_bib(key: &KeyHandle, wire: &[u8]) -> Result<Vec<u8>, &'static str> {
     let layout = parse_blocks(wire, Mode::IonBib, None)?;
-    if !LunarPair::DEFAULT.permits(layout.subject.source, layout.destination) {
+    if !EndpointPair::DEFAULT.permits(layout.subject.source, layout.destination) {
         return Err("unexpected BIB application endpoints");
     }
     let (number, asb) = layout.security.ok_or("missing BIB")?;
@@ -1197,6 +1229,7 @@ fn parse_blocks(
     }
 }
 
+// Locate blocks in the supported ION wire representation.
 fn ion_layout(
     mode_ok: bool,
     timed: bool,
@@ -1208,6 +1241,7 @@ fn ion_layout(
     mode_ok && timed && replicated && unchecksummed && secured && !custody
 }
 
+// Read the hop fields needed to check forwarding metadata.
 fn hop_fields(data: &mut &[u8]) -> Result<(u64, u64), &'static str> {
     expect(data, &[0x82])?;
     let limit = decode_uint(data, 0)?;
@@ -1218,6 +1252,7 @@ fn hop_fields(data: &mut &[u8]) -> Result<(u64, u64), &'static str> {
     Ok((limit, count))
 }
 
+// Check the configured confidentiality policy before processing the target block.
 fn check_bcb_policy(
     iv: Option<&[u8]>,
     variant: Option<u64>,
@@ -1236,12 +1271,13 @@ fn check_bcb_policy(
 mod tests {
     use super::*;
 
+    // [T143] Preserve rover traffic direction with a shared test key.
     #[test]
     fn rover_flows_are_directional_even_under_a_shared_test_key() {
         let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
-        assert!(LunarPair::rover("").is_err());
+        assert!(EndpointPair::rover("").is_err());
         for flow in ["science", "command", "suit"] {
-            let pair = LunarPair::rover(flow).unwrap();
+            let pair = EndpointPair::rover(flow).unwrap();
             let (source, destination) = pair.endpoints();
             let plain = Bundle {
                 source,
@@ -1257,11 +1293,11 @@ mod tests {
             assert_eq!(protected_len_for_pair(&plain, pair).unwrap(), sealed.len());
             for other in ["science", "command", "suit"] {
                 assert_eq!(
-                    unprotect_for_pair(&key, &sealed, LunarPair::rover(other).unwrap()).is_ok(),
+                    unprotect_for_pair(&key, &sealed, EndpointPair::rover(other).unwrap()).is_ok(),
                     flow == other
                 );
             }
-            assert!(unprotect_for_pair(&key, &sealed, LunarPair::DEFAULT).is_err());
+            assert!(unprotect_for_pair(&key, &sealed, EndpointPair::DEFAULT).is_err());
             let mut bad = sealed;
             let end = bad.len() - 2;
             bad[end] ^= 1;
@@ -1274,7 +1310,7 @@ mod tests {
     fn lunar_policy_binds_source_destination_and_security_source() {
         let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         for n in 1..=4 {
-            let pair = LunarPair::new(n).unwrap();
+            let pair = EndpointPair::new(n).unwrap();
             let mut data = Bundle {
                 source: Ipn(9 + u64::from(n), 1),
                 destination: Ipn(49 + u64::from(n), 1),
@@ -1287,7 +1323,7 @@ mod tests {
             let sealed = protect_for_pair(&key, &data.encode_with_crc32c(), pair).unwrap();
             for m in 1..=4 {
                 assert_eq!(
-                    unprotect_for_pair(&key, &sealed, LunarPair::new(m).unwrap()).is_ok(),
+                    unprotect_for_pair(&key, &sealed, EndpointPair::new(m).unwrap()).is_ok(),
                     n == m
                 );
             }
@@ -1299,8 +1335,8 @@ mod tests {
             data.destination = Ipn(50 + u64::from(n % 4), 1);
             assert!(protect_for_pair(&key, &data.encode_with_crc32c(), pair).is_err());
         }
-        assert!(LunarPair::new(0).is_err());
-        assert!(LunarPair::new(5).is_err());
+        assert!(EndpointPair::new(0).is_err());
+        assert!(EndpointPair::new(5).is_err());
     }
 
     /// Check unknown block retention, removal, and deletion across all CRC types.
@@ -1816,10 +1852,12 @@ pub fn forwarding_destination(wire: &[u8]) -> Result<Ipn, &'static str> {
 #[cfg(all(test, feature = "software"))]
 mod boundary_tests {
     use super::*;
+    // Obtain the fixed key used only for the security fixture.
     fn test_key() -> KeyHandle {
         bpsec_crypto::SoftwareCryptoProvider::generate(bpsec_crypto::Usage::Confidentiality)
             .unwrap()
     }
+    // [T124] Suppress reports when forwarding to a null report address.
     #[test]
     fn null_report_destination_survives_protected_forwarding_without_generating_reports() {
         let bundle = Bundle {
@@ -1859,6 +1897,7 @@ mod boundary_tests {
             Ok(None)
         );
     }
+    // [T122] Include BCB space in the native extension limit.
     #[test]
     fn enforces_native_extension_capacity_including_the_bcb() {
         let source =
@@ -1894,6 +1933,7 @@ mod boundary_tests {
             }
         }
     }
+    // [T123] Preserve CRC-free extension bytes at a keyless relay.
     #[test]
     fn keyless_forwarding_preserves_crc_free_extension_encoding() {
         let subject =
@@ -1932,6 +1972,7 @@ mod boundary_tests {
             .extensions
             .contains(&[0x85, 10, 4, 0, 0, 0x43, 0x82, 10, 1].as_slice()));
     }
+    // [T127] Reject number collisions and duplicate singletons before forwarding.
     #[test]
     fn rejects_colliding_numbers_and_duplicate_singletons_before_forwarding() {
         let source =
@@ -1957,6 +1998,7 @@ mod boundary_tests {
             assert!(parse(&wire).is_err());
         }
     }
+    // [BP10] Authenticate retained payload processing flags.
     #[test]
     fn payload_processing_flags_are_preserved_and_authenticated() {
         let source =
@@ -1985,6 +2027,7 @@ mod boundary_tests {
             Err("payload authentication failed")
         );
     }
+    // [T126] Protect CRC-free payloads in each supported encrypted profile.
     #[test]
     fn protects_crc_free_application_data_under_each_encrypted_target_profile() {
         let subject =
@@ -2009,6 +2052,7 @@ mod boundary_tests {
     }
 }
 
+// [SEC16] Enforce the ION payload layout before acceptance.
 #[test]
 fn mcdc_bpsec_policy() {
     crate::decision::observe(
@@ -2031,6 +2075,7 @@ fn mcdc_bpsec_policy() {
 ))]
 mod flight_checks {
     use super::*;
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -2042,10 +2087,11 @@ mod flight_checks {
             payload: b"sample",
         }
     }
+    // [T472] Match prior protected data to its custody subject.
     #[test]
     fn prior_ciphertext_requires_exact_custody_subject() {
         let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
-        let pair = LunarPair::DEFAULT;
+        let pair = EndpointPair::DEFAULT;
         let mut b = sample();
         let plain = b.encode_with_custody(7, 1, Ipn(10, 0));
         let protected = protect(&key, &plain).unwrap();
@@ -2071,10 +2117,11 @@ mod flight_checks {
         )
         .is_err());
     }
+    // [T475] Check ASB policy and security result encoding.
     #[test]
     fn security_result_and_asb_policy() {
         for id in [Ipn(9, 1), Ipn(10, 0)] {
-            assert!(decode_lab_asb(&[], id, &[]).is_err());
+            assert!(decode_transit_asb(&[], id, Ipn(50, 1), &[]).is_err());
         }
         let head = [0x81, 1, 2, 1, 0x82, 2, 0x82, 10, 0];
         assert!(asb_parameters(&mut head.as_slice(), 1, 2, Ipn(0, 0)).is_err());
@@ -2095,6 +2142,7 @@ mod flight_checks {
         }
         assert!(check_bcb_policy(Some(&[1; 12]), Some(1), Some(7)).is_err());
     }
+    // [T471] Require exact consumption of ION metadata.
     #[test]
     fn ion_metadata_is_consumed_exactly() {
         let prev = [0x85, 6, 2, 16, 0, 0x45, 0x82, 2, 0x82, 10, 0];
@@ -2121,6 +2169,7 @@ mod flight_checks {
             assert!(hop_fields(&mut { x }).is_err());
         }
     }
+    // [T470] Check deletion report authority and time selection.
     #[test]
     fn deletion_authority_and_time_selection() {
         let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
@@ -2156,6 +2205,7 @@ mod flight_checks {
                 .is_none()
         );
     }
+    // [T473] Enforce lifetime bounds when normalizing retry age.
     #[test]
     fn retry_age_normalization_and_lifetime() {
         let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
@@ -2185,6 +2235,7 @@ mod flight_checks {
             }
         }
     }
+    // [T474] Apply bundle size limits including protection overhead.
     #[test]
     fn security_overhead_counts_toward_wire_limit() {
         let payload = vec![0; LIMIT - 90];
@@ -2195,7 +2246,7 @@ mod flight_checks {
         .encode_with_crc32c();
         let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         assert!(plain.len() < LIMIT);
-        assert!(protected_len_for_pair(&plain, LunarPair::DEFAULT).is_err());
+        assert!(protected_len_for_pair(&plain, EndpointPair::DEFAULT).is_err());
         assert!(protect(&key, &plain).is_err());
     }
 }
@@ -2211,6 +2262,7 @@ mod flight_checks {
 ))]
 mod mission_checks {
     use super::*;
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -2222,6 +2274,7 @@ mod mission_checks {
             payload: b"sample",
         }
     }
+    // [T515] Require valid endpoint and age fields before plaintext dispatch and parse the combined transit layout.
     #[test]
     fn plain_dispatch_authority_and_age() {
         for (src, dest) in [(10, 50), (0, 50), (10, 0)] {
@@ -2258,6 +2311,7 @@ mod mission_checks {
         .unwrap();
         assert!(transit_age(&sealed).unwrap().is_none());
     }
+    // [T514] Reject duplicate mutable ages in both downstream layout checks.
     #[test]
     fn forwarding_rejects_duplicate_age_defensively() {
         let plain = Bundle {
@@ -2298,6 +2352,7 @@ mod mission_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // Build a representative input for the surrounding protocol checks.
     fn sample() -> Bundle<'static> {
         Bundle {
             source: Ipn(10, 1),
@@ -2309,6 +2364,7 @@ mod dispatch_checks {
             payload: b"data",
         }
     }
+    // [T561] Reject a replacement custody block that expands an opaque bundle past the configured wire limit.
     #[test]
     fn custody_growth_stops_at_wire_limit() {
         let transfer = CustodyTransfer {
@@ -2338,6 +2394,7 @@ mod dispatch_checks {
         );
         assert_eq!(replace_custody(&wire, transfer).unwrap().1, wire);
     }
+    // [T562] Exercise age normalization and reject duplicate custody and security blocks.
     #[test]
     fn administrative_age_and_extension_boundaries() {
         let b = sample();
@@ -2392,6 +2449,7 @@ mod dispatch_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T577] Bound Bundle Age growth during forwarding and reject invalid ION endpoint identity or flags.
     #[test]
     fn reject_forwarding_growth_and_unexpected_ion_identity() {
         let b = Bundle {
@@ -2452,6 +2510,7 @@ mod recovery_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T588] Refuse a clockless plain delivery image that retains its custody extension.
     #[test]
     fn local_age_rejects_residual_custody_metadata() {
         let bundle = Bundle {

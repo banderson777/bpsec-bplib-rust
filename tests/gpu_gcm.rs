@@ -7,6 +7,7 @@ use bpsec_bplib_rust::{
 };
 use bpsec_crypto::SoftwareCryptoProvider as Software;
 
+// Verify combined protection against the C and Python fixtures and the CPU round trip.
 #[test]
 #[ignore = "requires a trusted CUDA device"]
 fn combined_c_and_python_fixtures_and_cpu_roundtrip() {
@@ -50,6 +51,7 @@ fn combined_c_and_python_fixtures_and_cpu_roundtrip() {
     }
 }
 
+// Check that grouped protection preserves order and rejects tampering.
 #[test]
 #[ignore = "requires a trusted CUDA device"]
 fn grouped_combined_preserves_order_and_rejects_tampering() {

@@ -2,6 +2,7 @@
 #![cfg(feature = "gpu-gcm")]
 use bpsec_crypto::{SoftwareCryptoProvider as Software, Usage};
 
+// Check that GCM matches OpenSSL and rejects before launch.
 #[test]
 #[ignore = "requires a trusted CUDA device"]
 fn gcm_matches_openssl_and_rejects_before_launch() {
@@ -181,6 +182,7 @@ fn mixed_batch_matches_cpu_and_rejects_whole_group() {
     assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 2);
 }
 
+// Check that two streams interoperate with OpenSSL and reject tampering.
 #[test]
 #[ignore = "requires a trusted CUDA device"]
 fn two_streams_interoperate_with_openssl_and_reject_tampering() {

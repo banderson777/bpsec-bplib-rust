@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Keep the simulated bus and packet state for an adapter test. */
 typedef struct
 {
     CFE_MSG_CommandHeader_t Header;

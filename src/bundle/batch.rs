@@ -38,6 +38,7 @@ const fn shifts(offset: u32) -> [u16; 256] {
 static LOW: [u16; 256] = shifts(0);
 static HIGH: [u16; 256] = shifts(8);
 
+// Return I/O state to the outduct once the exchange is complete.
 fn finish(parts: &[u16], tail: &[u8]) -> u16 {
     let mut crc = u16::MAX;
     for partial in parts {
@@ -196,6 +197,7 @@ impl X25Batch {
     }
 }
 
+// Keep the device resources for batched processing.
 struct Device {
     stream: Arc<CudaStream>,
     kernel: CudaFunction,
@@ -207,6 +209,7 @@ struct Device {
 }
 
 impl Device {
+    // Initialize the batch processing context.
     fn new(ordinal: usize) -> Result<Self, DriverError> {
         let ctx = CudaContext::new(ordinal)?;
         let stream = ctx.default_stream();
@@ -223,6 +226,7 @@ impl Device {
         })
     }
 
+    // Construct the wire representation used by the peer.
     fn encode(&mut self, bundles: &[Bundle<'_>]) -> Result<Vec<Vec<u8>>, DriverError> {
         self.tiles.clear();
         let mut starts = Vec::with_capacity(bundles.len());
@@ -376,6 +380,7 @@ mod tests {
         }
     }
 
+    // Build a representative input for the surrounding protocol checks.
     fn sample(payload: &[u8], sequence: u64) -> Bundle<'_> {
         use crate::bundle::Ipn;
         Bundle {
@@ -389,6 +394,7 @@ mod tests {
         }
     }
 
+    // Compare a single encoding after a batch against the scalar path and verify it skips gathering.
     #[test]
     fn singleton_encode_skips_gather_after_batch_and_matches_scalar() {
         let data = vec![0x57; MIN_BYTES + TILE];
@@ -409,6 +415,7 @@ mod tests {
         }
     }
 
+    // Compare individual and grouped reception with scalar processing at every tile tail.
     #[test]
     fn receive_single_and_group_match_scalar_across_every_tile_tail() {
         let data: Vec<u8> = (0..MIN_RX_BYTES + TILE)
@@ -444,6 +451,7 @@ mod tests {
         assert_eq!(codec.used_cuda(), available);
     }
 
+    // Check that receive rejects corruption before returning any bundle.
     #[test]
     fn receive_rejects_corruption_before_returning_any_bundle() {
         let payload = vec![0xac; MIN_RX_BYTES + 17];
@@ -482,6 +490,7 @@ mod tests {
         assert_eq!(codec.decode_batch(&wires).unwrap().len(), 3);
     }
 
+    // Check that receive fallback preserves CPU checks and resets backend flag.
     #[test]
     fn receive_fallback_preserves_cpu_checks_and_resets_backend_flag() {
         let data = vec![0x55; MIN_RX_BYTES];

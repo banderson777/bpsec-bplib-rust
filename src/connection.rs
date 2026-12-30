@@ -189,6 +189,7 @@ impl Write for DeadlineStream<'_> {
     }
 }
 
+// [T390] Enforce positive deadlines and reject invalid local frames without closing the stream.
 #[cfg(all(test, feature = "stcp"))]
 #[test]
 fn local_frame_limits_preserve_connection() {

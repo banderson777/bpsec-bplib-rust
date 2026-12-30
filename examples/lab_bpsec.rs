@@ -30,6 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Exercise the combined integrity and confidentiality profile.
 fn combined(
     mode: &std::ffi::OsStr,
     encryption: &std::ffi::OsStr,
@@ -56,6 +57,7 @@ fn combined(
     Ok(())
 }
 
+// Exercise integrity protection without payload encryption.
 fn integrity(
     mode: &std::ffi::OsStr,
     key_path: &std::ffi::OsStr,

@@ -29,6 +29,7 @@ pub struct Usage {
     pub waiting: usize,
 }
 
+// Account for allocations against the configured memory limit.
 struct Pool {
     limit: usize,
     reserve: usize,

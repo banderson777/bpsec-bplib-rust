@@ -104,6 +104,7 @@ pub(crate) fn send_packet(
     send_slices(socket, [&bytes[..n], prefix, data], n + size)
 }
 
+// Send the packet regions together without concatenating their bytes.
 fn send_slices(socket: &UdpSocket, parts: [&[u8]; 3], expected: usize) -> io::Result<()> {
     #[cfg(unix)]
     let sent = {
@@ -156,6 +157,7 @@ impl Channel {
         Ok(Self::direct(socket))
     }
 
+    // Exercise a direct packet contact between the two peers.
     fn direct(socket: UdpSocket) -> Self {
         Self(
             socket,
@@ -305,6 +307,7 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Prepare both sides of the local exchange.
     #[cfg(unix)]
     fn pair() -> (Channel, Channel) {
         let a = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -316,6 +319,7 @@ mod tests {
         (Channel::direct(a), Channel::direct(b))
     }
 
+    // [SPP01] Retain sequence count when reopening channel.
     #[cfg(all(unix, feature = "spp"))]
     #[test]
     fn spp_count_survives_reopen() {
@@ -344,6 +348,7 @@ mod tests {
         }
     }
 
+    // [SPP02] Reject wrong APID or incompatible encapsulation.
     #[cfg(all(unix, feature = "spp"))]
     #[test]
     fn spp_contact_rejects_wrong_channel_and_epp() {
@@ -375,6 +380,7 @@ mod tests {
             .unwrap());
     }
 
+    // [EPP02] Preserve reference bytes in vectored sends.
     #[cfg(unix)]
     #[test]
     fn vectored_packets_match_reference() {
@@ -396,6 +402,7 @@ mod tests {
         assert!(!rx.wait_readable(Duration::ZERO).unwrap());
     }
 
+    // [EPP03] Preserve receive credits and propagate errors.
     #[cfg(unix)]
     #[test]
     fn bounded_receive_preserves_credits_and_errors() {
@@ -518,6 +525,7 @@ mod tests {
     }
 }
 
+// [T361] Require nonzero managed ports and a specified peer.
 #[test]
 fn managed_channel_requires_fixed_peer_endpoints() {
     let addr = |ip, port| SocketAddrV4::new(ip, port);
@@ -543,6 +551,7 @@ fn managed_channel_requires_fixed_peer_endpoints() {
 ))]
 mod flight_checks {
     use super::*;
+    // [T480] Distinguish datagram accounting failure, idle, empty and valid packets.
     #[test]
     fn datagram_accounting_and_failed_io() {
         let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -588,6 +597,7 @@ mod flight_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T541] Distinguish an idle channel from a socket error and enforce the application limit on valid SPP packets.
     #[test]
     fn bounded_space_packets_and_socket_failure() {
         use std::{net::Shutdown, time::Duration};
@@ -633,6 +643,7 @@ mod dispatch_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T569] Expose a connected UDP error without misclassifying it as an empty queue.
     #[test]
     fn failed_receive_is_distinct_from_idle() {
         let a = UdpSocket::bind("127.0.0.1:0").unwrap();

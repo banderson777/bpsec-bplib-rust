@@ -15,6 +15,7 @@ const MAX_PARTS: u32 = 4096;
 const MAX_RECORDS: usize = 16384;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
+// Track the pieces required to complete one video segment.
 #[derive(Default)]
 struct Segment {
     count: u32,
@@ -104,6 +105,7 @@ impl VideoSink {
         Ok(complete)
     }
 
+    // Account for one received piece of a segment.
     fn record_part(
         &mut self,
         segment: u32,
@@ -141,6 +143,7 @@ impl VideoSink {
         }
         Ok(())
     }
+    // Check whether the segment can be finalized.
     fn complete(&self) -> bool {
         self.end_received
             && self.total == Some(self.segments.len() as u32)
@@ -219,6 +222,7 @@ impl VideoSink {
     }
 }
 
+// Compare file identity before reusing existing output.
 #[cfg(unix)]
 fn same_file(staged: &Path, output: &Path) -> io::Result<bool> {
     let a = staged.metadata()?;
@@ -234,6 +238,7 @@ fn same_file(staged: &Path, output: &Path) -> io::Result<bool> {
         FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
     };
 
+    // Obtain the identity used to correlate incoming data.
     fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
         let mut info = mem::MaybeUninit::<FILE_ID_INFO>::uninit();
         // SAFETY: The live file owns the handle and FileIdInfo writes one FILE_ID_INFO
@@ -267,10 +272,12 @@ fn sync_parent(path: &Path) -> io::Result<()> {
     sync_directory(parent)
 }
 
+// Check the end marker against the expected extent.
 fn valid_end(total: u32, segment: u32, part: u32, count: u32, data: &[u8]) -> bool {
     total != 0 && segment == total && part == 0 && count == 0 && data.is_empty()
 }
 
+// Check the piece bounds against the segment metadata.
 fn valid_part(segment: u32, part: u32, count: u32, data: &[u8]) -> bool {
     segment < MAX_SEGMENTS && count != 0 && count <= MAX_PARTS && part < count && !data.is_empty()
 }
@@ -337,6 +344,7 @@ mod tests {
 ))]
 mod mission_checks {
     use super::*;
+    // Create a temporary path for this test's private files.
     fn temp() -> std::path::PathBuf {
         let mut token = [0; 8];
         bpsec_crypto::random(&mut token).unwrap();
@@ -344,6 +352,7 @@ mod mission_checks {
         std::fs::create_dir(&dir).unwrap();
         dir
     }
+    // Update the recorded state for this observation.
     fn record(end: bool, fields: [u32; 4], data: &[u8]) -> Vec<u8> {
         let mut wire = if end { b"BPE1" } else { b"BPD1" }.to_vec();
         wire.extend([9; 16]);
@@ -353,6 +362,7 @@ mod mission_checks {
         wire.extend(data);
         wire
     }
+    // [T534] Enforce video session length part and end constraints.
     #[test]
     fn check_part_and_terminator_fields() {
         let dir = temp();
@@ -392,6 +402,7 @@ mod mission_checks {
         drop(sink);
         std::fs::remove_dir_all(dir).unwrap();
     }
+    // [T536] Preserve the committed prefix when a late end marker contradicts a prior segment.
     #[test]
     fn unknown_total_is_rechecked_on_restart() {
         let dir = temp();
@@ -407,6 +418,7 @@ mod mission_checks {
         drop(sink);
         std::fs::remove_dir_all(dir).unwrap();
     }
+    // [T535] Enforce record and byte ceilings independently.
     #[test]
     fn independent_video_admission_budgets() {
         let dir = temp();
@@ -441,6 +453,7 @@ mod mission_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T557] Reject inaccessible session storage and compare publication device and inode identity.
     #[test]
     fn file_identity_and_missing_session_parent() {
         let root = std::env::temp_dir().join(format!("video-identity-{}", std::process::id()));

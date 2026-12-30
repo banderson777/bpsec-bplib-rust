@@ -313,6 +313,7 @@ fn verify_response(session: &mut StcpConnection) -> io::Result<()> {
     Ok(())
 }
 
+// Receive data protected by the combined security profile.
 #[cfg(feature = "tcpcl")]
 fn combined_sink(output: std::ffi::OsString) -> Result<(), Box<dyn std::error::Error>> {
     let port = std::env::var("RUST_BPSEC_COMBINED_SINK_PORT")?.parse()?;
@@ -338,6 +339,7 @@ fn combined_sink(output: std::ffi::OsString) -> Result<(), Box<dyn std::error::E
         session,
     )
 }
+// Receive reports on the configured destination path.
 #[cfg(feature = "tcpcl")]
 fn report_sink(port: std::ffi::OsString) -> Result<(), Box<dyn std::error::Error>> {
     let port: u16 = port.to_str().ok_or("invalid report port")?.parse()?;
@@ -348,6 +350,7 @@ fn report_sink(port: std::ffi::OsString) -> Result<(), Box<dyn std::error::Error
     receive_reports(&mut socket, endpoint, archive.as_ref())?;
     Ok(())
 }
+// Inspect relay completion and propagate a worker failure.
 fn check_relay_task() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "tcpcl")]
     if let Some(directory) = std::env::var_os("RUST_BPSEC_RELAY_STORE") {
@@ -369,6 +372,7 @@ fn check_relay_task() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// [T367] Verify each returned bundle field on a real loopback STCP exchange.
 #[test]
 fn native_exchange_validates_each_reply_field() {
     let reply = include_bytes!("../tests/fixtures/bpv7-reply-crc16.cbor");
@@ -415,6 +419,7 @@ fn native_exchange_validates_each_reply_field() {
 ))]
 mod mission_checks {
     use super::*;
+    // Create a temporary path for this test's private files.
     fn temp() -> std::path::PathBuf {
         let mut token = [0; 8];
         bpsec_crypto::random(&mut token).unwrap();
@@ -431,6 +436,7 @@ mod mission_checks {
         fs, thread,
         time::{Instant, SystemTime, UNIX_EPOCH},
     };
+    // [T533] Require permitted sender and valid lifetime before final acknowledgment and publish protected video after the end marker.
     #[test]
     fn destination_commit_and_contact_policy() {
         for mode in [
@@ -558,6 +564,7 @@ mod mission_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T548] Require the exact STCP acknowledgment and reject a negative response.
     #[test]
     fn require_expected_ack_after_frame() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -583,6 +590,7 @@ mod dispatch_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T579] Remove unpublished data after a hard link failure and permit a subsequent valid delivery.
     #[test]
     fn failed_link_leaves_no_staging_file() {
         let dir = std::env::temp_dir().join(format!("sink-limits-{}", std::process::id()));

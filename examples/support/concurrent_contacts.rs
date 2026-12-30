@@ -7,7 +7,7 @@ use super::{
     RustBpNode_StopIngress,
 };
 use bpsec_bplib_rust::{
-    bpsec::{custody_transfer, protect_for_pair, unprotect_for_pair, LunarPair},
+    bpsec::{custody_transfer, protect_for_pair, unprotect_for_pair, EndpointPair},
     bundle::{Bundle, Ipn},
     custody::{confirms_acceptance_at, decode_ccs_bundle, encode_acceptance, CustodyTransfer},
     tcpcl::{handshake, receive_bundle, send_bundle, SessionInit},
@@ -113,7 +113,7 @@ fn subject(source: u64, dest: u64, n: u64) -> (Vec<u8>, CustodyTransfer) {
     let wire = protect_for_pair(
         &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
         &bundle.encode_with_custody_crc32c(ct),
-        LunarPair::new((dest - 49) as u8).unwrap(),
+        EndpointPair::new((dest - 49) as u8).unwrap(),
     )
     .unwrap();
     (wire, ct)
@@ -189,7 +189,7 @@ fn receive_from(
     let opened = unprotect_for_pair(
         &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1,
         &wire,
-        LunarPair::new((dest - 49) as u8).unwrap(),
+        EndpointPair::new((dest - 49) as u8).unwrap(),
     )
     .unwrap();
     let b = Bundle::decode_legacy_lab(&opened).unwrap();

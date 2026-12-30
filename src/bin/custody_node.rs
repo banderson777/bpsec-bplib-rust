@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// Read the input file and queue it under the supplied transfer identifier.
 fn enqueue(db: &str, key: &str, file: &str) -> Result<(), Box<dyn Error>> {
     if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("expected a 32-digit hexadecimal ID".into());
@@ -72,6 +73,7 @@ fn enqueue(db: &str, key: &str, file: &str) -> Result<(), Box<dyn Error>> {
     Store::open(Path::new(db))?.accept(&frame)?;
     Ok(())
 }
+// Validate STCP window dependencies before opening durable storage.
 #[cfg(not(feature = "pause"))]
 fn pipeline_settings() -> Result<(bool, bool), Box<dyn Error>> {
     let window = match env::var_os("BPNODE_STCP_WINDOW") {
@@ -89,6 +91,7 @@ fn pipeline_settings() -> Result<(bool, bool), Box<dyn Error>> {
     }
     Ok((window, pipeline))
 }
+// Drive the selected protocol operation until completion or error.
 fn run(db: &str, listen: &str, next: &str, config: &[String]) -> Result<(), Box<dyn Error>> {
     let timeout = Duration::from_secs(10);
     #[cfg(not(feature = "pause"))]
@@ -188,6 +191,7 @@ fn run(db: &str, listen: &str, next: &str, config: &[String]) -> Result<(), Box<
     };
     accept_loop()
 }
+// Start forwarding to the configured peer using the local flow-control policy.
 #[cfg(feature = "pause")]
 fn start_routes(
     peer: SocketAddr,

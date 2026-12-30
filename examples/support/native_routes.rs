@@ -11,6 +11,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+// Describe a peer and the state needed to use its contact.
 #[derive(Debug)]
 pub struct Contact {
     pub peer: String,
@@ -25,12 +26,14 @@ struct Window {
     end: u64,
     contact: usize,
 }
+// Identify the route target used for next-hop lookup.
 #[derive(Debug, Default)]
 struct Destination {
     transit: bool,
     windows: Vec<Window>,
 }
 
+// Hold the loaded destination and contact mappings.
 #[derive(Debug, Default)]
 pub struct Routes {
     pub contacts: Vec<Contact>,
@@ -589,6 +592,7 @@ mod flight_checks {
     use crate::assurance::cases;
     use std::{fs, path::Path};
     const ROW: &str = "ipn:20.0 127.0.0.1:39001 send 50";
+    // [T510] Check route endpoints and disallow overlapping contact windows.
     #[test]
     fn enforce_route_identity_and_windows() {
         for text in [
@@ -604,6 +608,7 @@ mod flight_checks {
         }
         assert!(Routes::parse(&format!("{ROW} 20 30\n{ROW} 15 20")).is_ok());
     }
+    // [T511] Keep active routes intact after invalid replacement plans.
     #[test]
     fn reload_preserves_provisioned_contacts() {
         cases(
@@ -664,6 +669,7 @@ mod flight_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T563] Require canonical administrative node spelling when loading a contact.
     #[test]
     fn canonical_admin_id_uses_normalized_node() {
         let text = |name: &str| format!("{name} 127.0.0.1:39002 send 50");

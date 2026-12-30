@@ -5,6 +5,7 @@ fn main() {
     panic!("x25_node requires Linux");
 }
 
+// Run the X.25 test node and report failure to the caller.
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     linux::run()
@@ -29,6 +30,7 @@ mod linux {
 
     const BATCH: usize = 4 << 20;
 
+    // Express the timing sample in nanoseconds.
     fn ns(clock: libc::clockid_t) -> u64 {
         let mut t = libc::timespec {
             tv_sec: 0,
@@ -52,6 +54,7 @@ mod linux {
         StcpConnection::new(stream, size + 256, Duration::from_secs(30))
     }
 
+    // Build the bundle used for a link measurement.
     fn bundle(seq: usize, payload: &[u8]) -> Bundle<'_> {
         Bundle {
             destination: Ipn(5, 1),
@@ -84,6 +87,7 @@ mod linux {
         Ok(reopened)
     }
 
+    // Drive the selected protocol operation until completion or error.
     pub fn run() -> Result<(), Box<dyn Error>> {
         let open_links = || {
             let args: Vec<_> = std::env::args().collect();

@@ -87,6 +87,7 @@ pub(crate) fn validate(kind: u64, mut body: &[u8]) -> Result<&'static str, &'sta
     Ok(suffix)
 }
 
+// Consume a string from the report body at the current cursor.
 fn read_string(input: &mut &[u8], kind: u8, size: u64) -> Validation {
     let (value, rest) = input
         .split_at_checked(usize::try_from(size).map_err(|_| "oversize string")?)
@@ -98,6 +99,7 @@ fn read_string(input: &mut &[u8], kind: u8, size: u64) -> Validation {
     Ok(())
 }
 
+// Read the report's encoded range list.
 fn read_ranges(input: &mut &[u8]) -> Validation {
     let mut first = decode_uint(input, 0)?;
     let runs = if input.first().is_some_and(|b| b & 0xe0 == 0x80) {
@@ -118,6 +120,7 @@ fn read_ranges(input: &mut &[u8]) -> Validation {
     Ok(())
 }
 
+// Collect the status assertions carried in the report.
 fn assertions(input: &mut &[u8]) -> Validation {
     let count = decode_uint(input, 0x80)?;
     if count < 4 {
@@ -142,6 +145,7 @@ fn assertions(input: &mut &[u8]) -> Validation {
     Ok(())
 }
 
+// Associate each recorded event with its report fields.
 fn event_map(input: &mut &[u8]) -> Validation {
     let mut codes = BTreeSet::new();
     for _ in 0..decode_uint(input, 0xa0)? {
@@ -185,6 +189,7 @@ mod tests {
 ))]
 mod flight_checks {
     use super::*;
+    // [T496] Check reserved events and opaque report items.
     #[test]
     fn reserved_events_and_opaque_values() {
         for wire in [
@@ -211,6 +216,7 @@ mod flight_checks {
         nested.insert(0, 0x81);
         assert!(validate(3, &nested).is_err());
     }
+    // [T495] Validate report ranges and fragment fields.
     #[test]
     fn compact_report_ranges_and_fragment_fields() {
         let eid = [0x82, 2, 0x82, 10, 1];

@@ -5,13 +5,16 @@ use bpsec_bplib_rust::bundle::{Bundle, Ipn};
 use rusqlite::Connection;
 use std::{fs, path::PathBuf, process::Command, time::SystemTime};
 
+// Keep temporary working storage local to this operation.
 struct Scratch(PathBuf);
 impl Drop for Scratch {
+    // Release owned resources when the value leaves scope.
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
+// Verify atomic batch handling and preservation of frame identifiers and payloads.
 #[test]
 fn lunar_batch_preserves_frame_ids_payloads_and_atomicity() {
     let nonce = SystemTime::now()

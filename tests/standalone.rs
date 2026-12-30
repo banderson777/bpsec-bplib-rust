@@ -14,10 +14,13 @@ const CUSTODY: &str = env!("CARGO_BIN_EXE_custody_node");
 const LUNAR: &str = env!("CARGO_BIN_EXE_lunar_node");
 const ID: &str = "00000000000000010000000000000002";
 
+// Own the temporary files for one isolated integration test.
 struct Lab(PathBuf);
+// Own the worker state for one running instance.
 struct Worker(Child);
 
 impl Drop for Worker {
+    // Release owned resources when the value leaves scope.
     fn drop(&mut self) {
         let _ = self.0.kill();
         self.0.wait().unwrap();
@@ -25,18 +28,21 @@ impl Drop for Worker {
 }
 
 impl Drop for Lab {
+    // Release owned resources when the value leaves scope.
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
 impl Lab {
+    // Initialize an isolated environment for the command-line test.
     fn new(name: &str) -> Self {
         let dir = env::temp_dir().join(format!("dtn-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }
 
+    // Construct an invocation of the standalone test program.
     fn command(&self, bin: &str, args: &[&str]) -> Command {
         let mut cmd = Command::new(bin);
         cmd.current_dir(&self.0)
@@ -46,6 +52,7 @@ impl Lab {
         cmd
     }
 
+    // Run the selected command with the test arguments.
     fn cli(&self, bin: &str, args: &[&str], ok: bool) -> Output {
         let mut proc = Worker(
             self.command(bin, args)
@@ -77,6 +84,7 @@ impl Lab {
         }
     }
 
+    // Start the standalone service for the test case.
     fn service(&self, bin: &str, args: &[&str]) -> Worker {
         // These are externally supervised services. SIGKILL won't flush LLVM counters.
         let mut cmd = self.command(bin, args);
@@ -88,6 +96,7 @@ impl Lab {
         Worker(cmd.spawn().unwrap())
     }
 
+    // Check whether the current contact still has work awaiting completion.
     fn pending(&self, db: &str) -> Vec<Vec<u8>> {
         let store = Store::open(&self.0.join(db)).unwrap();
         // The service can release a sequence between two separate queries.
@@ -102,6 +111,7 @@ impl Lab {
         frames
     }
 
+    // Drive a transfer and check what arrives at the destination.
     fn deliver(
         &self,
         source: &str,
@@ -122,6 +132,7 @@ impl Lab {
     }
 }
 
+// Poll for the expected condition up to the test deadline.
 fn wait_until(mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while !check() {
@@ -130,6 +141,7 @@ fn wait_until(mut check: impl FnMut() -> bool) {
     }
 }
 
+// Allocate a local address for an isolated network test.
 fn loopback() -> String {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -138,6 +150,7 @@ fn loopback() -> String {
         .to_string()
 }
 
+// [DB17] Send replayed input once and retain sink bytes across shutdown.
 #[test]
 fn custody_cli_replays_and_drains_to_durable_sink() {
     let lab = Lab::new("custody");
@@ -158,6 +171,7 @@ fn custody_cli_replays_and_drains_to_durable_sink() {
     lab.deliver("src", "sink", source, sink, &frame);
 }
 
+// [BP11] Check empty dispatch and invalid adjacency then retain and deliver through contact recovery and reject corrupt CRC or wrong destination.
 #[test]
 fn lunar_cli_delivers_over_contact_and_checks_crc() {
     let lab = Lab::new("lunar");
@@ -211,6 +225,7 @@ fn lunar_cli_delivers_over_contact_and_checks_crc() {
     assert!(!lab.0.join("bad").exists());
 }
 
+// [T368] Reject invalid node settings before starting the service.
 #[test]
 fn invalid_node_configuration_fails_before_service() {
     let lab = Lab::new("invalid-config");
@@ -231,6 +246,7 @@ fn invalid_node_configuration_fails_before_service() {
     assert!(!lab.0.join("output").exists());
 }
 
+// Verify that a route hold delays transmission until contact resumes.
 fn exercise_route_hold(lab: &Lab, frame: &[u8]) {
     // Phase 1 stays closed for this epoch. Port zero cannot accept TCP.
     fs::write(
@@ -273,6 +289,7 @@ fn exercise_route_hold(lab: &Lab, frame: &[u8]) {
 ))]
 mod mission_checks {
     use super::*;
+    // [T519] Enforce private source cache metadata and revalidate pinned roles and signatures before restoring a session.
     #[cfg(all(unix, feature = "pq"))]
     #[test]
     fn key_package_replay_and_pinning() {
@@ -377,6 +394,7 @@ mod mission_checks {
         }
         assert_eq!(restore(&session).unwrap().unwrap().packet, packet);
     }
+    // [T518] Reject unsupported options before storage and require distinct alternate addresses and node IDs.
     #[test]
     fn invalid_dispatch_options_fail_before_listening() {
         let dir = Lab::new("dispatch-options");
@@ -431,6 +449,7 @@ mod mission_checks {
     }
 }
 
+// Check for completion without introducing additional traffic.
 fn poll_empty_lunar_store(lab: &Lab) {
     use std::{
         io::Read,
@@ -476,6 +495,7 @@ fn poll_empty_lunar_store(lab: &Lab) {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T571] Reset the ingress interval after an idle second and keep the sink empty on incomplete transfers.
     #[test]
     fn lunar_ingress_window_rolls_over_before_a_new_contact() {
         use std::io::Read;

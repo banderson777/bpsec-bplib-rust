@@ -13,6 +13,7 @@ pub struct Channel(u16);
 static COUNTS: [std::sync::Mutex<u16>; 2047] = [const { std::sync::Mutex::new(0) }; 2047];
 
 impl Channel {
+    // Resolve the packet sequence count for the managed channel.
     pub(crate) fn sequence(self) -> &'static std::sync::Mutex<u16> {
         &COUNTS[usize::from(self.0 & 0x7ff)]
     }
@@ -47,6 +48,7 @@ impl Channel {
 mod tests {
     use super::*;
 
+    // [SPP03] Encode the expected standalone packet within limits.
     #[test]
     fn limits_and_wire_image() {
         let c = Channel::new(123, 0).unwrap();
@@ -59,6 +61,7 @@ mod tests {
         assert!(Channel::new(0, 2).is_none());
     }
 
+    // [SPP04] Accept only managed unsegmented packets.
     #[test]
     fn only_managed_unsegmented_packets() {
         let c = Channel::new(2046, 1).unwrap();

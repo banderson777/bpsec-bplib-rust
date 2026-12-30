@@ -63,10 +63,12 @@ pub fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
     fs::remove_file(temporary)
 }
 
+// Make a new stored bundle visible under its final identity.
 #[cfg(windows)]
 pub fn publish_new(temporary: &Path, path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    // Prepare a fixture with a multi-byte field.
     fn wide(path: &Path) -> io::Result<Vec<u16>> {
         let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
         if name.contains(&0) {
@@ -121,6 +123,7 @@ impl RelayStore {
         })
     }
 
+    // Enforce the store limit before accepting more bytes.
     fn check_capacity(&self) -> io::Result<()> {
         // Exact retries bypass admission. Count crash-interrupted pairs
         // conservatively until the normal recovery pass reconciles them.
@@ -620,12 +623,15 @@ fn invalid_data(reason: &'static str) -> io::Error {
 mod flight_checks {
     use super::*;
     use crate::bundle::Ipn;
+    // Own the temporary directory used for store tests.
     struct Dir(PathBuf);
     impl Drop for Dir {
+        // Release owned resources when the value leaves scope.
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    // Prepare the isolated store and initial test state.
     fn setup() -> (Dir, RelayStore, Vec<u8>, CustodyTransfer) {
         let path = std::env::temp_dir().join(format!(
             "relay-state-{}-{}",
@@ -653,6 +659,7 @@ mod flight_checks {
             },
         )
     }
+    // Construct a custody acceptance for the specified offer.
     fn acceptance(id: u64) -> CustodySignal {
         CustodySignal {
             sequence_id: id,
@@ -661,6 +668,7 @@ mod flight_checks {
             ranges: std::iter::once(4..=4).collect(),
         }
     }
+    // [T491] Preserve terminal relay outcomes after restart.
     #[test]
     fn terminal_states_survive_restart() {
         for accepted in [true, false] {
@@ -684,6 +692,7 @@ mod flight_checks {
             }
         }
     }
+    // [T490] Preserve expiration and identity through legacy compaction.
     #[test]
     fn legacy_expiration_compaction_and_identity() {
         let (dir, store, wire, ct) = setup();
@@ -716,6 +725,7 @@ mod flight_checks {
             .require_pending(&pending, &encode_record(&rec))
             .is_err());
     }
+    // [T489] Enforce journal identity and file bounds.
     #[test]
     fn journal_identity_and_file_boundaries() {
         let (dir, store, wire, ct) = setup();
@@ -761,6 +771,7 @@ mod flight_checks {
         .encode_admin();
         assert!(validate_report(&report).is_err());
     }
+    // [T492] Gate sequence zero on destination acceptance.
     #[test]
     fn zero_sequence_requires_destination_acceptance() {
         let (_dir, store, wire, mut ct) = setup();
@@ -786,6 +797,7 @@ mod flight_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T543] Distinguish absence of expiration evidence from a failed store read.
     #[test]
     fn missing_report_is_distinct_from_failed_read() {
         let mut token = [0u8; 8];

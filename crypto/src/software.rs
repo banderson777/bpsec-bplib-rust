@@ -5,11 +5,13 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
+// Keep software key material in its owning scope until cleanup.
 pub(super) struct Secret(
     Zeroizing<Vec<u8>>,
     #[cfg(feature = "gpu-gcm")] Option<std::sync::Mutex<bpsec_cuda_gcm::Engine>>,
 );
 impl Secret {
+    // Check that different key roles do not share secret material.
     pub(super) fn distinct(&self, other: &Self) -> bool {
         !bool::from(self.0.as_slice().ct_eq(other.0.as_slice()))
     }
@@ -28,6 +30,7 @@ pub struct CudaCiphertext<'a> {
 /// Provisioning files are owned by the operator, never deleted here.
 pub struct SoftwareCryptoProvider;
 impl SoftwareCryptoProvider {
+    // Construct an opaque reference to the selected software key.
     pub(super) fn handle(bytes: Zeroizing<Vec<u8>>, usage: Usage) -> KeyHandle {
         KeyHandle {
             usage,
@@ -38,12 +41,14 @@ impl SoftwareCryptoProvider {
             )),
         }
     }
+    // Return the length required by this operation in bytes.
     fn size(usage: Usage) -> usize {
         match usage {
             Usage::Integrity => 64,
             Usage::Confidentiality => 32,
         }
     }
+    // Read the local configuration or stored material before starting the operation.
     pub fn load(path: impl AsRef<Path>, usage: Usage) -> Result<KeyHandle> {
         let mut f = File::open(path).map_err(|_| "key file unavailable")?;
         let mut bytes = Zeroizing::new(vec![0; Self::size(usage)]);
@@ -91,6 +96,7 @@ impl SoftwareCryptoProvider {
             .map_err(|_| "CUDA GCM lock failed")?
             .launches())
     }
+    // Resolve key material for the optional device implementation.
     #[cfg(feature = "gpu-gcm")]
     fn cuda_secret(handle: &KeyHandle) -> Result<&Secret> {
         handle.require(Usage::Confidentiality)?;
@@ -127,6 +133,7 @@ impl SoftwareCryptoProvider {
     ) -> Result<Vec<Vec<u8>>> {
         Self::cuda_secret(handle)?.open_batch(inputs)
     }
+    // Create fresh key material using the provider's random source.
     pub fn generate(usage: Usage) -> Result<KeyHandle> {
         let mut bytes = Zeroizing::new(vec![0; Self::size(usage)]);
         Self::random(&mut bytes)?;
@@ -155,6 +162,7 @@ impl SoftwareCryptoProvider {
     pub fn lab_vector() -> KeyHandle {
         Self::handle(Zeroizing::new((0..32).collect()), Usage::Confidentiality)
     }
+    // Fill the requested bytes using the cryptographic random source.
     pub fn random(buf: &mut [u8]) -> Result<()> {
         #[cfg(windows)]
         {
@@ -169,6 +177,7 @@ impl SoftwareCryptoProvider {
 }
 
 impl Secret {
+    // Access the configured execution backend for this operation.
     #[cfg(feature = "gpu-gcm")]
     fn engine(&self) -> Result<std::sync::MutexGuard<'_, bpsec_cuda_gcm::Engine>> {
         self.1
@@ -178,6 +187,7 @@ impl Secret {
             .map_err(|_| "CUDA GCM lock failed")
     }
 
+    // Protect the input records with the selected encryption backend, preserving order.
     #[cfg(feature = "gpu-gcm")]
     fn seal_batch(&self, inputs: &[(&[u8], &[u8])]) -> Result<Vec<Sealed>> {
         if inputs.is_empty() || inputs.len() > bpsec_cuda_gcm::MAX_TARGETS {
@@ -207,6 +217,7 @@ impl Secret {
             .collect())
     }
 
+    // Authenticate the input records and return plaintext only on successful verification.
     #[cfg(feature = "gpu-gcm")]
     fn open_batch(&self, inputs: &[CudaCiphertext<'_>]) -> Result<Vec<Vec<u8>>> {
         if inputs.is_empty() || inputs.len() > bpsec_cuda_gcm::MAX_TARGETS {
@@ -234,6 +245,7 @@ impl Secret {
         self.engine()?.open_batch(key, &items, &tags)
     }
 
+    // Seal the plaintext with the selected encryption key and authenticated context.
     pub(crate) fn encrypt(&self, aad: &[u8], plain: &[u8]) -> Result<Sealed> {
         #[cfg(feature = "gpu-gcm")]
         if self.1.is_some() {
@@ -247,6 +259,7 @@ impl Secret {
         self.platform_encrypt(aad, plain, iv)
     }
 
+    // Authenticate the protected input before returning plaintext to the caller.
     pub(crate) fn decrypt(
         &self,
         aad: &[u8],
@@ -275,11 +288,13 @@ mod platform {
     use super::*;
     use ring::{aead, hmac};
     impl Secret {
+        // Select the AES key for the requested direction.
         fn aes(&self) -> Result<aead::LessSafeKey> {
             aead::UnboundKey::new(&aead::AES_256_GCM, &self.0)
                 .map(aead::LessSafeKey::new)
                 .map_err(|_| "AES initialization failed")
         }
+        // Seal plaintext and associated data through the platform backend.
         pub(super) fn platform_encrypt(
             &self,
             aad: &[u8],
@@ -301,6 +316,7 @@ mod platform {
                 tag: tag.as_ref().try_into().map_err(|_| "invalid tag")?,
             })
         }
+        // Open ciphertext with its associated data and reject a mismatched tag.
         pub(super) fn platform_decrypt(
             &self,
             aad: &[u8],
@@ -326,12 +342,14 @@ mod platform {
             data.truncate(len);
             Ok(data)
         }
+        // Calculate the integrity tag using the active provider and key.
         pub(crate) fn mac(&self, input: &[u8]) -> Result<[u8; 64]> {
             hmac::sign(&hmac::Key::new(hmac::HMAC_SHA512, &self.0), input)
                 .as_ref()
                 .try_into()
                 .map_err(|_| "invalid MAC")
         }
+        // Check the supplied authentication or integrity data before accepting the result.
         pub(crate) fn verify(&self, input: &[u8], mac: &[u8; 64]) -> Result<()> {
             hmac::verify(&hmac::Key::new(hmac::HMAC_SHA512, &self.0), input, mac)
                 .map_err(|_| "MAC verification failed")
@@ -348,6 +366,7 @@ mod platform {
         symm::{decrypt_aead, encrypt_aead, Cipher},
     };
     impl Secret {
+        // Seal plaintext and associated data through the platform backend.
         pub(super) fn platform_encrypt(
             &self,
             aad: &[u8],
@@ -370,6 +389,7 @@ mod platform {
                 tag,
             })
         }
+        // Open ciphertext with its associated data and reject a mismatched tag.
         pub(super) fn platform_decrypt(
             &self,
             aad: &[u8],
@@ -380,6 +400,7 @@ mod platform {
             decrypt_aead(Cipher::aes_256_gcm(), &self.0, Some(iv), aad, ct, tag)
                 .map_err(|_| "GCM verification failed")
         }
+        // Calculate the integrity tag using the active provider and key.
         pub(crate) fn mac(&self, input: &[u8]) -> Result<[u8; 64]> {
             let key = PKey::hmac(&self.0).map_err(|_| "HMAC key error")?;
             let mut signer = Signer::new(MessageDigest::sha512(), &key)
@@ -391,6 +412,7 @@ mod platform {
             }
             Ok(mac)
         }
+        // Check the supplied authentication or integrity data before accepting the result.
         pub(crate) fn verify(&self, input: &[u8], mac: &[u8; 64]) -> Result<()> {
             if openssl::memcmp::eq(&self.mac(input)?, mac) {
                 Ok(())
@@ -402,6 +424,7 @@ mod platform {
 }
 
 impl Secret {
+    // Supply a truncated authentication value to exercise length checks.
     pub(super) fn short_mac(&self, variant: super::ShaVariant, input: &[u8]) -> Result<Vec<u8>> {
         use super::ShaVariant::*;
         #[cfg(windows)]

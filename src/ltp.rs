@@ -31,6 +31,7 @@ pub fn set_thread_traffic(traffic: Traffic) {
     TRAFFIC.set(traffic);
 }
 
+// Apply the selected traffic class before sending a control or data datagram.
 fn mark(socket: &UdpSocket, control: bool) -> io::Result<()> {
     let class = TRAFFIC.get();
     if class == Traffic::Unmarked {
@@ -46,6 +47,7 @@ fn mark(socket: &UdpSocket, control: bool) -> io::Result<()> {
     set_tos(socket, dscp << 2)
 }
 
+// Set the socket traffic field for subsequent transmissions and report OS failures.
 fn set_tos(socket: &UdpSocket, value: libc::c_int) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -184,6 +186,7 @@ fn initial(mask: u32) -> io::Result<u64> {
     }
 }
 
+// Allocate a session identifier for a new outbound block, preserving the engine's numbering policy.
 fn session_id() -> io::Result<u64> {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -239,6 +242,7 @@ fn number(input: &mut &[u8]) -> Option<u64> {
     }
 }
 
+// Consume exactly the declared extension fields or stop on a truncated tag or length.
 fn skip_tlvs(input: &mut &[u8], count: u8) -> Option<()> {
     for _ in 0..count {
         let (&tag, tail) = input.split_first()?;
@@ -253,6 +257,7 @@ fn skip_tlvs(input: &mut &[u8], count: u8) -> Option<()> {
     Some(())
 }
 
+// Locate the segment body after framing and extension checks.
 fn content(kind: u8, input: &[u8], trailers: u8) -> Option<&[u8]> {
     if trailers == 0 {
         return Some(input);
@@ -265,6 +270,7 @@ fn content(kind: u8, input: &[u8], trailers: u8) -> Option<&[u8]> {
     tail.is_empty().then_some(&input[..n])
 }
 
+// Advance past the declared reception claims without reading beyond the segment.
 fn skip_report_claims(tail: &mut &[u8], count: u64) -> Option<()> {
     if count > CLAIMS as u64 {
         return None;
@@ -275,6 +281,7 @@ fn skip_report_claims(tail: &mut &[u8], count: u64) -> Option<()> {
     Some(())
 }
 
+// Compute the encoded body extent before accepting trailing fields.
 fn content_size(kind: u8, tail: &mut &[u8]) -> Option<usize> {
     let mut size = 0;
     let fields = match kind {
@@ -436,6 +443,7 @@ struct Reports {
     covered: usize,
 }
 
+// Track checkpoint and report progress for one outbound block.
 enum Progress {
     Partial,
     Complete(Vec<std::ops::Range<usize>>),
@@ -451,18 +459,22 @@ struct ReportContext<'a> {
     cp: &'a std::ops::Range<usize>,
 }
 
+// Check that a report refers to the expected live session before applying its claims.
 fn report_matches(engine_ok: bool, session_ok: bool, checkpoint_ok: bool, fresh: bool) -> bool {
     engine_ok && session_ok && checkpoint_ok && fresh
 }
 
+// Validate the reported interval against the block before deriving missing bytes.
 fn report_bounds(numbered: bool, in_block: bool, ordered: bool, count_ok: bool) -> bool {
     numbered && in_block && ordered && count_ok
 }
 
+// Check a reception claim against its authorized range before offset arithmetic.
 fn claim_fits(ordered: bool, separated: bool, nonempty: bool, fits: bool) -> bool {
     ordered && separated && nonempty && fits
 }
 
+// Detect intersecting ranges before adding a new extent.
 fn overlaps(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
@@ -502,6 +514,7 @@ fn report_gaps(
 }
 
 impl Reports {
+    // Check report claims against the current session and return serial and progress.
     fn add(&mut self, packet: &[u8], ctx: ReportContext<'_>) -> Option<(u64, Progress)> {
         let ([id, s, serial, c, hi, lo, count], tail) = parse::<7>(packet, REPORT)?;
         if !report_matches(
@@ -556,6 +569,7 @@ impl Reports {
         Some(Progress::Complete(std::mem::take(&mut self.gaps)))
     }
 }
+// Return the gaps still requiring transmission after accounting for reception claims.
 #[cfg(test)]
 fn missing(
     packet: &[u8],
@@ -754,6 +768,7 @@ fn bind_sender(peer: SocketAddrV4) -> io::Result<UdpSocket> {
     Ok(socket)
 }
 
+// Track work that still needs a response or retransmission.
 struct Pending {
     reports: Reports,
     id: u64,
@@ -763,6 +778,7 @@ struct Pending {
     complete: bool,
 }
 
+// Require usable addressing, engine identity and a supported block size before sending.
 fn sender_ready(engine_set: bool, port_set: bool, addressed: bool, size_ok: bool) -> bool {
     engine_set && port_set && addressed && size_ok
 }
@@ -778,6 +794,7 @@ struct SenderIo {
 }
 
 impl SenderIo {
+    // Transfer the sender's I/O state into the active exchange.
     fn take(sender: &mut Outduct) -> io::Result<Self> {
         let socket = match sender.socket.take() {
             Some(socket) => socket,
@@ -797,16 +814,19 @@ impl SenderIo {
         })
     }
 
+    // Return the configured wait budget for this exchange.
     fn timeout(&self) -> Duration {
         Duration::from_millis(self.options.checkpoint_ms.into())
     }
 
+    // Return I/O state to the outduct once the exchange is complete.
     fn finish(self, sender: &mut Outduct) -> io::Result<()> {
         clear_mark(&self.socket)?;
         sender.socket = Some(self.socket);
         Ok(())
     }
 
+    // Read incoming data for the current exchange.
     fn receive<'a>(
         &self,
         wait: Duration,
@@ -833,6 +853,7 @@ impl SenderIo {
         }
     }
 
+    // Handle the control path separately from the data stream.
     fn control(&self, kind: u8, fields: &[u64]) -> io::Result<()> {
         mark(&self.socket, true)?;
         self.socket.send(&self.link.packet(header(kind, fields))?)?;
@@ -850,6 +871,7 @@ impl SenderIo {
         Ok(())
     }
 
+    // Transmit the prepared message to the selected peer.
     fn send(&self, packet: &mut Vec<u8>, bytes: &[u8], retry: bool) -> io::Result<()> {
         mark(&self.socket, false)?;
         self.link.send_data(&self.socket, packet, bytes, retry)
@@ -857,6 +879,7 @@ impl SenderIo {
 }
 
 impl Pending {
+    // Prepare bounded outstanding state for the requested number of simultaneous transfers.
     fn window(count: usize) -> io::Result<Vec<Self>> {
         let mut sessions = Vec::<Self>::with_capacity(count);
         for _ in 0..count {
@@ -876,6 +899,7 @@ impl Pending {
         Ok(sessions)
     }
 
+    // Serialize the current data extent and update send progress after submission.
     fn transmit(&mut self, io: &SenderIo, wire: &[u8]) -> io::Result<usize> {
         let mut data = header(
             RED,
@@ -920,6 +944,7 @@ impl Pending {
     }
 }
 
+// Bound the set of active LTP transfers.
 struct Window<'a> {
     frames: &'a [&'a [u8]],
     sessions: Vec<Pending>,
@@ -927,6 +952,7 @@ struct Window<'a> {
 }
 
 impl Window<'_> {
+    // Cancel sessions still awaiting confirmation when the window exits early.
     fn cancel_pending(&self, io: &SenderIo) {
         for pending in self.sessions.iter().filter(|p| !p.complete) {
             let _ = cancel_sender(
@@ -960,6 +986,7 @@ impl Window<'_> {
         Ok(next)
     }
 
+    // Dispatch an incoming control packet to the matching active transfer.
     fn incoming(&mut self, io: &SenderIo, raw: &[u8]) -> io::Result<()> {
         io.check_cancel(raw, |id| {
             self.sessions.iter().any(|s| s.id == id && !s.complete)
@@ -981,6 +1008,7 @@ impl Window<'_> {
         Ok(())
     }
 
+    // Run the active session window and return the count completed.
     fn run(mut self, io: &SenderIo) -> io::Result<usize> {
         let mut reply = [0; CONTROL + 1];
         while self.sessions.iter().any(|s| !s.complete) {
@@ -996,6 +1024,7 @@ impl Window<'_> {
 }
 
 impl Outduct {
+    // Reject an unusable local or remote endpoint before reserving session state.
     fn validate_sender(&self, size_ok: bool) -> io::Result<()> {
         if !sender_ready(
             self.engine != 0,
@@ -1035,6 +1064,7 @@ impl Outduct {
         }
     }
 
+    // Send the prepared block under the current contact and cancellation policy.
     fn send_prepared(&mut self, frames: &[&[u8]]) -> io::Result<usize> {
         let window = Window {
             frames,
@@ -1082,6 +1112,7 @@ fn aggregate(items: &[&[u8]]) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+// Select the next item for service without advancing past pending work.
 fn next_item(data: &[u8], offset: usize) -> Option<std::ops::Range<usize>> {
     let mut pos = 0;
     let mut next = None;
@@ -1106,6 +1137,7 @@ fn next_item(data: &[u8], offset: usize) -> Option<std::ops::Range<usize>> {
     None
 }
 
+// Run the outbound protocol exchange and propagate cancellation and timeout.
 fn exchange(
     sender: &mut Outduct,
     wire: &[u8],
@@ -1119,6 +1151,7 @@ fn exchange(
     }
 }
 
+// Keep the serial number used to correlate protocol messages.
 struct Serial<'a> {
     io: &'a SenderIo,
     wire: &'a [u8],
@@ -1130,12 +1163,14 @@ struct Serial<'a> {
     cp: std::ops::Range<usize>,
 }
 
+// Keep the scope and progress of a retransmission separate from new data.
 struct Repair {
     serial: u64,
     gaps: Vec<std::ops::Range<usize>>,
 }
 
 impl Serial<'_> {
+    // Check contact availability and send a cancellation on failure when enabled.
     fn check(&self, gate: &mut impl FnMut() -> Availability) -> io::Result<Duration> {
         available(gate, self.io.options.suspend).inspect_err(|_| {
             if self.cancel {
@@ -1144,6 +1179,7 @@ impl Serial<'_> {
         })
     }
 
+    // Process one segment within its transfer boundaries.
     fn segment(
         &mut self,
         range: std::ops::Range<usize>,
@@ -1196,6 +1232,7 @@ impl Serial<'_> {
         Ok(())
     }
 
+    // Validate and acknowledge a report before scheduling repairs.
     fn on_report(&self, raw: &[u8], reports: &mut Reports) -> io::Result<Option<Repair>> {
         self.io.check_cancel(raw, |id| id == self.session)?;
         let ctx = ReportContext {
@@ -1217,6 +1254,7 @@ impl Serial<'_> {
         }
     }
 
+    // Wait within the active checkpoint deadline for a matching report or cancellation.
     fn wait_report(
         &self,
         gate: &mut impl FnMut() -> Availability,
@@ -1242,6 +1280,7 @@ impl Serial<'_> {
         }
     }
 
+    // Handle the outstanding checkpoint until confirmed, cancelled or out of retries.
     fn await_checkpoint(
         &mut self,
         gate: &mut impl FnMut() -> Availability,
@@ -1260,6 +1299,7 @@ impl Serial<'_> {
         Ok(None)
     }
 
+    // Notify the peer that the current session cannot continue.
     fn cancel_session(
         &self,
         reason: u64,
@@ -1275,6 +1315,7 @@ impl Serial<'_> {
         )
     }
 
+    // Drive the selected protocol operation until completion or error.
     fn run(
         mut self,
         mut gate: impl FnMut() -> Availability,
@@ -1304,6 +1345,7 @@ impl Serial<'_> {
     }
 }
 
+// Drive one complete block until receipt or terminal failure.
 fn exchange_block(
     sender: &mut Outduct,
     wire: &[u8],
@@ -1357,6 +1399,7 @@ struct Receipt {
 }
 
 impl Receipt {
+    // Transmit the prepared message to the selected peer.
     fn send(&self, socket: &UdpSocket, source: SocketAddr) -> io::Result<()> {
         if self.awaiting == 0 || self.awaiting & 1 != 0 {
             socket.send_to(&self.packet, source)?;
@@ -1388,6 +1431,7 @@ impl Block {
         }
     }
 
+    // Terminate the selected session and signal cancellation to its peer.
     fn cancel(
         &mut self,
         socket: &UdpSocket,
@@ -1441,6 +1485,7 @@ impl Block {
         true
     }
 
+    // Build the reception claims for the current report interval.
     #[cfg(test)]
     fn claims(&self, engine: u64, checkpoint: u64, serial: u64) -> io::Result<Vec<u8>> {
         Ok(self.reports(engine, checkpoint, serial)?.0)
@@ -1531,11 +1576,13 @@ enum Control {
     Cancel,
     Ack(u64),
 }
+// Represent an inbound LTP message before applying it to session state.
 enum Incoming<'a> {
     Control(Control),
     Data(RedData<'a>),
 }
 
+// Borrow the validated reliable-data fields for one receive turn.
 struct RedData<'a> {
     kind: u8,
     extent: std::ops::Range<usize>,
@@ -1544,10 +1591,12 @@ struct RedData<'a> {
     bytes: &'a [u8],
 }
 
+// Check the offset and length before copying any bytes into the receive buffer.
 fn valid_extent(start_in_block: bool, nonempty: bool, fits: bool, exact: bool) -> bool {
     start_in_block && nonempty && fits && exact
 }
 
+// Validate checkpoint fields against the segment type and block bounds.
 fn valid_checkpoint(
     correct_service: bool,
     numbered: bool,
@@ -1557,6 +1606,7 @@ fn valid_checkpoint(
     correct_service && numbered && (!final_red || !triggered)
 }
 
+// Classify an incoming LTP segment and reject malformed framing before dispatch.
 fn decode_inbound(packet: &[u8], engine: u64, service: u64) -> Option<(u64, Incoming<'_>)> {
     let kind = *packet.first()?;
     let ([id, session], tail) = parse::<2>(packet, kind)?;
@@ -1579,6 +1629,7 @@ fn decode_inbound(packet: &[u8], engine: u64, service: u64) -> Option<(u64, Inco
 }
 
 impl<'a> RedData<'a> {
+    // Parse the input into a protocol message before dispatch.
     fn decode(packet: &'a [u8], kind: u8, service: u64) -> Option<Self> {
         let (start, len, cp, trigger, bytes) = if kind == DATA {
             let ([_, _, client, start, len], bytes) = parse::<5>(packet, kind)?;
@@ -1612,6 +1663,7 @@ impl<'a> RedData<'a> {
     }
 }
 
+// Reserve bounded receive state before admitting a new block.
 fn reserve_block(
     blocks: &mut Vec<Block>,
     capacity: usize,
@@ -1635,10 +1687,12 @@ fn reserve_block(
 }
 
 impl Receipt {
+    // Look up an earlier segment to distinguish replay from new data.
     fn previous_part(&self, serial: u64) -> bool {
         self.second.is_some() && self.serial - 1 == serial
     }
 
+    // Send the acknowledgment for the validated control item.
     fn acknowledge(&mut self, serial: u64) {
         if self.serial == serial {
             self.awaiting &= if self.second.is_some() { !2 } else { !1 };
@@ -1669,6 +1723,7 @@ impl Block {
         Ok(false)
     }
 
+    // Check that the proposed segment fits the receiver's accepted extent.
     fn allows_extent(&self, d: &RedData<'_>) -> bool {
         let end = d.extent.end;
         self.cancellation.is_none()
@@ -1676,6 +1731,7 @@ impl Block {
             && (d.kind != RED || (end >= self.bytes.len() && (self.size == 0 || end == self.size)))
     }
 
+    // Check receive limits before allocating state for another segment.
     fn allows_new_segment(&self, d: &RedData<'_>) -> bool {
         if self.admitted {
             return false;
@@ -1892,6 +1948,7 @@ impl Receiver {
         Ok(fds.iter().any(|fd| fd.revents & libc::POLLIN != 0))
     }
 
+    // Compute how long inactive session state can remain eligible for reuse.
     fn idle_ttl(&self) -> Duration {
         let o = self.options;
         Duration::from_millis(
@@ -1972,6 +2029,7 @@ impl Receiver {
         Ok(false)
     }
 
+    // Read one pending datagram or return control to the timer loop.
     fn next_datagram(&mut self) -> io::Result<Option<(usize, SocketAddr)>> {
         if self.paused.is_some() {
             return Ok(None);
@@ -1983,6 +2041,7 @@ impl Receiver {
         }
     }
 
+    // Dispatch one received packet under the current admission policy.
     fn process_datagram(
         &mut self,
         n: usize,
@@ -2032,6 +2091,7 @@ impl Receiver {
         self.respond(i, receipt, admit)
     }
 
+    // Send the required protocol response on the session's return path.
     fn respond(
         &mut self,
         index: usize,
@@ -2049,6 +2109,7 @@ impl Receiver {
         Ok(false)
     }
 
+    // Handle the control path separately from the data stream.
     fn control(
         &mut self,
         segment: Control,
@@ -2143,12 +2204,14 @@ mod tests {
         check_repeat(Link::Raw, false);
     }
 
+    // [LTP07] Repeat a vectored checkpoint after a missing report.
     #[test]
     #[cfg(feature = "epp")]
     fn missing_report_repeats_the_vectored_checkpoint() {
         check_repeat(Link::Encapsulated, true);
     }
 
+    // Check a repeated segment against stored state before reporting it again.
     fn check_repeat(link: Link, wrapped: bool) {
         let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -2193,6 +2256,7 @@ mod tests {
         assert_eq!(starts, 1);
     }
 
+    // [T207] Reuse a serial sender socket only after completion.
     #[test]
     fn serial_sender_reuses_only_completed_socket() {
         let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -2280,6 +2344,7 @@ mod tests {
         }
     }
 
+    // [LTP02] Reject incomplete coverage on reordered reports.
     #[test]
     fn reordered_reports_do_not_retire_uncovered_bytes() {
         let mut state = Reports::default();
@@ -2308,6 +2373,7 @@ mod tests {
         );
     }
 
+    // [T204] Enforce report gap bounds.
     #[test]
     fn report_gap_bounds() {
         let packet = |fields: &[u64]| {
@@ -2330,6 +2396,7 @@ mod tests {
         }
     }
 
+    // [T196] Preserve retry progress with a bounded readiness budget.
     #[cfg(unix)]
     #[test]
     fn limited_readiness_and_retry() {
@@ -2378,6 +2445,7 @@ mod tests {
         assert_eq!(first, retry);
     }
 
+    // [LTP09] Bound receive processing at admission.
     #[test]
     fn burst_bounds_work_and_stops_at_each_admission() {
         let bind = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
@@ -2631,12 +2699,14 @@ mod tests {
 #[path = "../tests/support/mcdc.rs"]
 mod mcdc;
 
+// [LTP14] Demonstrate independent influence on the extent and checkpoint decisions.
 #[test]
 fn mcdc_receive_decisions() {
     mcdc::observe("valid_extent", valid_extent, &[15]);
     mcdc::observe("valid_checkpoint", valid_checkpoint, &[12, 13, 14]);
 }
 
+// [LTP13] Validate service and segment range and checkpoint fields before session admission.
 #[test]
 fn red_data_boundaries_before_reservation() {
     let valid = |kind, service, offset, len, cp, trigger| {
@@ -2785,6 +2855,7 @@ fn fault_window_loses_one_report() {
     assert_eq!(worker.join().unwrap(), 1);
 }
 
+// [T359] Validate timer retry size and session budgets independently.
 #[test]
 fn independent_session_budget_limits() {
     let good = Options {
@@ -2843,9 +2914,11 @@ fn independent_session_budget_limits() {
 #[cfg(test)]
 mod assurance {
     use super::*;
+    // Create a local socket endpoint for an isolated exchange.
     fn local() -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
     }
+    // Build the peer settings used for the local protocol exchange.
     fn peer() -> UdpSocket {
         let socket = UdpSocket::bind(local()).unwrap();
         socket
@@ -2853,12 +2926,14 @@ mod assurance {
             .unwrap();
         socket
     }
+    // Read incoming data for the current exchange.
     fn receive(socket: &UdpSocket) -> Vec<u8> {
         let mut bytes = vec![0; CONTROL];
         let n = socket.recv(&mut bytes).unwrap();
         bytes.truncate(n);
         bytes
     }
+    // Build a reliable red-data segment for the test.
     fn red<'a>(bytes: &'a [u8]) -> RedData<'a> {
         RedData {
             kind: RED,
@@ -2868,6 +2943,7 @@ mod assurance {
             bytes,
         }
     }
+    // [T370] Reject uncorrelated reports and enforce claim and part limits before merging.
     #[test]
     fn report_scope_and_identity_before_merge() {
         let mut state = Reports::default();
@@ -2924,6 +3000,7 @@ mod assurance {
             .is_none());
         assert_eq!(state.covered, 300);
     }
+    // [T371] Retry only the unacknowledged report half and cancel on exhaustion.
     #[test]
     fn split_report_retries_only_the_outstanding_part() {
         let remote = peer();
@@ -2967,6 +3044,7 @@ mod assurance {
         }
         assert!(b.reports(1, 7, 9).is_err());
     }
+    // [T372] Preserve checkpoint extent and validate repair triggers during replay.
     #[test]
     fn replay_and_repair_keep_the_original_extent() {
         let remote = peer();
@@ -2997,6 +3075,7 @@ mod assurance {
         assert_eq!(b.bytes, b"ab");
         assert_eq!(receive(&remote), header(CR, &[1, 2, 2]));
     }
+    // [T373] Retain admitted sessions after cancellation and reclaim abandoned sessions.
     #[test]
     fn cancellation_expiry_retains_only_admitted_sessions() {
         let remote = peer();
@@ -3039,6 +3118,7 @@ mod assurance {
         rx.maintain().unwrap();
         assert!(rx.blocks[0].cancellation.is_some());
     }
+    // [T374] Defer the service four report until every item is admitted across pause.
     #[test]
     fn service_four_queue_respects_pause_and_ack_boundary() {
         let remote = peer();
@@ -3073,6 +3153,7 @@ mod assurance {
         }
         assert_eq!(receive(&remote), expected);
     }
+    // [T375] Enforce induct identity and filter control types and unsupported TLVs.
     #[test]
     fn control_framing_and_authorized_peer() {
         let remote = peer();
@@ -3108,6 +3189,7 @@ mod assurance {
         assert!(skip_report_claims(&mut &[][..], CLAIMS as u64 + 1).is_none());
         assert!(available(&mut || Availability::Paused, false).is_err());
     }
+    // [T376] Enforce sender limits and acknowledge only a live cancellation.
     #[test]
     fn outduct_bounds_and_peer_cancellation() {
         let remote = peer();
@@ -3147,9 +3229,11 @@ mod assurance {
 #[cfg(test)]
 mod recovery {
     use super::*;
+    // Create a local socket endpoint for an isolated exchange.
     fn local() -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
     }
+    // Prepare both sides of the local exchange.
     fn pair() -> (UdpSocket, SenderIo) {
         let remote = UdpSocket::bind(local()).unwrap();
         remote
@@ -3163,11 +3247,13 @@ mod recovery {
         remote.connect(io.socket.local_addr().unwrap()).unwrap();
         (remote, io)
     }
+    // Read the peer response for this protocol exchange.
     fn recv(sock: &UdpSocket) -> Vec<u8> {
         let mut buf = [0; CONTROL];
         let n = sock.recv(&mut buf).unwrap();
         buf[..n].to_vec()
     }
+    // [T400] Stop cancellation before or after transmission and ignore oversized and unrelated responses.
     #[test]
     fn cancellation_gates_and_unrelated_acknowledgments() {
         let (peer, io) = pair();
@@ -3211,6 +3297,7 @@ mod recovery {
             header(CAS, &[1, 9])
         );
     }
+    // [T401] Limit cancellation to a live session and wait for complete checkpoint coverage.
     #[test]
     fn split_window_and_session_scoped_cancellation() {
         let (peer, io) = pair();
@@ -3241,6 +3328,7 @@ mod recovery {
         w.incoming(&io, &cancel).unwrap();
         assert!(w.sessions[0].complete);
     }
+    // [T402] Preserve selective repair offsets and honor a stop before issuing more data.
     #[test]
     fn serial_repair_offsets_and_shutdown() {
         let (peer, mut io) = pair();
@@ -3277,6 +3365,7 @@ mod recovery {
         );
         assert_eq!(recv(&peer), header(CAR, &[1, 9]));
     }
+    // [T403] Withhold admission until complete and reclaim a cancelled incomplete block on acknowledgment.
     #[test]
     fn incomplete_checkpoint_and_report_exhaustion() {
         let (peer, _io) = pair();
@@ -3318,6 +3407,7 @@ mod recovery {
         rx.control(Control::CancelAck, Some(0), 2, src).unwrap();
         assert!(rx.blocks.is_empty());
     }
+    // [T404] Preserve accepted bytes across conflicting replay and constrain repair triggers and extents.
     #[test]
     fn conflict_and_repair_identity() {
         let (peer, io) = pair();
@@ -3355,6 +3445,7 @@ mod recovery {
         rx.set_available(true);
         assert!(rx.paused.is_none());
     }
+    // [T405] Require managed service values and reject empty or overlong aggregate representations.
     #[test]
     fn service_selection_and_aggregate_boundaries() {
         if let Ok(value) = std::env::var("QUAL_SERVICE") {
@@ -3396,6 +3487,7 @@ mod recovery {
             .transfer_started(b"abc", || Availability::Stop, || panic!())
             .is_err());
     }
+    // [T406] Apply and clear per-thread traffic marking while preserving the control wire.
     #[cfg(unix)]
     #[test]
     fn traffic_marks_are_scoped_to_owner() {
@@ -3414,6 +3506,7 @@ mod recovery {
         .unwrap();
     }
 
+    // [T438] Preserve received data on altered checkpoint bounds and incompatible final block length.
     #[test]
     fn rejects_changed_checkpoint_extent_and_block_size() {
         let (peer, io) = pair();
@@ -3446,6 +3539,7 @@ mod recovery {
         early.kind = DATA;
         assert!(partial.allows_extent(&early));
     }
+    // [T439] Do not acknowledge or complete a pending window on a claim with a gap.
     #[test]
     fn incomplete_window_claim_cannot_retire_session() {
         let (peer, io) = pair();
@@ -3459,6 +3553,7 @@ mod recovery {
             io::ErrorKind::WouldBlock
         );
     }
+    // [T440] Draw only a nonzero initial serial in a one-bit field.
     #[test]
     fn nonzero_serial_smallest_field() {
         // Mask off all but one bit so zero must be redrawn before use.
@@ -3466,6 +3561,7 @@ mod recovery {
             assert_eq!(initial(1).unwrap(), 1);
         }
     }
+    // [T441] Propagate connected socket refusal while waiting for report and cancellation.
     #[cfg(target_os = "linux")]
     #[test]
     fn sender_propagates_refusal_during_report_and_cancel() {
@@ -3499,6 +3595,7 @@ mod libc {
     pub(super) use ::libc::{
         c_int, pollfd, socklen_t, IPPROTO_IP, IP_TOS, POLLERR, POLLHUP, POLLIN, POLLNVAL,
     };
+    // Select a controlled I/O failure for the receiver tests.
     #[derive(Clone, Copy)]
     pub(super) enum Fault {
         Error(c_int),
@@ -3506,6 +3603,7 @@ mod libc {
         Mark,
     }
     thread_local! {pub(super) static NEXT:std::cell::Cell<Option<Fault>>=const { std::cell::Cell::new(None) };}
+    // Check the active contact for new data or control events.
     pub(super) unsafe fn poll(fds: *mut pollfd, count: ::libc::nfds_t, ms: c_int) -> c_int {
         match NEXT.take() {
             Some(Fault::Error(errno)) => {
@@ -3528,6 +3626,7 @@ mod libc {
             None => unsafe { ::libc::poll(fds, count, ms) },
         }
     }
+    // Apply a socket option to the supplied native descriptor.
     pub(super) unsafe fn setsockopt(
         fd: c_int,
         level: c_int,
@@ -3547,12 +3646,15 @@ mod libc {
 #[cfg(all(test, target_os = "linux"))]
 mod qualification {
     use super::*;
+    // Create a local socket endpoint for an isolated exchange.
     fn local() -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
     }
+    // Configure the receiving engine for the local exchange.
     fn receiver() -> Receiver {
         Receiver::bind(local(), Ipv4Addr::LOCALHOST, 1).unwrap()
     }
+    // [T417] Preserve sessions on interrupted and failed waits and resume polling both inducts.
     #[test]
     fn poll_faults_recover_without_session_loss() {
         use super::libc::{Fault, NEXT, POLLERR, POLLHUP, POLLNVAL};
@@ -3587,6 +3689,7 @@ mod qualification {
         assert_eq!(rx.blocks[0].session, 7);
         assert!(!rx.blocks[0].admitted);
     }
+    // [T418] Surface a loopback UDP refusal before accepting a new datagram from the rebound peer.
     #[test]
     fn connected_udp_refusal_then_rebind() {
         let mut rx = receiver();
@@ -3608,6 +3711,7 @@ mod qualification {
         assert!(rx.wait_readable(Duration::from_secs(2)).unwrap());
         assert_eq!(rx.next_datagram().unwrap(), Some((5, dest)));
     }
+    // [T419] Keep admitted state across a peer cancel and reclaim incomplete sessions.
     #[test]
     fn admitted_session_and_peer_cancel() {
         let remote = UdpSocket::bind(local()).unwrap();
@@ -3623,6 +3727,7 @@ mod qualification {
         assert_eq!(rx.blocks.len(), 1);
         assert_eq!(rx.blocks[0].session, 7);
     }
+    // [T420] Preserve report scope and data extent while checking trailer length.
     #[test]
     fn trailers_leave_only_the_declared_report_claims() {
         for (kind, fields, bytes) in [
@@ -3641,6 +3746,7 @@ mod qualification {
         let empty = Block::new(local().into(), 1);
         assert!(empty.reports(1, 2, 3).is_ok());
     }
+    // [T421] Admit service four encoded window entries within the negotiated segment size.
     #[test]
     fn service_four_encoded_window_fits() {
         let peer = UdpSocket::bind(local()).unwrap();
@@ -3661,6 +3767,7 @@ mod qualification {
             .unwrap();
         assert_eq!(handle.join().unwrap(), 0);
     }
+    // [T422] Acknowledge the reported scope and cancel on checkpoint overflow or exhausted retry budget.
     #[test]
     fn serial_retry_budget_and_checkpoint_ceiling() {
         for (ceiling, cancel) in [(false, false), (false, true), (true, true)] {
@@ -3721,6 +3828,7 @@ mod qualification {
     }
 
 
+    // [T461] Distinguish transient timeout from connected UDP refusal on a resolved cancellation interval.
     #[test]
     fn cancellation_receives_timeout_and_hard_error() {
         // Default checkpoint_ms is zero until resolution. With a zero wait the

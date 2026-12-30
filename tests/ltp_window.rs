@@ -9,10 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Create a local socket endpoint for an isolated exchange.
 fn local() -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
 }
 
+// [LTP08] Validate the entire send window before transmission.
 #[test]
 fn validates_entire_window_before_sending() {
     let sock = std::net::UdpSocket::bind(local()).unwrap();
@@ -38,6 +40,7 @@ fn validates_entire_window_before_sending() {
     );
 }
 
+// [T293] Reuse sessions after a full window.
 #[test]
 fn full_window_then_reuse() {
     let mut rx = Receiver::bind(local(), Ipv4Addr::LOCALHOST, 10).unwrap();

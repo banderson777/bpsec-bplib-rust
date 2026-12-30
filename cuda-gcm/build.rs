@@ -1,6 +1,7 @@
 // Build the CUDA source directly. No nvcc, toolkit headers or runtime compiler.
 use std::{env, path::PathBuf, process::Command};
 
+// Run the platform build steps for the device backend and report failure to the caller.
 fn main() {
     println!("cargo:rerun-if-changed=src/gctr.cu");
     println!("cargo:rerun-if-env-changed=CUDA_CLANG");

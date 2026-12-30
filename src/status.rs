@@ -243,6 +243,7 @@ mod tests {
     }
 }
 
+// [T362] Require routable administrative and subject addresses.
 #[test]
 fn administrative_report_requires_routable_subject() {
     let emit = |reporter, source, report_to, creation| {

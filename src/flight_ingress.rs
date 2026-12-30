@@ -90,6 +90,7 @@ mod tests {
 ))]
 mod flight_checks {
     use super::*;
+    // [T483] Reject expired or oversized application input before queuing.
     #[test]
     fn no_queue_entry_for_oversize_or_expired_adu() {
         use crate::bundle::Ipn;

@@ -168,6 +168,7 @@ fn read_extensions(stream: &mut impl Read, transfer: bool) -> io::Result<Extensi
     Ok(result)
 }
 
+// Acknowledge the peer's session termination before closing the contact.
 fn ack_termination(stream: &mut (impl Read + Write)) -> io::Result<()> {
     let mut term = [0; 2];
     stream.read_exact(&mut term)?;
@@ -334,6 +335,7 @@ impl DuplexInbox {
     /// Send segmented data and commit completed inbound transfers before their
     /// final ACK. The callback consumes the data, so no second delivery is queued.
     #[allow(clippy::too_many_arguments)] // Preserve the public TCPCL API.
+    // Interleave outbound segments with inbound transfers and commit before acknowledging them.
     pub fn send_with_commit(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -390,6 +392,7 @@ impl DuplexInbox {
 
     /// Commit concurrent inbound bundles before acknowledging them during a reply.
     #[allow(clippy::too_many_arguments)] // Preserve the public TCPCL API.
+    // Use the commit callback before reporting successful transfer.
     pub fn send_reply_with_commit(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -416,6 +419,7 @@ impl DuplexInbox {
     }
 }
 
+// Verify the transfer identifier and cumulative acknowledged length.
 fn check_segment_ack(
     stream: &mut impl Read,
     prefix: [u8; 2],
@@ -456,6 +460,7 @@ fn check_segment_ack(
 }
 /// Writes segment headers and checks acknowledgements in transfer order.
 #[allow(clippy::type_complexity)] // One optional duplex callback and its session state.
+// Write a transfer in segments within the negotiated limits.
 fn send_segments(
     stream: &mut (impl Read + Write),
     transfer_id: u64,
@@ -583,6 +588,7 @@ struct InboundTransfer {
 }
 
 impl InboundTransfer {
+    // Read the transfer identifier for response correlation.
     fn read_transfer_id(
         &mut self,
         stream: &mut (impl Read + Write),
@@ -619,6 +625,7 @@ impl InboundTransfer {
         }
         Ok(id)
     }
+    // Check the receive allocation bound before growing the transfer buffer.
     fn reserve_segment(
         &mut self,
         stream: &mut impl Write,
@@ -738,6 +745,7 @@ impl InboundTransfer {
     }
 }
 
+// Check start and continuation flags against the current reassembly state.
 fn segment_order(
     data: bool,
     reserved_clear: bool,
@@ -748,6 +756,7 @@ fn segment_order(
     data && reserved_clear && start_matches && (!single || complete)
 }
 
+// [TCP16] Enforce transfer segment order and single-segment constraints.
 #[test]
 fn mcdc_tcpcl_policy() {
     crate::decision::observe(
@@ -759,6 +768,7 @@ fn mcdc_tcpcl_policy() {
     );
 }
 
+// [T358] Independently enforce negotiated session and transmission limits.
 #[test]
 fn negotiation_and_segmentation_boundaries() {
     use std::io::Cursor;
@@ -795,23 +805,29 @@ fn negotiation_and_segmentation_boundaries() {
 ))]
 mod flight_checks {
     use super::*;
+    // Simulate both directions of a session for framing tests.
     struct Duplex(io::Cursor<Vec<u8>>, Vec<u8>);
     impl Read for Duplex {
+        // Read available bytes into the caller's buffer and report progress.
         fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
             self.0.read(b)
         }
     }
     impl Write for Duplex {
+        // Write the supplied bytes to the active stream and report the number consumed.
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
             self.1.write(b)
         }
+        // Flush pending output and propagate the underlying I/O result.
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
+    // Publish a staged file at its final name.
     fn link(data: Vec<u8>) -> Duplex {
         Duplex(io::Cursor::new(data), Vec::new())
     }
+    // Provide transfer limits for the simulated session.
     fn limits() -> SessionInit {
         SessionInit {
             keepalive_seconds: 0,
@@ -820,6 +836,7 @@ mod flight_checks {
             node_id: "ipn:10.0".into(),
         }
     }
+    // Process one segment within its transfer boundaries.
     fn segment(flags: u8, id: u64, declared: Option<u64>, bytes: &[u8]) -> Vec<u8> {
         let mut data = vec![1, flags];
         data.extend(id.to_be_bytes());
@@ -835,6 +852,7 @@ mod flight_checks {
         data.extend(bytes);
         data
     }
+    // [T501] Check negotiated limits and TCPCL control replies.
     #[test]
     fn negotiation_and_control_replies() {
         let mut invalid = CONTACT;
@@ -879,6 +897,7 @@ mod flight_checks {
             );
         }
     }
+    // [T499] Enforce declared TCPCL extension boundaries.
     #[test]
     fn declared_extension_boundaries() {
         for mut list in [
@@ -903,6 +922,7 @@ mod flight_checks {
         }
         assert!(read_extensions(&mut &[0, 0, 0, 5, 0, 0, 1, 0, 8][..], true).is_err());
     }
+    // [T502] Require completed reassembly before transfer commitment.
     #[test]
     fn transfer_reassembly_commit_barrier() {
         let local = limits();
@@ -945,6 +965,7 @@ mod flight_checks {
             (1, b"ab".to_vec())
         );
     }
+    // [T500] Bound duplex buffering and check ordered recovery.
     #[test]
     fn duplex_limit_and_ordered_recovery() {
         let local = limits();

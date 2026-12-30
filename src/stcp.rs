@@ -108,6 +108,7 @@ mod tests {
     /// Exercise progress across header and payload boundaries when the writer accepts short slices.
     #[test]
     fn handles_short_writes_across_frame_boundaries() {
+        // Simulate partial writes to test stream framing.
         struct ShortWriter(Vec<u8>);
 
         impl Write for ShortWriter {
@@ -193,20 +194,24 @@ fn ion_stcp_keepalives_are_bounded_and_opt_in() {
 ))]
 mod flight_checks {
     use super::*;
+    // [T498] Retry interrupted STCP framing and reject empty writes.
     #[test]
     fn reject_empty_and_resume_interrupted_header() {
+        // Receive framed data from the test stream.
         #[derive(Default)]
         struct Sink {
             interrupt: bool,
             bytes: Vec<u8>,
         }
         impl Write for Sink {
+            // Write the supplied bytes to the active stream and report the number consumed.
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
                 if std::mem::take(&mut self.interrupt) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 self.bytes.write(buf)
             }
+            // Flush pending output and propagate the underlying I/O result.
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }

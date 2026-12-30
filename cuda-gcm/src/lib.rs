@@ -26,12 +26,14 @@ const PARAM_BYTES: usize = KEY_BYTES + MAX_TARGETS * DESC_BYTES;
 pub const STREAM_MIN: usize = 1024 * 1024;
 const TILE: u32 = 16 * 128;
 
+// Describe an output region for one device operation.
 pub struct Target<'a> {
     pub iv: [u8; 12],
     pub aad: &'a [u8],
     pub data: &'a [u8],
 }
 
+// Own the accelerator resources shared by a batch of requests.
 pub struct Engine {
     targets: u64,
     lanes: Vec<Lane>,
@@ -47,6 +49,7 @@ impl Engine {
         Self::with_streams(ordinal, 1)
     }
 
+    // Allocate an engine with the caller's selected stream count.
     pub fn with_streams(ordinal: usize, streams: usize) -> Result<Self> {
         if !(1..=2).contains(&streams) {
             return Err("expected one or two CUDA streams");
@@ -58,6 +61,7 @@ impl Engine {
         Self::initialize(ordinal, streams).map_err(|_| "CUDA GCM initialization failed")
     }
 
+    // Set up the device state before submitting the first job.
     fn initialize(ordinal: usize, streams: usize) -> std::result::Result<Self, DriverError> {
         let context = CudaContext::new(ordinal)?;
         // SAFETY: this cudarc wrapper is private to Engine. Each device
@@ -83,14 +87,17 @@ impl Engine {
         })
     }
 
+    // Determine the launches required for this batch.
     pub fn launches(&self) -> u64 {
         self.launches
     }
 
+    // Divide work into ranges that fit the available device lanes.
     pub fn splits(&self) -> u64 {
         self.splits
     }
 
+    // Associate each batch result with its destination.
     pub fn targets(&self) -> u64 {
         self.targets
     }
@@ -114,6 +121,7 @@ impl Engine {
             .collect())
     }
 
+    // Authenticate the input records and return plaintext only on successful verification.
     pub fn open_batch(
         &mut self,
         key: &[u8; 32],
@@ -134,6 +142,7 @@ impl Engine {
         self.transform(key, targets, total)
     }
 
+    // Check the batch shape and bounds before submitting work.
     fn validate(&self, targets: &[Target<'_>]) -> Result<usize> {
         if self.failed {
             return Err("CUDA GCM engine unavailable");
@@ -155,6 +164,7 @@ impl Engine {
         Ok(total)
     }
 
+    // Process the requested inputs with the chosen device operation.
     fn transform(
         &mut self,
         key: &[u8; 32],
@@ -233,6 +243,7 @@ fn split_at_block(targets: &[Target<'_>], total: usize) -> usize {
     unreachable!("validated nonempty batch")
 }
 
+// Keep a stream and its staging buffers together while work is outstanding.
 struct Lane {
     done: cudarc::driver::CudaEvent,
     stream: Arc<CudaStream>,
@@ -243,6 +254,7 @@ struct Lane {
 }
 
 impl Lane {
+    // Initialize device resources for the selected workload.
     fn new(context: &Arc<CudaContext>) -> std::result::Result<Self, DriverError> {
         let stream = context.new_stream()?;
         let (host, buffer) = allocate(&stream, PARAM_BYTES + 8192)?;
@@ -258,6 +270,7 @@ impl Lane {
         })
     }
 
+    // Lay out inputs in the staging buffer for a device submission.
     fn pack<'a>(
         &'a mut self,
         schedule: &[u8; KEY_BYTES],
@@ -326,6 +339,7 @@ struct Work<'a> {
 }
 
 impl Work<'_> {
+    // Record the current timing sample for later comparison.
     #[cfg(test)]
     fn stamp(&self, i: usize) -> std::result::Result<(), DriverError> {
         if let Some(event) = self.events.get(i) {
@@ -334,11 +348,13 @@ impl Work<'_> {
         Ok(())
     }
 
+    // Obtain the bytes needed by the current operation.
     fn data(&self) -> &[u8] {
         debug_assert!(!self.pending);
         &self.bytes[PARAM_BYTES..]
     }
 
+    // Start the configured operation after initialization.
     fn start(&mut self, kernel: &CudaFunction) -> std::result::Result<(), DriverError> {
         self.pending = true;
         #[cfg(test)]
@@ -369,6 +385,7 @@ impl Work<'_> {
         Ok(())
     }
 
+    // Transfer completed output from device storage.
     fn download(&mut self) -> std::result::Result<(), DriverError> {
         #[cfg(test)]
         self.stamp(3)?;
@@ -381,6 +398,7 @@ impl Work<'_> {
         Ok(())
     }
 
+    // Clear sensitive workspace contents before reuse or release.
     fn wipe(&mut self) -> std::result::Result<(), DriverError> {
         // A wipe can be queued even on a lane skipped after a submit error.
         self.pending = true;
@@ -388,6 +406,7 @@ impl Work<'_> {
             .memset_zeros(&mut self.buffer.slice_mut(..self.bytes.len()))
     }
 
+    // Wait for submitted work before consuming its results.
     fn join(&mut self) -> std::result::Result<(), DriverError> {
         wait_for_completion(self.done)?;
         self.pending = false;
@@ -407,6 +426,7 @@ fn wait_for_completion(event: &cudarc::driver::CudaEvent) -> std::result::Result
     event.synchronize()
 }
 
+// Wait for the outstanding device operation before reusing its buffers.
 fn wait_until_ready<E>(
     mut query: impl FnMut() -> std::result::Result<bool, E>,
     mut sleep: impl FnMut(u64),
@@ -427,6 +447,7 @@ fn wait_until_ready<E>(
 }
 
 impl Drop for Work<'_> {
+    // Release owned resources when the value leaves scope.
     fn drop(&mut self) {
         if self.pending {
             let _ = self.wipe();
@@ -504,6 +525,7 @@ fn authenticate(key: &[u8; 32], iv: &[u8; 12], aad: &[u8], ct: &[u8]) -> [u8; 16
     tag
 }
 
+// Separate packed device output into the original request boundaries.
 fn split_outputs(targets: &[Target<'_>], work: &[Work<'_>], cut: usize) -> Vec<Vec<u8>> {
     let mut pos = 0;
     let mut outputs = Vec::with_capacity(targets.len());
@@ -526,6 +548,7 @@ fn split_outputs(targets: &[Target<'_>], work: &[Work<'_>], cut: usize) -> Vec<V
 mod tests {
     use super::*;
 
+    // Require sleeping waits for slow events and propagation of completion errors.
     #[test]
     fn completion_keeps_sleeping_through_slow_events_and_propagates_errors() {
         for outcome in [Ok(true), Err("driver error")] {
@@ -541,6 +564,7 @@ mod tests {
         wait_until_ready(|| Ok::<_, ()>(true), |_| panic!("already complete")).unwrap();
     }
 
+    // Compare the expanded schedule with the AES-256 example.
     #[test]
     fn expanded_schedule_matches_aes256_example() {
         let mut schedule = [0; KEY_BYTES];
@@ -561,6 +585,7 @@ mod tests {
         );
     }
 
+    // Check that no stale data survives cleanup.
     fn assert_clean(engine: &Engine) {
         for engine in &engine.lanes {
             assert!(engine.host.as_slice().unwrap().iter().all(|&v| v == 0));
@@ -570,6 +595,7 @@ mod tests {
         }
     }
 
+    // Submit a short batch after a full batch and verify both workspaces are cleared.
     #[test]
     #[ignore = "requires a trusted CUDA device"]
     fn max_batch_then_short_reuse_clears_both_workspaces() {
@@ -622,6 +648,7 @@ mod tests {
         assert_clean(&engine);
     }
 
+    // Compare split targets with a single stream and check staging buffers after cleanup.
     #[test]
     #[ignore = "requires a trusted CUDA device"]
     fn split_targets_match_single_stream_and_clear_staging() {

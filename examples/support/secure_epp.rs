@@ -121,7 +121,7 @@ impl Plan {
     /// endpoint the relay ID identifies the adjacent custodian. At a
     /// relay it identifies this node. The next custodian may be another relay.
     fn read() -> io::Result<Self> {
-        let (source, dest) = lunar_pair()?.endpoints();
+        let (source, dest) = endpoint_pair()?.endpoints();
         let origin = Ipn(source.0, 0);
         let end = Ipn(dest.0, 0);
         let read_neighbors = || {
@@ -157,16 +157,11 @@ impl Plan {
             Ok("destination") => (Role::Destination, end, Some(relay.unwrap_or(origin)), None),
             _ => return Err(invalid()),
         };
-        if let Some(flow) = env::var_os("RUST_BPNODE_ROVER_FLOW") {
-            // All three rover workers use ipn:20.0. Only suit traffic has an
-            // intermediate custodian. Never let a contact override redirect it.
-            let via = (flow == "suit").then_some(Ipn(20, 0));
-            if relay != via
-                || (role == Role::Relay && (upstream != Some(origin) || downstream != Some(end)))
-            {
-                return Err(invalid());
-            }
-        }
+        profile_compat::validate_route(
+            relay,
+            role == Role::Relay,
+            upstream == Some(origin) && downstream == Some(end),
+        )?;
         if (previous.is_some() || next.is_some()) && role != Role::Relay {
             return Err(invalid());
         }
@@ -209,15 +204,7 @@ pub(super) fn route_matches(local: u64, destination: u64) -> bool {
 /// parameters. No plaintext fallback is permitted for incomplete profiles.
 pub(super) fn validate() -> io::Result<()> {
     let p = Plan::read()?;
-    if let Some(flow) = env::var_os("RUST_BPNODE_ROVER_FLOW") {
-        eprintln!(
-            "ROVER flow={} local={} source={} destination={}",
-            flow.to_string_lossy(),
-            p.local.0,
-            p.source.0,
-            p.dest.0
-        );
-    }
+    profile_compat::log_selection(p.local.0, p.source.0, p.dest.0);
     let validate_transport = || {
         source_limits(p.role)?;
         let local = address("RUST_BPNODE_LISTEN")?;
@@ -551,7 +538,7 @@ fn admit_group(bundles: &mut [Bundle<'_>]) -> io::Result<u64> {
     }
     // The caller owns input slices. Only one encoded frame lives at a time.
     let _lease = Budget::node()?.reserve(3 * (largest + 256))?;
-    let pair = lunar_pair()?;
+    let pair = endpoint_pair()?;
     let insert = |store: &Store| {
         store.accept_sequenced_group(bundles.len(), |i, sequence| {
             let b = &mut bundles[i];
@@ -602,6 +589,7 @@ pub(super) struct RelayRelease {
     changed: std::sync::Condvar,
 }
 
+// Track custody releases awaiting authenticated processing.
 #[derive(Default)]
 enum ReleaseState {
     #[default]
@@ -794,6 +782,7 @@ fn offer(
 /// completion or when a verified signal arrives, whichever comes first.
 /// A crash loses this volatile list, never the durable retry or ciphertext.
 type Dispatch = ([u8; 16], [u8; 32], u64);
+// Record outstanding transmissions so later responses can be correlated.
 #[derive(Default)]
 pub(super) struct Dispatches(Mutex<Vec<Dispatch>>);
 
@@ -808,6 +797,7 @@ impl Dispatches {
 }
 
 type Completion = mpsc::Receiver<io::Result<()>>;
+// Keep per-session state until the contact completes or fails.
 struct Session {
     image: Vec<u8>,
     dispatch: Dispatch,
@@ -850,6 +840,7 @@ fn session_pool(
     Ok(slots)
 }
 
+// Resolve the maximum concurrent outbound session count.
 fn tx_width(value: Option<&std::ffi::OsStr>) -> io::Result<usize> {
     let Some(value) = value else { return Ok(1) };
     value
@@ -873,6 +864,7 @@ fn tx_rate(value: Option<&std::ffi::OsStr>, width: usize) -> io::Result<Option<u
     Ok(Some(bps))
 }
 
+// Estimate the time required to send the bytes at the configured link rate.
 fn serialization_time(bytes: usize, bps: u64) -> Duration {
     // Images are bounded by MAX_BUNDLE. Round up to avoid rate overshoot.
     Duration::from_nanos((bytes as u64 * 8_000_000_000).div_ceil(bps))
@@ -887,6 +879,7 @@ struct LaunchPacer<'a> {
 }
 
 impl LaunchPacer<'_> {
+    // Wait until the scheduled work can proceed.
     fn wait(&mut self, delay: Duration, remaining: Duration) -> bool {
         if delay >= remaining {
             return false;
@@ -899,6 +892,7 @@ impl LaunchPacer<'_> {
     }
 }
 
+// Group source records for bounded pipelined admission.
 struct SourceBurst<'a> {
     store: &'a Store,
     plan: &'a Plan,
@@ -1308,7 +1302,7 @@ fn accept(
                 .ok_or_else(invalid)
         }
         (Role::Destination, Some(k)) => {
-            let opened = bpsec::unprotect_for_pair_delivery(k, wire, lunar_pair()?)
+            let opened = bpsec::unprotect_for_pair_delivery(k, wire, endpoint_pair()?)
                 .map_err(io::Error::other)?;
             let mut reply = None;
             destination_write(|| {
@@ -1463,6 +1457,7 @@ struct ReplyPolicy {
 
 #[cfg(feature = "ltp")]
 impl ReplyPolicy {
+    // Read available bytes into the caller's buffer and report progress.
     fn read(role: Role) -> io::Result<Self> {
         let limit = env::var_os("RUST_BPNODE_LTP_REPLY_BATCH");
         let wait = env::var_os("RUST_BPNODE_LTP_REPLY_WAIT_MS");
@@ -2271,18 +2266,22 @@ fn saturated_reply_queue_returns_backpressure() {
 #[path = "secure_epp_tests.rs"]
 mod tests;
 
+// Submit source records in groups subject to the session limit.
 fn grouped_source(burst: bool, source: bool, retry_ok: bool, pipelined: bool) -> bool {
     burst && source && retry_ok && pipelined
 }
 
+// Revisit relay work that could not complete on the previous attempt.
 fn retry_relay(burst: bool, relay: bool, empty: bool) -> bool {
     burst && relay && empty
 }
 
+// Decide whether queued work requires another poll without sleeping.
 fn immediate_poll(automatic: bool, failed: bool, open: bool) -> bool {
     automatic && !failed && open
 }
 
+// [EPP05] Bound source grouping and relay polling and retry policy.
 #[test]
 fn mcdc_secure_epp_policy() {
     crate::decision::observe(

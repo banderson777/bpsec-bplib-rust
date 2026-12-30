@@ -128,6 +128,7 @@ fn five_nodes_resume_after_relay_process_restart() {
         process::{Child, Command, Stdio},
         time::Instant,
     };
+    // Hold the state of one simulated custody participant.
     struct Node(Child);
     impl Drop for Node {
         /// Reap the fixture processes even when a test assertion fails.
@@ -1251,6 +1252,7 @@ fn ready_window_refills_before_tail_ack_and_replays_after_mismatch() {
     assert!(store.oldest().unwrap().is_none());
 }
 
+// [T287] Hand off a full four MiB window before accepting the next connection.
 #[cfg(feature = "stcp")]
 #[test]
 fn ready_window_hands_off_at_four_mib_before_the_next_connection() {

@@ -5,6 +5,7 @@ use super::*;
 use std::{net::SocketAddr, sync::Arc};
 const OUTBOX: &str = "rust-bpnode.db";
 
+// Hold resolved transmission options for worker startup.
 struct Plan {
     peer: SocketAddr,
     pacing: Duration,
@@ -27,6 +28,7 @@ struct Plan {
     delay: Duration,
 }
 
+// Select the initial scheduling interval for this contact.
 fn initial_pacing() -> Option<Duration> {
     if let Err(error) = Budget::node() {
         eprintln!("BPNode: {error}");
@@ -35,7 +37,7 @@ fn initial_pacing() -> Option<Duration> {
     if legacy_ccs().is_err()
         || tcpcl_timeout().is_err()
         || custody_retry_ms().is_err()
-        || lunar_pair().is_err()
+        || endpoint_pair().is_err()
     {
         return None;
     }
@@ -47,6 +49,7 @@ fn initial_pacing() -> Option<Duration> {
     Some(pacing)
 }
 
+// Read the peer address selected for this route.
 fn configured_peer(table: Option<&native_routes::Routes>) -> Result<Option<SocketAddr>, ()> {
     if let Some(t) = table {
         return Ok(Some(t.contacts[0].address));
@@ -58,6 +61,7 @@ fn configured_peer(table: Option<&native_routes::Routes>) -> Result<Option<Socke
     }
 }
 
+// Check that the requested transport supports the selected mode.
 fn transport_ok(peer: SocketAddr, epp: bool, engine: Option<u64>, tcp: bool) -> bool {
     if engine.is_some() || epp {
         return packet_allowed(tcp, engine)
@@ -68,6 +72,7 @@ fn transport_ok(peer: SocketAddr, epp: bool, engine: Option<u64>, tcp: bool) -> 
     transport_compiled(tcp)
 }
 
+// Verify that custody replies can reach the upstream custodian.
 fn return_path(
     peer: SocketAddr,
     alternate: Option<&AlternatePeer>,
@@ -86,6 +91,7 @@ fn return_path(
     true
 }
 
+// Read the retry interval and reject invalid enabled settings.
 #[cfg(feature = "tcpcl")]
 fn redial(enabled: bool) -> Option<Duration> {
     if !enabled {
@@ -100,6 +106,7 @@ fn redial(enabled: bool) -> Option<Duration> {
     (ms != 0).then_some(Duration::from_millis(ms.into()))
 }
 
+// Resolve the local protection key and reject combinations incompatible with transit.
 fn endpoint_key(tcp: bool) -> Option<Option<Arc<bpsec_crypto::KeyHandle>>> {
     let key = tcpcl_bcb_key("RUST_BPNODE_TCPCL_BCB_KEY_FILE", tcp).ok()?;
     if has_transit_routes().ok()? && (key.is_some() || !tcp) {
@@ -109,6 +116,7 @@ fn endpoint_key(tcp: bool) -> Option<Option<Arc<bpsec_crypto::KeyHandle>>> {
 }
 
 impl Plan {
+    // Read the local configuration or stored material before starting the operation.
     fn load(
         peer: SocketAddr,
         pacing: Duration,
@@ -151,6 +159,7 @@ impl Plan {
         })
     }
 
+    // Apply the resolved worker configuration before accepting traffic.
     fn install(self) -> bool {
         let mut worker = EGRESS.lock().unwrap_or_else(|error| error.into_inner());
         if worker.is_some() {
@@ -164,6 +173,7 @@ impl Plan {
         true
     }
 
+    // Start the configured operation after initialization.
     fn start(self, workers: &mut Workers) -> bool {
         let Self {
             peer,
@@ -238,6 +248,7 @@ impl Plan {
     }
 }
 
+// Keep maintenance state between forwarding iterations.
 struct RouteMaintenance {
     path: Option<std::path::PathBuf>,
     last: String,
@@ -247,6 +258,7 @@ struct RouteMaintenance {
 }
 
 impl RouteMaintenance {
+    // Initialize maintenance tracking for the outbound route.
     fn new() -> Self {
         Self {
             path: std::env::var_os("RUST_BPNODE_ROUTING_TABLE").map(std::path::PathBuf::from),
@@ -257,6 +269,7 @@ impl RouteMaintenance {
         }
     }
 
+    // Refresh route state before the next scheduling pass.
     fn update(&mut self, output: &Store, report_node: Option<u64>) -> std::io::Result<bool> {
         let Some(path) = &self.path else {
             return Ok(false);
@@ -284,6 +297,7 @@ impl RouteMaintenance {
     }
 }
 
+// Wait for redial eligibility or shutdown before returning a lane to dispatch.
 #[cfg(feature = "tcpcl")]
 fn resume_lane(
     stop: &mpsc::Receiver<()>,
@@ -325,6 +339,7 @@ fn handoff_delay(
     target.saturating_sub(started.elapsed())
 }
 
+// Compute the next wake-up from queue eligibility, redial and idle bounds.
 #[cfg(feature = "tcpcl")]
 fn static_delay(
     queue: &Store,
@@ -342,6 +357,7 @@ fn static_delay(
     })
 }
 
+// Start a single inbox-to-outbox owner for committed relay work.
 fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u64>) -> bool {
     let outbox = std::path::Path::new(OUTBOX);
     // A single handoff owner copies committed inbox work to the outbox.
@@ -418,6 +434,7 @@ fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u6
         .is_ok()
 }
 
+// Start a packet sender with the configured transport, peer and pacing.
 #[cfg(any(feature = "ltp", feature = "epp"))]
 fn start_packet(
     workers: &mut Workers,
@@ -442,6 +459,7 @@ fn start_packet(
     native_packet::sender(workers, store, peer, ltp_engine, epp, report_node, pacing).is_ok()
 }
 
+// Store stream addressing and limits for one egress worker.
 #[cfg(feature = "tcpcl")]
 struct TcpPlan {
     local: String,
@@ -458,6 +476,7 @@ struct TcpPlan {
 }
 #[cfg(feature = "tcpcl")]
 impl TcpPlan {
+    // Start the configured operation after initialization.
     fn start(self, workers: &mut Workers, store: Store) -> bool {
         let Self {
             local,
@@ -616,6 +635,7 @@ impl TcpPlan {
     }
 }
 
+// Run the stream sender while the worker owns its queue and contact.
 #[cfg(feature = "stcp")]
 fn start_stream(
     workers: &mut Workers,
@@ -663,6 +683,7 @@ fn start_stream(
         .is_ok()
 }
 
+// Start the configured operation after initialization.
 pub(super) fn start() -> bool {
     let Some(pacing) = initial_pacing() else {
         return false;
@@ -696,6 +717,7 @@ mod flight_checks {
     use super::*;
     use crate::assurance::cases;
     use std::fs;
+    // [T505] Reject conflicting outbound transport settings.
     #[test]
     fn reject_ambiguous_outbound_profiles() {
         cases("egress::flight_checks::reject_ambiguous_outbound_profiles",&[
@@ -735,6 +757,7 @@ _=>assert!(!start()),
 }
 });
     }
+    // [T504] Check redial behavior and expiry across queue pages.
     #[test]
     fn redial_and_paged_expiry() {
         cases(
@@ -766,6 +789,7 @@ _=>assert!(!start()),
             },
         );
     }
+    // [T506] Retire expired data and send surviving STCP data after contact opens.
     #[test]
     fn stcp_egress_reopens_after_expiration() {
         use std::{net::TcpListener, path::Path};
@@ -841,6 +865,7 @@ _=>assert!(!start()),
 mod dispatch_checks {
     use super::*;
     use crate::assurance::cases;
+    // [T555] Retain undispatched data through graph and static worker teardown after a broken contact.
     #[test]
     fn preserve_work_over_graph_shutdown() {
         cases(
@@ -927,6 +952,7 @@ mod dispatch_checks {
             },
         );
     }
+    // [T556] Keep the STCP sender idle on a closed contact without losing the waiting record.
     #[test]
     fn closed_stcp_queue_survives_an_unavailable_peer() {
         cases(
@@ -981,6 +1007,7 @@ mod dispatch_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T570] Bound the handoff scan and preserve queued records on invalid worker configuration or storage failure.
     #[test]
     fn handoff_scans_multiple_pages_and_stops_on_storage_failure() {
         crate::assurance::cases(
@@ -1038,6 +1065,7 @@ mod recovery_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T592] Recover from exhausted frame credits and confirm the original transfer identity at handoff and STCP acknowledgment.
     #[test]
     fn capacity_release_resumes_the_same_frame() {
         crate::assurance::cases(
@@ -1136,6 +1164,7 @@ mod resilience_checks {
             },
         );
     }
+    // [T593] Deliver the graph-selected wire image over negotiated TCPCL and retire the acknowledged record.
     #[test]
     fn rolling_graph_delivers_and_releases_the_admitted_frame() {
         use bpsec_bplib_rust::{
@@ -1214,6 +1243,7 @@ mod resilience_checks {
             },
         );
     }
+    // [T594] Join a paced LTP handoff owner and reopen the empty queue.
     #[test]
     fn explicitly_paced_ltp_relay_stops_cleanly() {
         use std::{fs, process::Command};

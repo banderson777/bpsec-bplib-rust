@@ -297,6 +297,7 @@ impl Policy {
     }
 }
 
+// Check queue thresholds before enabling pause and resume.
 fn valid_limits(complete: bool, storage_ok: bool, ingress_ok: bool) -> bool {
     complete && storage_ok && ingress_ok
 }
@@ -423,6 +424,7 @@ mod tests {
     }
 }
 
+// [MEM06] Reject incomplete or over-limit storage and ingress preferences.
 #[test]
 fn mcdc_pause_policy() {
     crate::decision::observe(
@@ -432,6 +434,7 @@ fn mcdc_pause_policy() {
     );
 }
 
+// [T393] Verify PAUSE policy ranges and the identity and freshness of control signals.
 #[test]
 fn lease_settings_and_control_freshness() {
     let dir = std::env::temp_dir().join(format!("lease-{}", std::process::id()));

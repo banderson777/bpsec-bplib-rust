@@ -6,6 +6,7 @@ use bpsec_bplib_rust::{
 };
 use std::{fs, io, path::PathBuf};
 
+// Own and clean up an isolated test store.
 struct TestDirectory(PathBuf);
 
 impl TestDirectory {
@@ -376,6 +377,7 @@ fn relay_limit_survives_restart_and_expiry() {
     assert!(open().accept(&b, DOWNSTREAM).is_err());
     assert_eq!(open().expired().unwrap(), [DOWNSTREAM]);
 }
+// [T313] Publish without replacing an earlier commitment.
 #[test]
 fn publish_new_never_replaces_a_committed_record() {
     use bpsec_bplib_rust::relay_store::publish_new;

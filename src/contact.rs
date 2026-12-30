@@ -55,6 +55,7 @@ impl Service {
 mod tests {
     use super::*;
 
+    // [OPS01] Respect weighted capacity and reserved bytes.
     #[test]
     fn weighted_bytes_reservation_and_borrowing() {
         let mut state = Service::default();
@@ -80,6 +81,7 @@ mod tests {
     }
 }
 
+// [T360] Reject invalid dispatch without charging service debt.
 #[test]
 fn invalid_dispatch_preserves_service_debt() {
     let mut service = Service([4, 5, 6]);

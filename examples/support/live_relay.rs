@@ -187,6 +187,7 @@ pub fn run(directory: &Path, base: u16, count: usize) -> Result<(), Box<dyn std:
     )
 }
 
+// Keep the active connection to the next forwarding node.
 struct DownstreamContact {
     address: SocketAddr,
     socket: TcpStream,
@@ -194,6 +195,7 @@ struct DownstreamContact {
 }
 
 impl DownstreamContact {
+    // Open a connection to the configured downstream peer.
     fn connect(
         address: SocketAddr,
         local: &SessionInit,
@@ -227,6 +229,7 @@ impl DownstreamContact {
     }
 }
 
+// Specify contact availability and interruption behavior.
 struct ContactPolicy<'a> {
     gate: Option<&'a Path>,
     report_policy: Option<&'a DeletionReportPolicy>,
@@ -891,6 +894,7 @@ mod tests {
     };
     use std::fs;
 
+    // Keep temporary working storage local to this operation.
     struct Scratch(std::path::PathBuf);
 
     impl Drop for Scratch {
@@ -1282,6 +1286,7 @@ mod tests {
     }
 }
 
+// Resolve the configured pause and resume behavior.
 #[cfg(feature = "pause")]
 fn load_pause_policy() -> Result<Option<bpsec_bplib_rust::pause::Policy>, Box<dyn std::error::Error>>
 {
@@ -1310,6 +1315,7 @@ fn load_pause_policy() -> Result<Option<bpsec_bplib_rust::pause::Policy>, Box<dy
 ))]
 mod mission_checks {
     use super::*;
+    // [T531] Deny ambiguous or zero report authorities and distinguish source services.
     #[test]
     fn reporting_allowlists_are_explicit() {
         assert!(authorized_report_nodes("").unwrap().is_empty());
@@ -1325,6 +1331,7 @@ mod mission_checks {
             assert!(authorized_report_sources(input).is_err());
         }
     }
+    // Initialize local state before opening the contact.
     fn init(id: &str) -> SessionInit {
         SessionInit {
             node_id: id.into(),
@@ -1333,6 +1340,7 @@ mod mission_checks {
             transfer_mru: 17000,
         }
     }
+    // [T532] Enforce TCPCL upstream identity and bounded acceptance.
     #[test]
     fn validate_contact_before_reopening() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1357,6 +1365,7 @@ mod mission_checks {
             assert_eq!(worker.join().unwrap().node_id, local.node_id);
         }
     }
+    // [T530] Reject invalid port ranges and empty finite relay runs.
     #[test]
     fn invalid_finite_contact_parameters() {
         for (base, count) in [(1023, 1), (65531, 1), (31000, 0)] {
@@ -1379,6 +1388,7 @@ mod mission_checks {
 mod dispatch_checks {
     use super::*;
     use std::{fs, process::Command, thread};
+    // Build the peer settings used for the local protocol exchange.
     pub(super) fn peer(node: u64) -> SessionInit {
         SessionInit {
             node_id: format!("ipn:{node}.0"),
@@ -1387,6 +1397,7 @@ mod dispatch_checks {
             transfer_mru: 17000,
         }
     }
+    // Build the test input with the identities and sequence supplied by the caller.
     pub(super) fn fixture(node: u64, seq: u64) -> Vec<u8> {
         let b = Bundle {
             source: Ipn(10, 1),
@@ -1400,6 +1411,7 @@ mod dispatch_checks {
         let k = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         bpsec_bplib_rust::bpsec::protect(&k, &b.encode_with_custody(9, seq, Ipn(node, 0))).unwrap()
     }
+    // Resolve the downstream contact for this forwarding step.
     pub(super) fn contact(socket: &mut TcpStream, active: bool, node: u64) -> SessionInit {
         handshake(
             &mut DeadlineStream::new(socket, Duration::from_secs(4)).unwrap(),
@@ -1408,6 +1420,7 @@ mod dispatch_checks {
         )
         .unwrap()
     }
+    // Set up the contact sequence for the test.
     fn scenario(mode: &str) {
         let root = Path::new("store");
         if mode.starts_with("config") {
@@ -1529,6 +1542,7 @@ mod dispatch_checks {
             }
         });
     }
+    // [T552] Enforce the upstream reconnect budget and reject inconsistent assignment histories or an unexpected custodian.
     #[test]
     fn bounded_reconnect_and_durable_history() {
         if let Ok(mode) = std::env::var("CONTACT_CHECK_CHILD") {
@@ -1586,6 +1600,7 @@ mod dispatch_checks {
             );
         }
     }
+    // [T553] Match both local and upstream PAUSE node numbers.
     #[cfg(feature = "pause")]
     #[test]
     fn require_local_and_upstream_pause_identity() {
@@ -1612,6 +1627,7 @@ mod dispatch_checks {
             );
         }
     }
+    // [T554] Require the configured next hop on a new TCPCL session.
     #[test]
     fn verify_redial_peer_before_forwarding() {
         for node in [40, 41] {
@@ -1647,9 +1663,11 @@ mod recovery_checks {
     use super::dispatch_checks::{contact, fixture, peer};
     use super::*;
     use std::{fs, io::Write, thread};
+    // Open a loopback listener for the test exchange.
     fn listener() -> TcpListener {
         TcpListener::bind("127.0.0.1:0").unwrap()
     }
+    // [T582] Distinguish a bounded empty accept from an invalid listener.
     #[test]
     fn empty_accept_and_bad_listener_are_distinct() {
         let server = listener();
@@ -1668,6 +1686,7 @@ mod recovery_checks {
         let inactive = TcpListener::from(bound);
         assert_eq!(result(&inactive), io::ErrorKind::InvalidInput);
     }
+    // Run the receiving side of the simulated contact.
     fn rx(socket: &mut TcpStream, node: u64) -> Vec<u8> {
         receive_bundle(
             &mut DeadlineStream::new(socket, Duration::from_secs(4)).unwrap(),
@@ -1677,6 +1696,7 @@ mod recovery_checks {
         .unwrap()
         .1
     }
+    // Run the transmitting side of the simulated contact.
     fn tx(socket: &mut TcpStream, id: u64, wire: &[u8]) {
         send_bundle(
             &mut DeadlineStream::new(socket, Duration::from_secs(4)).unwrap(),
@@ -1687,6 +1707,7 @@ mod recovery_checks {
         )
         .unwrap();
     }
+    // Run one configured contact case through completion.
     fn exercise(mode: &str) {
         let root = Path::new("store");
         let store = RelayStore::open(root).unwrap();
@@ -1823,6 +1844,7 @@ mod recovery_checks {
             assert_eq!(std::io::Read::read(&mut down, &mut [0]).unwrap(), 0);
         });
     }
+    // [T583] Bound recovery after lost custody replies and reject malformed or mismatched signals without duplicate delivery.
     #[test]
     fn custody_replay_and_invalid_control_keep_the_correct_queue() {
         if let Ok(mode) = std::env::var("RELAY_ACK_CHECK") {
@@ -1866,6 +1888,7 @@ mod recovery_checks {
             );
         }
     }
+    // [T584] Retire an expired report on disk without waiting for a route.
     #[test]
     fn expired_reports_retire_without_network_delivery() {
         let dir = std::env::temp_dir().join(format!("old-report-{}", std::process::id()));
@@ -1923,6 +1946,7 @@ mod recovery_checks {
             .is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
+    // [T585] Preserve the queued wire across a failed reverse next hop and reopen.
     #[test]
     fn failed_next_hop_preserves_the_upstream_copy() {
         let root = std::env::temp_dir().join(format!("reverse-hop-{}", std::process::id()));
@@ -1964,6 +1988,7 @@ mod recovery_checks {
         );
         fs::remove_dir_all(root).unwrap();
     }
+    // [T586] Keep custody durable during refused initial and replacement connections.
     #[test]
     fn contact_deadlines_bound_startup_without_consuming_custody() {
         // Reserve a non-listening address throughout both retry loops. A late
@@ -2042,6 +2067,7 @@ mod resilience_checks {
     use super::*;
     use std::{fs, thread};
 
+    // [T599] Report non-refusal socket errors at both initial and repeated downstream connection.
     #[test]
     fn invalid_downstream_scope_is_not_retried() {
         // A link-local IPv6 address without an interface is rejected locally by Linux.
@@ -2079,6 +2105,7 @@ mod resilience_checks {
         );
     }
 
+    // [T600] Preserve pending custody across a real route wait deadline and report expiry of a missing restart gate.
     #[test]
     fn missing_route_and_closed_gate_preserve_pending_custody() {
         let root = std::env::temp_dir().join(format!("dtn-expiry-{}", std::process::id()));

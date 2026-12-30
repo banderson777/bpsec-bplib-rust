@@ -85,6 +85,7 @@ fn check_endpoints(data: crate::bundle::Bundle<'_>) -> Result<(), &'static str> 
 ))]
 mod flight_checks {
     use super::*;
+    // [T497] Bind source and destination independently.
     #[test]
     fn independently_bind_both_application_eids() {
         let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;

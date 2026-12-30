@@ -371,6 +371,7 @@ fn wait_for_release(path: &Path) -> io::Result<()> {
 ))]
 mod mission_checks {
     use super::*;
+    // Create a temporary path for this test's private files.
     fn temp() -> std::path::PathBuf {
         let mut token = [0; 8];
         bpsec_crypto::random(&mut token).unwrap();
@@ -383,6 +384,7 @@ mod mission_checks {
         custody::{encode_acceptance, CustodyTransfer},
     };
     use std::{net::TcpListener, process::Command, thread};
+    // [T528] Verify legacy and current custody evidence before reclaiming a protected ADU.
     #[test]
     fn replay_markers_require_matching_subject() {
         let root = temp();
@@ -427,6 +429,7 @@ mod mission_checks {
         assert!(verify(&plain).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+    // [T529] Require peer and sequence agreement and replay accepted data without a second send.
     #[test]
     fn source_restarts_preserve_custody() {
         let Ok(mode) = std::env::var("BP_SOURCE_CHECK") else {
@@ -600,6 +603,7 @@ mod mission_checks {
 ))]
 mod dispatch_checks {
     use super::*;
+    // [T558] Require agreement with the original subject before reusing a staged protected file.
     #[test]
     fn staged_combined_replay_checks_original_adu() {
         let root = std::env::temp_dir().join(format!("staged-adu-{}", std::process::id()));
@@ -654,6 +658,7 @@ mod dispatch_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    // [T580] Retain ciphertext on legacy acceptance even with reclamation enabled.
     #[test]
     fn legacy_acceptance_cannot_reclaim_staged_ciphertext() {
         use std::os::unix::fs::DirBuilderExt;
@@ -708,6 +713,7 @@ mod recovery_checks {
             io::ErrorKind::InvalidInput
         );
     }
+    // [T581] End a refused first contact and an absent source gate at their respective deadlines.
     #[test]
     fn missing_release_and_refused_startup_obey_independent_deadlines() {
         let guard =
@@ -751,6 +757,7 @@ mod recovery_checks {
 ))]
 mod resilience_checks {
     use super::*;
+    // [T598] Stop on an unusable staging path with the original ADU intact.
     #[test]
     fn source_stops_when_protected_outbox_cannot_be_created() {
         let root = std::env::temp_dir().join(format!("outbox-failure-{}", std::process::id()));

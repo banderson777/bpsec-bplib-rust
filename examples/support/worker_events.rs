@@ -16,6 +16,7 @@ pub(super) struct Event {
 }
 
 impl Event {
+    // Initialize a wakeup source for worker events.
     const fn new() -> Self {
         Self {
             generation: Mutex::new(0),
@@ -300,6 +301,7 @@ mod tests {
 ))]
 mod mission_checks {
     use super::*;
+    // [T520] Include the next closing edge while skipping the past opening.
     #[test]
     fn bounded_rescan_includes_future_edges() {
         crate::assurance::cases(
@@ -336,7 +338,9 @@ mod recovery_checks {
         os::unix::net::UnixStream,
         thread,
     };
+    // Wake the waiting worker so it can reconsider its state.
     extern "C" fn interrupt(_: libc::c_int) {}
+    // [T568] Continue the listener wait on interruption and yield to the EPP timer owner on interruption.
     #[test]
     fn interrupted_wait_rechecks_shutdown_and_datagram_timers() {
         crate::assurance::cases("events::recovery_checks::interrupted_wait_rechecks_shutdown_and_datagram_timers",&[("signal","")],|_|{
@@ -386,6 +390,7 @@ assert!(start.elapsed()<Duration::from_secs(3));
 ))]
 mod resilience_checks {
     use super::*;
+    // [T597] Distinguish listener hangup and operating system poll failure from readiness and recover after restoring descriptor capacity.
     #[test]
     fn listener_hangup_and_poll_resource_failure() {
         crate::assurance::cases(
