@@ -12,6 +12,8 @@ mapfile -t files < <(find src crypto/src bpsec-kem/src examples -type f -name '*
     ! -path 'examples/support/secure_epp_tests.rs' ! -path 'examples/support/concurrent_contacts.rs' \
     ! -path 'examples/support/constellation_host.rs' | LC_ALL=C sort)
 CARGO_TARGET_DIR="$out/tool" cargo run --manifest-path "$here/complexity/Cargo.toml" --offline --locked -- --probe "${files[@]}" >"$out/sites.csv"
+# GPU evidence builds the identical site map in a separate output tree.
+if [[ ${2:-} == --prepare-only ]]; then exit 0; fi
 export CARGO_TARGET_DIR="$out/probe-target" DECISION_FILE="$out/observations.log"
 export RUSTFLAGS="-A unused-parens"
 flags=(--offline --locked --features epp,ltp,spp,pq)

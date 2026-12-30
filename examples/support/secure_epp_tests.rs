@@ -1462,3 +1462,201 @@ mod recovery {
         super::assurance::chain("secure_epp::tests::recovery::single_session_chain", false);
     }
 }
+
+#[cfg(all(unix, feature = "tcpcl", feature = "spp", feature = "ltp"))]
+mod qualification {
+    use super::*;
+    use crate::assurance::cases;
+    fn fixture(role: &str) -> String {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+        format!("LTP_ROLE={role} LTP_ENGINE_ID=100 LTP_PEER_ID=101 LTP_PEER_IP=127.0.0.1 PEER={} LISTEN={}",receiver.local_addr().unwrap(),listener.local_addr().unwrap())
+    }
+    fn peer() -> UdpSocket {
+        let socket = UdpSocket::bind(address("RUST_BPNODE_PEER").unwrap()).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        socket
+    }
+    #[test]
+    fn session_stop_before_and_after_send() {
+        let fields = fixture("source");
+        cases(
+            "secure_epp::tests::qualification::session_stop_before_and_after_send",
+            &[("pool", &fields)],
+            |_| {
+                let socket = peer();
+                let mut workers = Workers::default();
+                let records = std::sync::Arc::new(Dispatches::default());
+                workers.dispatches = Some(records.clone());
+                let slots = session_pool(&mut workers, &Plan::read().unwrap(), 2).unwrap();
+                for (i, slot) in slots.iter().enumerate() {
+                    let stop = &workers.threads[i].0;
+                    let (done, rx) = mpsc::channel();
+                    if i == 0 {
+                        stop.send(()).unwrap();
+                    }
+                    slot.send(Session {
+                        image: vec![1, 2, 3],
+                        dispatch: ([i as u8; 16], [2; 32], 1),
+                        done,
+                    })
+                    .unwrap();
+                    if i == 1 {
+                        let mut buf = [0; 256];
+                        // The stopped slot emits a cancel but never a data segment.
+                        let cancel = socket.recv(&mut buf).unwrap();
+                        assert!(cancel >= 4 && buf[0] == 12);
+                        let n = socket.recv(&mut buf).unwrap();
+                        assert!(buf[..n].ends_with(&[1, 2, 3]));
+                        stop.send(()).unwrap();
+                    }
+                    assert_eq!(
+                        rx.recv_timeout(Duration::from_secs(3))
+                            .unwrap()
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::Interrupted
+                    );
+                }
+                drop(slots);
+                drop(workers);
+                let sent = records.0.lock().unwrap();
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0].0, [1; 16]);
+            },
+        );
+    }
+    #[test]
+    fn response_stop_during_checkpoint_wait() {
+        let fields = fixture("destination");
+        cases(
+            "secure_epp::tests::qualification::response_stop_during_checkpoint_wait",
+            &[("reply", &fields)],
+            |_| {
+                let socket = peer();
+                let p = Plan::read().unwrap();
+                let mut workers = Workers::default();
+                let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+                let (induct, reply) = data_induct(&p, &mut workers, mac).unwrap();
+                let ct = CustodyTransfer {
+                    admin: Ipn(10, 0),
+                    sequence_id: 1,
+                    sequence_number: 3,
+                };
+                let wire =
+                    custody_reply(p.local, ct, p.dest, dtn_now_ms().unwrap(), 3, true).unwrap();
+                reply.send(wire.clone()).unwrap();
+                let mut buf = [0; 2048];
+                assert!(socket.recv(&mut buf).unwrap() > 0);
+                drop(workers);
+                assert!(reply.send(wire).is_err());
+                drop(reply);
+                drop(induct);
+                assert_eq!(Budget::node().unwrap().usage().current, 0);
+            },
+        );
+    }
+    #[test]
+    fn invalidated_tail_never_leaves_the_outduct() {
+        let fields = fixture("source");
+        cases(
+            "secure_epp::tests::qualification::invalidated_tail_never_leaves_the_outduct",
+            &[("retired", &fields), ("expired", &fields)],
+            |case| {
+                let p = Plan::read().unwrap();
+                let now = dtn_now_ms().unwrap();
+                let store = Store::open(Path::new(":memory:")).unwrap();
+                store.enable_ltp_staging().unwrap();
+                let mut frames = Vec::new();
+                for i in 1..=2 {
+                    let ct = CustodyTransfer {
+                        admin: p.local,
+                        sequence_id: 1,
+                        sequence_number: i,
+                    };
+                    let b = Bundle {
+                        source: p.source,
+                        destination: p.dest,
+                        report_to: Some(Ipn(0, 0)),
+                        creation_time_ms: now - 1000,
+                        lifetime_ms: if case == "expired" && i == 2 {
+                            500
+                        } else {
+                            60000
+                        },
+                        sequence: i,
+                        payload: b"flight",
+                    };
+                    let f = incoming_frame(&b.encode_with_custody_crc32c(ct));
+                    store.accept(&f).unwrap();
+                    frames.push(f);
+                }
+                let dispatched = Dispatches::default();
+                let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+                let burst = SourceBurst {
+                    plan: &p,
+                    store: &store,
+                    dispatched: &dispatched,
+                    secret: &key,
+                    retry: 1000,
+                };
+                let count = burst
+                    .send(now - 1000, 2, None, |_, entry| {
+                        assert_eq!(entry.0, frames[0][..16]);
+                        dispatched.0.lock().unwrap().push(entry);
+                        if case == "retired" {
+                            store.release_local(&frames[1])?;
+                        }
+                        Ok(None)
+                    })
+                    .unwrap();
+                assert_eq!(count, 1);
+                assert!(store.is_pending(&frames[0]).unwrap());
+                assert!(!store.is_pending(&frames[1]).unwrap());
+            },
+        );
+    }
+    #[test]
+    fn relay_coalescing_and_source_worker_limits() {
+        let base = fixture("source");
+        let relay = format!(
+            "{} LTP_UPSTREAM_PEER_ID=99 LTP_RELAY_NODE=20 LTP_RELEASE_WAIT_US=0",
+            fixture("relay")
+        );
+        let narrow =
+            format!("{base} LTP_BCB_KEY_FILE=payload CUSTODY_RETRY_MS=500 LTP_TX_WINDOW=2");
+        cases(
+            "secure_epp::tests::qualification::relay_coalescing_and_source_worker_limits",
+            &[("relay", &relay), ("narrow", &narrow)],
+            |case| {
+                let mut workers = Workers::default();
+                fs::write("payload", [4u8; 32]).unwrap();
+                let result = sender(
+                    &mut workers,
+                    Store::open(Path::new(":memory:")).unwrap(),
+                    Duration::ZERO,
+                );
+                assert_eq!(result.is_ok(), case == "relay");
+                assert!(workers.relay_release.is_none());
+                assert_eq!(workers.threads.len(), usize::from(case == "relay"));
+                drop(workers);
+            },
+        );
+    }
+    #[test]
+    fn source_group_limits_require_reliable_transport() {
+        cases(
+            "secure_epp::tests::qualification::source_group_limits_require_reliable_transport",
+            &[("direct", "EPP_ROLE=source SQL_RELEASE_GROUP=2"),
+              ("ltp", "LTP_ROLE=source SQL_RELEASE_GROUP=2")],
+            |case| {
+                let limits = source_limits(Role::Source);
+                assert_eq!(limits.is_ok(), case == "ltp");
+                assert!(source_limits(Role::Relay).is_err());
+                assert!(!Path::new("rust-bpnode.db").exists());
+            },
+        );
+    }
+}

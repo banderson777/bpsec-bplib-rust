@@ -1838,3 +1838,175 @@ mod recovery {
         assert!(ep.db.oldest().unwrap().is_none());
     }
 }
+
+// Test-only clock selection. A bad clock ID must disable CPU accounting,
+// not disable the file synchronization barrier.
+#[cfg(all(test, target_os = "linux"))]
+mod libc {
+    pub(super) use ::libc::{timespec, CLOCK_THREAD_CPUTIME_ID};
+    thread_local! {pub(super) static BAD_CLOCK:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
+    pub(super) unsafe fn clock_gettime(clock: ::libc::clockid_t, ts: *mut timespec) -> i32 {
+        let which = if BAD_CLOCK.replace(false) { -1 } else { clock };
+        // SAFETY: the caller provides writable timespec storage for the libc call.
+        unsafe { ::libc::clock_gettime(which, ts) }
+    }
+}
+#[cfg(all(test, target_os = "linux", feature = "pq"))]
+mod qualification {
+    use super::*;
+    fn directory(suffix: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("endpoint-{}-{suffix}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+    #[test]
+    fn clock_failure_and_sync_receiver_loss() {
+        super::libc::BAD_CLOCK.set(true);
+        let pool = SyncPool::default();
+        assert_eq!(pool.limit, 8);
+        assert!(sync_cpu().is_some());
+        let root = directory("sync");
+        let path = root.join("out");
+        let SyncWorker { send, done } = SyncWorker::start().unwrap();
+        drop(done);
+        send.send(fs::File::create(&path).unwrap()).unwrap();
+        let (finished, wait) = mpsc::channel();
+        thread::spawn(move || {
+            let file = fs::File::open(path).unwrap();
+            for _ in 0..10 {
+                if send.send(file.try_clone().unwrap()).is_err() {
+                    finished.send(()).unwrap();
+                    return;
+                }
+            }
+        });
+        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+    fn endpoint(db: Store) -> Endpoint {
+        Endpoint {
+            address: "127.0.0.1:0".into(),
+            count: 2,
+            use_pq: false,
+            window: false,
+            pipeline: false,
+            cuda: false,
+            batched: false,
+            #[cfg(feature = "gpu-gcm")]
+            streams: 1,
+            segment_bytes: 4,
+            batch_size: 16,
+            session: [0; 16],
+            db,
+            timeout: Duration::from_secs(2),
+            sec: Ipn(10, 0),
+        }
+    }
+    #[test]
+    fn commit_error_is_not_a_duplicate() {
+        let root = directory("commit");
+        let file = root.join("records.db");
+        let ep = endpoint(Store::open(&file).unwrap());
+        let conn = rusqlite::Connection::open(&file).unwrap();
+        conn.execute_batch("CREATE TRIGGER no_insert BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'simulated storage failure'); END;").unwrap();
+        let mut frame = vec![4; 32];
+        assert!(ep.accept_record(&frame).is_err());
+        let group = Opened {
+            links: vec![],
+            frames: vec![frame.clone()],
+            plaintext: vec![],
+        };
+        assert!(group.admit(&ep.db, &[(0, b"data")], 2).is_err());
+        assert!(ep.db.oldest().unwrap().is_none());
+        conn.execute_batch("DROP TRIGGER no_insert").unwrap();
+        assert!(ep.accept_record(&frame).unwrap());
+        frame[16] ^= 1;
+        assert!(!ep.accept_record(&frame).unwrap());
+        drop(ep);
+        drop(conn);
+        fs::remove_dir_all(root).unwrap();
+    }
+    fn pair() -> (StcpConnection, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let socket = listener.accept().unwrap().0;
+        (
+            StcpConnection::new(socket, 4096, Duration::from_secs(1)).unwrap(),
+            peer,
+        )
+    }
+    #[test]
+    fn publication_stops_at_first_conflicting_receipt() {
+        let ep = endpoint(Store::open(Path::new(":memory:")).unwrap());
+        let mut frame = vec![2; 32];
+        ep.db.accept(&frame).unwrap();
+        frame[17] = 3;
+        let (link, mut peer) = pair();
+        let mut state = Publication {
+            first_seen: false,
+            wait_for_reset: false,
+        };
+        ep.publish_records(
+            vec![link],
+            vec![frame],
+            vec![(0, b"conflict")],
+            &mut state,
+            None,
+            None,
+        )
+        .unwrap();
+        use std::io::Read;
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+        assert_eq!(ep.db.oldest().unwrap().unwrap(), vec![2; 32]);
+    }
+    #[test]
+    fn open_worker_releases_listener_on_consumer_exit() {
+        let cfg = ReceiveConfig {
+            frame_limit: 4096,
+            timeout: Duration::from_secs(1),
+            batched: false,
+            batch_size: 16,
+            sec: Ipn(10, 0),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let rx = cfg
+            .start(
+                listener,
+                Arc::new(bpsec_crypto::SoftwareCryptoProvider::relay_vectors()),
+            )
+            .unwrap();
+        drop(rx);
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(cfg.timeout)).unwrap();
+        client.write_all(&17u32.to_be_bytes()).unwrap();
+        client.write_all(&[0; 17]).unwrap();
+        use std::io::Read;
+        assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+    }
+    #[cfg(feature = "gpu-gcm")]
+    #[test]
+    fn gpu_group_rejects_unmatched_inputs() {
+        let (bib, key) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        let mut frames = vec![vec![0; 16]];
+        let before = frames.clone();
+        assert!(seal_group(&mut frames, &mut Vec::new(), 1, &bib, &key, Ipn(10, 0)).is_err());
+        assert_eq!(frames, before);
+    }
+    #[cfg(feature = "gpu-gcm")]
+    #[test]
+    fn gpu_open_stops_before_admission_on_invalid_group() {
+        let (bib, key) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        let cfg = ReceiveConfig {
+            frame_limit: 4096,
+            timeout: Duration::from_secs(1),
+            batched: true,
+            batch_size: 16,
+            sec: Ipn(10, 0),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (link, _peer) = pair();
+        let opened = cfg.open(&listener, link, vec![0; 17], &(key, bib), false);
+        assert!(opened.unwrap().is_none());
+    }
+}

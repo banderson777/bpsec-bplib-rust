@@ -126,19 +126,22 @@ def transfer(executable, env, source, sink, count, reset=False):
                 child.wait()
 
 
-def exercise(executable, mode):
+def exercise(executable, mode, settings=None):
     with TemporaryDirectory(prefix='endpoint-') as tmp:
         source, sink = (Path(tmp)/'nodes'/role for role in ('source','sink'))
         session = os.urandom(16)
         pq = mode == 'pq-restart'
         env = provision(source,sink,session,pq)
+        if settings:
+            env.update(settings)
         if mode == 'pipeline':
             env.update(BPNODE_STCP_WINDOW='16', BPNODE_STCP_PIPELINE='1')
         incoming = source/'input'
         incoming.mkdir()
+        size = int(env.get("BPNODE_SEGMENT_BYTES", "4096"))
         records = []
         for i in range(19):
-            data = bytes([i])*4096 if i < 18 else b''
+            data = bytes([i])*size if i < 18 else b''
             record = (b'BPD1' if data else b'BPE1') + session
             record += struct.pack('>5I', i, 0, int(bool(data)), 18, len(data)) + data
             records.append(record)
@@ -169,7 +172,7 @@ def exercise(executable, mode):
                     raise ValueError(f'payload mismatch {i}')
             if (sink/'output/complete').read_bytes() != records[-1]:
                 raise ValueError('EOF mismatch')
-        return [mode,18,4096,18*4096,18,1,'ok']
+        return [mode,18,size,18*size,18,1,'ok']
 
 
 def reject_invalid(executable):

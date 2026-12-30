@@ -3414,3 +3414,232 @@ mod recovery {
         .unwrap();
     }
 }
+
+// Test-only, thread-local one-shot boundary. All other test workers use the OS.
+// No global signal handlers, descriptor invalidation or process limit changes.
+#[cfg(all(test, target_os = "linux"))]
+mod libc {
+    pub(super) use ::libc::{
+        c_int, pollfd, socklen_t, IPPROTO_IP, IP_TOS, POLLERR, POLLHUP, POLLIN, POLLNVAL,
+    };
+    #[derive(Clone, Copy)]
+    pub(super) enum Fault {
+        Error(c_int),
+        Event(usize, i16),
+        Mark,
+    }
+    thread_local! {pub(super) static NEXT:std::cell::Cell<Option<Fault>>=const { std::cell::Cell::new(None) };}
+    pub(super) unsafe fn poll(fds: *mut pollfd, count: ::libc::nfds_t, ms: c_int) -> c_int {
+        match NEXT.take() {
+            Some(Fault::Error(errno)) => {
+                // SAFETY: Linux errno is local to this calling thread.
+                unsafe {
+                    *::libc::__errno_location() = errno;
+                }
+                -1
+            }
+            Some(Fault::Event(i, event)) => {
+                assert!(i < count as usize);
+                // SAFETY: caller passes count writable descriptors, checked above.
+                unsafe {
+                    (*fds.add(i)).revents = event;
+                }
+                1
+            }
+            Some(Fault::Mark) => panic!("expected socket marking"),
+            // SAFETY: unchanged caller contract.
+            None => unsafe { ::libc::poll(fds, count, ms) },
+        }
+    }
+    pub(super) unsafe fn setsockopt(
+        fd: c_int,
+        level: c_int,
+        opt: c_int,
+        value: *const ::libc::c_void,
+        len: socklen_t,
+    ) -> c_int {
+        let fd = match NEXT.take() {
+            Some(Fault::Mark) => -1,
+            None => fd,
+            _ => panic!("expected poll"),
+        };
+        // SAFETY: pass original arguments except for a deliberately invalid fd on failure.
+        unsafe { ::libc::setsockopt(fd, level, opt, value, len) }
+    }
+}
+#[cfg(all(test, target_os = "linux"))]
+mod qualification {
+    use super::*;
+    fn local() -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)
+    }
+    fn receiver() -> Receiver {
+        Receiver::bind(local(), Ipv4Addr::LOCALHOST, 1).unwrap()
+    }
+    #[test]
+    fn poll_faults_recover_without_session_loss() {
+        use super::libc::{Fault, NEXT, POLLERR, POLLHUP, POLLNVAL};
+        let mut rx = receiver();
+        let other = receiver();
+        let remote = UdpSocket::bind(local()).unwrap();
+        rx.blocks.push(Block::new(remote.local_addr().unwrap(), 7));
+        let wait = || rx.wait_readable_pair(Some(&other), Duration::ZERO);
+        NEXT.set(Some(Fault::Error(::libc::EINTR)));
+        assert!(!wait().unwrap());
+        NEXT.set(Some(Fault::Error(::libc::EIO)));
+        assert_eq!(wait().unwrap_err().raw_os_error(), Some(::libc::EIO));
+        for event in [POLLERR, POLLHUP, POLLNVAL] {
+            for index in 0..=1 {
+                NEXT.set(Some(Fault::Event(index, event)));
+                assert_eq!(wait().unwrap_err().to_string(), "LTP socket poll error");
+                assert!(!wait().unwrap());
+            }
+        }
+        NEXT.set(Some(Fault::Mark));
+        assert_eq!(
+            set_tos(&remote, 0).unwrap_err().raw_os_error(),
+            Some(::libc::EBADF)
+        );
+        set_tos(&remote, 0).unwrap();
+        remote
+            .send_to(b"event", other.local_addr().unwrap())
+            .unwrap();
+        assert!(rx
+            .wait_readable_pair(Some(&other), Duration::from_secs(1))
+            .unwrap());
+        assert_eq!(rx.blocks[0].session, 7);
+        assert!(!rx.blocks[0].admitted);
+    }
+    #[test]
+    fn connected_udp_refusal_then_rebind() {
+        let mut rx = receiver();
+        let peer = UdpSocket::bind(local()).unwrap();
+        let dest = peer.local_addr().unwrap();
+        rx.socket.connect(dest).unwrap();
+        drop(peer);
+        rx.socket.send(b"poll").unwrap();
+        let err = rx.wait_readable(Duration::from_secs(2)).unwrap_err();
+        assert_eq!(err.to_string(), "LTP socket poll error");
+        assert_eq!(
+            rx.next_datagram().unwrap_err().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
+        let restored = UdpSocket::bind(dest).unwrap();
+        restored
+            .send_to(b"ready", rx.local_addr().unwrap())
+            .unwrap();
+        assert!(rx.wait_readable(Duration::from_secs(2)).unwrap());
+        assert_eq!(rx.next_datagram().unwrap(), Some((5, dest)));
+    }
+    #[test]
+    fn admitted_session_and_peer_cancel() {
+        let remote = UdpSocket::bind(local()).unwrap();
+        let src = remote.local_addr().unwrap();
+        let mut rx = receiver();
+        let mut block = Block::new(src, 7);
+        block.admitted = true;
+        rx.blocks.push(block);
+        rx.control(Control::Cancel, Some(0), 7, src).unwrap();
+        assert!(rx.blocks[0].admitted);
+        rx.blocks.push(Block::new(src, 8));
+        rx.control(Control::Cancel, Some(1), 8, src).unwrap();
+        assert_eq!(rx.blocks.len(), 1);
+        assert_eq!(rx.blocks[0].session, 7);
+    }
+    #[test]
+    fn trailers_leave_only_the_declared_report_claims() {
+        for (kind, fields, bytes) in [
+            (REPORT, vec![1, 2, 3, 4, 2, 0, 1, 0, 2], &b""[..]),
+            (DATA, vec![1, 2, 1, 0, 2], &b"ab"[..]),
+        ] {
+            let mut wire = header(kind, &fields);
+            wire.extend(bytes);
+            let expected = wire[4..].to_vec();
+            wire[3] = 1;
+            wire.extend([2, 1, 77]);
+            assert_eq!(parse::<2>(&wire, kind), Some(([1, 2], expected.as_slice())));
+            wire.pop();
+            assert!(parse::<2>(&wire, kind).is_none());
+        }
+        let empty = Block::new(local().into(), 1);
+        assert!(empty.reports(1, 2, 3).is_ok());
+    }
+    #[test]
+    fn service_four_encoded_window_fits() {
+        let peer = UdpSocket::bind(local()).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let SocketAddr::V4(address) = peer.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let mut out = Outduct::new(address, 1, false, Options::default()).unwrap();
+        out.service = 4;
+        let handle = std::thread::spawn(move || out.send_window(&[b"abc"]).unwrap());
+        let mut buf = [0; HEADER + 32];
+        let (n, addr) = peer.recv_from(&mut buf).unwrap();
+        let ([1, id, 4, 0, 4, cp, 0], payload) = parse::<7>(&buf[..n], RED).unwrap() else {
+            panic!("expected service four")
+        };
+        assert_eq!(payload, b"\x43abc");
+        peer.send_to(&header(REPORT, &[1, id, 1, cp, 4, 0, 1, 0, 4]), addr)
+            .unwrap();
+        assert_eq!(handle.join().unwrap(), 0);
+    }
+    #[test]
+    fn serial_retry_budget_and_checkpoint_ceiling() {
+        for (ceiling, cancel) in [(false, false), (false, true), (true, true)] {
+            let peer = UdpSocket::bind(local()).unwrap();
+            let SocketAddr::V4(addr) = peer.local_addr().unwrap() else {
+                unreachable!()
+            };
+            let mut out = Outduct::new(addr, 1, false, Options::default()).unwrap();
+            let mut io = SenderIo::take(&mut out).unwrap();
+            io.options.segment_bytes = 2;
+            io.options.max_retries = 0;
+            let checkpoint = if ceiling { 1u64 << 32 } else { 7 };
+            let serial = Serial {
+                io: &io,
+                wire: b"abcd",
+                session: 5,
+                checkpoint,
+                trigger: 0,
+                cancel,
+                packet: Vec::new(),
+                cp: 0..0,
+            };
+            let address = io.socket.local_addr().unwrap();
+            // One valid repair request consumes the final round. Prequeue the cancel ACK.
+            peer.send_to(
+                &header(REPORT, &[1, 5, 1, checkpoint, 4, 0, 1, 2, 2]),
+                address,
+            )
+            .unwrap();
+            peer.send_to(&header(CAS, &[1, 5]), address).unwrap();
+            assert_eq!(
+                serial
+                    .run(|| Availability::Open, None::<fn()>)
+                    .unwrap_err()
+                    .kind(),
+                if ceiling {
+                    io::ErrorKind::InvalidData
+                } else {
+                    io::ErrorKind::TimedOut
+                }
+            );
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut data = [0; CONTROL];
+            for kind in [DATA, RED, ACK] {
+                let n = peer.recv(&mut data).unwrap();
+                assert_eq!(data[..n][0], kind);
+            }
+            if cancel {
+                let n = peer.recv(&mut data).unwrap();
+                assert_eq!(&data[..n], header(CS, &[1, 5, if ceiling { 4 } else { 2 }]));
+            }
+            peer.set_nonblocking(true).unwrap();
+            assert_eq!(
+                peer.recv(&mut data).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+    }
+}

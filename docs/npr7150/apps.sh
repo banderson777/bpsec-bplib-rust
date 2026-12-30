@@ -5,6 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 bin=$(realpath "$1")
 out=$(realpath "$2")
 python3 "$here/endpoint.py" "$bin/full_endpoint" "$out/endpoint.csv"
+python3 "$here/window.py" "$bin/full_endpoint"
 "$bin/stcp_chain" 8 4096 trace >"$out/chain.csv"
 python3 - "$out/chain.csv" <<'PY'
 import csv,sys

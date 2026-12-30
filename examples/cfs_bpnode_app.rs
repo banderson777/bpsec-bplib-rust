@@ -7480,3 +7480,326 @@ mod recovery {
         );
     }
 }
+
+#[cfg(all(
+    test,
+    unix,
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp",
+    feature = "tcpcl",
+    feature = "stcp"
+))]
+mod qualification {
+    use super::*;
+    use crate::assurance::cases;
+    use bpsec_bplib_rust::custody::CustodyTransfer;
+    use std::{
+        fs,
+        io::ErrorKind,
+        net::{TcpListener, TcpStream},
+        path::Path,
+    };
+    fn db() -> Store {
+        Store::open(Path::new(":memory:")).unwrap()
+    }
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: dtn_now_ms().unwrap(),
+            sequence: 2,
+            lifetime_ms: 60000,
+            payload: b"age",
+        }
+    }
+    fn transfer() -> CustodyTransfer {
+        CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 7,
+            sequence_number: 19,
+        }
+    }
+    fn aged() -> Vec<u8> {
+        let mut b = sample();
+        b.creation_time_ms = 0;
+        let mut wire = b.encode_with_crc32c();
+        let index = wire
+            .windows(6)
+            .position(|s| s == [0x86, 1, 1, 0, 2, 0x43])
+            .unwrap();
+        wire.splice(index..index, [0x86, 7, 2, 0, 1, 0x41, 4, 0x42, 0xc4, 0xbe]);
+        wire
+    }
+    extern "C" fn publish(_: *const u8, size: usize) -> i32 {
+        size as i32
+    }
+    #[test]
+    fn failed_release_reopens_durable_reader() {
+        cases(
+            "qualification::failed_release_reopens_durable_reader",
+            &[("rollback", "")],
+            |_| {
+                let path = Path::new(INBOX);
+                let store = Store::open(path).unwrap();
+                let reader = Mutex::new(None);
+                let frame = incoming_frame(&sample().encode_with_crc32c());
+                store.accept(&frame).unwrap();
+                let admin = rusqlite::Connection::open(path).unwrap();
+                admin.execute_batch("CREATE TRIGGER reject_release BEFORE UPDATE OF frame ON records WHEN NEW.frame IS NULL BEGIN SELECT RAISE(ABORT,'test release'); END;").unwrap();
+                assert_eq!(poll_delivery(&reader, path, 50, publish), -1);
+                assert!(reader.lock().unwrap().is_none());
+                assert!(store.is_pending(&frame).unwrap());
+                admin.execute_batch("DROP TRIGGER reject_release").unwrap();
+                assert_eq!(poll_delivery(&reader, path, 50, publish), 3);
+                assert_eq!(poll_delivery(&reader, path, 50, publish), 0);
+                assert!(!store.is_pending(&frame).unwrap());
+                let rejected = incoming_frame(
+                    &Bundle {
+                        sequence: 3,
+                        ..sample()
+                    }
+                    .encode_with_crc32c(),
+                );
+                store.accept(&rejected).unwrap();
+                assert_eq!(poll_delivery(&reader, path, 51, publish), -1);
+                assert!(!store.is_pending(&rejected).unwrap());
+            },
+        );
+    }
+    #[test]
+    fn failed_compaction_counts_rejection() {
+        cases(
+            "qualification::failed_compaction_counts_rejection",
+            &[("invalid", "")],
+            |_| {
+                fs::write("rust-bpnode.db", b"not a database").unwrap();
+                RustBpNode_Dispatch(1);
+                RustBpNode_CleanStorage();
+                assert_eq!(COUNTERS.lock().unwrap().rejected, 1);
+                fs::remove_file("rust-bpnode.db").unwrap();
+                RustBpNode_CleanStorage();
+                assert_eq!(COUNTERS.lock().unwrap().accepted, 1);
+            },
+        );
+    }
+    #[test]
+    fn route_snapshot_limits_delivery_and_return() {
+        cases(
+            "qualification::route_snapshot_limits_delivery_and_return",
+            &[("routes", "ROUTING_TABLE=routes")],
+            |_| {
+                fs::write(
+                    "routes",
+                    "ipn:70.0 127.0.0.1:39070 transit 50\nipn:71.0 127.0.0.1:39071 send 51",
+                )
+                .unwrap();
+                assert_eq!(RustBpNode_LoadRoutes(), 3);
+                assert!(return_route(50, "ipn:70.0").unwrap());
+                assert!(!return_route(51, "ipn:70.0").unwrap());
+                assert!(!return_route(50, "ipn:71.0").unwrap());
+                let wire = sample().encode_with_crc32c();
+                assert!(check_local_delivery(&wire, "ipn:50.0").is_ok());
+                assert!(check_local_delivery(&wire, "ipn:40.0").is_err());
+                let store = db();
+                let frame = incoming_frame(&wire);
+                store.accept(&frame).unwrap();
+                assert_eq!(deliver_one(&store, 40, publish), 0);
+                let local = db();
+                local.accept(&frame).unwrap();
+                assert_eq!(deliver_one(&local, 50, publish), 3);
+                assert!(RustBpNode_PacketRoute(40, 50));
+                let plan = native_routes::active().unwrap();
+                let slots: Vec<_> = (0..2)
+                    .map(|_| DispatchSlot {
+                        sender: mpsc::sync_channel(1).0,
+                        ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    })
+                    .collect();
+                RustBpNode_SetContacts(0);
+                assert_eq!(
+                    dispatch_graph(&store, &plan, dtn_now_ms().unwrap(), None, &slots, 2).unwrap(),
+                    0
+                );
+            },
+        );
+    }
+    #[test]
+    fn clockless_delivery_and_missing_age() {
+        cases(
+            "qualification::clockless_delivery_and_missing_age",
+            &[("packet", "LTP_ROLE=destination"), ("tcp", "")],
+            |_| {
+                let wire = aged();
+                let mut b = sample();
+                b.creation_time_ms = 0;
+                let no_age = b.encode_with_crc32c();
+                let store = db();
+                let now = dtn_now_ms().unwrap();
+                let local = Ipn(50, 0);
+                let mut ack = None;
+                assert!(check_local_delivery(&wire, "ipn:50.0").is_ok());
+                assert!(check_local_delivery(&no_age, "ipn:50.0").is_err());
+                assert!(stage_custody_reply(
+                    &store,
+                    &no_age,
+                    local,
+                    transfer(),
+                    now,
+                    Some(&mut ack)
+                )
+                .is_err());
+                assert!(ack.is_none());
+                stage_custody_reply(&store, &wire, local, transfer(), now, Some(&mut ack)).unwrap();
+                assert!(ack.is_some());
+                let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                let sealed = bpsec_bplib_rust::bpsec::protect(&key, &wire).unwrap();
+                let (opened, _) = delivery_plaintext(Some(&key), &sealed).unwrap();
+                assert_eq!(bpsec_bplib_rust::bpsec::bundle_age_ms(&opened), Ok(Some(4)));
+                for inbound in [true, false] {
+                    let store = db();
+                    let frame = incoming_frame(&no_age);
+                    store.accept(&frame).unwrap();
+                    assert!(discard_expired(
+                        &store,
+                        &frame,
+                        now,
+                        None,
+                        inbound.then_some((50, 10, &store))
+                    )
+                    .unwrap());
+                    assert!(!store.is_pending(&frame).unwrap());
+                }
+            },
+        );
+    }
+    #[test]
+    fn exceptional_offer_and_signal_scope() {
+        cases(
+            "qualification::exceptional_offer_and_signal_scope",
+            &[
+                ("legacy", "CCS_FORMAT=legacy LEGACY_CCS_PEER=ipn:20.0"),
+                ("current", ""),
+            ],
+            |case| {
+                let ct = transfer();
+                let local = ct.admin;
+                let peer = Ipn(20, 0);
+                let now = dtn_now_ms().unwrap();
+                let b = sample();
+                let wire = b.encode_with_custody_crc32c(ct);
+                let frame = incoming_frame(&wire);
+                assert!(decode_local_data(&wire).is_err());
+                let ccs = if case == "legacy" {
+                    bpsec_bplib_rust::custody::encode_legacy_signal(peer, ct, now, 11, true)
+                        .unwrap()
+                } else {
+                    custody_reply(peer, ct, b.destination, now, 11, true).unwrap()
+                };
+                let matches =
+                    transit_ccs_match(&ccs, local, peer, CustodyScope::Destination(50), now)
+                        .unwrap();
+                assert!(matches(&frame));
+                let other = b.encode_with_custody_crc32c(CustodyTransfer {
+                    admin: Ipn(30, 0),
+                    ..ct
+                });
+                assert!(!matches(&incoming_frame(&other)));
+                let mismatch = Bundle {
+                    destination: Ipn(51, 1),
+                    ..b
+                }
+                .encode_with_custody_crc32c(ct);
+                assert!(!matches(&incoming_frame(&mismatch)));
+                let store = db();
+                let aged = aged();
+                let original = incoming_frame(&aged);
+                store.accept(&original).unwrap();
+                let arm = || {
+                    CustodyOffer::arm(
+                        &store,
+                        &original,
+                        &aged,
+                        ct,
+                        now,
+                        "ipn:20.0",
+                        Duration::from_secs(1),
+                        None,
+                    )
+                };
+                assert!(arm().is_ok());
+                assert!(arm().is_err());
+                assert!(store.is_pending(&original).unwrap());
+            },
+        );
+    }
+    #[test]
+    fn trace_distinguishes_shutdown_deadline_and_eof() {
+        cases(
+            "qualification::trace_distinguishes_shutdown_deadline_and_eof",
+            &[("trace", "TCPCL_TRACE=1 TCPCL_TIMEOUT_MS=500")],
+            |_| {
+                use bpsec_bplib_rust::tcpcl::{handshake, SessionInit};
+                let store = db();
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                for case in ["stop", "wrong", "eof", "deadline"] {
+                    let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let (socket, _) = listener.accept().unwrap();
+                    let task = thread::spawn(move || match case {
+                        "stop" | "wrong" => {
+                            handshake(
+                                &mut peer,
+                                true,
+                                &SessionInit {
+                                    keepalive_seconds: 0,
+                                    segment_mru: 64,
+                                    transfer_mru: 4096,
+                                    node_id: "ipn:10.0".into(),
+                                },
+                            )
+                            .unwrap();
+                        }
+                        "deadline" => {
+                            use std::io::Read;
+                            let mut buf = [0; 64];
+                            while let Ok(n) = peer.read(&mut buf) {
+                                if n == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    });
+                    let stop = std::sync::atomic::AtomicBool::new(case == "stop");
+                    let error = receive_tcpcl(
+                        &store,
+                        socket,
+                        "ipn:20.0",
+                        if case == "wrong" {
+                            "ipn:11.0"
+                        } else {
+                            "ipn:10.0"
+                        },
+                        None,
+                        None,
+                        Some(&stop),
+                    )
+                    .unwrap_err();
+                    match case {
+                        "stop" => assert_eq!(error.kind(), ErrorKind::Interrupted),
+                        "wrong" => assert_eq!(error.kind(), ErrorKind::InvalidData),
+                        "eof" => assert_eq!(error.kind(), ErrorKind::UnexpectedEof),
+                        _ => assert!(matches!(
+                            error.kind(),
+                            ErrorKind::TimedOut | ErrorKind::WouldBlock
+                        )),
+                    }
+                    task.join().unwrap();
+                    assert!(store.oldest().unwrap().is_none());
+                }
+            },
+        );
+    }
+}

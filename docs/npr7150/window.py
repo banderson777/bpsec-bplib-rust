@@ -75,6 +75,11 @@ def trial(exe):
                         raise ValueError('unexpected sequence')
                     dst = batch.enter_context(closing(socket.create_connection(target,timeout=8)))
                     links.append((src,dst,data))
+                if start:
+                    # Queue a short successor behind EOF. The sink must stop
+                    # collecting at the ID-only frame and never acknowledge it.
+                    tail = batch.enter_context(closing(socket.create_connection(target,timeout=8)))
+                    tail.sendall(struct.pack('>I',16) + bytes(16))
                 # Hold the head until all subsequent streams are already readable.
                 for _,dst,data in reversed(links):
                     dst.sendall(data)
@@ -83,6 +88,8 @@ def trial(exe):
                     if ack != struct.pack('>I',20) + b'ACK1' + data[4:20]:
                         raise ValueError('unexpected receipt')
                     src.sendall(ack)
+                if start and tail.recv(1):
+                    raise ValueError('short successor was acknowledged')
         for i, record in enumerate(records[:-1]):
             if (sink/f'receipts/{i:06}-00000.adu').read_bytes() != record or (
                     sink/f'output/ground-{i:06}.ts').read_bytes() != record[40:]:
