@@ -51,6 +51,14 @@ pub fn add_payload_bib_with_scope(
     add_payload_bib_with_policy(wire, key, security_source, scope, ShaVariant::Sha512)
 }
 
+/// Apply the signing profile to decoded primary fields before generating a MAC.
+fn require_signable_primary(crc: Crc, bundle: &Bundle<'_>) -> Result<(), &'static str> {
+    if crc == Crc::None || bundle.creation_time_ms == 0 {
+        return Err("BIB creation requires a primary CRC and nonzero creation time");
+    }
+    Ok(())
+}
+
 /// Sign a single payload with the mission-selected SHA variant and scope.
 pub fn add_payload_bib_with_policy(
     wire: &[u8],
@@ -61,9 +69,7 @@ pub fn add_payload_bib_with_policy(
 ) -> Result<Vec<u8>, &'static str> {
     let (primary, payload, crc) = split_signable_primary(wire)?;
     let bundle = decode_signable(wire, primary)?;
-    if crc == Crc::None || bundle.creation_time_ms == 0 {
-        return Err("BIB creation requires a primary CRC and nonzero creation time");
-    }
+    require_signable_primary(crc, &bundle)?;
     if security_source.0 == 0 {
         return Err("BIB requires a nonzero security source node");
     }
@@ -925,6 +931,20 @@ mod flight_checks {
     #[test]
     fn signing_prerequisites_and_size() {
         let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        // A missing CRC fails both the signing precondition and the public decoder.
+        assert_eq!(
+            require_signable_primary(Crc::None, &sample()),
+            Err("BIB creation requires a primary CRC and nonzero creation time")
+        );
+        let b = sample();
+        let mut unsigned = vec![0x9f];
+        b.append_primary(&mut unsigned, Crc::None, 0);
+        crate::bpsec::append_payload(&mut unsigned, b.payload, Crc::X25);
+        unsigned.push(0xff);
+        assert_eq!(
+            add_payload_bib_with_scope(&unsigned, &mac, Ipn(10, 0), IntegrityScope::FULL),
+            Err("payload-only bundle requires a primary CRC")
+        );
         let sign = |b: &Bundle<'_>, id| {
             add_payload_bib_with_scope(&b.encode_with_crc32c(), &mac, id, IntegrityScope::FULL)
         };

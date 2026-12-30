@@ -128,9 +128,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
             }
             let decoded =
                 experimental_combined::open(&received, &integrity, &encryption, Ipn(10, 0))?;
-            if Bundle::decode(&decoded)? != bundle {
-                return Err("combined BPSec payload or primary fields changed".into());
-            }
+            check_opened(&decoded, &bundle)?;
             println!("Legacy BPNode forwarded the combined BPSec bundle byte for byte");
             Ok::<_, Box<dyn std::error::Error>>(())
         };
@@ -191,9 +189,7 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
             &sink,
             17000,
         )?;
-        if forwarded != plain || Bundle::decode_legacy_lab(&forwarded)? != crc_free {
-            return Err("CRC-free application bundle changed in transit".into());
-        }
+        check_plain(&forwarded, &plain, &crc_free)?;
         println!("Legacy BPNode forwarded the CRC-free application payload byte for byte");
         Ok::<_, Box<dyn std::error::Error>>(())
     };
@@ -247,6 +243,23 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
         Ok::<_, Box<dyn std::error::Error>>(())
     };
     verify_deletion()?;
+    Ok(())
+}
+
+/// Compare authenticated output to the originating bundle independently of
+/// the earlier protected-wire equality check.
+fn check_opened(decoded: &[u8], bundle: &Bundle<'_>) -> Result<(), &'static str> {
+    if Bundle::decode(decoded)? != *bundle {
+        return Err("combined BPSec payload or primary fields changed");
+    }
+    Ok(())
+}
+
+/// Require exact bytes and the expected decoded subject for the plain control.
+fn check_plain(forwarded: &[u8], plain: &[u8], crc_free: &Bundle<'_>) -> Result<(), &'static str> {
+    if forwarded != plain || Bundle::decode_legacy_lab(forwarded)? != *crc_free {
+        return Err("CRC-free application bundle changed in transit");
+    }
     Ok(())
 }
 
@@ -403,6 +416,23 @@ mod dispatch_checks {
     // [T559] Check relay identity and forward payload flags plus reverse deletion report contents and hop advancement.
     #[test]
     fn reverse_report_and_forwarding_contract() {
+        // Simulate a stale expected subject without changing any authenticated bytes.
+        let wire = include_bytes!("../../tests/fixtures/bpv7-primary-crc16.cbor");
+        let control = Bundle::decode(wire).unwrap();
+        check_opened(wire, &control).unwrap();
+        check_plain(wire, wire, &control).unwrap();
+        let stale = Bundle {
+            sequence: control.sequence ^ 1,
+            ..control
+        };
+        assert_eq!(
+            check_opened(wire, &stale),
+            Err("combined BPSec payload or primary fields changed")
+        );
+        assert_eq!(
+            check_plain(wire, wire, &stale),
+            Err("CRC-free application bundle changed in transit")
+        );
         if let Ok(mode) = std::env::var("VERIFY_RELAY_CHILD") {
             let r = trial(&mode);
             if mode == "protected" {

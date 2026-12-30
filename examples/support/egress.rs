@@ -103,6 +103,12 @@ fn redial(enabled: bool) -> Option<Duration> {
             .unwrap_or(1000),
     )
     .ok()?;
+    enabled_redial(ms)
+}
+
+/// Convert an enabled retry interval. Only the disabled path may return zero.
+#[cfg(feature = "tcpcl")]
+fn enabled_redial(ms: u32) -> Option<Duration> {
     (ms != 0).then_some(Duration::from_millis(ms.into()))
 }
 
@@ -769,6 +775,10 @@ _=>assert!(!start()),
     // [T504] Check redial behavior and expiry across queue pages.
     #[test]
     fn redial_and_paged_expiry() {
+        // A disabled interval is distinct from an invalid enabled zero interval.
+        assert_eq!(redial(false), Some(Duration::ZERO));
+        assert_eq!(enabled_redial(0), None);
+        assert_eq!(enabled_redial(1), Some(Duration::from_millis(1)));
         cases(
             "egress::flight_checks::redial_and_paged_expiry",
             &[("page", "ROUTING_TABLE=routes")],

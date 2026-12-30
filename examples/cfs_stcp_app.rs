@@ -154,15 +154,7 @@ fn receive_delivery(
                     now.as_millis()
                         .saturating_sub(bundle.creation_time_ms.into())
                 };
-                if wire[1] != 0x89
-                    || bundle.destination != destination
-                    || bundle.source.0 == 0
-                    || elapsed > bundle.lifetime_ms.into()
-                {
-                    return Err(invalid(
-                        "bundle outside the lab application delivery profile",
-                    ));
-                }
+                check_delivery_profile(wire[1], &bundle, destination, elapsed).map_err(invalid)?;
                 if let Some(video) = &mut video {
                     complete = video.accept(bundle.payload)?;
                     return Ok(());
@@ -176,6 +168,25 @@ fn receive_delivery(
             return Ok(());
         }
     }
+}
+
+/// Check the primary array marker, endpoints and age of an already decoded
+/// record before the sink commits data or issues a transfer acknowledgment.
+#[cfg(feature = "tcpcl")]
+fn check_delivery_profile(
+    marker: u8,
+    bundle: &Bundle<'_>,
+    destination: Ipn,
+    elapsed: u128,
+) -> Result<(), &'static str> {
+    if marker != 0x89
+        || bundle.destination != destination
+        || bundle.source.0 == 0
+        || elapsed > bundle.lifetime_ms.into()
+    {
+        return Err("bundle outside the lab application delivery profile");
+    }
+    Ok(())
 }
 
 /// Commit one plain payload without replacing a conflicting delivery. The final name
@@ -442,6 +453,23 @@ mod mission_checks {
         fs, thread,
         time::{Instant, SystemTime, UNIX_EPOCH},
     };
+    /// [T636] Enforce the checked primary marker even with valid decoded fields.
+    /// Confirm an unprotected primary cannot pass the outer decoder either.
+    #[test]
+    fn delivery_requires_checked_primary() {
+        let frame = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
+        let bundle = Bundle::decode(frame).unwrap();
+        let check = |marker| check_delivery_profile(marker, &bundle, bundle.destination, 0);
+        check(0x89).unwrap();
+        assert_eq!(
+            check(0x88),
+            Err("bundle outside the lab application delivery profile")
+        );
+        let mut invalid = frame.to_vec();
+        invalid[1] = 0x88;
+        assert!(Bundle::decode(&invalid).is_err());
+    }
+
     // [T533] Require permitted sender and valid lifetime before final acknowledgment and publish protected video after the end marker.
     #[test]
     fn destination_commit_and_contact_policy() {

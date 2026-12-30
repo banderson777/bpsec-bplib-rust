@@ -544,7 +544,15 @@ pub fn transit_retry_fingerprint_for_pair(
 /// Canonicalize only the value of a single Bundle Age block for retry comparison.
 /// Clockless bundles retain exact matching because Bundle Age drives expiration.
 fn normalize_retry_age(wire: &[u8]) -> Result<Option<(Vec<u8>, u64)>, &'static str> {
-    let layout = parse_relay(wire)?;
+    normalize_parsed_age(wire, parse_relay(wire)?)
+}
+
+/// Canonicalize a checked retry image. Every extension must borrow from this wire
+/// because its byte offset determines which block is replaced.
+fn normalize_parsed_age(
+    wire: &[u8],
+    layout: Layout<'_>,
+) -> Result<Option<(Vec<u8>, u64)>, &'static str> {
     if layout.subject.creation_time_ms == 0 {
         return Ok(None);
     }
@@ -693,7 +701,12 @@ pub(crate) fn transit_age(wire: &[u8]) -> Result<Option<TransitAge>, &'static st
 /// bundle and removed its hop custody block. The transit parser above
 /// still requires a protected image for keyless forwarding.
 pub(crate) fn delivery_age(wire: &[u8]) -> Result<TransitAge, &'static str> {
-    let layout = parse_blocks(wire, Mode::Plain, None)?;
+    local_delivery_age(wire, parse_blocks(wire, Mode::Plain, None)?)
+}
+
+/// Require the checked layout of this exact wire to describe a clockless
+/// delivery with hop custody already consumed before retaining mutable offsets.
+fn local_delivery_age(wire: &[u8], layout: Layout<'_>) -> Result<TransitAge, &'static str> {
     if layout.subject.creation_time_ms != 0 || layout.custody.is_some() {
         return Err("expected clockless local data without custody metadata");
     }
@@ -755,6 +768,12 @@ impl TransitAge {
 /// Return the advertised age from a checked IPN data bundle.
 pub fn bundle_age_ms(wire: &[u8]) -> Result<Option<u64>, &'static str> {
     let layout = parse_blocks(wire, Mode::Plain, None).or_else(|_| parse_relay(wire))?;
+    advertised_age(layout)
+}
+
+/// Read a single advertised age from a parsed plain or protected image.
+/// Reject a second value even if it agrees with the first.
+fn advertised_age(layout: Layout<'_>) -> Result<Option<u64>, &'static str> {
     let mut age = None;
     for block in layout.extensions {
         let mut fields = &block[1..];
@@ -1205,17 +1224,14 @@ fn parse_blocks(
                         (0x85 | 0x86, 2..=10 | 13.., 2.., _, _) => {
                             crc.check(block, &mut wire)?;
                             if kind == 13 {
-                                if custody.is_some() {
-                                    return Err("duplicate custody block");
-                                }
-                                custody = Some((
-                                    length - block.len(),
-                                    length - wire.len(),
+                                record_custody_location(
+                                    &mut custody,
+                                    length - block.len()..length - wire.len(),
                                     number,
                                     flags,
                                     crc,
-                                    CustodyTransfer::decode(data)?,
-                                ));
+                                    data,
+                                )?;
                             }
                             extensions.push(&block[..block.len() - wire.len()]);
                         }
@@ -1227,6 +1243,30 @@ fn parse_blocks(
             }
         }
     }
+}
+
+/// After block CRC validation, retain the first custody assignment and its
+/// exact wire span. Neither a duplicate nor a decode failure may overwrite it.
+fn record_custody_location(
+    custody: &mut Option<CustodyLocation>,
+    span: std::ops::Range<usize>,
+    number: u64,
+    flags: u64,
+    crc: Crc,
+    data: &[u8],
+) -> Result<(), &'static str> {
+    if custody.is_some() {
+        return Err("duplicate custody block");
+    }
+    *custody = Some((
+        span.start,
+        span.end,
+        number,
+        flags,
+        crc,
+        CustodyTransfer::decode(data)?,
+    ));
+    Ok(())
 }
 
 // Locate blocks in the supported ION wire representation.
@@ -2451,6 +2491,67 @@ mod dispatch_checks {
         );
         assert_eq!(replace_custody(&wire, transfer).unwrap().1, wire);
     }
+    /// [T634] Reject duplicate age on the wire and a repeated extension reference
+    /// at both internal consumers. A single age must still be visible and normalizable.
+    #[test]
+    fn duplicate_age_is_not_a_retry() {
+        let plain = sample().encode_with_block_crcs();
+        let start = 1 + parse(&plain).unwrap().primary.len();
+        let mut wire = plain[..start].to_vec();
+        append_crc_block(&mut wire, 7, 2, 0, Crc::X25, &[13]);
+        wire.extend_from_slice(&plain[start..]);
+        assert_eq!(bundle_age_ms(&wire), Ok(Some(13)));
+        assert_eq!(normalize_retry_age(&wire).unwrap().unwrap().1, 13);
+        let repeated = || {
+            let mut layout = parse_relay(&wire).unwrap();
+            layout.extensions.push(layout.extensions[0]);
+            layout
+        };
+        assert_eq!(
+            advertised_age(repeated()),
+            Err("invalid or duplicate Bundle Age")
+        );
+        assert_eq!(
+            normalize_parsed_age(&wire, repeated()),
+            Err("invalid or duplicate Bundle Age")
+        );
+        let mut duplicate = plain[..start].to_vec();
+        append_crc_block(&mut duplicate, 7, 3, 0, Crc::X25, &[13]);
+        duplicate.extend_from_slice(&wire[start..]);
+        assert_eq!(
+            bundle_age_ms(&duplicate),
+            Err("duplicate singleton canonical block")
+        );
+        assert_eq!(
+            normalize_retry_age(&duplicate),
+            Err("duplicate singleton canonical block")
+        );
+    }
+
+    /// [T635] A second assignment cannot replace an established custodian.
+    /// Verify the original span and every field survive both conflict and bad data.
+    #[test]
+    fn custody_slot_preserves_first_assignment() {
+        let frame = sample().encode_with_custody(7, 1, Ipn(10, 0));
+        let original = parse_relay(&frame).unwrap().custody.unwrap();
+        let (start, end, number, flags, crc, _) = original;
+        let mut fields = &frame[start + 1..end];
+        for _ in 0..4 {
+            decode_uint(&mut fields, 0).unwrap();
+        }
+        let data = bytes(&mut fields).unwrap();
+        let mut slot = None;
+        assert!(record_custody_location(&mut slot, start..end, number, flags, crc, &[]).is_err());
+        assert!(slot.is_none());
+        record_custody_location(&mut slot, start..end, number, flags, crc, data).unwrap();
+        assert_eq!(slot, Some(original));
+        assert_eq!(
+            record_custody_location(&mut slot, 0..1, 9, flags, crc, data),
+            Err("duplicate custody block")
+        );
+        assert_eq!(slot, Some(original));
+    }
+
     // [T562] Exercise age normalization and reject duplicate custody and security blocks.
     #[test]
     fn administrative_age_and_extension_boundaries() {
@@ -2614,6 +2715,17 @@ mod resilience_checks {
         let offset = 1 + parse(&wire).unwrap().primary.len();
         wire.splice(offset..offset, [0x85, 7, 3, 0, 0, 0x41, 13]);
         assert_eq!(bundle_age_ms(&wire), Ok(Some(13)));
+        // Pass the relay layout to the local consumer to simulate incomplete
+        // handoff. Plain wire admission below still rejects custody independently.
+        let layout = parse_relay(&wire).unwrap();
+        assert_eq!(
+            local_delivery_age(&wire, layout).err(),
+            Some("expected clockless local data without custody metadata")
+        );
+        let mut local = bundle.encode();
+        let at = 1 + parse(&local).unwrap().primary.len();
+        local.splice(at..at, [0x85, 7, 3, 0, 0, 0x41, 13]);
+        assert_eq!(delivery_age(&local).unwrap().value, 13);
         assert_eq!(
             delivery_age(&wire).err(),
             Some("security or custody block requires the protected profile")

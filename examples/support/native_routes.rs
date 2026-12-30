@@ -57,6 +57,15 @@ impl Dispatch {
     }
 }
 
+/// Check the canonical spelling against the administrative identity returned by
+/// the URI decoder. Reject node zero even when its decimal spelling matches.
+fn check_peer_spelling(peer: &str, node: super::Ipn) -> Result<(), &'static str> {
+    if node.0 == 0 || peer != format!("ipn:{}.0", node.0) {
+        return Err("expected canonical administrative IPN EID");
+    }
+    Ok(())
+}
+
 impl Routes {
     /// First appearance assigns the contact ID. A neighbor can occur in several
     /// windows. Ambiguous simultaneous next hops for one destination fail startup.
@@ -124,9 +133,7 @@ impl Routes {
                 let peer = fields[0];
                 let node =
                     super::tcpcl_admin_eid(peer).map_err(|_| invalid("invalid next-hop EID"))?;
-                if node.0 == 0 || peer != format!("ipn:{}.0", node.0) {
-                    return Err(invalid("expected canonical administrative IPN EID"));
-                }
+                check_peer_spelling(peer, node).map_err(invalid)?;
                 let address: SocketAddr = fields[1]
                     .parse()
                     .map_err(|_| invalid("invalid TCPCL address"))?;
@@ -673,6 +680,10 @@ mod dispatch_checks {
     #[test]
     fn canonical_admin_id_uses_normalized_node() {
         let text = |name: &str| format!("{name} 127.0.0.1:39002 send 50");
+        // Exercise both the URI admission and the downstream canonicality check.
+        assert!(Routes::parse(&text("ipn:0.0")).is_err());
+        assert!(check_peer_spelling("ipn:0.0", super::super::Ipn(0, 0)).is_err());
+        check_peer_spelling("ipn:20.0", super::super::Ipn(20, 0)).unwrap();
         assert!(Routes::parse(&text("ipn:0.20.0")).is_err());
         assert!(Routes::parse(&text("ipn:20.0")).is_ok());
     }

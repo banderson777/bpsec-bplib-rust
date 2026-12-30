@@ -650,11 +650,27 @@ fn crc16(bytes: impl IntoIterator<Item = u8>) -> u16 {
 /// Include the zeroed four-byte checksum field on both encode and verify.
 fn block_crc32c(header: &[u8]) -> u32 {
     #[cfg(target_arch = "x86_64")]
-    if header.len() >= 64 && std::is_x86_feature_detected!("sse4.2") {
+    if header.len() >= 64 && crc32c_acceleration_available() {
         // SAFETY: the runtime feature check covers all CRC instructions.
         return unsafe { block_crc32c_sse42(header) };
     }
     crc32c(header.iter().copied().chain([0; 4]))
+}
+
+/// Detect the hardware capability before entering the target-specific routine.
+/// A unit test may suppress an available feature but can never enable a missing one.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn crc32c_acceleration_available() -> bool {
+    let supported = std::is_x86_feature_detected!("sse4.2");
+    #[cfg(test)]
+    let supported = supported & !DISABLE_CRC_ONCE.replace(false);
+    supported
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    static DISABLE_CRC_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // Compute CRC32C on a processor supporting SSE4.2.
@@ -822,6 +838,23 @@ fn payload_header(mut wire: &[u8], legacy: bool) -> Result<(Crc, &[u8]), &'stati
 #[cfg(test)]
 mod crc_tests {
     use super::*;
+
+    /// [T637] Check the dispatch threshold and one-shot scalar fallback at equal
+    /// input lengths. Always include the four synthetic zero checksum bytes.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn crc32c_scalar_fallback_at_threshold() {
+        let data: Vec<u8> = (0..=255).collect();
+        for size in [63, 64, 65, 255] {
+            let header = &data[..size];
+            let expected = crc32c(header.iter().copied().chain([0; 4]));
+            assert_eq!(block_crc32c(header), expected);
+            DISABLE_CRC_ONCE.set(true);
+            assert_eq!(block_crc32c(header), expected);
+            assert_eq!(DISABLE_CRC_ONCE.replace(false), size < 64);
+            assert_eq!(block_crc32c(header), expected);
+        }
+    }
 
     /// Compare with the pre-optimization bit-at-a-time implementation across
     /// empty, CBOR length boundaries, and constellation-size inputs.

@@ -327,7 +327,11 @@ pub fn clockless_ccs_age(wire: &[u8]) -> Result<u64, &'static str> {
     let crc = blocks.starts_with(&[0x86]);
     expect(&mut blocks, &[if crc { 0x86 } else { 0x85 }, 7, 2, 0])?;
     Crc::decode(&mut blocks, crc)?;
-    let mut age_data = crate::bpsec::bytes(&mut blocks)?;
+    signal_age_value(crate::bpsec::bytes(&mut blocks)?)
+}
+
+/// Consume exactly one age integer from the checked administrative block body.
+fn signal_age_value(mut age_data: &[u8]) -> Result<u64, &'static str> {
     let age = decode_uint(&mut age_data, 0)?;
     if !age_data.is_empty() {
         return Err("invalid custody signal Bundle Age");
@@ -848,7 +852,16 @@ mod resilience_checks {
         wire.splice(at..at, [0x85, 7, 2, 0, 0, 0x41, 13]);
         assert_eq!(clockless_ccs_age(&wire), Ok(13));
         assert!(decode_ccs_bundle(&wire, Ipn(50, 0), Ipn(40, 0)).unwrap()[0].accepted);
+        // Administrative validation and the age reader independently reject trailing data.
+        assert_eq!(signal_age_value(&[13]), Ok(13));
+        assert_eq!(
+            signal_age_value(&[13, 0]),
+            Err("invalid custody signal Bundle Age")
+        );
         wire.splice(at + 5..at + 7, [0x42, 13, 0]);
-        assert!(clockless_ccs_age(&wire).is_err());
+        assert_eq!(
+            clockless_ccs_age(&wire),
+            Err("trailing administrative extension data")
+        );
     }
 }
