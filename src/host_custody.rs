@@ -3206,5 +3206,33 @@ mod flight_checks {
         assert!(db
             .publish_ltp_and_release_limited("peer", &sent[..2], |_| false, 1)
             .is_err());
+
+        // Hold the earlier offer explicitly. On a live link this branch depends
+        // on whether its acknowledgment races publication of the next group.
+        for (older, limit) in [(false, 2), (true, 2), (false, 1)] {
+            let db = memory();
+            db.enable_ltp_staging().unwrap();
+            let peer = "ipn:50.0";
+            let old = [3; 17];
+            if older {
+                db.accept(&old).unwrap();
+                assert!(db.arm_peer_offer(&old, peer, 1, 1001).unwrap());
+            }
+            let batch = [[1; 17], [2; 17]];
+            let mut sent = Vec::new();
+            for f in &batch {
+                db.accept(f).unwrap();
+                sent.push((f[..16].try_into().unwrap(), bpsec_crypto::sha256(f), 1002));
+            }
+            let staged = batch.each_ref().map(|f| (f.as_slice(), b"wire".as_slice()));
+            assert!(db.stage_ltp(&staged, peer, 1, 1001, WRITE_TIMEOUT).unwrap());
+            db.publish_ltp_and_release_limited(peer, &sent, |f| f[0] != 2, limit)
+                .unwrap();
+            if older {
+                assert!(!db.is_pending(&old).unwrap());
+            }
+            assert!(!db.is_pending(&batch[0]).unwrap());
+            assert!(db.is_pending(&batch[1]).unwrap());
+        }
     }
 }
