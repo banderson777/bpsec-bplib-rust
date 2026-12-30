@@ -168,6 +168,7 @@ fn lunar_cli_delivers_over_contact_and_checks_crc() {
         #[cfg(not(feature = "pause"))]
         let _ = (id, other);
     }
+    poll_empty_lunar_store(&lab);
     fs::write(lab.0.join("data"), b"camera\0data").unwrap();
     lab.cli(LUNAR, &["inject", "src", "1", "9", "2", "data"], true);
     let mut frame = lab.pending("src/store.db").pop().unwrap();
@@ -188,6 +189,25 @@ fn lunar_cli_delivers_over_contact_and_checks_crc() {
     *frame.last_mut().unwrap() ^= 1;
     fs::write(lab.0.join("received"), frame).unwrap();
     lab.cli(LUNAR, &["extract", "received", "bad"], false);
+    assert!(!lab.0.join("bad").exists());
+    // An intact CRC is insufficient when another endpoint owns the bundle.
+    use bpsec_bplib_rust::bundle::{Bundle, Ipn};
+    let mut other = vec![0; 16];
+    other.extend(
+        Bundle {
+            source: Ipn(1, 2),
+            destination: Ipn(11, 2),
+            report_to: Some(Ipn(0, 0)),
+            sequence: 9,
+            creation_time_ms: 1000,
+            lifetime_ms: 86400000,
+            payload: b"camera",
+        }
+        .encode_with_crc32c(),
+    );
+    fs::write(lab.0.join("other"), other).unwrap();
+    let error = lab.cli(LUNAR, &["extract", "other", "bad"], false);
+    assert!(String::from_utf8_lossy(&error.stderr).contains("wrong destination"));
     assert!(!lab.0.join("bad").exists());
 }
 
@@ -378,5 +398,67 @@ mod mission_checks {
             assert!(String::from_utf8_lossy(&output.stderr).contains("pipeline is unavailable"));
         }
         assert!(!dir.0.join("db").exists());
+        #[cfg(feature = "pause")]
+        for (port, node) in [(1, 4), (2, 3), (2, 4)] {
+            let policy = format!("enabled=true\nlocal_node=2\nupstream_node=1\ndownstream_node=3\nstorage_bytes=100\ningress_bytes_per_second=1000\nstorage_percent=75\ningress_percent=90\npause_seconds=1\nmax_pause_seconds=10\nalternate_addr=127.0.0.1:{port}\nalternate_node={node}\n");
+            fs::write(dir.0.join("policy"), policy).unwrap();
+            let addr = loopback();
+            let args = ["run", "routes", &addr, "127.0.0.1:1", "policy"];
+            if node == 3 || port == 1 {
+                let output = dir.cli(CUSTODY, &args, false);
+                assert!(String::from_utf8_lossy(&output.stderr)
+                    .contains("alternate must be a distinct peer"));
+            } else {
+                use std::{
+                    io::Read,
+                    net::{Shutdown, TcpStream},
+                };
+                let mut worker = dir.service(CUSTODY, &args);
+                wait_until(|| {
+                    assert!(worker.0.try_wait().unwrap().is_none());
+                    let Ok(mut stream) = TcpStream::connect(&addr) else {
+                        return false;
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(4)))
+                        .unwrap();
+                    stream.shutdown(Shutdown::Write).unwrap();
+                    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                    true
+                });
+            }
+        }
     }
+}
+
+fn poll_empty_lunar_store(lab: &Lab) {
+    use std::{
+        io::Read,
+        net::{Shutdown, TcpStream},
+    };
+    let links = lab.0.join("src/links");
+    fs::write(&links, "unknown 42\n").unwrap();
+    let output = lab.cli(LUNAR, &["run", "src", "0"], false);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid adjacency"));
+    let inlet = loopback();
+    fs::write(&links, format!("in 10 {inlet}\nout 10 127.0.0.1:0\n")).unwrap();
+    let mut worker = lab.service(LUNAR, &["run", "src", "0"]);
+    // One accept per listener per pass. Observing both EOFs proves the
+    // scheduler ran between them with no admitted frame, even on a busy host.
+    for _ in 0..2 {
+        wait_until(|| {
+            assert!(worker.0.try_wait().unwrap().is_none());
+            let Ok(mut stream) = TcpStream::connect(&inlet) else {
+                return false;
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            true
+        });
+    }
+    drop(worker);
+    assert!(lab.pending("src/store.db").is_empty());
 }
