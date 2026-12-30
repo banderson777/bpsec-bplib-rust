@@ -66,7 +66,7 @@ def priority(delta, isolated, cuda, previous, reduced=(), injected=()):
 def outside(delta, isolated, cuda, reduced, sites, sources):
     """Follow all previously missing CPU pairs outside the four reviewed files."""
     gaps = [r for r in delta if not r['previous_pair'] and r['file'] not in PRIORITY]
-    if len(gaps) != 177 or len({r['file'] for r in gaps}) != 31:
+    if len(gaps) != 133 or len({r['file'] for r in gaps}) != 30:
         raise ValueError('changed outside inventory')
     evidence = csv.DictReader(io.StringIO(attribute(gaps, isolated, cuda, reduced, [])))
     out = io.StringIO()
@@ -153,7 +153,22 @@ def by_file(delta, gaps):
     return out.getvalue()
 
 
+def require_retained(delta):
+    """Reject substitution of a different new pair for a missing baseline pair."""
+    missing = [f"{r['file']}:{r['line']} ({r['site']}.{r['operand']})"
+               for r in delta if r['previous_pair'] and not r['current_pair']]
+    if missing:
+        raise ValueError('lost primary pairs: ' + ', '.join(missing))
+
+
 if __name__ == '__main__':
-    if len(sys.argv) != 3:
-        sys.exit('Use python3 condition_delta.py BEFORE.csv AFTER.csv')
-    sys.stdout.write(compare(load(sys.argv[1]), load(sys.argv[2])))
+    args = sys.argv[1:]
+    strict = args[:1] == ['--require-retained']
+    if strict:
+        args = args[1:]
+    if len(args) != 2:
+        sys.exit('Use python3 condition_delta.py [--require-retained] BEFORE.csv AFTER.csv')
+    report = compare(load(args[0]), load(args[1]))
+    sys.stdout.write(report)
+    if strict:
+        require_retained(csv.DictReader(io.StringIO(report)))

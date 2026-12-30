@@ -11,10 +11,10 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar b46e88e64ecf84a31f39adb234f1c25d8fef2880 >"$out/source.tar"
+    git -C "../.." archive --format=tar 11eceb626da7b638ddf5a7b377ae5acef15bdc6f >"$out/source.tar"
 fi
 cd "$out"
-echo '7e17d8945d1f9eee039794243141b4b88e998e31bf95e2d9d07e72f9af0c3150  source.tar' | sha256sum -c -
+echo 'c24784e5324f41a59cd2eaa6f14119c0eacc794922a1d13694bb61e39634a66f  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
@@ -53,7 +53,7 @@ cmp "$out/expected-sites" "$out/new-sites"
 if ! diff -u "$here/decisions.csv" "$out/summary/decisions.csv" >"$out/decisions.diff"; then
     echo "Review decision coverage changes in $out/decisions.diff" >&2
 fi
-python3 "$here/condition_delta.py" "$here/decisions.csv" "$out/summary/decisions.csv" >"$out/replay_delta.csv"
+python3 "$here/condition_delta.py" --require-retained "$here/decisions.csv" "$out/summary/decisions.csv" >"$out/replay_delta.csv"
 python3 "$here/isolate.py" "$out"
 python3 "$here/boundary.py" "$out"
 diff -u "$here/boundary.csv" "$out/boundary/boundary.csv"

@@ -28,16 +28,16 @@ The [decision summary](docs/npr7150/decision_summary.csv) shows independent
 effects and unresolved conditions by source file. The [site ledger](docs/npr7150/decisions.csv)
 records evaluated paths, including skipped operands. The [trace index](docs/npr7150/traces.csv)
 links each test to its result, source and proposed engineering objective.
-[The 177-condition review](docs/npr7150/README.md#flight-paths-outside-the-four-priority-files)
-demonstrated 44 more conditions outside the first four components. The primary
-AlmaLinux run reached 2,141/2,315 (92.48%). The [separate builds](docs/npr7150/supplement.csv)
-add evidence for 37 other conditions without changing that percentage. See the
+[The 133-condition review](docs/npr7150/README.md#flight-paths-outside-the-four-priority-files)
+demonstrated 30 more conditions outside the first four components. The primary
+AlmaLinux run reached 2,171/2,315 (93.78%). The [separate builds](docs/npr7150/supplement.csv)
+add evidence for 38 other conditions without changing that percentage. See the
 [condition review and next checks](docs/npr7150/review.csv),
 [per-file changes](docs/npr7150/outside_files.csv),
 [expressions and outcomes](docs/npr7150/outside.csv) and the
 [procedures for each side of a pair](docs/npr7150/outside_paths.csv).
 The [39 earlier conditions](docs/npr7150/priority.csv) retain a separate history.
-[Individual replays](docs/npr7150/isolated.csv) include all 22 new test identities, ten
+[Individual replays](docs/npr7150/isolated.csv) include all 19 new test identities, ten
 single and grouped custody release comparisons, ten lunar recovery trials and repeated worker shutdowns.
 The [feasibility review](docs/npr7150/README.md#feasibility-review) separates fixed build options, repeated inputs and unresolved operational paths.
 The [fault-injection tests](docs/npr7150/boundary.csv) cover expiry and ingress rollback in a disposable test harness.

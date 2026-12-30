@@ -113,6 +113,20 @@ def check_recovery_replays(replays):
         require(set(pairs.split()) <= observed.get(label, set()), 'recovery replay '+label)
 
 
+def check_resilience_replays(replays):
+    # Require observed pairs in these specific tests. Pairs requiring
+    # different procedures stay in the aggregate baseline comparison.
+    expected = {
+        'T587': '1329.1 1331.1', 'T590': '1916.1 1916.2',
+        'T591': '996.1 996.2 998.1 1024.2', 'T596': '750.1 750.2',
+        'T600': '723.1 732.1', 'T601': '554.2', 'T602': '554.2',
+        'T603': '786.2', 'T604': '786.2', 'T605': '298.2',
+    }
+    observed = {r['trace']: set(r['site_operands'].split()) for r in replays}
+    for label, pairs in expected.items():
+        require(set(pairs.split()) <= observed.get(label, set()), 'resilience replay '+label)
+
+
 def verify(args):
     bundle = {name: (ROOT/name).read_bytes() for name in FILES}
     base = json.loads(bundle['baseline.json'])
@@ -166,7 +180,7 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 587 and len(observed) == 582 and
+    require(len(tests) == 606 and len(observed) == 601 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
@@ -180,7 +194,7 @@ def verify(args):
     inventory = {test_key(t):t['result'] for t in tests}
     require(len(traces)==len({r['id'] for r in traces})==len(tests)
             and {test_key(r):r['result'] for r in traces}==inventory
-            and len(prior_tests)==565 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
+            and len(prior_tests)==587 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
             'full trace inventory and outcome consistency')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
@@ -208,7 +222,7 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','587','5'),('test2.log','587','5'),('doc.log','3','0'),
+            [('test1.log','606','5'),('test2.log','606','5'),('doc.log','3','0'),
              ('minimal.log','42','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -296,9 +310,9 @@ def verify(args):
             list(csv.DictReader(io.StringIO(delta)))==rows('condition_delta.csv'),
             'condition movement')
     moved = rows('condition_delta.csv')
-    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==218,
+    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==174,
             'candidate baseline')
-    require(sum(r['change']=='gained' for r in moved)==44 and not any(r['change']=='lost' for r in moved),
+    require(sum(r['change']=='gained' for r in moved)==30 and not any(r['change']=='lost' for r in moved),
             'primary comparison to the published baseline')
     require(sites[1517]['status']==sites[1527]['status']=='complete', 'staged custody group coverage')
     events = csv.reader(io.StringIO(gzip.decompress(bundle['isolated.gz']).decode('ascii')))
@@ -353,11 +367,12 @@ def verify(args):
         require(text.encode()==bundle[name], 'separate build evidence '+name)
     check_dispatch_replays(rows('isolated.csv'))
     check_recovery_replays(rows('isolated.csv'))
+    check_resilience_replays(rows('isolated.csv'))
     selected = {r['trace'] for r in rows('isolated.csv')}
     previous_keys = {test_key(p) for p in prior_tests}
     added = [t for t in traces if test_key(t) not in previous_keys]
-    require(len(added)==22 and all(t['result']=='ok' and t['id'] in selected and
-            'recovery_checks::' in t['name'] for t in added), 'new flight test isolation')
+    require(len(added)==19 and all(t['result']=='ok' and t['id'] in selected and
+            'resilience_checks::' in t['name'] for t in added), 'new flight test isolation')
     check_mission_replays(rows('isolated.csv'))
     attribution = condition_delta.replay_paths(sites, rows('outside.csv'), csv.reader(io.StringIO(data)),
                                                {t['id'] for t in added})

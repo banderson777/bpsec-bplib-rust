@@ -10,4 +10,4 @@ test grouped_combined_preserves_order_and_rejects_tampering ... ok
 oversize encoded frame rejected before storage
 stored 2 bundles using CUDA CRC-16
 5ebf83b73bcf411f182852fad52e981b3641deee8a9ddb5bee737de618bab568  sites.csv
-8c7760fbe1eaa483b1fd3ae0abbd99ad2a9d41a653b21120cac462505281a801  accelerator.log
+748c8a7b02bfcac94a9a189caa29152607a50663436274506e300adf9a30644d  accelerator.log

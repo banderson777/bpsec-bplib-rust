@@ -70,6 +70,15 @@ FOLLOW_UP = [
 def review(outside, extra):
     """Keep feature observations and planned work distinct from primary gains."""
     actions = {site: (group, action) for group, sites, action in FOLLOW_UP for site in sites.split()}
+    # These tests reach a check that precedes the remaining operand.
+    # Keep the downstream condition open even when rejection was correct.
+    actions.update({
+        '759': ('Earlier validation', 'Check Ipn::administrative_uri rejecting node zero before route validation.'),
+        '1238': ('Earlier validation', 'T588 stops at parse_blocks in plain mode. Review custody exclusion before delivery_age.'),
+        '1402': ('Earlier validation', 'T589 rejects trailing age bytes during administrative extension validation. Review decoder ordering.'),
+        '993': ('Socket readiness', 'T591 exercises readable reverse traffic. Exercise TLS plaintext already buffered before busy retry.'),
+        '750': ('Worker lifecycle', 'T596 covers two receive policies. Exercise a poll failure in the active receive loop before pacing.'),
+    })
     def key(r):
         return r['file'], r['site'], r['operand']
     measured = {key(r): r for r in extra}

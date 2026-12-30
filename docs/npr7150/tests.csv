@@ -12,8 +12,12 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::flight_checks::redial_and_pa
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::flight_checks::reject_ambiguous_outbound_profiles,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::flight_checks::stcp_egress_reopens_after_expiration,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::recovery_checks::handoff_scans_multiple_pages_and_stops_on_storage_failure,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::resilience_checks::capacity_release_resumes_the_same_frame,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::resilience_checks::explicitly_paced_ltp_relay_stops_cleanly,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::resilience_checks::rolling_graph_delivers_and_releases_the_admitted_frame,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::mission_checks::bounded_rescan_includes_future_edges,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::recovery_checks::interrupted_wait_rechecks_shutdown_and_datagram_timers,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::resilience_checks::listener_hangup_and_poll_resource_failure,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::commit_before_wait_and_stop_while_idle,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::graph_shutdown_wakes_receivers_before_joining_dispatcher,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::listener_wakes_on_socket_and_shutdown,ok,1,1
@@ -27,6 +31,8 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::flight_checks::direct
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::flight_checks::packet_limits_and_transport_selection,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::mission_checks::explicit_pacing_limits_only_datagram_turns,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::mission_checks::ltp_induct_modes_release_on_shutdown,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::resilience_checks::paced_and_automatic_induct_recover_after_bad_datagram,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::resilience_checks::stop_during_ltp_checkpoint_retains_source,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::flight_checks::reject_stale_labels_and_invalid_departures,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::invalid_edges_never_enter_dispatch,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::mcdc_contact_graph_policy,ok,1,1
@@ -174,15 +180,18 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::zero_worker_sleep_still_check
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::flight_checks::rolling_contact_claims_and_feedback,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mcdc_contact_decisions,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mission_checks::writer_pressure_and_reverse_replies,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::resilience_checks::interrupted_offers_and_first_write_checks,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::dispatch_checks::signed_exchange_checks_both_endpoints,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::resilience_checks::bib_destination_expires_without_a_source,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,dispatch_checks::require_expected_ack_after_frame,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::dispatch_checks::staged_combined_replay_checks_original_adu,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::mission_checks::replay_markers_require_matching_subject,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::mission_checks::source_restarts_preserve_custody,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::recovery_checks::legacy_acceptance_cannot_reclaim_staged_ciphertext,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::recovery_checks::missing_release_and_refused_startup_obey_independent_deadlines,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::resilience_checks::source_stops_when_protected_outbox_cannot_be_created,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::dispatch_checks::bounded_reconnect_and_durable_history,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::dispatch_checks::require_local_and_upstream_pause_identity,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::dispatch_checks::verify_redial_peer_before_forwarding,ok,1,1
@@ -194,6 +203,8 @@ bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::recovery_checks::custody_r
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::recovery_checks::empty_accept_and_bad_listener_are_distinct,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::recovery_checks::expired_reports_retire_without_network_delivery,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::recovery_checks::failed_next_hop_preserves_the_upstream_copy,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::resilience_checks::invalid_downstream_scope_is_not_retried,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::resilience_checks::missing_route_and_closed_gate_preserve_pending_custody,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::recovers_after_downstream_disconnect_before_custody_signal,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::report_routes_use_only_known_contacts,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::withdrawn_route_retains_custody_until_a_different_contact_accepts,ok,1,1
@@ -202,12 +213,14 @@ bpsec-bplib-rust,examples/cfs_stcp_app.rs,native_exchange_validates_each_reply_f
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,plain_delivery_replays_without_replacing_output,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,recovery_checks::failed_link_leaves_no_staging_file,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,relay::dispatch_checks::reverse_report_and_forwarding_contract,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,relay::resilience_checks::relay_requires_an_outbound_contact,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::dispatch_checks::file_identity_and_missing_session_parent,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::check_part_and_terminator_fields,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::independent_video_admission_budgets,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::unknown_total_is_rechecked_on_restart,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::tests::completes_only_after_missing_parts_arrive,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_peer.rs,dispatch_checks::peer_checks_length_and_exact_fixture,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_peer.rs,resilience_checks::stcp_peer_expires_without_a_source,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_smoke.rs,cfe_library_probe_reports_success,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_smoke.rs,recovery_checks::loader_reports_output_failure,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,assurance::bind_opened_payload_to_authenticated_envelope,ok,1,1
@@ -237,7 +250,9 @@ bpsec-bplib-rust,examples/full_endpoint.rs,validates_end_record_before_custody,o
 bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::dispatch_checks::signed_exchange_checks_both_endpoints,ok,1,1
 bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,ok,1,1
 bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,ok,1,1
+bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::resilience_checks::bib_destination_expires_without_a_source,ok,1,1
 bpsec-bplib-rust,examples/tcpcl_relay.rs,relay::dispatch_checks::reverse_report_and_forwarding_contract,ok,1,1
+bpsec-bplib-rust,examples/tcpcl_relay.rs,relay::resilience_checks::relay_requires_an_outbound_contact,ok,1,1
 bpsec-bplib-rust,src/bin/lunar_node.rs,tests::bounded_lunar_injection,ok,1,1
 bpsec-bplib-rust,src/bin/lunar_node.rs,window_phase_and_period_boundaries,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bib::algorithm_policy_tests::policy_verifies_rfc_defaults_and_rejects_ambiguous_parameters,ok,1,1
@@ -277,6 +292,7 @@ bpsec-bplib-rust,src/lib.rs,bpsec::parameter_tests::authenticates_bcb_with_impli
 bpsec-bplib-rust,src/lib.rs,bpsec::parameter_tests::bcb_reordered_and_implicit_parameters_match_pinned_policy,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::parameter_tests::forwards_complete_bundle_with_fragmentation_prohibited,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::recovery_checks::reject_forwarding_growth_and_unexpected_ion_identity,ok,1,1
+bpsec-bplib-rust,src/lib.rs,bpsec::resilience_checks::local_age_rejects_residual_custody_metadata,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::rfc9173_tests::ciphertext_crc_profiles_are_explicit_and_incompatible,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::tests::authentication_rejects_wrong_key_and_modified_ciphertext,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::tests::clockless_local_custody_replay_restores_age_after_restart,ok,1,1
@@ -296,6 +312,7 @@ bpsec-bplib-rust,src/lib.rs,bundle::dispatch_checks::extension_boundaries_and_un
 bpsec-bplib-rust,src/lib.rs,bundle::flight_checks::administrative_authority_components,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bundle::flight_checks::checked_payload_and_hop_boundaries,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bundle::mcdc_bundle_policy,ok,1,1
+bpsec-bplib-rust,src/lib.rs,bundle::resilience_checks::extension_boundary_and_reserved_types,ok,1,1
 bpsec-bplib-rust,src/lib.rs,connection::local_frame_limits_preserve_connection,ok,1,1
 bpsec-bplib-rust,src/lib.rs,contact::invalid_dispatch_preserves_service_debt,ok,1,1
 bpsec-bplib-rust,src/lib.rs,contact::tests::weighted_bytes_reservation_and_borrowing,ok,1,1
@@ -303,6 +320,7 @@ bpsec-bplib-rust,src/lib.rs,custody::disposition_and_signal_boundaries,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::flight_checks::aggregate_envelope_and_singleton_limits,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::flight_checks::scope_and_range_constraints,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::mcdc_custody_policy,ok,1,1
+bpsec-bplib-rust,src/lib.rs,custody::resilience_checks::clockless_signal_age_accepts_unchecksummed_block_only_with_exact_data,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::tests::aggregate_exact_scopes_and_extremes,ok,1,1
 bpsec-bplib-rust,src/lib.rs,custody::tests::reads_bundle_age_from_a_clockless_custody_signal,ok,1,1
 bpsec-bplib-rust,src/lib.rs,epp::dispatch_checks::bounded_space_packets_and_socket_failure,ok,1,1
@@ -422,6 +440,7 @@ bpsec-bplib-rust,src/lib.rs,report_archive::dispatch_checks::failed_compression_
 bpsec-bplib-rust,src/lib.rs,report_archive::dispatch_checks::keyed_report_requires_an_administrative_source,ok,1,1
 bpsec-bplib-rust,src/lib.rs,report_archive::flight_checks::duplicate_publication_requires_regular_file,ok,1,1
 bpsec-bplib-rust,src/lib.rs,report_archive::flight_checks::report_envelope_and_type_are_mandatory,ok,1,1
+bpsec-bplib-rust,src/lib.rs,report_archive::resilience_checks::racing_archive_creation_and_publication_failure,ok,1,1
 bpsec-bplib-rust,src/lib.rs,report_archive::tests::classifies_checked_local_report_bundles,ok,1,1
 bpsec-bplib-rust,src/lib.rs,report_archive::tests::distinguishes_clean_close_from_partial_transfer,ok,1,1
 bpsec-bplib-rust,src/lib.rs,report_archive::tests::idle_report_sender_does_not_block_another,ok,1,1

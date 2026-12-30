@@ -21,6 +21,35 @@ class EvidenceTests(unittest.TestCase):
         with redirect_stdout(StringIO()):
             verify.verify(SimpleNamespace(appendix_c=None, software_class='A', output=None))
 
+    def test_replay_cannot_exchange_lost_condition_for_a_gain(self):
+        site = dict(file='relay.rs', line='10', site='42')
+        retained = dict(site, operand='1', previous_pair='00/10', current_pair='01/11')
+        gained = dict(site, operand='2', previous_pair='', current_pair='00/01')
+        condition_delta.require_retained([retained, gained])
+        with self.assertRaisesRegex(ValueError, r'relay\.rs:10 \(42\.1\)'):
+            condition_delta.require_retained([dict(retained, current_pair=''), gained])
+
+    def test_smoke_diagnostic_needs_a_complete_result_and_matching_target(self):
+        from collect import read_tests
+        target = 'examples/cfs_stcp_smoke.rs'
+        name = 'cfe_library_probe_reports_success'
+        diagnostic = 'RUST_STCP: cFE library entry point passed framing self-check'
+        start = f'     Running unittests {target} (/target/smoke-abc)\n'
+        end = '\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n'
+        valid = start + f'test {name} ... {diagnostic}\nok' + end
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'smoke.log'
+            path.write_text(valid)
+            self.assertEqual(read_tests(path), {('smoke', target, name, 'ok'): 1})
+            for bad in (valid.replace('\nok\n', '\n'), valid.replace('\nok\n', '\nFAILED\n'),
+                        valid.replace(diagnostic, 'unexpected'), valid.replace(name, 'other'),
+                        valid.replace(target, 'examples/cfs_stcp_peer.rs'),
+                        valid.replace('\nok\n', '\nignored\n'), valid.replace('\nok\n', '\nok extra\n'),
+                        valid.replace(diagnostic, diagnostic+'\n'+diagnostic)):
+                path.write_text(bad)
+                with self.assertRaises(ValueError):
+                    read_tests(path)
+
     def test_interrupted_diagnostic_does_not_hide_outcome(self):
         from collect import read_tests
         start = '     Running tests/standalone.rs (/target/rust-123)\n'
@@ -28,12 +57,13 @@ class EvidenceTests(unittest.TestCase):
         outcome = 'test recovery_checks::lunar ... ok'
         with TemporaryDirectory() as tmp:
             path = Path(tmp)/'test.log'
-            for prefix in ('', 'receive 1: '):
+            for prefix in ('', 'receive ', 'receive 1: '):
                 path.write_text(start + prefix + outcome + end)
                 self.assertEqual(read_tests(path), {
                     ('rust', 'tests/standalone.rs', 'recovery_checks::lunar', 'ok'): 1})
                 self.assertEqual(path.read_text(), start + prefix + outcome + end)
-            for bad in ['unknown: '+outcome, 'receive 1: test lunar ... FAILED',
+            for bad in ['receive x: '+outcome, 'receive '+outcome+' extra',
+                        'unknown: '+outcome, 'receive 1: test lunar ... FAILED',
                         'receive 1: test lunar ...', 'receive 1: '+outcome+' incomplete',
                         outcome+'\n'+outcome]:
                 path.write_text(start + bad + end)
@@ -61,6 +91,17 @@ class EvidenceTests(unittest.TestCase):
                        if r['trace'] == key else r for r in cases]
             with self.assertRaisesRegex(ValueError, key):
                 verify.check_recovery_replays(changed)
+
+    def test_resilience_replay_cannot_borrow_another_procedures_pair(self):
+        cases = verify.rows('isolated.csv')
+        verify.check_resilience_replays(cases)
+        for key, pair in [('T591', '996.2'), ('T596', '750.2'), ('T600', '723.1'),
+                          ('T601', '554.2'), ('T604', '786.2')]:
+            changed = [dict(r, site_operands=' '.join(
+                item for item in r['site_operands'].split() if item != pair))
+                       if r['trace'] == key else r for r in cases]
+            with self.assertRaisesRegex(ValueError, key):
+                verify.check_resilience_replays(changed)
 
     def test_missing_dispatch_replay(self):
         checks = verify.rows('isolated.csv')

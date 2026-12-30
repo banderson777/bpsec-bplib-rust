@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in [394,450,*range(461,587)]]
+    ids = [f'T{i}' for i in [394,450,*range(461,606)]]
     items = {r['id']:r for r in traces}
     # Cargo reports both library targets as src/lib.rs. Resolve the
     # workspace member before looking up the instrumented executable.

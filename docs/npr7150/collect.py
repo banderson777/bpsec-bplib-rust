@@ -24,22 +24,32 @@ def write(name, columns, rows):
 def read_tests(file):
     data = file.read_text()
     check('FAILED' not in data and 'error:' not in data, file)
-    # A supervised lunar service may be stopped between the prefix and
-    # body of its final diagnostic. Keep the raw log and its hash intact.
-    # Only detach the known prefix from a complete Cargo outcome line.
-    data = re.sub(r'^receive [0-9]+: (?=test [\w:]+ \.\.\. (?:ok|ignored)$)',
-                  'receive (interrupted)\n', data, flags=re.M)
     groups = re.split(r'^ +Running (?:unittests )?(\S+) \(([^\n]+)\)$', data, flags=re.M)
     tests = collections.Counter()
+    announced = 0
     for target, exe, body in zip(groups[1::3], groups[2::3], groups[3::3], strict=True):
         # Package disambiguates targets like src/lib.rs in different crates.
         pkg = re.search(r'/build/([^/]+)/[^/]+/out/', exe)
         package = pkg[1] if pkg else Path(exe).name.rsplit('-', 1)[0]
+        # The supervised service can stop just before or just after
+        # printing the numeric part of its final receive diagnostic.
+        if target == 'tests/standalone.rs':
+            body = re.sub(r'^receive (?:[0-9]+: )?(?=test [\w:]+ \.\.\. (?:ok|ignored)$)',
+                          'receive (interrupted)\n', body, flags=re.M)
+        # The cFE library writes directly to stdout, outside libtest capture.
+        # Permit one exact diagnostic between a smoke test name and its
+        # complete success line. Do not infer the outcome from the diagnostic.
+        if target == 'examples/cfs_stcp_smoke.rs':
+            body = re.sub(
+                r'^(test (?:cfe_library_probe_reports_success|recovery_checks::loader_reports_output_failure) \.\.\. )'
+                r'RUST_STCP: cFE library entry point passed framing self-check\nok$',
+                r'\1ok', body, flags=re.M)
+        announced += len(re.findall(r'^test \S+ \.\.\. ', body, re.M))
         outcomes = re.findall(r'^test (\S+) \.\.\. (ok|ignored)\b', body, re.M)
         sums = re.findall(r'^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored;', body, re.M)
         check(sums and len(outcomes) == sum(int(p)+int(i) for p,i in sums), target)
         tests.update((package, target, name, outcome) for name, outcome in outcomes)
-    check(tests and sum(tests.values()) == len(re.findall(r'^test \S+ \.\.\. ', data, re.M)), file)
+    check(tests and sum(tests.values()) == announced and not re.search(r'^test \S+ \.\.\. ', groups[0], re.M), file)
     return tests
 
 

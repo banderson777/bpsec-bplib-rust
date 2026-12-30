@@ -1,4 +1,6 @@
 commit,author_date,subject
+11eceb626da7b638ddf5a7b377ae5acef15bdc6f,2026-12-30T13:00:57-05:00,"Exercise custody interruption, pressure recovery, relay deadlines and archive failures"
+3c12be9d68860ec9133d9cd0dfb56fbae6beef10,2026-12-30T12:30:53-05:00,Trace 177 Rust conditions and verify recovery and feature evidence on AlmaLinux
 b46e88e64ecf84a31f39adb234f1c25d8fef2880,2026-12-30T12:19:59-05:00,"Exercise relay recovery, custody durability, provider permissions and batch ceilings"
 ce7dcc09d6faa7ee25a75a729fdbee00752ad4c1,2026-12-30T11:56:39-05:00,Reconcile 246 Rust conditions with AlmaLinux and separate feature build evidence
 bae54bf636ed08f1264c72f972f2aa98c5ac8169,2026-12-30T11:44:09-05:00,"Exercise durable dispatch, TCPCL recovery, BP validation and bounded flight workers"
