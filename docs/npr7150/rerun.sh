@@ -11,10 +11,10 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar e83deeb1cb91c8da914209f434a902c8a938cb0c >"$out/source.tar"
+    git -C "../.." archive --format=tar e5a49431222efbccf65e5e97f3744c4408423940 >"$out/source.tar"
 fi
 cd "$out"
-echo 'a03f265f3b3f1ecba45b353d01e5f4c1e89deb01fcc63c971cb8b278ca7d2357  source.tar' | sha256sum -c -
+echo '325818dbc16492187daba97a5aa3dede23f87ba8e08c32b761fda45c0ce10993  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
@@ -44,7 +44,7 @@ for span in row['missed_lines'].split():
     ends = list(map(int,span.split('-')))
     missed.update(range(ends[0],ends[-1]+1))
 if (site['file'] != row['file'] or site['status'] != 'complete'
-        or int(row['covered']) < 140 or missed.intersection({161,162,163})):
+        or int(row['covered']) < 140 or missed.intersection({73,159,161,162,163,282})):
     sys.exit('lunar retry coverage regression')
 PY
 cut -d, -f1-11 "$here/decisions.csv" >"$out/expected-sites"

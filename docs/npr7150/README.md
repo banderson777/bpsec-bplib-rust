@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Rust evidence for NASA NPR 7150.2D
 
-**Review status on 30 December 2026 — engineering evidence only.** The package covers Rust commit [e83deeb](https://github.com/banderson777/bpsec-bplib-rust/tree/e83deeb1cb91c8da914209f434a902c8a938cb0c) on AlmaLinux 10.3. It makes no determination of software class, safety criticality, tailoring, acceptance, flight readiness or NASA approval. A process requirement cannot be closed solely by a passing implementation test.
+**Review status on 30 December 2026 — engineering evidence only.** The package covers Rust commit [e5a4943](https://github.com/banderson777/bpsec-bplib-rust/tree/e5a49431222efbccf65e5e97f3744c4408423940) on AlmaLinux 10.3. It makes no determination of software class, safety criticality, tailoring, acceptance, flight readiness or NASA approval. A process requirement cannot be closed solely by a passing implementation test.
 
-**Latest result.** The [46 new flight-path tests](#flight-paths-outside-the-four-priority-files) helped demonstrate **289 of the 664** previously missing conditions outside the four priority files. The primary AlmaLinux build reached **1,899/2,315 (82.03%)** across all candidate conditions. 416 still lack a pair. All 509 active tests passed in two ordinary runs and both instrumented builds. Five external procedures remain ignored. The original production decisions and complexity scores are unchanged.
+**Latest result.** The [review of 375 outstanding conditions](#flight-paths-outside-the-four-priority-files) found **129 new independent-effect pairs** in the primary AlmaLinux run outside the four priority files. The full inventory reached **2,028/2,315 (87.60%)** with no losses against the published baseline. Another 287 conditions remain open. All 532 active tests passed twice and in both instrumented builds. The five procedures skipped by Cargo passed under their separate drivers. Production behavior and complexity are unchanged.
 
 Start with [the 100-row mapping](matrix.csv). Filter the class columns only after assigning the system and subsystem under review. Follow the space-separated record keys into the [evidence index](records.csv). Inspect [selected trace links](traces.csv) and [test results](tests.csv) by package, target and test name. Records that start with `source/` refer to paths inside the tested source archive. Preserve the frozen evidence. Put project decisions, justifications and signed approval references into a controlled working copy of the mapping.
 
@@ -28,13 +28,48 @@ We compared the set of 100 distinct Appendix C identifiers with the bracketed SW
 
 The [baseline](baseline.json) pins the tested source, lockfile, features and archive. The [environment](toolchain.txt) records Rust 1.100.1, AlmaLinux 10.3 x86-64, OpenSSL 3.5.10, SELinux enforcing and kernel FIPS mode enabled. The account was unconfined_t. This is a host CPU test build. The FIPS flag provides no assurance that every provider or operation was validated. GPU, physical token, confined flight execution and production hardware were outside this test.
 
-* Two standard workspace runs from a fresh archive each passed **509 distinct tests** with five ignored. Separate LLVM and decision-instrumented builds returned the same named outcomes and multiplicities. [Runs](runs.csv) count 514 successful events per standard run because five nested invocations repeat a name. Three documentation tests and 42 minimal library tests passed separately. See the [test ledger](tests.csv), [29 changes](changes.csv) and [84 resolved dependencies](dependencies.csv). The latter includes three local packages and omits system dependencies.
+* Two standard workspace runs from a fresh archive each passed **532 distinct tests** with five ignored. Separate LLVM and decision-instrumented builds returned the same named outcomes and multiplicities. [Runs](runs.csv) count 537 successful events per standard run because five nested invocations repeat a name. Three documentation tests and 42 minimal library tests passed separately. See the [test ledger](tests.csv), [32 changes](changes.csv) and [84 resolved dependencies](dependencies.csv). The latter includes three local packages and omits system dependencies.
 * [Clippy](clippy.csv) found no diagnostics in the final run with warnings denied. The BPK1 regression, key policy and TLS identity controls remain in the suite. The BPK1 restart regression passed in all four AlmaLinux runs with OpenSSL 3.5.10.
-* The ignored tests require HDTN, migration, constellation and mixed EPP drivers. [Previous driver testing](https://github.com/banderson777/bpsec-bplib-integration/blob/252da1840aa160edae7e3086ee9cd2a11ebf9c61/docs/alma-packet-qualification.md), [41 Rust routes](routes.csv) from the earlier [114-case matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/b8137bb016b171442178a053588df37739d9ba41/docs/alma-tcpcl-latency.md) and [mutual TLS controls](mtls.txt) are historical context. None of these external drivers or routes are credited as fresh runs against this revision.
+* The ignored tests require HDTN, migration, constellation and mixed EPP drivers. [Previous driver testing](https://github.com/banderson777/bpsec-bplib-integration/blob/252da1840aa160edae7e3086ee9cd2a11ebf9c61/docs/alma-packet-qualification.md), [41 Rust routes](routes.csv) from the earlier [114-case matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/b8137bb016b171442178a053588df37739d9ba41/docs/alma-tcpcl-latency.md) and [mutual TLS controls](mtls.txt) are historical context. The earlier records remain separate from the new external tests below.
+
+The [new four-implementation regression](https://github.com/banderson777/bpsec-bplib-integration/blob/cdf7fbc/docs/alma-four-peer-regression.md) ran separately against Rust 8c3163e before the test-only changes here. All 34 supported directions from C or Rust to HDTN or ION and back passed within the 114-case matrix. The same report includes 354 protected phases, the older ION failure, pinned rebuild, SPP and mutual TLS controls. Those external observations do not supply MC/DC credit or replace the archived routes in this package.
+
+### Separately driven tests
+
+All five tests marked ignored in the Cargo inventory passed using their drivers with the same Rust source archive. The [driver records](missions.json) include the private log digests and the 20-node delivery manifest. The [checker](mission_drivers.py) reconstructs all 48 expected payload hashes, checks delivery IDs, requires activity on every node and rejects incomplete release. These runs add no instrumented observations.
+
+| Trace | Independent execution and result |
+|---|---|
+| T264 | C BSL ciphertext traversed HDTN to the keyless Rust cFS relay. Both bundles arrived. Each reopened queue retained two identities with zero frames, retries, protected copies, offers, handoffs or pending acceptances. The driver also confirmed HDTN rejected the incompatible type-13 control. Custody begins after HDTN in this adapter. The native driver uses its own 1.5-second retry setting. |
+| T074 and T328 | The historical writer at 6660fa6 produced uncheckpointed WAL files. Both the current reader and TCPCL replay passed. |
+| T030 | Rust endpoints, relay, source and sink with C peers each passed direct EPP signed custody, exact delivery and drain. |
+| T003 | Twenty Rust BPNode processes delivered 48 distinct 8,192-byte bundles over TCPCL with four bundles per session, zero outstanding and zero rejected. The accelerated contact plan completed in 13.037 seconds on this VM. |
+
+Run from the tested source with Git access to the old writer, the [prepared native build](https://github.com/banderson777/bpsec-bplib-integration/blob/cdf7fbc/docs/standards-review.md#reproduce-the-review), and a new private results directory. Keep raw logs, keys and queues private. Run sequentially to avoid sharing cFS outputs across feature sets.
+
+```bash
+set -euo pipefail
+umask 077
+unset CARGO_TARGET_DIR RUST_BPNODE_SMOKE_REJECTION
+mkdir "$X"
+run_case() {
+    local name=$1
+    shift
+    "$@" >"$X/$name.log" 2>&1
+    echo "$name PASS" >>"$X/results"
+}
+run_case hdtn python3 examples/check_hdtn_custody.py "$C" "$B" "$HDTN_SOURCE_ROOT"
+run_case upgrade bash examples/check_sqlite_upgrade.sh
+run_case direct python3 examples/check_mixed_epp.py "$C" "$B" --base 32000 --evidence "$X/direct"
+run_case constellation python3 examples/constellation/scenario.py "$X/network" --tcpcl-only --session-bundles 4
+python3 "$EVIDENCE/mission_drivers.py" "$X" >"$X/missions.json"
+```
+
+Set `X` to the new absolute output path, `C` to the C checkout, `B` to its native build, `HDTN_SOURCE_ROOT` to the metered checkout and `EVIDENCE` to this review directory.
 
 ## Flight paths and remaining complexity risk
 
-The [comparison](comparison.csv) against [the last qualification](https://github.com/banderson777/bpsec-bplib-rust/blob/a43e042/docs/npr7150/complexity.csv) is unchanged for all 2,122 bodies. The changes to deployed source files are test-only. The [previous refactoring comparison](https://github.com/banderson777/bpsec-bplib-rust/blob/c60a1d6/docs/npr7150/comparison.csv) records the earlier reductions summarized below.
+The [comparison](comparison.csv) against [the last qualification](https://github.com/banderson777/bpsec-bplib-rust/blob/8c3163e/docs/npr7150/complexity.csv) is unchanged for all 2,122 bodies. The changes to deployed source files are test-only. The [previous refactoring comparison](https://github.com/banderson777/bpsec-bplib-rust/blob/c60a1d6/docs/npr7150/comparison.csv) records the earlier reductions summarized below.
 
 | Selected function | Prior | Current | Responsibilities separated |
 |---|---:|---:|---|
@@ -101,11 +136,11 @@ The [previous screen](https://github.com/banderson777/bpsec-bplib-rust/blob/e5d4
 
 The LTP induct validates the packet before reserving a bounded session. Overflow checks include an offset at the block ceiling and u64::MAX. Replayed checkpoints may reproduce reports but cannot readmit data. Report retries retain the original deadlines. The native contact worker owns mutable reply and custody state directly. It commits a custody offer before writing, checks the active route at first write and releases the payload lease before refill. A transmission ACK alone cannot retire a custodial offer. Existing regressions cover redial, busy writers, interrupted contacts, identity validation, refusal and recovery.
 
-The [TCPCL contact module](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/examples/support/transmission.rs) and [worker startup module](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/examples/support/egress.rs) have no screened body above 15. Check the complete ranked inventory before allocating safety-critical functionality.
+The [TCPCL contact module](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/examples/support/transmission.rs) and [worker startup module](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/examples/support/egress.rs) have no screened body above 15. Check the complete ranked inventory before allocating safety-critical functionality.
 
 ## LTP sending and report processing
 
-The [sender](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/src/ltp.rs) now separates checkpoint and repair cycles from socket ownership, per-session scheduling and report validation. The [prior screen](https://github.com/banderson777/bpsec-bplib-rust/blob/d4accc1/docs/npr7150/complexity.csv) used the same source counting rules. The table compares individual function bodies, including the entry points after delegation.
+The [sender](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/src/ltp.rs) now separates checkpoint and repair cycles from socket ownership, per-session scheduling and report validation. The [prior screen](https://github.com/banderson777/bpsec-bplib-rust/blob/d4accc1/docs/npr7150/complexity.csv) used the same source counting rules. The table compares individual function bodies, including the entry points after delegation.
 
 | Function | Prior score | Current score | Work separated |
 |---|---:|---:|---|
@@ -121,7 +156,7 @@ We also ran a negative control on AlmaLinux using a disposable copy of d4accc1. 
 
 ### Automated interruption and storage tests
 
-The [LTP unit tests](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/src/ltp.rs#L2671) and [integration tests](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/tests/fault_injection.rs) are part of every full qualification. All seven passed in both ordinary runs and both instrumented builds. The [fault driver](faults.py) also repeats them serially three times. All [21 additional checks](faults.csv) passed. A one in a case column means one named passing execution in that log. Missing, extra, failed or ignored cases fail the driver. Follow the IDs into [traces.csv](traces.csv) for exact names and procedure locations.
+The [LTP unit tests](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/src/ltp.rs#L2671) and [integration tests](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/tests/fault_injection.rs) are part of every full qualification. All seven passed in both ordinary runs and both instrumented builds. The [fault driver](faults.py) also repeats them serially three times. All [21 additional checks](faults.csv) passed. A one in a case column means one named passing execution in that log. Missing, extra, failed or ignored cases fail the driver. Follow the IDs into [traces.csv](traces.csv) for exact names and procedure locations.
 
 | Trace | Injected event | Required observation |
 |---|---|---|
@@ -148,29 +183,29 @@ These tests use in-memory report state, private loopback UDP endpoints and tempo
 
 [Per-file results](decision_summary.csv) · [Decisions and witness pairs](decisions.csv) · [Boolean observations](observations.gz) · [Run hashes](decision.sha256)
 
-**1,899 of 2,315 candidate conditions have an independent-effect witness (82.03%).** The [condition comparison](condition_delta.csv) checks the complete site inventory against the [previous ledger](https://github.com/banderson777/bpsec-bplib-rust/blob/a43e042/docs/npr7150/decisions.csv). The site identifiers, byte positions, shapes, expression hashes and denominators match. This comparison counts changes by operand, even when the selected pair changes. The 106 scoped unit witnesses below overlap these observations and are reported separately.
+**2,028 of 2,315 candidate conditions have an independent-effect witness (87.60%).** The [condition comparison](condition_delta.csv) checks the complete site inventory against the [previous ledger](https://github.com/banderson777/bpsec-bplib-rust/blob/8c3163e/docs/npr7150/decisions.csv). The site identifiers, byte positions, shapes, expression hashes and denominators match. This comparison counts changes by operand, even when the selected pair changes. The 106 scoped unit witnesses below overlap these observations and are reported separately.
 
 The project has no signed flight or safety allocation. For this review we included the Rust libraries and bindings, both node binaries, cFS adapters, application support modules and full_endpoint. That deliberately includes some host-only paths. The scan found candidate sites in 52 files. Sixteen other example files are labeled lab. The separate CUDA crate, third-party code and test procedures are outside this decision measurement. Conditional code in the scanned files stays visible even when unavailable in this build.
 
 | Candidate category | Sites | Sites with every condition demonstrated | Demonstrated / conditions |
 |---|---:|---:|---:|
-| Single Boolean | 1,227 | 1,014 | 1,014 / 1,227 |
-| Compound | 416 | 308 | 885 / 1,088 |
-| Total | 1,643 | 1,322 | 1,899 / 2,315 |
+| Single Boolean | 1,227 | 1,072 | 1,072 / 1,227 |
+| Compound | 416 | 334 | 956 / 1,088 |
+| Total | 1,643 | 1,406 | 2,028 / 2,315 |
 
-Of the 321 incomplete sites, 49 have partial evidence, 141 showed one outcome and 131 had no completed observation. Another 208 pattern-binding conditions are listed separately without MC/DC credit. Outside the candidate set, lab examples have 169 Boolean sites with 6 of 217 conditions demonstrated and nine pattern sites. The scope excludes object-code analysis and cannot establish flight safety.
+Of the 237 incomplete sites, 48 have partial evidence, 102 showed one outcome and 87 had no completed observation. Another 208 pattern-binding conditions are listed separately without MC/DC credit. Outside the candidate set, lab examples have 169 Boolean sites with 6 of 217 conditions demonstrated and nine pattern sites. The scope excludes object-code analysis and cannot establish flight safety.
 
 **How to read the evidence.** [probe.sh](probe.sh) creates a separate tree and builds it with the same CPU feature set. The [syntax visitor](complexity/src/decisions.rs) instruments ordinary if and while conditions, match guards, short-circuit expressions and comparisons. The runtime records Boolean leaves in source order, preserving lazy evaluation and evaluating each encountered operand once. One observation per distinct path per thread is sufficient. The signal includes no payload, key, endpoint address or actual operand data beyond Boolean truth. The logger adds work and can affect schedules. Its run supplies no timing evidence. One generated helper in the codec_cost test harness was unused. Clippy checked the unchanged build separately.
 
-The private copy has a fresh log. The published gzip stream contains 59,446 numeric rows, each giving site ID, packed truth values and decision outcome. Each successive two-bit field starting at the least significant bits encodes skipped (0), false (1) or true (2). The [checker](decisions.py) replays each expression tree and rejects impossible evaluation orders, unknown sites and inconsistent results. In the ledger, shape uses prefix operators `&`, `|`, `!` and leaf `x`. Paths use `0`, `1` and `-` for false, true and skipped. Location includes one-based line and column and a zero-based, end-exclusive UTF-8 byte range with an expression digest.
+The private copy has a fresh log. The published gzip stream contains 62,102 numeric rows, each giving site ID, packed truth values and decision outcome. Each successive two-bit field starting at the least significant bits encodes skipped (0), false (1) or true (2). The [checker](decisions.py) replays each expression tree and rejects impossible evaluation orders, unknown sites and inconsistent results. In the ledger, shape uses prefix operators `&`, `|`, `!` and leaf `x`. Paths use `0`, `1` and `-` for false, true and skipped. Location includes one-based line and column and a zero-based, end-exclusive UTF-8 byte range with an expression digest.
 
-A pair requires the target to be evaluated both times, change truth and reverse the decision. All other operands evaluated in both must agree. This short-circuit criterion permits skipped operands. It provides less information than holding every other input fixed in two complete vectors. For example, site 1618 at [LTP options validation](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/src/ltp.rs#L151) has six witnesses. Paths `011110` and `011111` isolate the retry ceiling. For the first condition the rejecting path `1-----` never evaluates the remaining limits. The archive verifier checks the source and event hashes and reconstructs the entire decision ledger and its per-file [summary](rollup.py).
+A pair requires the target to be evaluated both times, change truth and reverse the decision. All other operands evaluated in both must agree. This short-circuit criterion permits skipped operands. It provides less information than holding every other input fixed in two complete vectors. For example, site 1618 at [LTP options validation](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/src/ltp.rs#L151) has six witnesses. Paths `011110` and `011111` isolate the retry ceiling. For the first condition the rejecting path `1-----` never evaluates the remaining limits. The archive verifier checks the source and event hashes and reconstructs the entire decision ledger and its per-file [summary](rollup.py).
 
 **Earlier tests.** T357 checks all 256 combinations of mock token role, key size, permissions and object flags against both requested roles. T358–T364 test TCPCL negotiation and segmentation, LTP budgets, dispatch debt, EPP channel endpoints, administrative reports, graph edges and calendar conversion. T365–T369 cover record admission, cFE startup, a real loopback reply with each field changed separately, CLI rejection and lunar contact windows. Both five-condition token role predicates, the seven-field reply and record checks, the five-field edge check and the six LTP limits have a pair for every operand. Site observations pool executions. These procedure links describe intended stimulus and do not assign an individual event to a particular test.
 
 ### Flight paths outside the four priority files
 
-The [previous run](https://github.com/banderson777/bpsec-bplib-rust/blob/a43e042/docs/npr7150/decisions.csv) left 664 gaps in 41 files outside cFS BPNode, secure EPP, LTP and full_endpoint. We selected 23 files for their role in admitting commands, holding the only durable copy of a bundle, authenticating endpoints, publishing deliveries and deciding when traffic can move. The scope includes the contact and transport modules used by cFS. Deployment criticality remains a mission decision.
+The [earlier review](https://github.com/banderson777/bpsec-bplib-rust/blob/8c3163e/docs/npr7150/README.md#flight-paths-outside-the-four-priority-files) left 375 gaps in 33 files outside cFS BPNode, secure EPP, LTP and full_endpoint. We prioritized checks that govern who may transmit, whether a receiver may release custody and whether an interrupted transfer can resume safely. The five-node and video tests exercise host support code. They are not substitutes for a flight allocation.
 
 | Component | Prior | Gained | Lost | Current / conditions | Missing |
 |---|---:|---:|---:|---:|---:|
@@ -179,46 +214,43 @@ The [previous run](https://github.com/banderson777/bpsec-bplib-rust/blob/a43e042
 | LTP | 252 | 0 | 0 | 252 / 257 | 5 |
 | Authenticated endpoint | 126 | 0 | 0 | 126 / 146 | 20 |
 | Four priorities | 862 | 0 | 0 | 862 / 903 | 41 |
-| Other candidates | 748 | 289 | 0 | 1,037 / 1,412 | 375 |
-| All candidates | 1,610 | 289 | 0 | 1,899 / 2,315 | 416 |
+| Other candidates | 1,037 | 129 | 0 | 1,166 / 1,412 | 246 |
+| All candidates | 1,899 | 129 | 0 | 2,028 / 2,315 | 287 |
 
-Coverage outside the four files moved from 748/1,412 (52.97%) to **1,037/1,412 (73.44%)**. Of the original 664, 375 still lack a primary pair. Previously covered operands that lose a pair are counted separately. The [file table](outside_files.csv) includes all 48 outside files, including seven with no gaps at baseline.
+Coverage outside the four files moved from 1,037/1,412 (73.44%) to **1,166/1,412 (82.58%)**. The [375-row ledger](outside.csv) retains every original gap, its expression, paths, build-specific evidence and disposition. The [file inventory](outside_files.csv) includes unchanged files. The following files changed.
 
-| Primary allocation of new tests | Prior gaps | Gained | Lost | Missing now |
+| Source | Missing before | Gained | Lost | Missing now |
 |---|---:|---:|---:|---:|
-| Bundle admission and reporting | 46 | 37 | 0 | 9 |
-| Security and identity | 95 | 60 | 0 | 35 |
-| Custody and publication | 82 | 63 | 0 | 19 |
-| Transport and arbitration | 41 | 35 | 0 | 6 |
-| Contact selection and dispatch | 147 | 94 | 0 | 53 |
-| Other files outside the four priorities | 253 | 0 | 0 | 253 |
-| All outside files | 664 | 289 | 0 | 375 |
+| `examples/support/five_node.rs` | 42 | 32 | 0 | 10 |
+| `examples/support/video_sink.rs` | 33 | 29 | 0 | 4 |
+| `crypto/src/bpk1.rs` | 20 | 14 | 0 | 6 |
+| `examples/support/transmission.rs` | 25 | 11 | 0 | 14 |
+| `examples/support/bib_exchange.rs` | 13 | 9 | 0 | 4 |
+| `examples/cfs_stcp_app.rs` | 13 | 8 | 0 | 5 |
+| `src/bpsec.rs` | 21 | 7 | 0 | 14 |
+| `examples/support/live_relay.rs` | 42 | 5 | 0 | 37 |
+| `src/host_custody.rs` | 12 | 5 | 0 | 7 |
+| `src/bin/custody_node.rs` | 15 | 4 | 0 | 11 |
+| `examples/support/native_packet.rs` | 8 | 3 | 0 | 5 |
+| `examples/support/worker_events.rs` | 4 | 1 | 0 | 3 |
+| `src/bin/lunar_node.rs` | 7 | 1 | 0 | 6 |
 
-**Reading the evidence.** In [outside.csv](outside.csv), filter change to open or gained. Each row gives a site number, one-based operand, source expression, shape, evaluated paths and independent pair where observed. The source comes from the byte range in the pinned archive. Literal backslash-n marks a line break. The primary result uses only the full AlmaLinux decision run. GPU, reduced features, fault injection and individual replays stay separate.
+#### What the procedures demonstrate
 
-**Attribution.** All 46 new procedures ran individually among [the 116 isolated executions](isolated.csv). For 223 of the 289 gains, at least one new test demonstrated the independent effect on its own. [The path index](outside_paths.csv) asks a narrower question about the exact vectors chosen by the primary probe. Both vectors occur in the same new procedure for 223 gains and in different new procedures for another 21. For the other 45, only one side recurs in the new tests. Blank trace fields carry no individual attribution. Timing, prior tests and cross-test pairs can affect the pooled result.
+* **T514–T517** check dispatch authority and age, retain full and partial custody windows during downstream failure and recover a SQLite writer after rollback. The duplicate-age test injects an internal parsed layout to exercise defensive checks. It does not claim the ordinary decoder will produce that layout.
+* **T518–T519** run packaged dispatch option checks and a private post-quantum source restart. The node refuses duplicate alternate addresses or node IDs and accepts a distinct alternate. Temporary provider keys exercise valid restoration, wrong-session and signature rejection, cache permissions and pinned key roles. The verifier requires 16 isolated BPK1 pairs on AlmaLinux. A development host without the required provider cannot establish them.
+* **T520–T523** exercise future contact edges, datagram pacing, raw and encapsulated LTP shutdown and reopen, TCP writer backpressure, deadlines and reverse replies.
+* **T524–T527** run the same two signed-exchange tests under both host_bib and cfs_stcp_app. They distinguish a clean rejection from timeout or unexpected delivery. This accounts for 23 new test identities from 21 new test functions.
+* **T528–T533** check subject and sequence matching during custody restart, report allowlists, contact bounds, permitted senders and publication after the end marker.
+* **T534–T536** check video record lengths, terminators, independent record and byte ceilings, and durable prefix recovery after an inconsistent end marker. The budget tests start counters near the limits without allocating an entire mission store.
 
-#### What the new procedures check
+**Attribution.** The [isolation log](isolated.csv) summarizes 139 executions. For 122 of the 129 gains, a new procedure alone demonstrated a valid pair. The [exact selected paths](outside_paths.csv) have both sides among the new procedures for 124 gains, including 122 in the same procedure. Another 4 have just one side there. Different valid witnesses can isolate the same operand. The file column `new_in_isolation` includes prior procedures rerun individually and counts 123 gains. BP11 is an extended existing procedure. It is excluded from the new-ID path table. Its wrong-destination pair at site 1197 was present in all ten isolated runs. No isolated, reduced-feature, fault-harness or GPU observations were added to primary totals.
 
-* **T468–T479, T481–T483 and T497.** Exercise BIB parameters, deletion authority, security overhead at wire limits, protected retry identity, bundle lifetime, hop boundaries, custody signal ranges and both application EIDs. Combined BIB/BCB framing is an experimental compatibility profile.
-* **T484–T487 and T489–T492.** Block publication when output paths conflict. Suppress each of four protected-offer inserts in turn and require rollback. Check stale handoffs, bounded release, replay length, compaction and terminal journal states after restart. SQLite test triggers inject logical write failures. They do not establish power-loss behavior.
-* **T493–T496.** Check report envelopes, compact ranges, reserved events, fragment fields and duplicate publication against a regular file.
-* **T480, T488 and T498–T503.** Cover EPP datagram accounting, all eight LTP ready masks, interrupted STCP writes, TCPCL negotiation, reassembly and duplex recovery. T503 uses an ephemeral certificate to check the DTN SAN predicate independently. The mutual TLS tests retain their separate trust and session checks.
-* **T504–T513.** Exercise route reload, competing graph labels, bounded reply queues, rolling contact claims, incompatible outbound settings, SPP channel selection, expiry and contact reopening. The tests use private stores and loopback sockets.
-
-#### Reproducing staged custody release
-
-The [first probe](pilot.gz) on [efa871a](https://github.com/banderson777/bpsec-bplib-rust/commit/efa871a) gained 290 pairs but missed two previously seen paths. At 1517.1 the queried peer had no older offer. At 1527.3 the group shortcut succeeded whenever it ran. Live timing can change whether an earlier acknowledgment has already cleared that peer. The observations establish which state was absent. They cannot identify the timing of an individual acknowledgment.
-
-T485 now stages two frames with a matching first frame and an unmatched second. It varies whether an older matching offer is already held and whether the release limit is one or two. Each case checks exactly what remains pending. The first isolated check incorrectly expected a two-frame test to exercise the singleton branch. The [replay driver](isolate.py) now executes ten matched pairs of procedures. Each T485 or GROUP replay must show both outcomes at 1517 and the 10-, 110 and 111 paths at 1527. Its corresponding DB09 or SINGLE replay must produce 0-- with one dispatch. Together they demonstrate all three group-guard operands. The individual ledgers credit only the paths each test ran. The pooled probe must also demonstrate both sites. No timer, release policy or authentication rule changed.
-
-The final run recovered both custody pairs. Relative to the first probe it also missed the closed-contact side of the STCP guard at 644.1. The worker can discard an expired frame and observe the reopened contact before its next check. The published baseline also lacked this pair. T506 demonstrated 644.1 in the isolated replay. It remains open in the primary table. The [initial hashes](pilot.sha256) and [final hashes](decision.sha256) identify the same site map. The verifier recreates the differences without pooling events. **The final run preserved every pair from the previous published baseline.**
+**Reproducibility.** The initial test build [29c11d3](https://github.com/banderson777/bpsec-bplib-rust/commit/29c11d3) measured 127 gains but failed the lunar line threshold at 139/148. Retry lines were present. The supervisor could terminate immediately after delivery and skip line 159. The final archive repeats the full qualification after adding a deterministic empty dispatch, invalid adjacency, wrong-destination and alternate-peer checks. The initial measurement contributes no primary evidence. The STCP closed-contact condition at site 644 appeared in the initial run but again showed only one outcome in the final suite. A worker may discard the expired contact before the dispatch check runs. It remains open. The historical [pilot](pilot.gz) compares efa871a with e83deeb using the previous published ledger, independently of this comparison.
 
 #### Remaining work
 
-Eight previously incomplete files now have pairs for every candidate operand. They include TCPCL, its TLS identity predicate, report-body validation and contact-graph selection. Of the original gaps still open, 51 occur at partially demonstrated decisions, 161 at decisions with a single outcome and 163 at unobserved decisions.
-
-The first follow-up should verify dispatch deferral under writer contention and backpressure, BPSec extension and provider error returns, and durable publication during filesystem faults. The live relay, five-node and video sink support files account for 117 gaps together. They need instrumented application scenarios. The 15 batch CRC operands in src/bundle/batch.rs require a separate feature review. None of these conditions receives an infeasibility disposition merely because the selected configuration did not execute it.
+Of the 246 open operands outside the four files, 43 are in partially demonstrated decisions, 101 showed only one outcome and 102 have no completed observation. The next targets are the live relay, egress scheduling, relay supervision, provider error handling and the feature-gated CRC batch path. A missing observation by itself does not prove infeasibility. The 41 other primary gaps remain in the four original priority files.
 
 ### Recheck of the four priority files
 
@@ -301,20 +333,20 @@ Run `python3 feasibility.py` to check the two repeated-input arguments. The scri
 
 This is **unit-level unique-cause MC/DC** on read-once Boolean functions. All argument values are supplied even when the expression short-circuits. The ledger records inputs and results, without instrumenting the evaluation order inside the compiler. Some input combinations cannot occur at the packet interface. For example, a nonempty extent above the ceiling cannot also fit. The measured denominator excludes callers, other expressions, macros, unselected features, machine code and unreachable-path analysis. No whole-component percentage follows from these pairs.
 
-The ten previously measured decisions use the original four-input observer. The [variable-width observer](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/tests/support/decision.rs) runs inside the unit tests. See the fourteen SWE-219 entries in [traces.csv](traces.csv) for links to test procedures. The [driver](qualify.sh) captures a separate serial test log. The collector checks the individual test names and each vector width. Missing or duplicate observations, a changed expected result, a missing independent pair or incompatible signatures fail collection. The offline verifier re-derives every witness from the packaged vectors and pinned source. Extend the scope by adding reviewed production predicates, their independent truth sets and executed unit vectors. Preserve project review of infeasible conditions and tool suitability.
+The ten previously measured decisions use the original four-input observer. The [variable-width observer](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/tests/support/decision.rs) runs inside the unit tests. See the fourteen SWE-219 entries in [traces.csv](traces.csv) for links to test procedures. The [driver](qualify.sh) captures a separate serial test log. The collector checks the individual test names and each vector width. Missing or duplicate observations, a changed expected result, a missing independent pair or incompatible signatures fail collection. The offline verifier re-derives every witness from the packaged vectors and pinned source. Extend the scope by adding reviewed production predicates, their independent truth sets and executed unit vectors. Preserve project review of infeasible conditions and tool suitability.
 
 ## Standalone executable integration
 
 **NC-05, CLI observation race.** On revision `4479c9d` both main runs passed but the separate STCP build failed DB17 at tests/standalone.rs line 97. A sequence could be released between listing its ID and loading its frame. The observer unwrapped an empty result. Revision `3727c21` reads up to three frames from one ordered SQLite statement and still requires an empty source and exactly one byte-matching sink frame after service shutdown. No production custody code changed. The fresh qualification passed, including the standalone tests and [ten further DB17 runs](cli-repeats.sha256). Reproduce those runs with `bash docs/npr7150/repeat_cli.sh /var/tmp/rust-next` from the tested tree after qualification. The script keeps each attempt and stops at the first failure.
 
-The [CLI driver](https://github.com/banderson777/bpsec-bplib-rust/blob/e83deeb/tests/standalone.rs) runs the actual Cargo binaries with isolated stores, temporary loopback addresses and a 15-second polling deadline per step. It stops only the child processes it starts and reopens the stores to verify durability.
+The [CLI driver](https://github.com/banderson777/bpsec-bplib-rust/blob/e5a4943/tests/standalone.rs) runs the actual Cargo binaries with isolated stores, temporary loopback addresses and a 15-second polling deadline per step. It stops only the child processes it starts and reopens the stores to verify durability.
 
 * custody_node rejects an invalid identity before database creation, accepts the same file twice with one identity and drains a single pending frame to the sink. The test verifies all identity and payload bytes.
 * lunar_node rejects an invalid window, injects a CRC-32C bundle and forwards during a repeating contact. The test verifies the recovered payload and endpoint metadata and rejects a damaged frame before creating an output file.
 
 A third CLI test checks invalid configuration and short frame handling before service or publication. All three pass with the default PAUSE feature and with only software and STCP enabled. The [additional checks](extra.sh) compile the native app separately for STCP, TCPCL, EPP and LTP with default features disabled. [Log digests](extra.sha256) identify those private results. These are local plaintext transport exercises. No cross-implementation, orbital, throughput or flight deployment conclusions follow.
 
-Long-running services were previously stopped before LLVM could flush their counters. [coverage.sh](coverage.sh) enables LLVM runtime counter relocation and per-process continuous profiles for those services and the application driver. It requires at least four service profiles and nine application profiles. The test harness still checks durable state after shutdown. This run hit 91/110 custody_node lines and 140/148 lunar_node lines. With both services starting together, immediate delivery could skip the failure branch. BP11 now first runs the sender with one closed route and one unavailable loopback contact on port zero. It observes two failed attempts on the open route and none on the closed one, stops the sender, verifies the exact pending frame, then delivers it over a real contact. This recovers lines 161–163. Site 1192 recorded `00` (attempt), `01` (hold) and `1-` (closed). The verifier checks the three lines, the line count and both pairs. The replay driver requires both pairs in every BP11 run.
+Long-running services were previously stopped before LLVM could flush their counters. [coverage.sh](coverage.sh) enables LLVM runtime counter relocation and per-process continuous profiles for those services and the application driver. It requires at least four service profiles and nine application profiles. The test harness still checks durable state after shutdown. This run hit 104/110 custody_node lines and 143/148 lunar_node lines. With both services starting together, immediate delivery could skip the failure branch. After empty dispatch, BP11 runs the sender with one closed route and one unavailable loopback contact on port zero. It observes two failed attempts on the open route and none on the closed one, stops the sender, verifies the exact pending frame, then delivers it over a real contact. This recovers lines 161–163. Site 1192 recorded `00` (attempt), `01` (hold) and `1-` (closed). Before injection, BP11 closes two empty inbound streams in sequence. The single listener accepts once per turn, so observing both closes establishes an intervening empty dispatch. The verifier requires lines 73, 159, 161–163 and 282, the line threshold and both contact pairs. The replay driver requires both pairs in every BP11 run.
 
 The initial LCOV import encountered two relative module paths for the shared MC/DC test helper. The collector now filters paths to the declared implementation inventory before checking uniqueness. Reprocessing the original profiles kept the full production denominator. Duplicate implementation paths still fail collection. The regression fixture exercises both cases.
 
@@ -324,13 +356,13 @@ The initial LCOV import encountered two relative module paths for the shared MC/
 
 | Scope | Hit / mapped lines | Line coverage | Bodies above 15 / screened |
 |---|---:|---:|---:|
-| Libraries | 8,582 / 8,814 | 97.37% | 0 / 993 |
-| Binaries | 231 / 258 | 89.53% | 0 / 28 |
-| Applications | 6,473 / 9,306 | 69.56% | 0 / 1,063 |
+| Libraries | 8,593 / 8,814 | 97.49% | 0 / 993 |
+| Binaries | 247 / 258 | 95.74% | 0 / 28 |
+| Applications | 6,913 / 9,306 | 74.29% | 0 / 1,063 |
 | GPU | 0 / 0 | unmeasured | 0 / 38 |
-| All | 15,286 / 18,378 | 83.18% | 0 / 2,122 |
+| All | 15,753 / 18,378 | 85.72% | 0 / 2,122 |
 
-The [previous run](https://github.com/banderson777/bpsec-bplib-rust/blob/a43e042/docs/npr7150/coverage.csv) hit 14,856 of 18,378 mapped lines. The four priority files now reach 2,012/2,170 lines in cfs_bpnode_app, 1,236/1,281 in secure_epp, 1,405/1,456 in LTP and 807/835 in full_endpoint. Line hits alone provide no condition-pair credit.
+The [previous run](https://github.com/banderson777/bpsec-bplib-rust/blob/8c3163e/docs/npr7150/coverage.csv) hit 15,286 of 18,378 mapped lines. The four priority files now reach 2,011/2,170 lines in cfs_bpnode_app, 1,236/1,281 in secure_epp, 1,405/1,456 in LTP and 807/835 in full_endpoint. Line hits alone provide no condition-pair credit.
 
 Only LLVM LCOV DA records in the selected source directories contribute to the physical line counts. Linked code without a hit counts as missed. Files without measurements remain visible and contribute no denominator. The library row includes the Rust libraries under src, crypto/src and bpsec-kem/src. Binaries are src/bin. Applications include native adapters, flight-facing examples, demonstrations and benchmark programs, so the pooled figure is not a flight metric. Separate tests, dependencies, build artifacts, documentation and this analysis tool are outside the denominator. The GPU row covers the static complexity screen only. Separate device runs have no LLVM line measurements.
 
@@ -346,9 +378,9 @@ Under [§3.7](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_7150_
 
 ## Bidirectional traceability
 
-The [514 trace records](traces.csv) cover every named test from the main feature build across 45 primary implementation files and [11 proposed allocations](allocations.csv). We retained all 468 prior links and added T468–T513. The verifier requires a unique behavior ID and exact package, target, name and result. Five ignored external procedures T003, T030, T074, T264 and T328 carry no execution credit. The [five findings](findings.csv) are local engineering records. Pending leaves the defect association for review.
+The [537 trace records](traces.csv) cover every named test from the main feature build across 47 primary implementation files and [11 proposed allocations](allocations.csv). We retained all 514 prior links and added T514–T536. The verifier requires a unique behavior ID and exact package, target, name and result. T003, T030, T074, T264 and T328 are ignored by Cargo and receive credit only in the separate driver record. The [five findings](findings.csv) are local engineering records. Pending leaves the defect association for review.
 
-Follow P-SPP to SPP01, D-SPP, src/epp.rs and the reopen test. Starting from the test or NC-02 in the [reverse index](reverse.csv) returns SPP01. The index also includes procedure source lines, design components, proposed hazards, code files and related SWE identifiers. There are zero unmapped tests and 29 non-test source files without a primary test allocation. These include auxiliary examples and optional builds. A file hit cannot prove which test exercised which line. The links are curated engineering associations.
+Follow P-SPP to SPP01, D-SPP, src/epp.rs and the reopen test. Starting from the test or NC-02 in the [reverse index](reverse.csv) returns SPP01. The index also includes procedure source lines, design components, proposed hazards, code files and related SWE identifiers. There are zero unmapped tests and 27 non-test source files without a primary test allocation. These include auxiliary examples and optional builds. A file hit cannot prove which test exercised which line. The links are curated engineering associations.
 
 The verifier checks test identities and source anchors in the pinned archive, code inventory, linked records, pending status and agreement with the recomputed inverse. Run `python3 reverse.py` after intentional trace edits. The six relationship types in [§3.12 Table 1](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_7150_002D_&page_name=Chapter3) still require project baselines, system hazard and control identifiers, complete allocations and independent disposition of nonconformances. These local objectives do not create approved requirements.
 

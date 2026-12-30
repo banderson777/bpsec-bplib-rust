@@ -1,4 +1,7 @@
 commit,author_date,subject
+e5a49431222efbccf65e5e97f3744c4408423940,2026-12-30T11:19:03-05:00,Prove the empty lunar dispatch turn and reject misaddressed frames and duplicate PAUSE routes
+29c11d35c7a6eee5b031918e5d87fc96cae77fc4,2026-12-30T11:09:38-05:00,"Exercise flight custody fallback, authenticated source recovery, bounded video and dispatch decisions"
+8c3163e6fd42dbcdb74e5b8fcee213fa649f5a8e,2026-12-30T09:30:34-05:00,Publish AlmaLinux MC/DC evidence for 664 flight-path gaps and paired custody replays
 e83deeb1cb91c8da914209f434a902c8a938cb0c,2026-12-30T09:21:29-05:00,Exercise staged LTP group release with and without a pending older offer
 efa871a37451096a725022cdec7c6d00233ce663,2026-12-30T09:15:51-05:00,"Exercise flight admission, BPSec, custody durability and transport scheduling in 46 Rust procedures"
 a43e04261309bbda5ffac89f250c13c952699440,2026-12-30T08:59:57-05:00,"Document 39 MC/DC conditions, enforce lunar recovery coverage and verify AlmaLinux fault replays"

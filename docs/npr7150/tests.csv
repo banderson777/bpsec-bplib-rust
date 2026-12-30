@@ -9,6 +9,7 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,constellation_host::run_node,ignored
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::flight_checks::redial_and_paged_expiry,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::flight_checks::reject_ambiguous_outbound_profiles,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::flight_checks::stcp_egress_reopens_after_expiration,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::mission_checks::bounded_rescan_includes_future_edges,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::commit_before_wait_and_stop_while_idle,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::graph_shutdown_wakes_receivers_before_joining_dispatcher,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::listener_wakes_on_socket_and_shutdown,ok,1,1
@@ -19,6 +20,8 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,mcdc_cfs_bpnode_app_policy,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,mission_epoch_rejects_invalid_calendar_boundaries,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::flight_checks::direct_epp_contact_drains_and_recovers,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::flight_checks::packet_limits_and_transport_selection,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::mission_checks::explicit_pacing_limits_only_datagram_turns,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::mission_checks::ltp_induct_modes_release_on_shutdown,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::flight_checks::reject_stale_labels_and_invalid_departures,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::invalid_edges_never_enter_dispatch,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::contact_graph::mcdc_contact_graph_policy,ok,1,1
@@ -163,11 +166,23 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::worker_sleep_config_accepts_o
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::zero_worker_sleep_still_checks_for_shutdown,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::flight_checks::rolling_contact_claims_and_feedback,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mcdc_contact_decisions,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mission_checks::writer_pressure_and_reverse_replies,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::mission_checks::replay_markers_require_matching_subject,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,five_node::mission_checks::source_restarts_preserve_custody,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::mission_checks::invalid_finite_contact_parameters,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::mission_checks::reporting_allowlists_are_explicit,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::mission_checks::validate_contact_before_reopening,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::recovers_after_downstream_disconnect_before_custody_signal,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::report_routes_use_only_known_contacts,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,live_relay::tests::withdrawn_route_retains_custody_until_a_different_contact_accepts,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,mission_checks::destination_commit_and_contact_policy,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,native_exchange_validates_each_reply_field,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,plain_delivery_replays_without_replacing_output,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::check_part_and_terminator_fields,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::independent_video_admission_budgets,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::unknown_total_is_rechecked_on_restart,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::tests::completes_only_after_missing_parts_arrive,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_smoke.rs,cfe_library_probe_reports_success,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,assurance::bind_opened_payload_to_authenticated_envelope,ok,1,1
@@ -194,6 +209,8 @@ bpsec-bplib-rust,examples/full_endpoint.rs,staging_is_private_and_link_conflicts
 bpsec-bplib-rust,examples/full_endpoint.rs,sync_budget_preserves_the_full_group_at_every_width,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,validates_configured_segment_before_custody,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,validates_end_record_before_custody,ok,1,1
+bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,ok,1,1
+bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,ok,1,1
 bpsec-bplib-rust,src/bin/lunar_node.rs,tests::bounded_lunar_injection,ok,1,1
 bpsec-bplib-rust,src/bin/lunar_node.rs,window_phase_and_period_boundaries,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bib::algorithm_policy_tests::policy_verifies_rfc_defaults_and_rejects_ambiguous_parameters,ok,1,1
@@ -224,6 +241,8 @@ bpsec-bplib-rust,src/lib.rs,bpsec::forwarding_tests::applies_unsupported_block_f
 bpsec-bplib-rust,src/lib.rs,bpsec::forwarding_tests::crc32c_survives_custody_hop_count_and_bcb_processing,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::forwarding_tests::mutable_blocks_update_without_invalidating_bcb,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::mcdc_bpsec_policy,ok,1,1
+bpsec-bplib-rust,src/lib.rs,bpsec::mission_checks::forwarding_rejects_duplicate_age_defensively,ok,1,1
+bpsec-bplib-rust,src/lib.rs,bpsec::mission_checks::plain_dispatch_authority_and_age,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::parameter_tests::authenticates_bcb_with_implicit_parameters,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::parameter_tests::bcb_reordered_and_implicit_parameters_match_pinned_policy,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bpsec::parameter_tests::forwards_complete_bundle_with_fragmentation_prohibited,ok,1,1
@@ -276,6 +295,8 @@ bpsec-bplib-rust,src/lib.rs,host_custody::flight_checks::handoff_requires_curren
 bpsec-bplib-rust,src/lib.rs,host_custody::flight_checks::protected_group_is_indivisible,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::invalid_offer_parameters_leave_custody_untouched,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::mcdc_host_custody_policy,ok,1,1
+bpsec-bplib-rust,src/lib.rs,host_custody::mission_checks::window_pressure_preserves_pending_frames,ok,1,1
+bpsec-bplib-rust,src/lib.rs,host_custody::mission_checks::writer_conflict_rolls_back_and_recovers,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::concurrent_protected_admissions_are_atomic,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::creation_sizes_preserve_capped_defaults_and_existing_queues,ok,1,1
 bpsec-bplib-rust,src/lib.rs,host_custody::tests::dispatch_release_continues_after_full_batch,ok,1,1
@@ -486,6 +507,8 @@ bpsec-bplib-rust,tests/sqlite_upgrade.rs,existing_custody_database,ignored,1,1
 bpsec-bplib-rust,tests/standalone.rs,custody_cli_replays_and_drains_to_durable_sink,ok,1,1
 bpsec-bplib-rust,tests/standalone.rs,invalid_node_configuration_fails_before_service,ok,1,1
 bpsec-bplib-rust,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,ok,1,1
+bpsec-bplib-rust,tests/standalone.rs,mission_checks::invalid_dispatch_options_fail_before_listening,ok,1,1
+bpsec-bplib-rust,tests/standalone.rs,mission_checks::key_package_replay_and_pinning,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,combined_gcm_iv_lengths_authenticate_both_targets,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,gcm_iv_lengths_with_detached_and_appended_tags,ok,1,1
 bpsec-bplib-rust,tests/standards_profiles.rs,hdtn_bib_after_previous_node_assignment,ok,1,1

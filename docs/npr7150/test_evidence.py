@@ -21,6 +21,25 @@ class EvidenceTests(unittest.TestCase):
         with redirect_stdout(StringIO()):
             verify.verify(SimpleNamespace(appendix_c=None, software_class='A', output=None))
 
+    def test_external_driver_evidence(self):
+        import json
+        import mission_drivers
+        for fault in ['delivery', 'repeat', 'drain', 'epp', 'wal']:
+            data = json.loads((verify.ROOT/'missions.json').read_bytes())
+            items = data['network']['deliveries']
+            if fault == 'delivery':
+                items[0]['sha256'] = '0'*64
+            elif fault == 'repeat':
+                items[0] = items[1]
+            elif fault == 'drain':
+                data['hdtn']['rust_drain']['outbox']['offers'] = 1
+            elif fault == 'epp':
+                data['mixed'].remove('relay')
+            else:
+                data['upgrade'].pop()
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                mission_drivers.validate(data)
+
     def test_review_snapshot(self):
         self.validate()
 
@@ -146,6 +165,17 @@ class EvidenceTests(unittest.TestCase):
                 stream = (row for row in csv.reader(f) if row[:2] != [name,site])
                 with self.assertRaisesRegex(ValueError,'missing staged custody group path GROUP-7'):
                     isolate.summarize(verify.rows('decisions.csv'),verify.rows('traces.csv'),stream)
+
+    def test_mission_replays_cannot_borrow_another_tests_witnesses(self):
+        for name, missing in [('T518', '1183.1'), ('T518', '1183.2'), ('T519', '17.2'),
+                              ('BP11', '1197.1'), ('LUNAR-8', '1197.1')]:
+            rows = verify.rows('isolated.csv')
+            row, = [r for r in rows if r['trace'] == name]
+            pairs = row['site_operands'].split()
+            pairs.remove(missing)
+            row['site_operands'] = ' '.join(pairs)
+            with self.subTest(trace=name, missing=missing), self.assertRaises(ValueError):
+                verify.check_mission_replays(rows)
 
     def test_window_requires_both_outcomes(self):
         sites = verify.rows('decisions.csv')
