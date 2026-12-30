@@ -15,6 +15,16 @@ attribution notices. See [NOTICE](NOTICE) for credits. The software is provided
 The AI disclaimer applies to this project's original work. NASA and other
 third-party components retain their own authorship, licenses and notices.
 
+## Start with your task
+
+| Goal | Guide |
+|---|---|
+| Choose an application, install prerequisites, build and run | [Node setup](docs/node-roles.md) |
+| Configure source, space relay, ground relay, cloud or destination | [Rust roles](docs/node-roles.md) · [C roles](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/node-roles.md) |
+| Check a protocol requirement or look up a test | [RFC and CCSDS matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/matrix.md) · [Cases and results](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) |
+| Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/npr7150/README.md) |
+| Review code and test documentation | [Comment audit](docs/assurance/comments.md) |
+
 [Review NPR 7150.2D evidence, line coverage, decision witnesses, complexity and the test trace map](docs/npr7150/README.md).
 On a provisioned AlmaLinux host, run `bash docs/npr7150/qualify.sh /var/tmp/rust-next`
 from a fresh checkout to produce new measurements in a separate directory.

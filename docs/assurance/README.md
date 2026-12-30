@@ -1,0 +1,26 @@
+# NPR 7150.2D verification and validation
+
+Choose the assigned class to inspect the project requirements. Each view retains every row, including entries without an X in the selected class. An X is the marking from [NASA Appendix C](https://nodis3.gsfc.nasa.gov/displayDir.cfm?Internal_ID=N_PR_7150_002D_&page_name=AppendixC). It does not record approval or completion.
+
+| Class | Marked | Rust supporting evidence | Marked without Rust evidence | Unmarked |
+|---|---:|---:|---:|---:|
+| [Class A](class-A.md) | 100 | 50 | 50 | 0 |
+| [Class B](class-B.md) | 100 | 50 | 50 | 0 |
+| [Class C](class-C.md) | 92 | 50 | 42 | 8 |
+| [Class D](class-D.md) | 64 | 35 | 29 | 36 |
+
+## Reading the two evidence columns
+
+The counts above refer to the measured Rust revision. The C column records partial engineering artifacts against SWE-052, SWE-062, SWE-066 and SWE-191. It has no separately evaluated C MC/DC, design approval or full lifecycle record. Open means this register lacks evidence for the implementation. Unmarked requirements still need an applicability review. Neither a linked record nor a passing procedure validates the operational mission.
+
+The [numeric role tests](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) postdate the measured Rust baseline. Keep their results separate when reviewing changes. See also the [source documentation audit](comments.md).
+
+## How to assess a release
+
+1. Record software classification, safety criticality and approval authority for each item. Check the [30 organizational responsibilities](organization.md) separately from the 100 project entries. [Matrix](../npr7150/matrix.csv) preserves the marking, tailoring and authority fields.
+2. For verification, locate the required work product in the [record index](../npr7150/records.csv). Read its scope and limitations. When a procedure is linked, filter [traces](../npr7150/traces.csv) by the exact SWE ID. Match the package, target and test name to the [execution ledger](../npr7150/tests.csv) and check the [external drivers](../npr7150/missions.json) for ignored tests.
+3. For validation, use representative hardware, real mission interfaces and approved operational scenarios. Record expected and observed behavior, authority, acceptance date, anomalies, retest and residual risk. The proposed review in each class table still requires project action.
+4. For example, SWE-219 links to source condition evidence. Check the measured decisions, scope exclusions, residual gaps, tool qualification and safety allocation before claiming coverage. A host run cannot establish full flight MC/DC.
+5. Use the [Rust evidence package](../npr7150/README.md) for its pinned revision only. Code added later needs a new baseline. The [joint standards RVTM](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) contains implementation-specific C and Rust results. C requires its own classification, design, source, build and test records. No Rust result is credited to C.
+
+All rows remain subject to independent review. No project approval, waiver or flight certification is asserted. Run `python3 docs/assurance/render.py` from the Rust repository to reproduce the four views after verifying the pinned evidence.
