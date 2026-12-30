@@ -984,3 +984,72 @@ fn mcdc_bundle_policy() {
         &[5],
     );
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn administrative_authority_components() {
+        for uri in ["ipn:10.0", "IpN:0.10.0"] {
+            assert_eq!(Ipn::administrative_uri(uri), Some(Ipn(10, 0)));
+        }
+        for uri in [
+            "dtn:10.0",
+            "ipn:10.",
+            "ipn:10.x",
+            "ipn:1.2.bad",
+            "ipn:1.2.0.1",
+            "ipn:0.0",
+            "ipn:10.1",
+            "ipn:10.0.",
+            "ipn:18446744073709551616.0",
+        ] {
+            assert_eq!(Ipn::administrative_uri(uri), None, "{uri}");
+        }
+    }
+    #[test]
+    fn checked_payload_and_hop_boundaries() {
+        for data in [&[0x82, 0, 0][..], &[0x82, 2, 3]] {
+            assert!(check_admin_hops(data).is_err());
+        }
+        assert!(check_admin_hops(&[0x82, 2, 2]).unwrap().is_empty());
+        for data in [&[0x85, 1, 2, 0, 0][..], &[0x85, 1, 1, 1, 0]] {
+            assert!(payload_header(data, false).is_err());
+        }
+        assert!(payload_header(&[0x85, 1, 1, 1, 0], true).is_ok());
+        let b = sample();
+        assert!(b.encode_legacy_data(1).is_err());
+        let plain = b.encode_profile(Crc::None, Crc::None, &[], 0);
+        assert!(crate::bib::split_primary(&plain).is_err());
+        assert!(crate::bib::add_payload_bib_with_scope(
+            &plain,
+            &bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0,
+            Ipn(10, 0),
+            crate::bib::IntegrityScope::FULL
+        )
+        .is_err());
+        for kind in [0, 1] {
+            let ext = [0x85, kind, 2, 0, 0, 0x41, 1];
+            assert!(Bundle::decode(&b.encode_profile(Crc::X25, Crc::X25, &ext, 0)).is_err());
+        }
+    }
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        }
+    }
+}

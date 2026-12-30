@@ -126,3 +126,34 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn no_replacement_on_directory_collision() {
+        let dir = std::env::temp_dir().join(format!("rust-inbox-check-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let tmp = dir.join("record-1.adu.tmp");
+        fs::create_dir(&tmp).unwrap();
+        let records = [(1, b"flight".as_slice())];
+        assert!(publish(&dir, &records).is_err());
+        fs::remove_dir(&tmp).unwrap();
+        let dest = dir.join("record-1.adu");
+        fs::create_dir(&dest).unwrap();
+        assert!(publish(&dir, &records).is_err());
+        fs::remove_dir(&dest).unwrap();
+        publish(&dir, &records).unwrap();
+        assert!(verify(&dest, b"fligh").is_err());
+        verify(&dest, b"flight").unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

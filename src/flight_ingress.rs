@@ -78,3 +78,39 @@ mod tests {
         assert!(admit(&store, &bundle).is_err());
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn no_queue_entry_for_oversize_or_expired_adu() {
+        use crate::bundle::Ipn;
+        let store = Store::open(":memory:".as_ref()).unwrap();
+        let huge = vec![0; MAX_FRAME - 15];
+        for (data, life, valid) in [
+            (huge.as_slice(), 100, false),
+            (b"ok".as_slice(), 0, false),
+            (b"ok", 100, true),
+        ] {
+            let b = Bundle {
+                source: Ipn(10, 1),
+                destination: Ipn(50, 1),
+                report_to: Some(Ipn(0, 0)),
+                creation_time_ms: 1,
+                lifetime_ms: life,
+                sequence: 1,
+                payload: data,
+            };
+            assert_eq!(admit(&store, &b).is_ok(), valid);
+            assert_eq!(store.oldest().unwrap().is_some(), valid);
+        }
+    }
+}

@@ -733,3 +733,75 @@ fn disposition_and_signal_boundaries() {
         assert!(decode_ccs(data).is_err());
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn scope_and_range_constraints() {
+        let mut block = vec![0x83, 2, 1, 0x82, 2, 0x82, 10, 0];
+        let mut ct = CustodyTransfer::decode(&block).unwrap();
+        block.push(0);
+        assert!(CustodyTransfer::decode(&block).is_err());
+        ct.sequence_id = 0;
+        let mut signal = decode_ccs(&[0x82, 13, 0xa1, 1, 0x81, 0x83, 0x82, 2, 0x82, 10, 1, 2, 1])
+            .unwrap()
+            .remove(0);
+        assert!(signal.covers(ct, Some(Ipn(10, 1))));
+        signal.destination = None;
+        assert!(!signal.covers(ct, None));
+        let mut collection = vec![0x82, 13, 0xa1, 1, 0x83];
+        for id in 1..=3 {
+            collection.extend([0x83, id, 2, 1]);
+        }
+        assert_eq!(decode_ccs(&collection).unwrap().len(), 3);
+        for wire in [&[0x83, 0x82, 2, 0x82, 0, 0, 1, 1][..], &[0x83, 1, 1, 0x80]] {
+            assert!(ccs_signal(&mut { wire }, false, true).is_err());
+        }
+    }
+    #[test]
+    fn aggregate_envelope_and_singleton_limits() {
+        let local = Ipn(10, 0);
+        let peer = Ipn(50, 0);
+        let mut payload = [0x82, 13, 0xa1, 1, 0x81, 0x83, 1, 1, 1];
+        fn build(payload: &[u8]) -> Bundle<'_> {
+            Bundle {
+                source: Ipn(10, 0),
+                destination: Ipn(50, 0),
+                report_to: Some(Ipn(0, 0)),
+                creation_time_ms: 1,
+                lifetime_ms: ACCEPTANCE_LIFETIME_MS,
+                sequence: 1,
+                payload,
+            }
+        }
+        let good = build(&payload).encode_admin();
+        let aggregate = |wire: &[u8]| aggregate_acceptances(local, peer, [wire]);
+        assert!(aggregate(&good).is_ok());
+        assert!(aggregate(&vec![0; 17001]).is_err());
+        for i in 0..4 {
+            let mut b = build(&payload);
+            match i {
+                0 => b.source = Ipn(11, 0),
+                1 => b.report_to = Some(Ipn(11, 0)),
+                2 => b.creation_time_ms = 0,
+                _ => b.lifetime_ms += 1,
+            }
+            let wire = b.encode_admin();
+            assert!(aggregate(&wire).is_err());
+            if i == 1 {
+                assert!(decode_ccs_bundle_for(&wire, local, peer, CcsFormat::Ccsds).is_err());
+            }
+        }
+        payload[8] = 2;
+        assert!(aggregate(&build(&payload).encode_admin()).is_err());
+    }
+}

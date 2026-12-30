@@ -725,3 +725,142 @@ fn mcdc_contact_decisions() {
     mcdc::observe("can_refill", can_refill, &[13]);
     mcdc::observe("can_start", can_start, &[12, 13, 15]);
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::assurance::cases;
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        }
+    }
+    #[test]
+    fn rolling_contact_claims_and_feedback() {
+        cases(
+            "transmission::flight_checks::rolling_contact_claims_and_feedback",
+            &[("control", ""), ("route", "ROUTING_TABLE=routes")],
+            |case| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let mut tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let (_other, _) = listener.accept().unwrap();
+                let timeout = Duration::from_secs(10);
+                let end = Instant::now() + timeout;
+                let exchange = Mutex::new(end);
+                let rolling = RollingWindow::parse(Some(4), Some(5000), Default::default())
+                    .unwrap()
+                    .unwrap();
+                let store = Store::open(":memory:".as_ref()).unwrap();
+                let init = |node_id: &str| SessionInit {
+                    node_id: node_id.into(),
+                    segment_mru: 4096,
+                    transfer_mru: 4096,
+                    keepalive_seconds: 0,
+                };
+                let mut c = Contact {
+                    store: &store,
+                    session: Session::Plain(DeadlineStream::new(&mut tcp, timeout).unwrap()),
+                    local: init("ipn:10.0"),
+                    peer: init("ipn:20.0"),
+                    duplex: DuplexInbox::default(),
+                    id: 0,
+                    contact: 1,
+                    key: None,
+                    end,
+                    timeout,
+                    exchange: &exchange,
+                    probe: None,
+                    rolling: Some(&rolling),
+                    burst: 4,
+                    report_node: None,
+                    source_batch: None,
+                    relay_node: Some(50),
+                    alternate: None,
+                    feedback: Feedback::default(),
+                    offered: vec![],
+                    claims: vec![],
+                    writer_retries: 0,
+                };
+                let now = now_ms().unwrap();
+                let mut bundle = sample();
+                bundle.creation_time_ms = now;
+                let frame = incoming_frame(&bundle.encode_with_custody(1, 2, Ipn(10, 0)));
+                RustBpNode_SetContacts(1);
+                if case == "route" {
+                    std::fs::write("routes", "ipn:20.0 127.0.0.1:39001 transit 50").unwrap();
+                    native_routes::load().unwrap();
+                    let plan = native_routes::active().unwrap();
+                    assert!(c.eligible(&frame, Some(&plan), now));
+                    assert!(!c.claim(&frame, now, frame.len() - 16).unwrap());
+                    store.accept(&frame).unwrap();
+                    RustBpNode_SetContacts(0);
+                    assert!(!c.claim(&frame, now, frame.len() - 16).unwrap());
+                    RustBpNode_SetContacts(1);
+                    assert!(c.claim(&frame, now, frame.len() - 16).unwrap());
+                    assert!(!c.eligible(&frame, Some(&plan), now));
+                    c.claims.clear();
+                    c.contact = 2;
+                    assert!(!c.eligible(&frame, Some(&plan), now));
+                    return;
+                }
+                assert!(c.eligible(&frame, None, now));
+                c.contact = ALTERNATE_CONTACT;
+                assert!(!c.eligible(&frame, None, now));
+                c.contact = 1;
+                c.offered.push(frame[..16].try_into().unwrap());
+                assert!(!c.eligible(&frame, None, now));
+                c.offered.clear();
+                store.accept(&incoming_frame(&bundle.encode())).unwrap();
+                let mut schedule = VecDeque::from([1]);
+                assert!(matches!(
+                    c.next_candidate(Some(&mut schedule)).unwrap(),
+                    Candidate::End
+                ));
+                assert!(matches!(
+                    c.next_candidate(Some(&mut schedule)).unwrap(),
+                    Candidate::End
+                ));
+                let expired = incoming_frame(&sample().encode_with_custody(1, 2, Ipn(10, 0)));
+                store.accept(&expired).unwrap();
+                schedule.push_back(2);
+                assert!(matches!(
+                    c.next_candidate(Some(&mut schedule)).unwrap(),
+                    Candidate::Idle
+                ));
+                assert!(!store.is_pending(&expired).unwrap());
+                let past = Instant::now() - Duration::from_secs(1);
+                assert!(!c.live(past).unwrap());
+                c.feedback.replies = VecDeque::from(vec![vec![0]; 8]);
+                assert!(c.feedback.pending());
+                assert!(c
+                    .feedback
+                    .commit(&store, "ipn:10.0", "ipn:20.0", &[0])
+                    .is_err());
+                assert_eq!(c.live(past).unwrap_err().kind(), io::ErrorKind::TimedOut);
+                c.feedback.replies.clear();
+                assert!(c.ready(1).unwrap());
+                c.end = past;
+                assert!(!c.ready(1).unwrap());
+                RustBpNode_SetContacts(0);
+                assert_eq!(c.ready(1).unwrap_err().kind(), io::ErrorKind::Interrupted);
+                RustBpNode_SetContacts(1);
+                rolling.stopping.store(true, Ordering::Release);
+                assert_eq!(c.ready(1).unwrap_err().kind(), io::ErrorKind::Interrupted);
+            },
+        );
+    }
+}

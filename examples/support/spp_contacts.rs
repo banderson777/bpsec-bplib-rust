@@ -172,3 +172,69 @@ fn mcdc_spp_contacts_policy() {
         &[31],
     );
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn spp_binding_profile() {
+        use crate::assurance::cases;
+        const BASE: &str = "0 127.0.0.1:1010 127.0.0.1:1011 123 0";
+        let relay = format!("{BASE}\n1 127.0.0.1:1012 127.0.0.1:1013 124 1");
+        assert!(parse(&format!("# comment\n{BASE}")).is_ok());
+        for bad in [
+            BASE.replace("1010", "0"),
+            BASE.replace("1011", "0"),
+            BASE.replace("123", "x"),
+            BASE.replace("123 0", "123 2"),
+        ] {
+            assert!(parse(&bad).is_err());
+        }
+        cases(
+            "spp_contacts::flight_checks::spp_binding_profile",
+            &[
+                (
+                    "source",
+                    "EPP_ROLE=source LISTEN=127.0.0.1:1010 PEER=127.0.0.1:1011",
+                ),
+                ("reject", "EPP_ROLE=source ROUTING_TABLE=x"),
+                ("reject", "EPP_ROLE=source EPP=1"),
+                ("reject", "EPP_ROLE=source LTP_ENGINE_ID=1"),
+                (
+                    "reject",
+                    "EPP_ROLE=source LISTEN=127.0.0.1:1010 PEER=127.0.0.1:1012",
+                ),
+                ("two", "EPP_ROLE=source"),
+                ("relay", "EPP_ROLE=relay"),
+            ],
+            |case| {
+                let text = match case {
+                    "two" => relay.clone(),
+                    "relay" => relay.replace("123 0", "123 0 ion"),
+                    _ => BASE.into(),
+                };
+                std::fs::write("table", text).unwrap();
+                if case == "source" {
+                    assert_eq!(load("table".into()).unwrap(), 1);
+                    assert_eq!(load("missing".into()).unwrap(), 1);
+                    let (a, b) = (
+                        "127.0.0.1:1010".parse().unwrap(),
+                        "127.0.0.1:1011".parse().unwrap(),
+                    );
+                    assert!(get(0, a, b).is_ok());
+                    assert!(get(0, b, a).is_err());
+                } else {
+                    assert!(load("table".into()).is_err());
+                }
+            },
+        );
+    }
+}

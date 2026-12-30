@@ -340,3 +340,101 @@ pub(super) fn receiver(
         delivery: Default::default(),
     })
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::assurance::cases;
+    use std::{net::UdpSocket, path::Path};
+    #[test]
+    fn packet_limits_and_transport_selection() {
+        cases(
+            "native_packet::flight_checks::packet_limits_and_transport_selection",
+            &[
+                ("bad", "RX_BUDGET=bad"),
+                ("bad", "RX_BUDGET=0"),
+                ("bad", "RX_BUDGET=33"),
+                ("max", "RX_BUDGET=32"),
+                ("ltp", "LTP_MAX_RETRIES="),
+                ("ltp", "LTP_MAX_RETRIES=x"),
+            ],
+            |case| match case {
+                "ltp" => assert!(ltp_options().is_err()),
+                "max" => assert_eq!(turn_budget(false).unwrap(), 32),
+                _ => assert!(turn_budget(false).is_err()),
+            },
+        );
+    }
+    #[test]
+    fn direct_epp_contact_drains_and_recovers() {
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let fields = format!(
+            "EPP=1 LISTEN={} PEER={}",
+            local.local_addr().unwrap(),
+            peer.local_addr().unwrap()
+        );
+        drop(local);
+        drop(peer);
+        cases(
+            "native_packet::flight_checks::direct_epp_contact_drains_and_recovers",
+            &[("direct", &fields)],
+            |_| {
+                let addr = |key: &str| std::env::var(key).unwrap().parse::<SocketAddrV4>().unwrap();
+                let peer = UdpSocket::bind(addr("RUST_BPNODE_PEER")).unwrap();
+                peer.connect(addr("RUST_BPNODE_LISTEN")).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let db = Store::open(Path::new("rust-bpnode.db")).unwrap();
+                let make = |n| Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: if n == 1 { 1 } else { dtn_now_ms().unwrap() },
+                    sequence: n,
+                    lifetime_ms: 60000,
+                    payload: b"science",
+                };
+                let valid = make(2);
+                for b in [make(1), valid] {
+                    bpsec_bplib_rust::flight_ingress::admit(&db, &b).unwrap();
+                }
+                RustBpNode_SetContacts(0);
+                assert!(RustBpNode_StartIngress());
+                assert!(RustBpNode_StartEgress());
+                assert!(!RustBpNode_StartEgress());
+                thread::sleep(Duration::from_millis(20));
+                assert_eq!(db.pending_sequences(0, 4).unwrap().len(), 2);
+                RustBpNode_SetContacts(1);
+                let mut data = [0; 4096];
+                let n = peer.recv(&mut data).unwrap();
+                let inbox = Store::open(Path::new(INBOX)).unwrap();
+                let start = Instant::now();
+                while db.oldest().unwrap().is_some() {
+                    assert!(start.elapsed() < Duration::from_secs(5));
+                    thread::yield_now();
+                }
+                peer.send(&data[..n]).unwrap();
+                while inbox.oldest().unwrap().is_none() {
+                    assert!(start.elapsed() < Duration::from_secs(5));
+                    thread::sleep(Duration::from_millis(1));
+                }
+                let frame = inbox.oldest().unwrap().unwrap();
+                let decoded = decode_local_data(&frame[16..]).unwrap();
+                assert_eq!(
+                    (decoded.sequence, decoded.payload),
+                    (2, b"science".as_slice())
+                );
+                RustBpNode_StopEgress();
+                RustBpNode_StopIngress();
+            },
+        );
+    }
+}

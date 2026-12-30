@@ -592,3 +592,65 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::bundle::Bundle;
+    #[test]
+    fn combined_layout_requires_distinct_numbers_and_exact_termination() {
+        let plain = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
+        let mut bundle = Bundle::decode(plain).unwrap();
+        bundle.creation_time_ms = 123;
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        let mac = bpsec_crypto::SoftwareCryptoProvider::rfc9173_a1();
+        let source = Ipn(10, 0);
+        let mut sealed = seal(&bundle.encode(), &mac, &key, source).unwrap();
+        let (primary, rest, _) = split_primary(&sealed).unwrap();
+        let mut bad = rest.to_vec();
+        bad[3] = 1;
+        assert!(read_security(&mut bad.as_slice(), source).is_err());
+        for number in [1, 5] {
+            let mut node = vec![0x86, 6, number, 16, 2, 0x46, 0x82, 2, 0x82, 0x18, 40, 0];
+            Crc::Crc32c.append(&mut node, 0);
+            let wire = [primary, &node, rest].concat();
+            assert_eq!(relay_extension_offset(&wire, source).is_ok(), number == 5);
+        }
+        assert!(relay_extension_offset(&sealed, source).is_ok());
+        sealed.push(0);
+        assert!(prepare_open(&sealed, source).is_err());
+        assert!(relay_extension_offset(&sealed, source).is_err());
+    }
+    #[test]
+    fn exact_mutable_extensions() {
+        let node = &[0x86, 6, 5, 16, 2, 0x47, 0x82, 2, 0x82, 0x18, 40, 0, 0];
+        assert_eq!(
+            take_previous_node(&mut node.as_slice()),
+            Err("trailing Previous Node EID bytes")
+        );
+        let mut age = vec![0x86, 7, 5, 0, 2, 0x41, 1];
+        Crc::Crc32c.append(&mut age, 0);
+        let mut other = vec![0x86, 7, 6, 0, 2, 0x41, 1];
+        Crc::Crc32c.append(&mut other, 0);
+        for second in [age.as_slice(), other.as_slice()] {
+            let wire = [age.as_slice(), second, PAYLOAD].concat();
+            assert_eq!(
+                skip_lab_extensions(&mut wire.as_slice(), 2, None),
+                Err("duplicate or invalid combined extension block number")
+            );
+        }
+        let bad = &[0x86, 7, 5, 0, 2, 0x42, 1, 0];
+        assert_eq!(
+            skip_lab_extensions(&mut bad.as_slice(), 2, None),
+            Err("trailing Bundle Age data")
+        );
+    }
+}

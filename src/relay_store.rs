@@ -607,3 +607,168 @@ fn decode_transfers(bytes: &[u8]) -> (CustodyTransfer, CustodyTransfer) {
 fn invalid_data(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::bundle::Ipn;
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn setup() -> (Dir, RelayStore, Vec<u8>, CustodyTransfer) {
+        let path = std::env::temp_dir().join(format!(
+            "relay-state-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        let store = RelayStore::open_with_limit(&path, std::num::NonZeroUsize::new(2)).unwrap();
+        let source =
+            Bundle::decode_legacy_lab(include_bytes!("../tests/fixtures/legacy-bpnode-data.cbor"))
+                .unwrap();
+        let wire = crate::bpsec::protect(
+            &bpsec_crypto::SoftwareCryptoProvider::lab_vector(),
+            &source.encode_with_custody(7, 3, Ipn(20, 0)),
+        )
+        .unwrap();
+        (
+            Dir(path),
+            store,
+            wire,
+            CustodyTransfer {
+                sequence_id: 99,
+                sequence_number: 4,
+                admin: Ipn(30, 0),
+            },
+        )
+    }
+    fn acceptance(id: u64) -> CustodySignal {
+        CustodySignal {
+            sequence_id: id,
+            destination: if id == 0 { Some(Ipn(50, 1)) } else { None },
+            accepted: true,
+            ranges: std::iter::once(4..=4).collect(),
+        }
+    }
+    #[test]
+    fn terminal_states_survive_restart() {
+        for accepted in [true, false] {
+            let (dir, store, wire, ct) = setup();
+            let rec = store.accept(&wire, ct).unwrap();
+            let sig = [acceptance(99)];
+            if accepted {
+                assert!(store.acknowledge(&rec, &sig).unwrap());
+            } else {
+                store.expire(&rec).unwrap();
+            }
+            drop(store);
+            let next = RelayStore::open(&dir.0).unwrap();
+            assert!(next.pending().unwrap().is_empty());
+            if accepted {
+                assert!(next.expire(&rec).is_err());
+                assert_eq!(next.accepted().unwrap(), [rec]);
+            } else {
+                assert!(next.acknowledge(&rec, &sig).is_err());
+                assert_eq!(next.expired().unwrap(), [ct]);
+            }
+        }
+    }
+    #[test]
+    fn legacy_expiration_compaction_and_identity() {
+        let (dir, store, wire, ct) = setup();
+        let rec = store.accept(&wire, ct).unwrap();
+        let up = rec.upstream;
+        let pending = dir.0.join(record_name(up));
+        let expired = pending.with_extension("expired");
+        assert!(store.expiration_report(up).unwrap().is_none());
+        fs::rename(&pending, &expired).unwrap();
+        assert!(store.expiration_report(up).unwrap().is_none());
+        assert_eq!(store.expired().unwrap(), [ct]);
+        let meta = fs::read(&expired).unwrap();
+        assert_eq!(meta.len(), HEADER);
+        assert_eq!(&meta[..4], b"RLYE");
+        assert!(store.retire_expiration_report(up, b"other").is_err());
+        let other = CustodyTransfer {
+            sequence_number: up.sequence_number + 1,
+            ..up
+        };
+        let wrong = dir.0.join(record_name(other)).with_extension("expired");
+        fs::write(&wrong, &meta).unwrap();
+        assert!(store.expiration_report(other).is_err());
+        assert!(store.retire_expiration_report(other, &[]).is_err());
+        assert!(store.expired().is_err());
+        fs::write(&wrong, encode_record(&rec)).unwrap();
+        assert!(store.expiration_report(other).is_err());
+        fs::write(&expired, b"stale").unwrap();
+        assert!(store.matches_expiration(&expired, &rec).is_err());
+        assert!(store
+            .require_pending(&pending, &encode_record(&rec))
+            .is_err());
+    }
+    #[test]
+    fn journal_identity_and_file_boundaries() {
+        let (dir, store, wire, ct) = setup();
+        let stray = dir.0.join("other.tmp");
+        fs::write(&stray, b"other").unwrap();
+        assert!(RelayStore::open(&stray).is_err());
+        assert!(RelayStore::open(&stray.join("child")).is_err());
+        let rec = store.accept(&wire, ct).unwrap();
+        store.check_capacity().unwrap();
+        let pending = dir.0.join(record_name(rec.upstream));
+        let bytes = encode_record(&rec);
+        let mut damaged = bytes.clone();
+        damaged[0] = 0;
+        assert!(decode_record(&damaged).is_err());
+        assert!(decode_expiration(&damaged).is_err());
+        assert!(decode_expiration(b"RLYE").is_err());
+        damaged = bytes.clone();
+        damaged[43] ^= 1;
+        assert!(decode_record(&damaged).is_err());
+        damaged = bytes.clone();
+        damaged[11] ^= 1;
+        fs::write(&pending, &damaged).unwrap();
+        assert!(store.pending().is_err());
+        assert!(store.find_retry(&wire, ct).is_err());
+        assert!(read_matching(&pending, &bytes).is_err());
+        fs::remove_file(&pending).unwrap();
+        fs::create_dir(&pending).unwrap();
+        assert!(store.accept(&wire, ct).is_err());
+        assert!(store.find_retry(&wire, ct).is_err());
+        assert!(read_matching(&pending, &bytes).is_err());
+        assert!(store.remove_pending(&pending).is_err());
+        assert!(store.publish(&pending, &bytes, false).is_err());
+        assert!(validate_report(&vec![1; LIMIT + 1]).is_err());
+        let report = Bundle {
+            source: Ipn(10, 0),
+            destination: Ipn(50, 0),
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 1000,
+            payload: &[0x82, 13],
+        }
+        .encode_admin();
+        assert!(validate_report(&report).is_err());
+    }
+    #[test]
+    fn zero_sequence_requires_destination_acceptance() {
+        let (_dir, store, wire, mut ct) = setup();
+        ct.sequence_id = 0;
+        let rec = store.accept(&wire, ct).unwrap();
+        let mut wrong = acceptance(0);
+        wrong.destination = Some(Ipn(51, 1));
+        assert!(!store.acknowledge(&rec, &[wrong]).unwrap());
+        assert!(store.acknowledge(&rec, &[acceptance(0)]).unwrap());
+    }
+}

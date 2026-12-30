@@ -682,3 +682,147 @@ pub(super) fn start() -> bool {
         Err(()) => false,
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::assurance::cases;
+    use std::fs;
+    #[test]
+    fn reject_ambiguous_outbound_profiles() {
+        cases("egress::flight_checks::reject_ambiguous_outbound_profiles",&[
+("initial","CCS_FORMAT=bad"),("initial","TCPCL_TIMEOUT_MS=4294967296"),("initial","CUSTODY_RETRY_MS=4294967296"),("initial","LUNAR_PAIR=bad"),("initial","ROUTING_TABLE=missing"),
+("plain",""),("transit","ACCEPT_TRANSIT_CUSTODY=1"),("no_stream","RELAY_NODE=50"),
+("key","RELAY_NODE=50 TCPCL_BCB_KEY_FILE=key"),
+("bad","PEER=127.0.0.1:1 EPP=1 TCPCL_LOCAL_EID=ipn:10.0 TCPCL_PEER_EID=ipn:20.0"),
+("bad","PEER=127.0.0.1:1 TCPCL_LOCAL_EID=ipn:10.0 TCPCL_PEER_EID=ipn:20.0 ACCEPT_TRANSIT_CUSTODY=1"),
+("bad","PEER=127.0.0.1:1 TCPCL_CUSTODY_WINDOW=2 TCPCL_EGRESS_TIMEOUT_MS=1000"),
+("bad","EPP=1"),("bad","LTP_ENGINE_ID=10"),("bad","ACCEPT_TRANSIT_CUSTODY=1"),("inbox","PEER=127.0.0.1:1 LTP_HANDOFF_MS=2"),
+],|name|{
+let peer="127.0.0.1:5001".parse().unwrap();
+let alt=AlternatePeer{destination:50,address:"127.0.0.1:5002".parse().unwrap(),eid:"ipn:20.0".into()};
+match name{
+"initial"=>assert!(initial_pacing().is_none()),
+"plain"=>{
+assert!(start());
+assert!(transport_ok(peer,true,None,false));
+for addr in ["[::1]:1","127.0.0.1:0","0.0.0.0:1"]{assert!(!transport_ok(addr.parse().unwrap(),true,None,false));}
+assert!(!transport_ok(peer,true,None,true));
+assert!(!return_path(alt.address,Some(&alt),true,false));
+assert!(!return_path(peer,Some(&alt),false,false));
+assert!(return_path(peer,Some(&alt),true,false));
+assert!(return_path(peer,None,true,false));
+},
+"transit"=>{
+assert!(!return_path(peer,None,false,true));
+assert!(!return_path(peer,None,true,false));
+assert!(return_path(peer,None,true,true));
+assert!(return_path(peer,Some(&alt),true,false));
+assert!(!start());
+},
+"key"=>{fs::write("key",[2;32]).unwrap();assert!(endpoint_key(true).is_none());},
+"no_stream"=>{assert!(endpoint_key(false).is_none());assert!(endpoint_key(true).is_some());},
+"inbox"=>{assert!(!start_handoff(&mut Workers::default(),Duration::ZERO,None));},
+_=>assert!(!start()),
+}
+});
+    }
+    #[test]
+    fn redial_and_paged_expiry() {
+        cases(
+            "egress::flight_checks::redial_and_paged_expiry",
+            &[("page", "ROUTING_TABLE=routes")],
+            |_| {
+                fs::write("routes", "ipn:20.0 127.0.0.1:39001 send 50").unwrap();
+                assert_eq!(RustBpNode_LoadRoutes(), 1);
+                let store = Store::open(":memory:".as_ref()).unwrap();
+                for i in 1..=33u8 {
+                    store.accept(&[i; 17]).unwrap();
+                }
+                let mut route = RouteMaintenance::new();
+                assert!(route.update(&store, None).unwrap());
+                assert!(!route.update(&store, None).unwrap());
+                for closed in [true, false] {
+                    let (tx, rx) = mpsc::channel();
+                    if closed {
+                        tx.send(()).unwrap();
+                    }
+                    let ready = std::sync::atomic::AtomicBool::new(false);
+                    let mut redial = ContactRedial {
+                        delay: Duration::ZERO,
+                        eligible_at: Some(Instant::now() + Duration::from_millis(1)),
+                    };
+                    assert_eq!(resume_lane(&rx, &mut redial, &ready), !closed);
+                    assert_eq!(ready.load(Ordering::Acquire), !closed);
+                }
+            },
+        );
+    }
+    #[test]
+    fn stcp_egress_reopens_after_expiration() {
+        use std::{net::TcpListener, path::Path};
+        cases(
+            "egress::flight_checks::stcp_egress_reopens_after_expiration",
+            &[("stream", "")],
+            |_| {
+                let store = Store::open(Path::new(OUTBOX)).unwrap();
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(8);
+                let mut expected = Vec::new();
+                for i in 1..=2 {
+                    let b = Bundle {
+                        source: Ipn(10, 1),
+                        destination: Ipn(50, 1),
+                        sequence: i,
+                        creation_time_ms: if i == 1 { 1 } else { dtn_now_ms().unwrap() },
+                        lifetime_ms: 60000,
+                        report_to: Some(Ipn(0, 0)),
+                        payload: b"radio",
+                    };
+                    expected = b.encode_with_crc32c();
+                    store.accept(&incoming_frame(&expected)).unwrap();
+                }
+                let reader = Store::open(Path::new(OUTBOX)).unwrap();
+                let mut workers = Workers::default();
+                RustBpNode_SetContacts(0);
+                assert!(start_stream(
+                    &mut workers,
+                    store,
+                    listener.local_addr().unwrap(),
+                    Duration::from_millis(1),
+                    None
+                ));
+                while reader.pending_sequences(0, 3).unwrap().len() > 1 {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                assert!(listener.accept().is_err());
+                RustBpNode_SetContacts(1);
+                let client = loop {
+                    if let Ok((s, _)) = listener.accept() {
+                        break s;
+                    }
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(2));
+                };
+                let sink = Store::open(":memory:".as_ref()).unwrap();
+                sink.receive_one(client, Duration::from_secs(3)).unwrap();
+                assert_eq!(sink.oldest().unwrap().unwrap(), incoming_frame(&expected));
+                while reader.oldest().unwrap().is_some() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                drop(workers);
+            },
+        );
+    }
+}

@@ -531,3 +531,46 @@ fn managed_channel_requires_fixed_peer_endpoints() {
         assert!(matches!(Channel::open(from,to),Err(e) if e.kind()==io::ErrorKind::InvalidInput));
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn datagram_accounting_and_failed_io() {
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_nonblocking(true).unwrap();
+        let parts: [&[u8]; 3] = [&[0xe0], &[], &[]];
+        assert!(send_slices(&tx, parts, 1).is_err());
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        let rx = Channel::direct(rx);
+        let mut buf = [0; MAX_BUNDLE + 9];
+        assert_eq!(
+            send_slices(&tx, parts, 2).unwrap_err().kind(),
+            io::ErrorKind::WriteZero
+        );
+        assert!(rx.wait_readable(std::time::Duration::from_secs(2)).unwrap());
+        assert!(!rx.poll(&mut buf, |_| panic!("idle packet")).unwrap());
+        assert!(!rx.poll(&mut buf, |_| panic!("empty queue")).unwrap());
+        tx.send(&encapsulate(Protocol::Bundle, b"data").unwrap())
+            .unwrap();
+        assert!(rx.wait_readable(std::time::Duration::from_secs(2)).unwrap());
+        assert!(rx
+            .poll(&mut buf, |adu| {
+                assert_eq!(adu, b"data");
+                Ok(())
+            })
+            .unwrap());
+        tx.send(&[0]).unwrap();
+        assert!(rx.wait_readable(std::time::Duration::from_secs(2)).unwrap());
+        assert!(rx.poll(&mut buf, |_| panic!()).is_err());
+    }
+}

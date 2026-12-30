@@ -34,3 +34,22 @@ mod tests {
         assert_eq!(select(0, 8, 4), 3);
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn work_conserving_all_ready_masks() {
+        for (ready, class) in [3, 0, 1, 1, 2, 2, 2, 2].into_iter().enumerate() {
+            assert_eq!(select(ready as u32, 0, 0), class);
+        }
+    }
+}

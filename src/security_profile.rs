@@ -73,3 +73,33 @@ fn check_endpoints(data: crate::bundle::Bundle<'_>) -> Result<(), &'static str> 
     }
     Ok(())
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn independently_bind_both_application_eids() {
+        let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        let service = Profile::select(None, Some(&mac)).unwrap();
+        for (src, dest, valid) in [(10, 50, true), (20, 50, false), (10, 51, false)] {
+            let b = crate::bundle::Bundle {
+                source: Ipn(src, 1),
+                destination: Ipn(dest, 1),
+                creation_time_ms: 1,
+                sequence: 1,
+                lifetime_ms: 5000,
+                report_to: Some(Ipn(0, 0)),
+                payload: b"science",
+            };
+            assert_eq!(service.protect(&b.encode_with_crc32c()).is_ok(), valid);
+        }
+    }
+}

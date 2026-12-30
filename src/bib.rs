@@ -853,3 +853,112 @@ fn mcdc_bib_policy() {
         &[15],
     );
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        }
+    }
+    #[test]
+    fn signing_prerequisites_and_size() {
+        let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        let sign = |b: &Bundle<'_>, id| {
+            add_payload_bib_with_scope(&b.encode_with_crc32c(), &mac, id, IntegrityScope::FULL)
+        };
+        let source = Ipn(10, 0);
+        assert!(sign(&sample(), source).is_ok());
+        assert!(sign(&sample(), Ipn(0, 0)).is_err());
+        assert!(sign(
+            &Bundle {
+                creation_time_ms: 0,
+                ..sample()
+            },
+            source
+        )
+        .is_err());
+        let payload = vec![0; LIMIT + 1];
+        assert!(split_signable_primary(&payload).is_err());
+        assert!(sign(
+            &Bundle {
+                payload: &payload[..LIMIT - 100],
+                ..sample()
+            },
+            source
+        )
+        .is_err());
+        let ion = [0x9f, 0x89, 7, 0x18, crate::bundle::REPORT_STATUS_TIME as u8];
+        assert!(verify_payload_bib_with_policy(
+            &ion,
+            &mac,
+            source,
+            IntegrityScope::FULL,
+            ShaVariant::Sha256
+        )
+        .is_err());
+    }
+    #[test]
+    fn strict_bib_parameters_and_age_binding() {
+        let source = Ipn(10, 0);
+        let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        let check =
+            |asb: &[u8]| read_mac(asb, source, IntegrityScope::FULL, ShaVariant::Sha512).is_ok();
+        let h = [0x81, 1, 1, 1, 0x82, 2, 0x82, 10, 0];
+        assert!(!check(
+            &[h.as_slice(), &[0x82, 0x82, 3, 7, 0x82, 3, 7]].concat()
+        ));
+        let mut v = [
+            h.as_slice(),
+            &[0x81, 0x82, 1, 7, 0x81, 0x81, 0x82, 1, 0x41, 0],
+        ]
+        .concat();
+        assert!(!check(&v));
+        v.truncate(h.len() + 8);
+        v.extend([0x58, 64]);
+        v.extend([0; 64]);
+        assert!(check(&v));
+        let admin = Bundle {
+            source,
+            destination: Ipn(50, 0),
+            report_to: None,
+            ..sample()
+        }
+        .encode_admin();
+        let (primary, payload, _) = split_signable_primary(&admin).unwrap();
+        let mut wire = primary.to_vec();
+        let start = wire.len();
+        wire.extend([0x86, 7, 2, 0, 1, 0x41, 1]);
+        Crc::X25.append(&mut wire, start);
+        wire.extend(payload);
+        let mut signed =
+            add_payload_bib_with_scope(&wire, &mac, source, IntegrityScope::FULL).unwrap();
+        assert_eq!(
+            verify_payload_bib_with_scope(&signed, &mac, source, IntegrityScope::FULL).unwrap(),
+            wire
+        );
+        signed[primary.len() + 2] = 2;
+        assert!(
+            verify_payload_bib_with_scope(&signed, &mac, source, IntegrityScope::FULL).is_err()
+        );
+        let mut bad =
+            add_payload_bib_with_scope(&admin, &mac, source, IntegrityScope::FULL).unwrap();
+        bad.push(0);
+        assert!(verify_payload_bib_with_scope(&bad, &mac, source, IntegrityScope::FULL).is_err());
+    }
+}

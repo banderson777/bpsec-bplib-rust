@@ -3115,3 +3115,96 @@ fn invalid_offer_parameters_leave_custody_untouched() {
     assert!(db.is_pending(f).unwrap());
     assert!(db.protected_retry(f).unwrap().is_none());
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::bundle::{Bundle, Ipn};
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        }
+    }
+    fn memory() -> Store {
+        Store::open(":memory:".as_ref()).unwrap()
+    }
+    #[test]
+    fn protected_group_is_indivisible() {
+        let frame = [1; 40];
+        let offers = [(&frame[..], b"cipher".as_slice())];
+        let peer = "ipn:20.0";
+        for table in [
+            "records",
+            "custody_retry",
+            "custody_protected_wire",
+            "custody_offer_peers",
+        ] {
+            let db = memory();
+            db.0.execute_batch(&format!(
+                "CREATE TRIGGER omit BEFORE INSERT ON {table} BEGIN SELECT RAISE(IGNORE); END;"
+            ))
+            .unwrap();
+            assert!(db.admit_protected_offers(peer, &offers, 1, 2).is_err());
+            assert!(db.oldest().unwrap().is_none());
+            assert!(db.protected_retry(&frame).unwrap().is_none());
+        }
+        let db = memory();
+        assert!(db.admit_protected_offers(peer, &offers, 1, 1).is_err());
+        db.admit_protected_offers(peer, &offers, 1, 2).unwrap();
+        assert_eq!(db.protected_retry(&frame).unwrap().unwrap(), b"cipher");
+        assert!(db.matching_subject(None, |_| false).unwrap().is_none());
+        assert!(db.matching_subject(None, |f| f == frame).unwrap().is_some());
+        for n in [0, 297] {
+            db.0.execute("UPDATE custody_protected_wire SET wire=?1", [vec![0u8; n]])
+                .unwrap();
+            assert!(db.protected_retry(&frame).is_err());
+        }
+    }
+    #[test]
+    fn handoff_requires_current_non_custodial_frame() {
+        let db = memory();
+        let frame = [vec![1; 16], sample().encode()].concat();
+        let held = [vec![2; 16], sample().encode_with_custody(1, 2, Ipn(10, 0))].concat();
+        assert!(db.check_ltp_send(&held).is_err());
+        db.accept(&frame).unwrap();
+        db.complete_ltp(&frame).unwrap();
+        assert!(db.complete_ltp(&frame).is_err());
+        let db = memory();
+        db.admit_protected_offers("ipn:20.0", &[(&frame, b"cipher")], 1, 2)
+            .unwrap();
+        assert!(db.complete_ltp(&frame).is_err());
+        assert_eq!(db.oldest().unwrap().unwrap(), frame);
+    }
+    #[test]
+    fn custody_batch_bounds_and_transaction_ownership() {
+        let db = memory();
+        let mut frame = vec![1; 40];
+        assert!(db.ltp_prefix(1, 0).unwrap().is_empty());
+        assert!(db.restore_transit_age(&mut frame).is_err());
+        for n in [0, 9] {
+            assert!(db.release_local_group(&vec![frame.as_slice(); n]).is_err());
+        }
+        let sent = [([1; 16], [2; 32], 1); 9];
+        assert!(db.publish_ltp("peer", &sent).is_err());
+        assert!(db
+            .publish_ltp_and_release_limited("peer", &sent, |_| false, 1)
+            .is_err());
+        assert!(db
+            .publish_ltp_and_release_limited("peer", &sent[..2], |_| false, 1)
+            .is_err());
+    }
+}

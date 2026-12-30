@@ -152,3 +152,64 @@ pub fn negotiate_session<S: Read + Write>(
     }
     Ok((Session::Secure(secure), peer))
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    // Exercise the SAN predicate in isolation. Negotiation and trust validation
+    // remain covered separately by the mutual TLS integration suite.
+    #[cfg(unix)]
+    #[test]
+    fn bind_only_ia5_dtn_other_name() {
+        let output = std::process::Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-keyout",
+                "/dev/null",
+                "-subj",
+                "/CN=test",
+                "-addext",
+                "subjectAltName=otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:10.0",
+                "-outform",
+                "DER",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let cert = output.stdout;
+        assert!(identifies(&cert, "ipn:10.0"));
+        let pattern = b"\x0b\xa0\x0a\x16\x08ipn:10.0";
+        let start = cert
+            .windows(pattern.len())
+            .position(|s| s == pattern)
+            .unwrap();
+        // Single-field fixtures for the decoded name, never passed to TLS as credentials.
+        for (offset, tag) in [
+            (0, 12),
+            (1, 0x60),
+            (1, 0xa1),
+            (1, 0x80),
+            (3, 0x56),
+            (3, 0x0c),
+            (3, 0x36),
+        ] {
+            let mut other = cert.clone();
+            other[start + offset] = tag;
+            assert!(!identifies(&other, "ipn:10.0"));
+        }
+    }
+}

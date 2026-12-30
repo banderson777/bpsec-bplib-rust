@@ -173,3 +173,70 @@ mod tests {
         assert!(validate(14, &[0xa2, 1, 0x80, 1, 0x80]).is_err());
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn reserved_events_and_opaque_values() {
+        for wire in [
+            &[0xf4][..],
+            &[0xf5],
+            &[0x41, 0xff],
+            &[0x61, b'a'],
+            &[0xa1, 1, 0x81, 0x20],
+        ] {
+            assert_eq!(validate(3, wire), Ok("crs.cbor"));
+        }
+        assert!(validate(14, &[0xa1, 6, 0xf5]).is_ok());
+        for wire in [
+            &[0xf6][..],
+            &[0x61, 0xff],
+            &[0xa2, 1, 1, 1, 0],
+            &[0x81, 0x42, 1],
+        ] {
+            assert!(validate(3, wire).is_err());
+        }
+        let mut nested = vec![0x81; 16];
+        nested.push(0);
+        assert!(validate(3, &nested).is_ok());
+        nested.insert(0, 0x81);
+        assert!(validate(3, &nested).is_err());
+    }
+    #[test]
+    fn compact_report_ranges_and_fragment_fields() {
+        let eid = [0x82, 2, 0x82, 10, 1];
+        let mut report = vec![
+            0x86, 0x84, 0x82, 0xf5, 1, 0x81, 0xf4, 0x81, 0xf4, 0x81, 0xf4, 0,
+        ];
+        report.extend(eid);
+        report.extend([0x82, 1, 2, 0, 3]);
+        assert!(validate(1, &report).is_ok());
+        for wire in [&[0x85][..], &[0x84, 0x83]] {
+            assert!(validate(1, wire).is_err());
+        }
+        let mut map = vec![0xa1, 1, 0x81, 0x84];
+        map.extend(eid);
+        map.extend([1, 0x83, 1, 1, 2]);
+        map.extend(eid);
+        assert!(validate(14, &map).is_ok());
+        for seq in [
+            &[0x82][..],
+            &[0x83, 0, 1, 1],
+            &[0x83, 1, 1, 0x82, 1, 2],
+            &[0x83, 1, 0x1b, 255, 255, 255, 255, 255, 255, 255, 255, 2],
+        ] {
+            let mut body = vec![0xa1, 1, 0x81];
+            body.extend(seq);
+            assert!(validate(14, &body).is_err());
+        }
+    }
+}

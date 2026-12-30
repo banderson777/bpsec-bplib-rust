@@ -2019,3 +2019,183 @@ fn mcdc_bpsec_policy() {
         &[62],
     );
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        }
+    }
+    #[test]
+    fn prior_ciphertext_requires_exact_custody_subject() {
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        let pair = LunarPair::DEFAULT;
+        let mut b = sample();
+        let plain = b.encode_with_custody(7, 1, Ipn(10, 0));
+        let protected = protect(&key, &plain).unwrap();
+        let retry = |wire: &[u8]| validate_protected_retry(&key, wire, &protected, pair);
+        retry(&plain).unwrap();
+        assert!(retry(&b.encode_with_custody(7, 2, Ipn(10, 0))).is_err());
+        b.sequence += 1;
+        assert!(retry(&b.encode_with_custody(7, 1, Ipn(10, 0))).is_err());
+        let a = sample().encode_with_payload_flags(0);
+        let sealed = protect(&key, &a).unwrap();
+        assert!(protected_custody_metadata(&sealed).is_err());
+        let other = sample().encode_with_payload_flags(4);
+        assert!(validate_protected_retry(&key, &other, &sealed, pair).is_err());
+        assert!(prepare_plain_forwarding(&a, 51, 0, 2).is_err());
+        assert!(prepare_plain_forwarding(&a, 50, 0, 2).is_ok());
+        assert!(delivery_age(&a).is_err());
+        assert!(delivery_age(
+            &Bundle {
+                creation_time_ms: 0,
+                ..sample()
+            }
+            .encode_with_custody(7, 1, Ipn(10, 0))
+        )
+        .is_err());
+    }
+    #[test]
+    fn security_result_and_asb_policy() {
+        for id in [Ipn(9, 1), Ipn(10, 0)] {
+            assert!(decode_lab_asb(&[], id, &[]).is_err());
+        }
+        let head = [0x81, 1, 2, 1, 0x82, 2, 0x82, 10, 0];
+        assert!(asb_parameters(&mut head.as_slice(), 1, 2, Ipn(0, 0)).is_err());
+        let src = Ipn(10, 0);
+        for params in [
+            vec![0x80],
+            vec![0x82, 0x82, 1, 0x40, 0x82, 1, 0x40],
+            vec![0x82, 0x82, 4, 7, 0x82, 4, 7],
+        ] {
+            assert!(bcb_fields(&[&head[..], &params].concat(), 1, src).is_err());
+        }
+        for n in [15u8, 16, 17] {
+            let mut result = vec![0x81, 0x81, 0x82, 1, 0x40 + n];
+            result.extend(vec![0; n.into()]);
+            assert_eq!(detached_tag(&result).is_ok(), n == 16);
+            result.push(0);
+            assert!(security_result(&mut result.as_slice()).is_err());
+        }
+        assert!(check_bcb_policy(Some(&[1; 12]), Some(1), Some(7)).is_err());
+    }
+    #[test]
+    fn ion_metadata_is_consumed_exactly() {
+        let prev = [0x85, 6, 2, 16, 0, 0x45, 0x82, 2, 0x82, 10, 0];
+        let qos = [0x85, 0x18, 193, 3, 1, 0, 0x45, 0x84, 0, 1, 0, 0];
+        let age = [0x85, 7, 4, 1, 0, 0x41, 2];
+        let valid = [prev.as_slice(), &qos, &age];
+        validate_ion_extensions(&valid).unwrap();
+        for i in 0..3 {
+            let mut changed = valid;
+            let mut padded = valid[i].to_vec();
+            padded.push(0);
+            changed[i] = &padded;
+            assert!(validate_ion_extensions(&changed).is_err());
+        }
+        let mut zero = prev;
+        zero[9] = 0;
+        assert!(ion_previous(&mut zero.as_slice(), 2).is_err());
+        let mut extra = prev.to_vec();
+        extra[5] += 1;
+        extra.push(0);
+        assert!(ion_previous(&mut extra.as_slice(), 2).is_err());
+        assert!(ion_age(&mut &[0x85, 7, 4, 1, 0, 0x42, 0, 1][..]).is_err());
+        for x in [&[0x82, 0, 0][..], &[0x82, 0x19, 1, 0, 1]] {
+            assert!(hop_fields(&mut { x }).is_err());
+        }
+    }
+    #[test]
+    fn deletion_authority_and_time_selection() {
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        let ct = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 1,
+            sequence_number: 1,
+        };
+        let policy = DeletionReportPolicy {
+            sources: [Ipn(10, 1)].into(),
+            report_to_nodes: [10].into(),
+        };
+        for timed in [true, false] {
+            let b = sample();
+            let wire = b.encode_with_deletion_request(ct, timed);
+            assert!(prepare_plain_forwarding(&wire, 50, 0, 2).is_err());
+            let sealed = protect(&key, &wire).unwrap();
+            let ask = |policy: &DeletionReportPolicy| {
+                requested_expiration_report(&sealed, Ipn(20, 0), 70000, 2, policy)
+            };
+            assert!(ask(&policy).unwrap().is_some());
+            let blocked = DeletionReportPolicy {
+                sources: policy.sources.clone(),
+                report_to_nodes: Default::default(),
+            };
+            assert!(ask(&blocked).unwrap().is_none());
+        }
+        let plain = sample().encode_with_custody(7, 1, Ipn(10, 0));
+        let wire = protect(&key, &plain).unwrap();
+        assert!(
+            requested_expiration_report(&wire, Ipn(20, 0), 70000, 2, &policy)
+                .unwrap()
+                .is_none()
+        );
+    }
+    #[test]
+    fn retry_age_normalization_and_lifetime() {
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        for time in [0, 1] {
+            let b = Bundle {
+                creation_time_ms: time,
+                lifetime_ms: 10,
+                ..sample()
+            };
+            let base = b.encode_with_custody(1, 2, Ipn(10, 0));
+            let offset = 1 + parse(&base).unwrap().primary.len();
+            for age in [vec![4], vec![11], vec![4, 0]] {
+                let mut wire = base[..offset].to_vec();
+                append_crc_block(&mut wire, 7, 3, 0, Crc::X25, &age);
+                wire.extend_from_slice(&base[offset..]);
+                let sealed = protect(&key, &wire).unwrap();
+                assert_eq!(bundle_age_ms(&sealed).is_ok(), age.len() == 1);
+                assert_eq!(transit_age(&sealed).is_ok(), age == [4]);
+                let norm = normalize_retry_age(&sealed);
+                if time == 0 {
+                    assert!(norm.unwrap().is_none())
+                } else if age.len() == 1 {
+                    assert_eq!(norm.unwrap().unwrap().1, u64::from(age[0]));
+                } else {
+                    assert!(norm.is_err());
+                }
+            }
+        }
+    }
+    #[test]
+    fn security_overhead_counts_toward_wire_limit() {
+        let payload = vec![0; LIMIT - 90];
+        let plain = Bundle {
+            payload: &payload,
+            ..sample()
+        }
+        .encode_with_crc32c();
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        assert!(plain.len() < LIMIT);
+        assert!(protected_len_for_pair(&plain, LunarPair::DEFAULT).is_err());
+        assert!(protect(&key, &plain).is_err());
+    }
+}

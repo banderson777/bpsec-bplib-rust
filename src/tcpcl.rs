@@ -783,3 +783,198 @@ fn negotiation_and_segmentation_boundaries() {
         );
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    struct Duplex(io::Cursor<Vec<u8>>, Vec<u8>);
+    impl Read for Duplex {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.0.read(b)
+        }
+    }
+    impl Write for Duplex {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.1.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    fn link(data: Vec<u8>) -> Duplex {
+        Duplex(io::Cursor::new(data), Vec::new())
+    }
+    fn limits() -> SessionInit {
+        SessionInit {
+            keepalive_seconds: 0,
+            segment_mru: 8,
+            transfer_mru: 16,
+            node_id: "ipn:10.0".into(),
+        }
+    }
+    fn segment(flags: u8, id: u64, declared: Option<u64>, bytes: &[u8]) -> Vec<u8> {
+        let mut data = vec![1, flags];
+        data.extend(id.to_be_bytes());
+        if flags & 2 != 0 {
+            if let Some(n) = declared {
+                data.extend([0, 0, 0, 13, 0, 0, 1, 0, 8]);
+                data.extend(n.to_be_bytes());
+            } else {
+                data.extend([0; 4]);
+            }
+        }
+        data.extend((bytes.len() as u64).to_be_bytes());
+        data.extend(bytes);
+        data
+    }
+    #[test]
+    fn negotiation_and_control_replies() {
+        let mut invalid = CONTACT;
+        invalid[4] = 3;
+        assert!(exchange_contact(&mut link(invalid.to_vec()), false, false).is_err());
+        for (a, b) in [(0, 1), (1, 0)] {
+            let local = SessionInit {
+                segment_mru: a,
+                transfer_mru: b,
+                ..limits()
+            };
+            assert_eq!(
+                exchange_session(&mut link(vec![]), true, &local)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        for (msg, reply) in [
+            (vec![5, 0, 4], vec![5, 1, 4]),
+            (vec![5, 1, 4], vec![]),
+            (vec![7], vec![6, 3, 7]),
+            (vec![9], vec![6, 1, 9]),
+        ] {
+            let mut io = link(msg);
+            assert!(transfer_prefix(&mut io).is_err());
+            assert_eq!(io.1, reply);
+        }
+        for id in [4u64, 5] {
+            let mut io = link([&[3, 7][..], &id.to_be_bytes()].concat());
+            let prefix = transfer_prefix(&mut io).unwrap();
+            assert_eq!(prefix, [3, 7]);
+            assert_eq!(
+                check_segment_ack(&mut io, prefix, 3, 4, 1)
+                    .unwrap_err()
+                    .kind(),
+                if id == 4 {
+                    io::ErrorKind::Other
+                } else {
+                    io::ErrorKind::InvalidData
+                }
+            );
+        }
+    }
+    #[test]
+    fn declared_extension_boundaries() {
+        for mut list in [
+            vec![0, 0, 1, 0, 7],
+            vec![0, 0, 1, 0, 8],
+            vec![0, 0, 2, 0, 2],
+        ] {
+            let mut n = list.len();
+            if list[4] == 7 {
+                list.extend([0; 7]);
+                n += 7;
+            } else if list[4] == 8 {
+                list.extend([0; 8]);
+                list.extend_from_within(..);
+                n = 26;
+            } else {
+                n += 2;
+            }
+            let mut data = (n as u32).to_be_bytes().to_vec();
+            data.extend(list);
+            assert!(read_extensions(&mut data.as_slice(), true).is_err());
+        }
+        assert!(read_extensions(&mut &[0, 0, 0, 5, 0, 0, 1, 0, 8][..], true).is_err());
+    }
+    #[test]
+    fn transfer_reassembly_commit_barrier() {
+        let local = limits();
+        for prefix in [[2, 3], [1, 7], [1, 1]] {
+            assert!(InboundTransfer::default()
+                .read_segment(
+                    &mut link(vec![]),
+                    prefix,
+                    &local,
+                    16,
+                    false,
+                    &mut |_| Ok(())
+                )
+                .is_err());
+        }
+        for (data, cap) in [
+            (segment(3, 1, None, &[]), 16),
+            (segment(3, 1, None, &[1; 9]), 16),
+            (segment(3, 1, None, b"ab"), 1),
+            (segment(3, 1, Some(1), b"ab"), 16),
+            (segment(3, 1, Some(3), b"ab"), 16),
+            (
+                [segment(2, 1, Some(2), b"a"), segment(1, 2, None, b"b")].concat(),
+                16,
+            ),
+        ] {
+            let mut published = false;
+            assert!(
+                receive_bundle_with_commit(&mut link(data), &local, cap, |_| {
+                    published = true;
+                    Ok(())
+                })
+                .is_err()
+            );
+            assert!(!published);
+        }
+        let mut data = link([segment(2, 1, Some(2), b"a"), segment(1, 1, None, b"b")].concat());
+        assert_eq!(
+            receive_bundle(&mut data, &local, 16).unwrap(),
+            (1, b"ab".to_vec())
+        );
+    }
+    #[test]
+    fn duplex_limit_and_ordered_recovery() {
+        let local = limits();
+        let mut inbox = DuplexInbox::default();
+        for b in [b"".as_slice(), &[0; 9]] {
+            let mut io = link(vec![]);
+            assert!(send_single_segment(&mut io, &local, 1, b).is_err());
+            assert!(inbox.send_reply(&mut io, &local, &local, 16, 1, b).is_err());
+            assert!(io.1.is_empty());
+        }
+        let mut io = link(
+            (1..=9u8)
+                .flat_map(|id| segment(3, id.into(), None, &[id]))
+                .collect(),
+        );
+        let mut committed = Vec::new();
+        let err = inbox
+            .send_reply_with_commit(&mut io, &local, &local, 16, 1, b"a", &mut |bytes| {
+                committed.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(err.to_string(), "TCPCL receive queue is full");
+        assert_eq!(committed, (1..=8).collect::<Vec<u8>>());
+        for id in committed {
+            assert_eq!(
+                inbox.receive(&mut io, &local, 16).unwrap(),
+                (id.into(), vec![id])
+            );
+        }
+        assert!(inbox.ready.is_empty());
+    }
+}

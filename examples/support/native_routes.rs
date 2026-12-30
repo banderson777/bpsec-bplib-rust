@@ -574,3 +574,79 @@ mod tests {
         assert!(Routes::parse("# empty").is_err());
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::assurance::cases;
+    use std::{fs, path::Path};
+    const ROW: &str = "ipn:20.0 127.0.0.1:39001 send 50";
+    #[test]
+    fn enforce_route_identity_and_windows() {
+        for text in [
+            ROW.replace("ipn:20", "ipn:020"),
+            ROW.replace("127.0.0.1", "0.0.0.0"),
+            ROW.replace("50", "0"),
+            format!("{ROW}\ncgr 10"),
+            format!("cgr 10\ncgr 10\n{ROW}"),
+            format!("cgr 10\n{ROW}\n{ROW}"),
+            format!("{ROW} 20 30\n{ROW} 15 25"),
+        ] {
+            assert!(Routes::parse(&text).is_err(), "{text}");
+        }
+        assert!(Routes::parse(&format!("{ROW} 20 30\n{ROW} 15 20")).is_ok());
+    }
+    #[test]
+    fn reload_preserves_provisioned_contacts() {
+        cases(
+            "native_routes::flight_checks::reload_preserves_provisioned_contacts",
+            &[
+                ("conflict", "ROUTING_TABLE=routes PEER=127.0.0.1:31000"),
+                ("root", "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:11.0"),
+                ("reload", "ROUTING_TABLE=routes"),
+            ],
+            |case| {
+                let path = Path::new("routes");
+                fs::write(path, " ".repeat(65537)).unwrap();
+                assert!(read_plan(path).is_err());
+                fs::write(
+                    path,
+                    if case == "root" {
+                        format!("cgr 10\n{ROW}")
+                    } else {
+                        ROW.into()
+                    },
+                )
+                .unwrap();
+                if case != "reload" {
+                    assert!(load().is_err());
+                    return;
+                }
+                assert_eq!(load().unwrap(), 1);
+                let old = active().unwrap();
+                let mut last = String::new();
+                for text in [
+                    format!("cgr 10\n{ROW}"),
+                    ROW.replace("send", "transit"),
+                    ROW.replace("50", "51"),
+                    ROW.replace("39001", "39002"),
+                ] {
+                    fs::write(path, text).unwrap();
+                    assert!(refresh(path, &mut last).is_err());
+                    assert!(Arc::ptr_eq(&old, &active().unwrap()));
+                }
+                fs::write(path, format!("{ROW} 1 50")).unwrap();
+                refresh(path, &mut last).unwrap();
+                assert!(!Arc::ptr_eq(&old, &active().unwrap()));
+            },
+        );
+    }
+}

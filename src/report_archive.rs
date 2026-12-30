@@ -445,3 +445,60 @@ mod tests {
         assert!(verify_report(&custody, destination).is_err());
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    use crate::bundle::Bundle;
+    fn report(payload: &[u8]) -> Bundle<'_> {
+        Bundle {
+            source: Ipn(40, 0),
+            report_to: Some(Ipn(40, 0)),
+            destination: Ipn(50, 0),
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 600_000,
+            payload,
+        }
+    }
+    #[test]
+    fn report_envelope_and_type_are_mandatory() {
+        let endpoint = Ipn(50, 0);
+        let r = report(&[0x82, 3, 0x80]);
+        assert!(is_administrative(&r.encode_admin()));
+        assert!(!is_administrative(&r.encode()));
+        for wire in [
+            r.encode(),
+            report(&[0x81, 3]).encode_admin(),
+            vec![0; REPORT_LIMIT + 1],
+        ] {
+            assert!(verify_report(&wire, endpoint).is_err());
+        }
+    }
+    #[test]
+    fn duplicate_publication_requires_regular_file() {
+        let root = std::env::temp_dir().join(format!("rust-report-check-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("reports");
+        let endpoint = Ipn(50, 0);
+        let archive = ReportArchive::open(&path, endpoint).unwrap();
+        let wire = report(&[0x82, 3, 0x80]).encode_admin();
+        let published = archive.save(&wire).unwrap();
+        assert_eq!(archive.save(&wire).unwrap(), published);
+        fs::remove_file(&published).unwrap();
+        fs::create_dir(&published).unwrap();
+        assert!(archive.save(&wire).is_err());
+        fs::remove_dir(&published).unwrap();
+        fs::write(&published, b"file").unwrap();
+        assert!(ReportArchive::open(&published, endpoint).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

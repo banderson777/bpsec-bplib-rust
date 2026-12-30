@@ -181,3 +181,43 @@ fn ion_stcp_keepalives_are_bounded_and_opt_in() {
     let err = read_ion_stcp_frame(&mut &[0u8; 132][..], 3).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn reject_empty_and_resume_interrupted_header() {
+        #[derive(Default)]
+        struct Sink {
+            interrupt: bool,
+            bytes: Vec<u8>,
+        }
+        impl Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.interrupt) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.bytes.write(buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = Sink {
+            interrupt: true,
+            ..Default::default()
+        };
+        assert!(write_stcp_frame(&mut sink, &[], 1).is_err());
+        assert!(sink.bytes.is_empty());
+        write_stcp_frame(&mut sink, &[9], 1).unwrap();
+        assert_eq!(sink.bytes, [0, 0, 0, 1, 9]);
+    }
+}

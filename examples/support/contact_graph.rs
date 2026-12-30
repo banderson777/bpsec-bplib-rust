@@ -201,3 +201,30 @@ fn invalid_edges_never_enter_dispatch() {
         assert_eq!(g.open_neighbors(now).count(), n);
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod flight_checks {
+    use super::*;
+    #[test]
+    fn reject_stale_labels_and_invalid_departures() {
+        let mut g = Graph::new(10);
+        g.add(&["10", "20", "1", "500", "8000", "80"]).unwrap();
+        g.add(&["10", "30", "1", "500", "8000", "1"]).unwrap();
+        g.add(&["30", "20", "1", "500", "8000", "1"]).unwrap();
+        let next = |dest, size, deadline| {
+            g.next(dest, 1, size, deadline, |hop| Some(usize::from(hop == 30)))
+        };
+        assert_eq!(next(20, 1, 500).unwrap().contact, 1);
+        for (dest, size, end) in [(20, 0, 500), (20, 1, 1), (10, 1, 500), (50, 1, 500)] {
+            assert!(next(dest, size, end).is_none());
+        }
+    }
+}
