@@ -1,0 +1,5 @@
+directed.log:test ltp::uc74_report_field_selector ... ok
+directed.log:test ltp::uc74_report_predecessor ... ok
+directed.log:test memory::uc74_memory_direction ... ok
+roles.log:test secure_epp::uc74_endpoint_routing ... ok
+roles.log:test secure_epp::uc74_endpoint_routing ... ok

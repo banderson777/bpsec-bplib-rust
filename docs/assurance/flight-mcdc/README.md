@@ -7,6 +7,8 @@
 
 The new AlmaLinux run reproduced **2,258 of 2,324 candidate conditions (97.16%)** under the existing short-circuit rule. That denominator belongs to a workspace test build. It cannot be assigned to any individual flight module. A separate scoring method confirmed the pairs and identified **661** that need further justification about unevaluated operands. The report distinguishes these from the 66 without a primary pair. Neither group has been removed from the denominator.
 
+The [follow-up unique-cause review](../unique-cause/README.md) found supplemental full-input evidence for 526 of these 661 conditions. It preserves the original measurement and all per-build dispositions.
+
 ## Find a build and review its 66 conditions
 
 1. Find the selected row in [builds.csv](builds.csv). Read the six digits from left to right as **STCP, TCPCL, LTP, EPP, SPP, PAUSE**. One enables the switch. For example, `compact-010000` selects compact TCPCL without PAUSE.

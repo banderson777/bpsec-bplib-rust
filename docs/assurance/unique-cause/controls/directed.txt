@@ -1,0 +1,7 @@
+test epp::uc74_packet_version ... ok
+test host_custody::delivery::uc74_publication_cardinality ... ok
+test ltp::uc74_cancel_liveness ... ok
+test memory::uc74_bulk_share ... ok
+test relay_store::uc74_store_record_length ... ok
+test tcpcl::uc74_empty_segment ... ok
+test tcpcl::uc74_transfer_extension ... ok

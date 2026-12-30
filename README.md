@@ -27,10 +27,17 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+The [unique-cause review](docs/assurance/unique-cause/README.md) demonstrated
+**526 of the 661** previously short-circuited conditions in supplemental tests,
+including 221 of the 268 in the four priority files. Inspect the
+[complete pairs](docs/assurance/unique-cause/pairs.csv) and
+[135 open cases](docs/assurance/unique-cause/review.csv).
+The primary score and its original 66 gaps are unchanged.
+
 The [flight build assessment](docs/assurance/flight-mcdc/README.md) maps the
 66 open conditions to all 186 native Linux cFE build selections. The AlmaLinux
 rerun reproduced 2,258 pairs. Of those, 1,597 have fully observed operands
-and 661 need review of skipped values. The [build register](docs/assurance/flight-mcdc/by-build.csv)
+and 661 required the supplemental review above. The [build register](docs/assurance/flight-mcdc/by-build.csv)
 and unsigned Class A/B worksheets support mission review. Flight acceptance remains open.
 
 The [preceding qualification](docs/qualification-3/README.md) demonstrated 25 additional
