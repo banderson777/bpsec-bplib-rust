@@ -386,3 +386,37 @@ mod resilience_checks {
         assert!(start.elapsed() >= Duration::from_secs(8));
     }
 }
+
+// Supplemental contact qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod contact_checks {
+    use super::*;
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/listener_stop.rs"
+    ));
+    /// Require the listener to report shutdown immediately instead of waiting for the deadline.
+    #[test]
+    fn closed_bib_listener_is_terminal() {
+        check_listener(
+            "bib_exchange::contact_checks::closed_bib_listener_is_terminal",
+            false,
+            || {
+                accept_peer()
+                    .unwrap_err()
+                    .downcast::<io::Error>()
+                    .map(|e| *e)
+                    .unwrap()
+            },
+        );
+    }
+}

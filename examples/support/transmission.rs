@@ -1213,3 +1213,147 @@ mod resilience_checks {
         );
     }
 }
+
+// Supplemental contact qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod contact_checks {
+    use super::*;
+    use bpsec_bplib_rust::tcpcl_tls::{credentials, negotiate_session};
+    use std::path::Path;
+
+    /// Issue short-lived endpoint certificates in the test child's private directory.
+    fn issue() {
+        let run = |cmd: &str| {
+            let result = std::process::Command::new("openssl")
+                .args(cmd.split_whitespace())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        run("req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=Fixture -addext basicConstraints=critical,CA:TRUE -keyout ca.key -out ca.crt");
+        for node in [10, 20] {
+            run(&format!("req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=node{node} -keyout {node}.key -out leaf.csr"));
+            std::fs::write("leaf.ext",format!("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth,serverAuth,1.3.6.1.5.5.7.3.35\nsubjectAltName=otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:{node}.0\n")).unwrap();
+            run(&format!("x509 -req -days 1 -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile leaf.ext -out {node}.crt"));
+        }
+    }
+
+    /// Process pending TLS plaintext immediately in both the writer retry and idle paths.
+    /// Neither invalid control byte may release the accepted source frame.
+    #[test]
+    fn pending_plaintext_precedes_socket_wait() {
+        crate::assurance::cases(
+            "transmission::contact_checks::pending_plaintext_precedes_socket_wait",
+            &[("poll", ""), ("writer", "")],
+            |mode| {
+                issue();
+                let keys = |id| {
+                    credentials(
+                        Path::new("ca.crt"),
+                        Path::new(&format!("{id}.crt")),
+                        Path::new(&format!("{id}.key")),
+                    )
+                    .unwrap()
+                };
+
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let mut tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let probe = tcp.try_clone().unwrap();
+                let (mut peer, _) = listener.accept().unwrap();
+                let timeout = Duration::from_secs(10);
+                let end = Instant::now() + timeout;
+                let exchange = Mutex::new(end);
+                let rolling = RollingWindow::parse(Some(4), Some(5000), Default::default())
+                    .unwrap()
+                    .unwrap();
+                let store = Store::open("queue.db".as_ref()).unwrap();
+                let init = |node_id: &str| SessionInit {
+                    node_id: node_id.into(),
+                    segment_mru: 4096,
+                    transfer_mru: 4096,
+                    keepalive_seconds: 0,
+                };
+
+                let (hold, release) = std::sync::mpsc::channel::<()>();
+                let server = std::thread::spawn(move || {
+                    let io = DeadlineStream::new(&mut peer, timeout).unwrap();
+                    let (mut tls, other) =
+                        negotiate_session(io, false, &init("ipn:20.0"), Some(&keys(20))).unwrap();
+                    assert_eq!(other.node_id, "ipn:10.0");
+                    std::io::Write::write_all(tls.stream(), &[42, 0xff]).unwrap();
+                    let _ = release.recv_timeout(timeout);
+                });
+                let socket = DeadlineStream::new(&mut tcp, timeout).unwrap();
+                let (mut session, other) =
+                    negotiate_session(socket, true, &init("ipn:10.0"), Some(&keys(10))).unwrap();
+                assert_eq!(other.node_id, "ipn:20.0");
+                let mut marker = [0];
+                std::io::Read::read_exact(session.stream(), &mut marker).unwrap();
+                assert_eq!(marker, [42]);
+                assert!(session.buffered());
+                let mut c = Contact {
+                    store: &store,
+                    session,
+                    local: init("ipn:10.0"),
+                    peer: init("ipn:20.0"),
+                    duplex: DuplexInbox::default(),
+                    id: 0,
+                    contact: 1,
+                    key: None,
+                    end,
+                    timeout,
+                    exchange: &exchange,
+                    probe: Some(&probe),
+                    rolling: Some(&rolling),
+                    burst: 4,
+                    report_node: None,
+                    source_batch: None,
+                    relay_node: None,
+                    alternate: None,
+                    feedback: Feedback::default(),
+                    offered: vec![],
+                    claims: vec![],
+                    writer_retries: 0,
+                };
+
+                let now = now_ms().unwrap();
+                let frame = incoming_frame(
+                    &Bundle {
+                        source: Ipn(10, 1),
+                        destination: Ipn(50, 1),
+                        report_to: Some(Ipn(10, 0)),
+                        creation_time_ms: now,
+                        sequence: 1,
+                        lifetime_ms: 60000,
+                        payload: b"pending",
+                    }
+                    .encode_with_custody(1, 1, Ipn(10, 0)),
+                );
+                store.accept(&frame).unwrap();
+                RustBpNode_SetContacts(1);
+                if mode == "poll" {
+                    assert!(c.poll(false, &mut (Instant::now() + timeout)).is_err());
+                } else {
+                    assert!(c.busy(&frame, true).is_err());
+                }
+                assert!(!c.session.buffered());
+                assert!(store.is_pending(&frame).unwrap());
+                drop(hold);
+                server.join().unwrap();
+            },
+        );
+    }
+}

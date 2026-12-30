@@ -310,3 +310,38 @@ fn window_phase_and_period_boundaries() {
     }
     assert_eq!(windows(&["2", "1", "4", "0"]).unwrap(), [(2, 1), (4, 0)]);
 }
+
+// Supplemental contact qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod contact_checks {
+    use super::*;
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/listener_stop.rs"
+    ));
+    /// Require the listener to report shutdown immediately instead of waiting for the deadline.
+    #[test]
+    fn closed_scheduled_listener_is_terminal() {
+        check_listener(
+            "contact_checks::closed_scheduled_listener_is_terminal",
+            false,
+            || {
+                std::fs::write("links", "in 10 127.0.0.1:0\n").unwrap();
+                std::fs::write("pause.conf","enabled=true\nlocal_node=20\nupstream_node=10\ndownstream_node=30\nstorage_bytes=10000000\ningress_bytes_per_second=10000000\nstorage_percent=90\ningress_percent=90\npause_seconds=1\nmax_pause_seconds=2\n").unwrap();
+                *serve(Path::new("."), 0)
+                    .unwrap_err()
+                    .downcast::<io::Error>()
+                    .unwrap()
+            },
+        );
+    }
+}

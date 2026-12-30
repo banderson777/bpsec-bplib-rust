@@ -232,3 +232,36 @@ fn start_routes(
     });
     Ok(())
 }
+
+// Supplemental contact qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod contact_checks {
+    use super::*;
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/listener_stop.rs"
+    ));
+    /// Require the custody listener to survive signals and propagate shutdown.
+    #[test]
+    fn interrupted_custody_listener_retries_until_shutdown() {
+        check_listener(
+            "contact_checks::interrupted_custody_listener_retries_until_shutdown",
+            true,
+            || {
+                *run("queue.db", "127.0.0.1:0", "sink", &[])
+                    .unwrap_err()
+                    .downcast::<io::Error>()
+                    .unwrap()
+            },
+        );
+    }
+}

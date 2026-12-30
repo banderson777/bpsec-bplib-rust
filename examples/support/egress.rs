@@ -1249,3 +1249,166 @@ mod resilience_checks {
         );
     }
 }
+
+// Supplemental contact qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod contact_checks {
+    use super::*;
+    /// Deny new threads in a disposable child. Failure must leave no published worker.
+    #[test]
+    fn thread_limit_rejects_partial_start() {
+        crate::assurance::cases(
+            "egress::contact_checks::thread_limit_rejects_partial_start",
+            &[("startup", "")],
+            |_| {
+                let mut workers = Workers::default();
+                let peer = "127.0.0.1:39001".parse().unwrap();
+                let plan = Plan::load(peer, Duration::from_millis(2), false, None, None).unwrap();
+                let tcp = TcpPlan {
+                    local: "ipn:10.0".into(),
+                    remote: "ipn:20.0".into(),
+                    peer,
+                    alternate: None,
+                    table: None,
+                    burst: 1,
+                    delay: Duration::from_secs(1),
+                    rolling: None,
+                    key: None,
+                    report_node: None,
+                    pacing: Duration::from_millis(1),
+                };
+                let queue = Store::open(OUTBOX.as_ref()).unwrap();
+                let mut old = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                // SAFETY: Only the current child changes its own soft limit. Root is exempt.
+                unsafe {
+                    if libc::geteuid() == 0 {
+                        return;
+                    }
+                    assert_eq!(libc::getrlimit(libc::RLIMIT_NPROC, &mut old), 0);
+                    assert_eq!(
+                        libc::setrlimit(libc::RLIMIT_NPROC, &libc::rlimit { rlim_cur: 0, ..old }),
+                        0
+                    );
+                }
+                let first = plan.start(&mut workers);
+                let second = tcp.start(&mut workers, queue);
+                // SAFETY: restore the original limit before attempting a successful start.
+                assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &old) }, 0);
+                assert!(!first && !second);
+                assert!(workers.threads.is_empty());
+                assert!(start_handoff(&mut workers, Duration::from_millis(2), None));
+                drop(workers);
+            },
+        );
+    }
+
+    /// Wait for capacity recovery or a refused graph connection before shutting down.
+    /// Both paths must leave the original durable bundle eligible for replay.
+    #[test]
+    fn pressure_retry_and_graph_redial_preserve_source() {
+        use std::thread;
+        crate::assurance::cases(
+            "egress::contact_checks::pressure_retry_and_graph_redial_preserve_source",
+            &[
+                (
+                    "graph",
+                    "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:10.0 TCPCL_REDIAL_MS=8000",
+                ),
+                (
+                    "static",
+                    "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:10.0 MEMORY_BYTES=65536",
+                ),
+            ],
+            |case| {
+                let mut workers = Workers::default();
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let peer = listener.local_addr().unwrap();
+                let routes = format!(
+                    "{}ipn:20.0 {peer} send 20",
+                    if case == "graph" {
+                        "cgr 10\nlink 10 20 0 9999999999999 1000000 1\n"
+                    } else {
+                        ""
+                    }
+                );
+                std::fs::write("routes", routes).unwrap();
+                native_routes::load().unwrap();
+                let store = Store::open(OUTBOX.as_ref()).unwrap();
+                let msg = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(20, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"work",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &msg).unwrap();
+                let saved = store.oldest().unwrap().unwrap();
+                RustBpNode_SetContacts(1);
+                let budget = Budget::node().unwrap();
+                let leases = if case == "static" {
+                    Some((
+                        budget.reserve(14336).unwrap(),
+                        budget.reserve(2048).unwrap(),
+                    ))
+                } else {
+                    None
+                };
+                if case == "graph" {
+                    socket2::SockRef::from(&listener)
+                        .shutdown(std::net::Shutdown::Both)
+                        .unwrap();
+                }
+                let plan = Plan::load(
+                    peer,
+                    Duration::from_millis(2),
+                    false,
+                    None,
+                    native_routes::active(),
+                )
+                .unwrap();
+                assert!(plan.start(&mut workers));
+                events::SEND.notify();
+                let deadline = Instant::now() + Duration::from_secs(4);
+                if case == "static" {
+                    while budget.usage().waits == 0 {
+                        assert!(Instant::now() < deadline);
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    assert_eq!(
+                        listener.accept().unwrap_err().kind(),
+                        std::io::ErrorKind::WouldBlock
+                    );
+                    drop(leases);
+                    let socket = loop {
+                        if let Ok((s, _)) = listener.accept() {
+                            break s;
+                        }
+                        assert!(Instant::now() < deadline);
+                        thread::sleep(Duration::from_millis(2));
+                    };
+                    drop(socket);
+                } else {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                drop(workers);
+                assert!(Instant::now() < deadline);
+                assert_eq!(store.oldest().unwrap().unwrap(), saved);
+            },
+        );
+    }
+}

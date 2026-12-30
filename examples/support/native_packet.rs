@@ -680,3 +680,75 @@ mod resilience_checks {
         assert_eq!(&store.oldest().unwrap().unwrap()[16..], wire);
     }
 }
+
+// Supplemental contact qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod contact_checks {
+    use super::*;
+    /// A connected UDP socket reports a closed peer via POLLERR on Linux.
+    /// Check paced recovery and the next valid admission after the peer rebinds.
+    #[test]
+    fn induct_recovers_from_peer_socket_error() {
+        use std::{net::UdpSocket, path::Path};
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let fields = format!(
+            "LISTEN={} PEER={}",
+            local.local_addr().unwrap(),
+            peer.local_addr().unwrap()
+        );
+        drop((local, peer));
+        crate::assurance::cases(
+            "native_packet::contact_checks::induct_recovers_from_peer_socket_error",
+            &[("error", &fields)],
+            |_| {
+                let addr = |k| std::env::var(k).unwrap().parse::<SocketAddrV4>().unwrap();
+                let local = addr("RUST_BPNODE_LISTEN");
+                let peer = addr("RUST_BPNODE_PEER");
+                let link = channel().unwrap();
+                link.send(b"probe").unwrap();
+                assert_eq!(
+                    link.wait_readable(Duration::from_secs(1))
+                        .unwrap_err()
+                        .to_string(),
+                    "EPP socket poll error"
+                );
+                RustBpNode_SetContacts(1);
+                let worker = receiver(local, None, true, Duration::from_millis(4)).unwrap();
+                let end = Instant::now() + Duration::from_secs(5);
+                while link.wait_readable(Duration::ZERO).is_err() {
+                    assert!(Instant::now() < end);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                let source = epp::Channel::open(peer, local).unwrap();
+                let wire = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"ok",
+                }
+                .encode_with_crc32c();
+                source.send(&wire).unwrap();
+                let inbox = Store::open(Path::new(INBOX)).unwrap();
+                while inbox.oldest().unwrap().is_none() {
+                    assert!(Instant::now() < end);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                drop(worker);
+                assert_eq!(&inbox.oldest().unwrap().unwrap()[16..], wire);
+            },
+        );
+    }
+}
