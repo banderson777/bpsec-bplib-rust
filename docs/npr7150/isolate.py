@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in [394,450,*range(461,537)]]
+    ids = [f'T{i}' for i in [394,450,*range(461,565)]]
     items = {r['id']:r for r in traces}
     selected = [(key,items[key]['target'],items[key]['name']) for key in ids]
     stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
@@ -125,7 +125,7 @@ def run(out, folder='isolated'):
                 paths[str(path)] = obj['executable']
         return paths
 
-    targets = build('test','--no-run','--test','standalone','--lib','--example','full_endpoint','--example','cfs_bpnode_app','--example','cfs_stcp_app','--example','host_bib')
+    targets = build('test','--no-run','--test','standalone','--lib','--example','full_endpoint','--example','cfs_bpnode_app','--example','cfs_stcp_app','--example','host_bib','--example','cfs_stcp_peer','--example','tcpcl_relay')
     app = build('build','--example','full_endpoint')['examples/full_endpoint.rs']
     with (ROOT/'traces.csv').open() as f:
         traces = list(csv.DictReader(f))

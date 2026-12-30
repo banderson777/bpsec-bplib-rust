@@ -1,0 +1,11 @@
+test bundle::batch::tests::batch_wire_matches_scalar_in_input_order ... ok
+test bundle::batch::tests::receive_fallback_preserves_cpu_checks_and_resets_backend_flag ... ok
+test bundle::batch::tests::receive_rejects_corruption_before_returning_any_bundle ... ok
+test bundle::batch::tests::receive_single_and_group_match_scalar_across_every_tile_tail ... ok
+test bundle::batch::tests::singleton_encode_skips_gather_after_batch_and_matches_scalar ... ok
+test bundle::batch::tests::tile_remainders_match_serial_for_every_tail ... ok
+test combined_c_and_python_fixtures_and_cpu_roundtrip ... ok
+test grouped_combined_preserves_order_and_rejects_tampering ... ok
+stored 2 bundles using CUDA CRC-16
+5ebf83b73bcf411f182852fad52e981b3641deee8a9ddb5bee737de618bab568  sites.csv
+454a31626d7cf085c5490bbdf80f715dcf5fa4ed1ba12bf65805430de5f43319  accelerator.log

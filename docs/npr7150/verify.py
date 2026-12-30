@@ -3,6 +3,7 @@
 from reverse import reverse, key as test_key
 import mcdc
 import mission_drivers
+import feature_witnesses
 import faults
 import decisions
 import condition_delta
@@ -32,7 +33,9 @@ dependencies.csv runs.csv tests.csv clippy.csv routes.csv mtls.txt toolchain.txt
 collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py mcdc.py mcdc.csv mcdc_vectors.csv
 complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.csv coverage.csv
 instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 repeat_cli.sh cli-repeats.sha256 faults.py faults.csv comparison.py comparison.csv endpoint.py endpoint.csv apps.sh probe.sh decisions.py decisions.csv
-condition_delta.py condition_delta.csv priority.csv outside.csv outside_files.csv outside_paths.csv pilot.gz pilot.sha256 variant.py feasibility.py boundary.py boundary.rs boundary.csv boundary.gz reduced.csv reduced.gz window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
+condition_delta.py condition_delta.csv priority.csv outside.csv outside_files.csv outside_paths.csv pilot.gz pilot.sha256 pilot_reference.gz
+plain_dispatch.py plain.csv plain.gz plain.txt accelerator.sh accelerator.csv accelerator.gz accelerator.txt
+feature_witnesses.py supplement.csv variant.py feasibility.py boundary.py boundary.rs boundary.csv boundary.gz reduced.csv reduced.gz window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
 
 
 def require(valid, detail):
@@ -78,6 +81,20 @@ def check_mission_replays(replays):
     # The CLI may take the unavailable-provider path on development hosts.
     package = set('7.1 7.2 9.1 9.2 9.3 9.4 9.5 11.2 11.3 11.4 11.5 14.1 14.2 15.1 17.1 17.2'.split())
     require(package <= observed.get('T519', set()), 'key package replay and pinning')
+
+
+def check_dispatch_replays(replays):
+    expected = {
+        'T538': '1577.1 1580.1 1586.1', 'T539': '1588.1', 'T541': '1456.1 1457.1 1464.1',
+        'T542': '26.1 27.1 1366.1 1367.1', 'T547': '968.1', 'T549': '296.1 297.1',
+        'T552': '696.1 697.1 698.1 705.1 705.2', 'T553': '733.1 734.1 734.2',
+        'T554': '700.1', 'T555': '624.1 638.1', 'T559': '792.1 792.2 793.1',
+        'T560': '792.1 792.2 793.1', 'T561': '1224.1', 'T562': '1231.1 1285.2 1286.2',
+        'T564': '739.1',
+    }
+    observed = {r['trace']: set(r['site_operands'].split()) for r in replays}
+    for label, pairs in expected.items():
+        require(set(pairs.split()) <= observed.get(label, set()), 'dispatch replay '+label)
 
 
 def verify(args):
@@ -133,7 +150,7 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 537 and len(observed) == 532 and
+    require(len(tests) == 565 and len(observed) == 560 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
@@ -147,7 +164,7 @@ def verify(args):
     inventory = {test_key(t):t['result'] for t in tests}
     require(len(traces)==len({r['id'] for r in traces})==len(tests)
             and {test_key(r):r['result'] for r in traces}==inventory
-            and len(prior_tests)==514 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
+            and len(prior_tests)==537 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
             'full trace inventory and outcome consistency')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
@@ -175,7 +192,7 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','537','5'),('test2.log','537','5'),('doc.log','3','0'),
+            [('test1.log','565','5'),('test2.log','565','5'),('doc.log','3','0'),
              ('minimal.log','42','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -248,7 +265,12 @@ def verify(args):
     require(manifest[1]==logs[1] and manifest[2]==digest(initial)+'  observations.log',
             'initial probe provenance')
     pilot = decisions.render(sites,csv.reader(io.StringIO(initial.decode('ascii'))),src)
-    change = condition_delta.compare(list(csv.DictReader(io.StringIO(pilot))),before)
+    reference = gzip.decompress(bundle['pilot_reference.gz'])
+    require(digest(reference)=='6c85d28e3d160bc5c9de722f88b79f97dbae16ab4d04efe7d88cee254b5455dd',
+            'historical repeat provenance')
+    historical = decisions.render(sites,csv.reader(io.StringIO(reference.decode('ascii'))),src)
+    change = condition_delta.compare(list(csv.DictReader(io.StringIO(pilot))),
+                                     list(csv.DictReader(io.StringIO(historical))))
     transitions = {(r['site'],r['operand'],r['change']) for r in csv.DictReader(io.StringIO(change))
                    if r['change'] in ('gained','lost')}
     require(transitions=={('1517','1','gained'),('1527','3','gained'),('644','1','lost')},
@@ -258,9 +280,9 @@ def verify(args):
             list(csv.DictReader(io.StringIO(delta)))==rows('condition_delta.csv'),
             'condition movement')
     moved = rows('condition_delta.csv')
-    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==416,
+    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==287,
             'candidate baseline')
-    require(sum(r['change']=='gained' for r in moved)==129 and not any(r['change']=='lost' for r in moved),
+    require(sum(r['change']=='gained' for r in moved)==69 and not any(r['change']=='lost' for r in moved),
             'primary comparison to the published baseline')
     require(sites[1517]['status']==sites[1527]['status']=='complete', 'staged custody group coverage')
     events = csv.reader(io.StringIO(gzip.decompress(bundle['isolated.gz']).decode('ascii')))
@@ -310,11 +332,15 @@ def verify(args):
                        ('outside_files.csv',condition_delta.by_file(moved,rows('outside.csv')))]:
         require(text.encode()==bundle[name] and list(csv.DictReader(io.StringIO(text)))==rows(name),
                 'flight backlog reconciliation '+name)
+    supplements = feature_witnesses.reproduce(bundle, sites, src, rows('outside.csv'))
+    for name, text in supplements.items():
+        require(text.encode()==bundle[name], 'separate build evidence '+name)
+    check_dispatch_replays(rows('isolated.csv'))
     selected = {r['trace'] for r in rows('isolated.csv')}
     previous_keys = {test_key(p) for p in prior_tests}
     added = [t for t in traces if test_key(t) not in previous_keys]
-    require(len(added)==23 and all(t['result']=='ok' and t['id'] in selected and
-            'mission_checks::' in t['name'] for t in added), 'new flight test isolation')
+    require(len(added)==28 and all(t['result']=='ok' and t['id'] in selected and
+            'dispatch_checks::' in t['name'] for t in added), 'new flight test isolation')
     check_mission_replays(rows('isolated.csv'))
     attribution = condition_delta.replay_paths(sites, rows('outside.csv'), csv.reader(io.StringIO(data)),
                                                {t['id'] for t in added})

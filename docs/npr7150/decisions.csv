@@ -25,8 +25,8 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 23,crypto/src/lib.rs,154,12,5523,5546,if,x,candidate,a236c5a5dd6cf599feab7a59b49853f92e6be032c93f30f3dd5344f3e1923326,1,1,complete,0=0 1=1,1:0/1
 24,crypto/src/lib.rs,205,12,7081,7110,if,x,candidate,7a386b0d89b3646ea29537156c9cbd9890f373bd8e8b25063549366591bf6add,1,1,complete,0=0 1=1,1:0/1
 25,crypto/src/lib.rs,216,12,7549,7578,if,x,candidate,7a386b0d89b3646ea29537156c9cbd9890f373bd8e8b25063549366591bf6add,1,1,complete,0=0 1=1,1:0/1
-26,crypto/src/lib.rs,219,12,7646,7673,if,x,candidate,3394f599e42a31f4fbea4cf46e6e16bf3616b76aadb63d8d09fd54270654d877,1,0,one-sided,0=0,
-27,crypto/src/lib.rs,227,20,7938,7984,if,x,candidate,038eb4941d8fbd071f5e78a638b81ae48602de7fda99687ae39f09169dad847f,1,0,one-sided,1=1,
+26,crypto/src/lib.rs,219,12,7646,7673,if,x,candidate,3394f599e42a31f4fbea4cf46e6e16bf3616b76aadb63d8d09fd54270654d877,1,1,complete,0=0 1=1,1:0/1
+27,crypto/src/lib.rs,227,20,7938,7984,if,x,candidate,038eb4941d8fbd071f5e78a638b81ae48602de7fda99687ae39f09169dad847f,1,1,complete,0=0 1=1,1:0/1
 28,crypto/src/pkcs11.rs,47,33,1947,2012,logic,&&&x|xx!x!x,candidate,3ffad5452d65c6755c695c4be6884d00d5c4734adcf890904a3a8c0e1b1d47b7,5,5,complete,0----=0 100--=0 10100=1 10101=0 1011-=0 11-00=1 11-01=0 11-1-=0,1:0----/10100 2:100--/11-00 3:100--/10100 4:10100/1011- 5:10100/10101
 29,crypto/src/pkcs11.rs,49,17,2070,2135,logic,&&&x|xx!x!x,candidate,76ff776c2e906e4a71fc8a87a0464c4c1c871100afd4457358528d339c4eebc6,5,5,complete,0----=0 100--=0 10100=1 10101=0 1011-=0 11-00=1 11-01=0 11-1-=0,1:0----/10100 2:100--/11-00 3:100--/10100 4:10100/1011- 5:10100/10101
 30,crypto/src/pkcs11.rs,52,12,2172,2231,if,|||!xx!xx,candidate,2d94b309cc3fdb7f1d7de4a75adcf4f4b3600cbf49cd102d18832337ba57002c,4,4,complete,0---=1 100-=1 1010=0 1011=1 11--=1,1:0---/1010 2:1010/11-- 3:100-/1010 4:1010/1011
@@ -291,13 +291,13 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 289,examples/cfs_stcp_app.rs,247,8,9135,9189,pattern,-,candidate,8c476f010cefdf8112633254dae572b34669edcb53f8691a1eda5267871c1714,0,0,pattern,,
 290,examples/cfs_stcp_app.rs,271,8,10128,10153,if,x,candidate,7637d864e70633a2e3509bf59c59a5be6f65747a474921497c50c6c5922434e2,1,0,unobserved,,
 291,examples/cfs_stcp_app.rs,289,8,10905,11238,if,||||||xxxxxxx,candidate,e88fa570eafab692a6f00af774bd68638d60bfa6463af77900ee9622578e5b10,7,7,complete,0000000=0 0000001=1 000001-=1 00001--=1 0001---=1 001----=1 01-----=1 1------=1,1:0000000/1------ 2:0000000/01----- 3:0000000/001---- 4:0000000/0001--- 5:0000000/00001-- 6:0000000/000001- 7:0000000/0000001
-292,examples/cfs_stcp_app.rs,307,8,11525,11553,if,x,candidate,d0b2b75781f380622bc5e2dcfab47f3a84e0fe10ab1a8cb7b51f088201a54990,1,0,unobserved,,
+292,examples/cfs_stcp_app.rs,307,8,11525,11553,if,x,candidate,d0b2b75781f380622bc5e2dcfab47f3a84e0fe10ab1a8cb7b51f088201a54990,1,1,complete,0=0 1=1,1:0/1
 293,examples/cfs_stcp_app.rs,353,8,13298,13362,pattern,-,candidate,2244609d3b3fc22d57693d37782915ae084ef2b1916f7ece6bad756101ed73b9,0,0,pattern,,
 294,examples/cfs_stcp_app.rs,359,8,13626,13683,pattern,-,candidate,c3b4dfaa4952686e2e7ee99ec80adddd5711ba19cf3bcff1ea3f198a672bab8e,0,0,pattern,,
 295,examples/cfs_stcp_app.rs,365,8,13933,13996,pattern,-,candidate,eedadef70cbdf8a9a68f8c2b911e91b06f148b5213c11a5a8315b523f539a82c,0,0,pattern,,
-296,examples/cfs_stcp_peer.rs,15,8,472,524,if,x,candidate,97b935e45ecec426e7f7789747b7ffbcba991f5d1ce5a92bb54868c4e36e58d9,1,0,unobserved,,
-297,examples/cfs_stcp_peer.rs,23,8,794,813,if,x,candidate,12261f849b6dd4b0b28ad2b78d163234152dc123b05050435fd1d4d5fa7efc4d,1,0,unobserved,,
-298,examples/cfs_stcp_peer.rs,46,20,1621,1691,guard,&xx,candidate,81752d7041dd861d440f63e6d8c55024ba41620bdcf4e67f4ff4fbd4db0d81ad,2,0,unobserved,,
+296,examples/cfs_stcp_peer.rs,15,8,472,524,if,x,candidate,97b935e45ecec426e7f7789747b7ffbcba991f5d1ce5a92bb54868c4e36e58d9,1,1,complete,0=0 1=1,1:0/1
+297,examples/cfs_stcp_peer.rs,23,8,794,813,if,x,candidate,12261f849b6dd4b0b28ad2b78d163234152dc123b05050435fd1d4d5fa7efc4d,1,1,complete,0=0 1=1,1:0/1
+298,examples/cfs_stcp_peer.rs,46,20,1621,1691,guard,&xx,candidate,81752d7041dd861d440f63e6d8c55024ba41620bdcf4e67f4ff4fbd4db0d81ad,2,0,one-sided,11=1,
 299,examples/cfs_stcp_smoke.rs,14,8,571,599,if,x,candidate,1238e200eb0653020aa7a3dfebad40d3a1d0b3b038d08f81599a93b5e4478229,1,0,one-sided,1=1,
 300,examples/cfs_stcp_smoke.rs,25,8,840,919,if,|xx,candidate,75a18a0e70fd774486f9bb6f74a8b529832f5b864cdc271f53ee458c78a6d571,2,0,one-sided,00=0,
 301,examples/full_endpoint.rs,25,8,947,994,if,|xx,candidate,aac3aa7c4ec387c27514342ced652a6221ff02a8a892b6a62d5edade6f1925a9,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
@@ -551,9 +551,9 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 549,examples/support/bib_exchange.rs,30,87,1388,1396,comparison,x,candidate,45d7261cd014615be2564739c88d98d4503212c04e7aa8c1e4c2c5fae86f923a,1,1,complete,0=0 1=1,1:0/1
 550,examples/support/bib_exchange.rs,48,8,2073,2116,if,|!x!x,candidate,bd970d280b83acf5b60d9ef32272232952c19300954885d5c0254e7153e219b1,2,2,complete,0-=1 10=1 11=0,1:0-/11 2:10/11
 551,examples/support/bib_exchange.rs,66,20,2789,2822,pattern,-,candidate,580f63ee066b6fede6b2d67549cc3241dc2f8584c50da32317bdccb8ab85ac1b,0,0,pattern,,
-552,examples/support/bib_exchange.rs,72,8,3044,3104,if,|xx,candidate,8ad3ccc9020a6fa87873a1c69c890ab823de8e546d0490121cc3913893a35411,2,0,unobserved,,
+552,examples/support/bib_exchange.rs,72,8,3044,3104,if,|xx,candidate,8ad3ccc9020a6fa87873a1c69c890ab823de8e546d0490121cc3913893a35411,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 553,examples/support/bib_exchange.rs,103,19,3976,4009,pattern,-,candidate,580f63ee066b6fede6b2d67549cc3241dc2f8584c50da32317bdccb8ab85ac1b,0,0,pattern,,
-554,examples/support/bib_exchange.rs,124,20,4675,4745,guard,&xx,candidate,81752d7041dd861d440f63e6d8c55024ba41620bdcf4e67f4ff4fbd4db0d81ad,2,0,unobserved,,
+554,examples/support/bib_exchange.rs,124,20,4675,4745,guard,&xx,candidate,81752d7041dd861d440f63e6d8c55024ba41620bdcf4e67f4ff4fbd4db0d81ad,2,0,one-sided,11=1,
 555,examples/support/bib_exchange.rs,139,24,5096,5135,guard,&!xx,candidate,1ad796c6fbfaab07475bd1db2bbc77bd1ba023209a0f138fd3a646a8b796164e,2,2,complete,00=0 01=1 1-=0,1:01/1- 2:00/01
 556,examples/support/bib_exchange.rs,143,23,5273,5337,guard,&xx,candidate,05ec6def21ab6fbaea25eaaeb5e2c459cdddbaef383f39cd03cdc7725928964d,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 557,examples/support/contact_graph.rs,48,33,1281,1316,logic,&xx,candidate,5fc112844ce4a7ce73e9ccf61c18c189573b5e59138f7dacda3bec46f8ba5991,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
@@ -590,7 +590,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 588,examples/support/egress.rs,125,12,3544,3604,if,!x,candidate,fe12a7281ec046e9c0d554878a58d0ca5ed927cf767b3e8337f588ee3514b6c5,1,1,complete,0=1 1=0,1:0/1
 589,examples/support/egress.rs,156,12,4544,4560,if,x,candidate,fdda178d257bd7d7c8447445bbb93ff48dc93c435cc742d93f2d9001890b34fd,1,1,complete,0=0 1=1,1:0/1
 590,examples/support/egress.rs,160,12,4656,4681,if,!x,candidate,31d53aff485c5d123ab89e7ab08ba47964c1347ea300699d296b5305f89c6065,1,1,complete,0=1 1=0,1:0/1
-591,examples/support/egress.rs,200,16,5885,5920,if,&xx,candidate,edd7a62492e2f788e575a29d26014cc0be907600fbc34469e9c21422f98238a3,2,1,partial,0-=0 11=1,1:0-/11
+591,examples/support/egress.rs,200,16,5885,5920,if,&xx,candidate,edd7a62492e2f788e575a29d26014cc0be907600fbc34469e9c21422f98238a3,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 592,examples/support/egress.rs,210,12,6148,6192,if,!x,candidate,569225929a6b1ae019941b8f48e221ea0069bc761a3c7e87e9046bc429e4663f,1,0,one-sided,1=0,
 593,examples/support/egress.rs,214,12,6296,6323,if,|xx,candidate,2e8c5ff2ab8123f34928d04d589f035e49a4419b71b5d25ae4887bb3ffae753d,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 594,examples/support/egress.rs,218,12,6474,6507,pattern,-,candidate,36886b9ff3d1b36cc17bf63e8bb9362b9f1d1013f1007f8b9dc804fccc8e857a,0,0,pattern,,
@@ -623,7 +623,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 621,examples/support/egress.rs,496,16,15866,15876,if,x,candidate,3e075fdcf482699455c4364345d42bac8db1b9bb348f68d337c7915952ba11d3,1,1,complete,0=0 1=1,1:0/1
 622,examples/support/egress.rs,506,16,16158,20085,if,x,candidate,6f2c13d7b1104d5cb58c6195693fd996c761abb47f60bf7bfc448266f612a92d,1,0,one-sided,0=0,
 623,examples/support/egress.rs,516,40,16623,16633,if,x,candidate,3e075fdcf482699455c4364345d42bac8db1b9bb348f68d337c7915952ba11d3,1,1,complete,0=0 1=1,1:0/1
-624,examples/support/egress.rs,519,32,16837,16874,if,!x,candidate,317ad232944eb73ab9d9669c862b3cf51c7cf35b3be0139984371cada8550eb8,1,0,one-sided,1=0,
+624,examples/support/egress.rs,519,32,16837,16874,if,!x,candidate,317ad232944eb73ab9d9669c862b3cf51c7cf35b3be0139984371cada8550eb8,1,1,complete,0=1 1=0,1:0/1
 625,examples/support/egress.rs,523,32,17055,17113,if,!x,candidate,e9668c36650f5ba88c26c0b080feaf0aa8e470760dbcb28daee14401847df6b5,1,0,one-sided,1=0,
 626,examples/support/egress.rs,530,32,17432,17482,if,!x,candidate,0fb08c1490c39f18b89b7e7bad2d376fd53d2756fe0903f4ae4754419ccd59dd,1,1,complete,0=1 1=0,1:0/1
 627,examples/support/egress.rs,539,36,17912,17935,pattern,-,candidate,c8e842a359f156e7eff376273f473d952cd68f0fb5a9057fd0cfe390dd015d75,0,0,pattern,,
@@ -637,16 +637,16 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 635,examples/support/egress.rs,580,33,19925,19960,logic,|xx,candidate,ee09e773a631224cdb29b6df465e48aba78065cc218595d15cdbc97759ec0479,2,1,partial,00=0 01=1,2:00/01
 636,examples/support/egress.rs,590,12,20165,20175,if,x,candidate,3e075fdcf482699455c4364345d42bac8db1b9bb348f68d337c7915952ba11d3,1,1,complete,0=0 1=1,1:0/1
 637,examples/support/egress.rs,594,16,20293,21167,if,x,candidate,40691de0449dc856407a28516269fdcf75187556083b763417f66d5fab4e5a76,1,0,one-sided,0=0,
-638,examples/support/egress.rs,598,27,20485,20534,while,x,candidate,2133ae54f20ec54f04d1f49cd7ab7e07cf09349c910c4044db7ea30c5b258060,1,0,one-sided,1=1,
+638,examples/support/egress.rs,598,27,20485,20534,while,x,candidate,2133ae54f20ec54f04d1f49cd7ab7e07cf09349c910c4044db7ea30c5b258060,1,1,complete,0=0 1=1,1:0/1
 639,examples/support/egress.rs,600,28,20611,20680,pattern,-,candidate,48aefcba48e171f0c19b66c90ee14b9f7b03cd36eab8094beecc3147da2c0934,0,0,pattern,,
 640,examples/support/egress.rs,601,32,20714,20890,pattern,-,candidate,415e00aa1425ccdf47d04eb91256ef5e08e557f482efe8b791471a876c721926,0,0,pattern,,
 641,examples/support/egress.rs,632,19,21616,21665,while,x,candidate,2133ae54f20ec54f04d1f49cd7ab7e07cf09349c910c4044db7ea30c5b258060,1,1,complete,0=0 1=1,1:0/1
 642,examples/support/egress.rs,634,24,21726,21902,pattern,-,candidate,8b7a5c2dcdca2f373fa95e041808ade192e0d6569a0d0d608f5bba852cc7b238,0,0,pattern,,
 643,examples/support/egress.rs,638,28,21932,21988,if,x,candidate,8bfdb6aa8e7e237dc66beb341e0f454322918f43a30b091344a2a5a2056f9ccd,1,1,complete,0=0 1=1,1:0/1
-644,examples/support/egress.rs,642,24,22108,22138,if,!x,candidate,4732332e38ade78314ca5fc7246f1b01e68f696e6c2c361dc2378120964a7ee1,1,0,one-sided,1=0,
+644,examples/support/egress.rs,642,24,22108,22138,if,!x,candidate,4732332e38ade78314ca5fc7246f1b01e68f696e6c2c361dc2378120964a7ee1,1,1,complete,0=1 1=0,1:0/1
 645,examples/support/egress.rs,646,24,22314,22336,pattern,-,candidate,6d9977c4ac93867752e4ee902db07c9b933ab9cfca3bb1804154de4a2ab96ca0,0,0,pattern,,
 646,examples/support/egress.rs,651,27,22511,22616,if,|xx,candidate,ac7de80cd955fad75614a5868dc379947a1f5038e6b128bdfb46d4233b730415,2,1,partial,00=0 1-=1,1:00/1-
-647,examples/support/egress.rs,678,13,23438,23583,logic,&&|!xxx!x,candidate,65c44eb85267e4d77506cad3dafad6f6bdaaeb3af377c8f97f22cf004bfa551d,4,3,partial,0-0-=0 0-10=1 0-11=0 10--=0,1:0-10/10-- 3:0-0-/0-10 4:0-10/0-11
+647,examples/support/egress.rs,678,13,23438,23583,logic,&&|!xxx!x,candidate,65c44eb85267e4d77506cad3dafad6f6bdaaeb3af377c8f97f22cf004bfa551d,4,4,complete,0-0-=0 0-10=1 0-11=0 10--=0 1110=1,1:0-10/10-- 2:10--/1110 3:0-0-/0-10 4:0-10/0-11
 648,examples/support/five_node.rs,38,12,1344,1431,if,|xx,candidate,ea7b09e6368b7f473224ff105b67a77043640ffc48f18c58499bee2a46212794,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 649,examples/support/five_node.rs,38,90,1422,1430,comparison,x,candidate,45d7261cd014615be2564739c88d98d4503212c04e7aa8c1e4c2c5fae86f923a,1,1,complete,0=0 1=1,1:0/1
 650,examples/support/five_node.rs,46,75,1827,1839,comparison,x,candidate,6ab67f86e00710b85d9311cfe241b1598b61a1266216c50d12963f6b31d784f3,1,1,complete,0=0 1=1,1:0/1
@@ -654,7 +654,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 652,examples/support/five_node.rs,61,27,2406,2450,guard,x,candidate,dcbf92bdf9fdce741e8e03ef4f0d8d7a46a44488ae8f2e6e891729cd7d217266,1,0,one-sided,1=1,
 653,examples/support/five_node.rs,65,35,2611,2639,if,x,candidate,4354b3df91e38ffc982fa542073cf3a20b282aab724c351f209e4bafdc8ddc2c,1,1,complete,0=0 1=1,1:0/1
 654,examples/support/five_node.rs,83,13,3394,3469,logic,|xx,candidate,fc57cd00f7ba12e380ee724a2a18d5b06bace58dda681f02b15575b48482ce1b,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
-655,examples/support/five_node.rs,84,12,3482,3520,if,&xx,candidate,22938f76567bd3555381397a75387d9ad3edd55e09048190df9a3714820cac76,2,1,partial,0-=0 11=1,1:0-/11
+655,examples/support/five_node.rs,84,12,3482,3520,if,&xx,candidate,22938f76567bd3555381397a75387d9ad3edd55e09048190df9a3714820cac76,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 656,examples/support/five_node.rs,104,28,4343,4358,if,x,candidate,d2fdca5ae22164885960b0ebd95320ea316984dece73b105853ff5be50cdb333,1,1,complete,0=0 1=1,1:0/1
 657,examples/support/five_node.rs,118,16,5070,5085,if,x,candidate,d2fdca5ae22164885960b0ebd95320ea316984dece73b105853ff5be50cdb333,1,1,complete,0=0 1=1,1:0/1
 658,examples/support/five_node.rs,119,20,5107,5224,pattern,-,candidate,e2dbc6e1dbe93870758898ba1f8df40ab23ce95e1bf666b1af541bb277ec3c00,0,0,pattern,,
@@ -662,9 +662,9 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 660,examples/support/five_node.rs,131,12,5564,5575,if,x,candidate,f9aac4339fb74f3ee40d76bfc65e895b870c320390320625c4f1159f3cd755e1,1,1,complete,0=0 1=1,1:0/1
 661,examples/support/five_node.rs,136,16,5786,5803,if,x,candidate,65866554e166e64c0d1dd80f710c35a373bdef49e29dc1d6d45638acf00221b5,1,1,complete,0=0 1=1,1:0/1
 662,examples/support/five_node.rs,153,16,6415,6430,if,x,candidate,d2fdca5ae22164885960b0ebd95320ea316984dece73b105853ff5be50cdb333,1,1,complete,0=0 1=1,1:0/1
-663,examples/support/five_node.rs,160,24,6693,6732,if,x,candidate,75deb9fc3c62ab2e4a3f1591d36c87eaa8345d75f8e76078515b44619bfe7461,1,0,unobserved,,
+663,examples/support/five_node.rs,160,24,6693,6732,if,x,candidate,75deb9fc3c62ab2e4a3f1591d36c87eaa8345d75f8e76078515b44619bfe7461,1,0,one-sided,0=0,
 664,examples/support/five_node.rs,167,20,7038,7372,if,!x,candidate,90a74cca00640e16efa674a7a82ad1f86238bd41a462095643aa39aa127c1154,1,1,complete,0=1 1=0,1:0/1
-665,examples/support/five_node.rs,168,21,7089,7353,logic,&&xxx,candidate,915cf91da8b16af780a500f5749a330746ea48912616cb2c20b4a764ba497e83,3,2,partial,10-=0 110=0 111=1,2:10-/111 3:110/111
+665,examples/support/five_node.rs,168,21,7089,7353,logic,&&xxx,candidate,915cf91da8b16af780a500f5749a330746ea48912616cb2c20b4a764ba497e83,3,3,complete,0--=0 10-=0 110=0 111=1,1:0--/111 2:10-/111 3:110/111
 666,examples/support/five_node.rs,179,20,7623,7638,if,x,candidate,bdde42df2ceddce06253362e5403ccf8160c2aafda1c3a3887a70f4a6d7b457f,1,1,complete,0=0 1=1,1:0/1
 667,examples/support/five_node.rs,189,16,8014,8027,if,x,candidate,d17106b72f46903956cf334716f53ac777dc61ae617a2c48ecd42f402c5ca2c2,1,1,complete,0=0 1=1,1:0/1
 668,examples/support/five_node.rs,190,20,8049,8071,pattern,-,candidate,1f0d129fa50980ecf2dc773ea7b430d8d412a71b54d84dc04ecafc4e114aeee3,0,0,pattern,,
@@ -678,14 +678,14 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 676,examples/support/five_node.rs,270,12,10728,10786,if,|xx,candidate,a85a0a973ff741673507383462378fd0cf414c00a27292943a3ad37dc2ae44f2,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 677,examples/support/five_node.rs,282,23,11145,11184,guard,x,candidate,cfc5c3f8dcefa9ab4172ae2fcd79e43b02c28612055fd1d398cdc437b7a22031,1,1,complete,0=0 1=1,1:0/1
 678,examples/support/five_node.rs,302,30,11783,11814,pattern,-,candidate,67d021c22440a4cbcb876e1bacad5270bf9d0241e1c3fd865582987193f79108,0,0,pattern,,
-679,examples/support/five_node.rs,304,17,11926,11984,comparison,x,candidate,c8de6ef42c9825335aa9505739a5b46e231fbfe9c1ff5013c6649647002c91d6,1,0,unobserved,,
+679,examples/support/five_node.rs,304,17,11926,11984,comparison,x,candidate,c8de6ef42c9825335aa9505739a5b46e231fbfe9c1ff5013c6649647002c91d6,1,1,complete,0=0 1=1,1:0/1
 680,examples/support/five_node.rs,306,17,12022,12070,comparison,x,candidate,5574eadff1a2afd876073502a72db47d5860d878257f7efcbed328eaaa641107,1,1,complete,0=0 1=1,1:0/1
 681,examples/support/five_node.rs,308,16,12101,12109,if,!x,candidate,3047dff2cb258a0627419d1839fcfb225a4e82ddf2e01f767aab939e2762f6cb,1,1,complete,0=1 1=0,1:0/1
 682,examples/support/five_node.rs,314,23,12298,12337,guard,x,candidate,cfc5c3f8dcefa9ab4172ae2fcd79e43b02c28612055fd1d398cdc437b7a22031,1,1,complete,0=0 1=1,1:0/1
 683,examples/support/five_node.rs,315,27,12369,12400,pattern,-,candidate,67d021c22440a4cbcb876e1bacad5270bf9d0241e1c3fd865582987193f79108,0,0,pattern,,
 684,examples/support/five_node.rs,341,8,13225,13240,if,x,candidate,32c4f8372559059e63292446c2011811f141d4182e56d7bbbc9c6c9ee439d3df,1,1,complete,0=0 1=1,1:0/1
-685,examples/support/five_node.rs,351,11,13518,13537,while,!x,candidate,b7992e34b1ddc652b016a84727caaac73c8cace51f626cdde0270a3a6e536147,1,0,unobserved,,
-686,examples/support/five_node.rs,352,12,13551,13577,if,x,candidate,962e2bb511599fcfdecea1c612250b81b25134dae318fdf717a83be59480abc1,1,0,unobserved,,
+685,examples/support/five_node.rs,351,11,13518,13537,while,!x,candidate,b7992e34b1ddc652b016a84727caaac73c8cace51f626cdde0270a3a6e536147,1,1,complete,0=1 1=0,1:0/1
+686,examples/support/five_node.rs,352,12,13551,13577,if,x,candidate,962e2bb511599fcfdecea1c612250b81b25134dae318fdf717a83be59480abc1,1,0,one-sided,0=0,
 687,examples/support/live_relay.rs,39,12,1394,1426,if,!x,candidate,30f578459f5b35369b27a129a62fefa07b1efdbe1e08f33c863e33a1c8ad9024,1,1,complete,0=1 1=0,1:0/1
 688,examples/support/live_relay.rs,46,20,1813,1884,if,|x!x,candidate,63a1c38edf105683bea51a1dc81e43f8e607f8939ca2e5b1f9021ca028879825,2,2,complete,00=1 01=0 1-=1,1:01/1- 2:00/01
 689,examples/support/live_relay.rs,51,20,2073,2119,if,x,candidate,737c8be3f83e83b9f59efa0f79d91a8e8f71cb848f01cc1ac1ae0367b8dff529,1,1,complete,0=0 1=1,1:0/1
@@ -694,23 +694,23 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 692,examples/support/live_relay.rs,85,8,3316,3340,if,!x,candidate,11f45d73cd7d0bfbf06a3918d63777e7439e6fc0da80488d0274eb5027250b40,1,1,complete,0=1 1=0,1:0/1
 693,examples/support/live_relay.rs,94,16,3726,3783,if,|x!x,candidate,593cfffc8007226b687bfc1ae84136af1782fa1f8ca9f0b3e9fe55a6f6fdc456,2,2,complete,00=1 01=0 1-=1,1:01/1- 2:00/01
 694,examples/support/live_relay.rs,118,8,4592,4651,if,x,candidate,a212fbda4ff4aefb58ba283d7d0dc8909d8ff7b4be543f6fc474a056fcec53e8,1,0,unobserved,,
-695,examples/support/live_relay.rs,121,8,4762,4807,if,|!xx,candidate,5eb7ff3085160175148a1316a5cd3e4f779311d85d50cb5bfbc9a92ab73a9c80,2,0,one-sided,0-=1 11=1,
-696,examples/support/live_relay.rs,148,30,6062,6074,comparison,x,candidate,34b01aa4b09806531f218a2cd6e6de4299be5b86aeb52b5ef368d05e16fc5967,1,0,unobserved,,
-697,examples/support/live_relay.rs,157,25,6522,6527,guard,x,candidate,a116c9ed46d6207734a43317d30fd88f52ac8634c37d904bbf4e41d865f90475,1,0,unobserved,,
-698,examples/support/live_relay.rs,161,24,6734,6739,if,x,candidate,a116c9ed46d6207734a43317d30fd88f52ac8634c37d904bbf4e41d865f90475,1,0,unobserved,,
+695,examples/support/live_relay.rs,121,8,4762,4807,if,|!xx,candidate,5eb7ff3085160175148a1316a5cd3e4f779311d85d50cb5bfbc9a92ab73a9c80,2,2,complete,0-=1 10=0 11=1,1:0-/10 2:10/11
+696,examples/support/live_relay.rs,148,30,6062,6074,comparison,x,candidate,34b01aa4b09806531f218a2cd6e6de4299be5b86aeb52b5ef368d05e16fc5967,1,1,complete,0=0 1=1,1:0/1
+697,examples/support/live_relay.rs,157,25,6522,6527,guard,x,candidate,a116c9ed46d6207734a43317d30fd88f52ac8634c37d904bbf4e41d865f90475,1,1,complete,0=0 1=1,1:0/1
+698,examples/support/live_relay.rs,161,24,6734,6739,if,x,candidate,a116c9ed46d6207734a43317d30fd88f52ac8634c37d904bbf4e41d865f90475,1,1,complete,0=0 1=1,1:0/1
 699,examples/support/live_relay.rs,206,24,8242,8343,guard,&xx,candidate,d65bcd9d52d3ecdfac1b0885828c6c7a8dc63aa33b976456379ca7c2a89af13f,2,0,unobserved,,
-700,examples/support/live_relay.rs,219,12,8683,8709,if,x,candidate,56db2df7ad67cf0dced33a47bbaf667ac5f419252c8152a44342091b49f22f09,1,0,one-sided,0=0,
-701,examples/support/live_relay.rs,256,39,9827,9842,if,x,candidate,76519520b0baff5cc465417c6c900db3ed688fa6401c767e46b99e32cae3827c,1,0,one-sided,0=0,
+700,examples/support/live_relay.rs,219,12,8683,8709,if,x,candidate,56db2df7ad67cf0dced33a47bbaf667ac5f419252c8152a44342091b49f22f09,1,1,complete,0=0 1=1,1:0/1
+701,examples/support/live_relay.rs,256,39,9827,9842,if,x,candidate,76519520b0baff5cc465417c6c900db3ed688fa6401c767e46b99e32cae3827c,1,1,complete,0=0 1=1,1:0/1
 702,examples/support/live_relay.rs,284,28,10964,11069,guard,&xx,candidate,f6bbc0d9a7331bf881913e53ec88047836b18dec0ae192e2945d91ae58e5d276,2,0,unobserved,,
-703,examples/support/live_relay.rs,297,16,11458,11508,if,x,candidate,71f7ada4e727d96e7e1fc33fcea7df7da36dcb36f7b87f839fc821abd5d7709c,1,0,one-sided,0=0,
-704,examples/support/live_relay.rs,311,76,12177,12189,comparison,x,candidate,34b01aa4b09806531f218a2cd6e6de4299be5b86aeb52b5ef368d05e16fc5967,1,0,unobserved,,
-705,examples/support/live_relay.rs,362,16,14242,14321,if,|xx,candidate,fb7221e24141e42457783b1981ffae559f39da5461562716bb31beec093538d5,2,0,one-sided,00=0,
+703,examples/support/live_relay.rs,297,16,11458,11508,if,x,candidate,71f7ada4e727d96e7e1fc33fcea7df7da36dcb36f7b87f839fc821abd5d7709c,1,1,complete,0=0 1=1,1:0/1
+704,examples/support/live_relay.rs,311,76,12177,12189,comparison,x,candidate,34b01aa4b09806531f218a2cd6e6de4299be5b86aeb52b5ef368d05e16fc5967,1,1,complete,0=0 1=1,1:0/1
+705,examples/support/live_relay.rs,362,16,14242,14321,if,|xx,candidate,fb7221e24141e42457783b1981ffae559f39da5461562716bb31beec093538d5,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 706,examples/support/live_relay.rs,366,16,14503,14546,if,|!x!x,candidate,877b75b15e1c9410bdea573d272ab72b97e48e50e36c99078d9451f581bc2894,2,2,complete,0-=1 10=1 11=0,1:0-/11 2:10/11
 707,examples/support/live_relay.rs,414,15,16174,16188,while,x,candidate,f7d3e8c784f613a36b1b28ec30af4b32fca17410e84cb57ec2db0e6c1e5e923c,1,1,complete,0=0 1=1,1:0/1
-708,examples/support/live_relay.rs,424,32,16588,16648,guard,&&xxx,candidate,f1635e0db6393a34b0ef8ab4b6dd1e49341d84256b639f402b22b50cb6b8e415,3,0,unobserved,,
+708,examples/support/live_relay.rs,424,32,16588,16648,guard,&&xxx,candidate,f1635e0db6393a34b0ef8ab4b6dd1e49341d84256b639f402b22b50cb6b8e415,3,2,partial,0--=0 10-=0 111=1,1:0--/111 2:10-/111
 709,examples/support/live_relay.rs,447,16,17638,17680,pattern,-,candidate,af9f5fe3cf61aff478ce2ea6b19de5e28547280699e0bef88bcae08d0766b827,0,0,pattern,,
 710,examples/support/live_relay.rs,461,45,18184,18481,pattern,-,candidate,f95ed7b55fc86acc386c6ca5b99975e29b8ca9beea59ba9f2f1488dbce47efde,0,0,pattern,,
-711,examples/support/live_relay.rs,478,20,18948,18983,if,x,candidate,9e97df09e2f3c8174cd81ae58caa98d4aa1be6c1c4e8c4ba030037c88fcb8f47,1,0,one-sided,0=0,
+711,examples/support/live_relay.rs,478,20,18948,18983,if,x,candidate,9e97df09e2f3c8174cd81ae58caa98d4aa1be6c1c4e8c4ba030037c88fcb8f47,1,1,complete,0=0 1=1,1:0/1
 712,examples/support/live_relay.rs,486,16,19304,19313,if,!x,candidate,d779f1a38df2f61741f225472860ff6e587361411b5ce9397baee29d35a968bf,1,0,one-sided,0=1,
 713,examples/support/live_relay.rs,487,20,19335,19392,pattern,-,candidate,6e2ceab2b4f158668967de97a6f80ea72543cad3fbb741e2874cc74fecfafe42,0,0,pattern,,
 714,examples/support/live_relay.rs,509,32,20251,20311,guard,&&xxx,candidate,f1635e0db6393a34b0ef8ab4b6dd1e49341d84256b639f402b22b50cb6b8e415,3,0,unobserved,,
@@ -732,13 +732,13 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 730,examples/support/live_relay.rs,847,21,33549,33581,pattern,-,candidate,2e1b47280d94bcf721473e021133f9751ae2039d5ec1b1e1f1becee63b7a34cc,0,0,pattern,,
 731,examples/support/live_relay.rs,872,11,34546,34565,while,!x,candidate,b7992e34b1ddc652b016a84727caaac73c8cace51f626cdde0270a3a6e536147,1,1,complete,0=1 1=0,1:0/1
 732,examples/support/live_relay.rs,873,12,34579,34605,if,x,candidate,962e2bb511599fcfdecea1c612250b81b25134dae318fdf717a83be59480abc1,1,0,one-sided,0=0,
-733,examples/support/live_relay.rs,1293,8,53477,53571,if,x,candidate,56d63506a6fa686d2acd7bf7dcd1fdd7d54aca14e2d38be3b1cbc05c11dc3e5f,1,0,one-sided,0=0,
-734,examples/support/live_relay.rs,1295,26,53533,53570,logic,|xx,candidate,a2b1c85aee034fa850c899088cfdb7435cedb8abb98f22216abdaa832a785cc3,2,0,unobserved,,
+733,examples/support/live_relay.rs,1293,8,53477,53571,if,x,candidate,56d63506a6fa686d2acd7bf7dcd1fdd7d54aca14e2d38be3b1cbc05c11dc3e5f,1,1,complete,0=0 1=1,1:0/1
+734,examples/support/live_relay.rs,1295,26,53533,53570,logic,|xx,candidate,a2b1c85aee034fa850c899088cfdb7435cedb8abb98f22216abdaa832a785cc3,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 735,examples/support/native_packet.rs,21,8,726,741,if,x,candidate,26a470987ad5302f58efd47ca19827dfd7215c6c844249a5776e6b758bf0a5ba,1,1,complete,0=0 1=1,1:0/1
 736,examples/support/native_packet.rs,36,8,1384,1416,pattern,-,candidate,8bb1dd42ffb91ef44d7cc295967b6bf51249edeccf47f7c918ef1bc14109cb00,0,0,pattern,,
 737,examples/support/native_packet.rs,60,22,2198,2252,guard,&!xx,candidate,c23a5f1fcfe0fe28d4cd20335ec012ed86ed67d8cfb827d2517e69f12acb041e,2,2,complete,00=0 01=1 1-=0,1:01/1- 2:00/01
 738,examples/support/native_packet.rs,123,24,4334,4393,if,!x,candidate,e6b14707d46cb7e7b7b5730e7e2245e6f9f2318a8639601a41a258793be70123,1,1,complete,0=1 1=0,1:0/1
-739,examples/support/native_packet.rs,126,31,4517,4546,if,x,candidate,41fd2d00d04bdfa292eb72bb466dd86de0ec542349a7930b8786dca6c5b3c5ad,1,0,one-sided,1=1,
+739,examples/support/native_packet.rs,126,31,4517,4546,if,x,candidate,41fd2d00d04bdfa292eb72bb466dd86de0ec542349a7930b8786dca6c5b3c5ad,1,1,complete,0=0 1=1,1:0/1
 740,examples/support/native_packet.rs,149,23,5241,5249,if,x,candidate,20475dfea3a2deb72bb4bfaa4f1bf1b77ed26925db5a7e8568f54433063ed3e8,1,1,complete,0=0 1=1,1:0/1
 741,examples/support/native_packet.rs,151,18,5354,5391,guard,x,candidate,054c9ecf7cd7002036f90a797d94a866781cafb15c861b7dfe42d234c5ce0807,1,1,complete,0=0 1=1,1:0/1
 742,examples/support/native_packet.rs,160,12,5685,5750,if,&!xx,candidate,91d2cf61e24c529c247d539f2949bca0dfd7c5e59562027769fa824f20f6b40b,2,2,complete,00=0 01=1 1-=0,1:01/1- 2:00/01
@@ -784,19 +784,19 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 782,examples/support/native_routes.rs,376,8,14398,14604,if,|x!x,candidate,b0ed94ba6533db1c13aeca9ccfcf2a1fdbbda7a810ea1f787066c4ed64c7ea01,2,2,complete,00=1 01=0 1-=1,1:01/1- 2:00/01
 783,examples/support/native_routes.rs,388,8,14795,14956,if,x,candidate,eb440bb97b50d9f6d012edac6e098d3c03e3e0cb21fca139d111e14763514df4,1,1,complete,0=0 1=1,1:0/1
 784,examples/support/native_routes.rs,391,31,14920,14948,comparison,x,candidate,567d5f28c0e19e1344f4f9605598272bf2d50299fbdc7f85a63ec48abf16bbfe,1,1,complete,0=0 1=1,1:0/1
-785,examples/support/relay.rs,21,8,677,708,if,!x,candidate,b49ac2da29787462aa3ced6531ce68c3344d390b92bc58763bc750583fbb18e7,1,0,unobserved,,
-786,examples/support/relay.rs,34,24,1325,1395,guard,&xx,candidate,81752d7041dd861d440f63e6d8c55024ba41620bdcf4e67f4ff4fbd4db0d81ad,2,0,unobserved,,
-787,examples/support/relay.rs,53,12,1969,2005,if,x,candidate,65cff1b766d271085b251fb8208d4c9c6b876c33784e05928dd011c565d2be1b,1,0,unobserved,,
-788,examples/support/relay.rs,74,12,2766,2793,if,x,candidate,7ce941e81dd103ec3570e67e2cf89699d3cb2b87f2ffa4854cb5eaa68663c0c4,1,0,unobserved,,
+785,examples/support/relay.rs,21,8,677,708,if,!x,candidate,b49ac2da29787462aa3ced6531ce68c3344d390b92bc58763bc750583fbb18e7,1,1,complete,0=1 1=0,1:0/1
+786,examples/support/relay.rs,34,24,1325,1395,guard,&xx,candidate,81752d7041dd861d440f63e6d8c55024ba41620bdcf4e67f4ff4fbd4db0d81ad,2,0,one-sided,11=1,
+787,examples/support/relay.rs,53,12,1969,2005,if,x,candidate,65cff1b766d271085b251fb8208d4c9c6b876c33784e05928dd011c565d2be1b,1,1,complete,0=0 1=1,1:0/1
+788,examples/support/relay.rs,74,12,2766,2793,if,x,candidate,7ce941e81dd103ec3570e67e2cf89699d3cb2b87f2ffa4854cb5eaa68663c0c4,1,1,complete,0=0 1=1,1:0/1
 789,examples/support/relay.rs,95,8,3534,3607,pattern,-,candidate,3c2993ac5cd16c1ec464d0419ca0f0eb485906024979685f77436161de004b55,0,0,pattern,,
-790,examples/support/relay.rs,126,16,5056,5072,if,x,candidate,6333345d1b6afe937879c7fe85265ebdae878a8973a1c708d762c1bfc3f8d9e7,1,0,unobserved,,
-791,examples/support/relay.rs,131,16,5314,5349,if,x,candidate,685ff0c365d7670bfd86b6d3bbfbc12cd416fe64d801b080feae30dd07eb3652,1,0,unobserved,,
-792,examples/support/relay.rs,167,12,6763,6820,if,||xxx,candidate,75a927bab4b85c4e4060a2452aaa8a559e0c9c8689ff2e7eb9b863b25384889a,3,0,unobserved,,
-793,examples/support/relay.rs,194,12,7743,7815,if,|xx,candidate,c3379b9955005773665364a45740379775829483e505da1e64d5fce1ae690f31,2,0,unobserved,,
-794,examples/support/relay.rs,221,31,8863,8890,comparison,x,candidate,943404693ab5a342416471bda5153053ba572a018755787b0e1e6ba0932494a2,1,0,unobserved,,
-795,examples/support/relay.rs,236,12,9379,9466,if,x,candidate,64f29674c66d246fe66836bb46d01a5aff24d8f4baf0ad47c667484382b704f5,1,0,unobserved,,
-796,examples/support/relay.rs,240,12,9649,9760,if,!x,candidate,c2d0babada08d2709bd08ef3394fc44598983df3ff4eb4725e3cde0d3cd51726,1,0,unobserved,,
-797,examples/support/relay.rs,242,26,9735,9759,comparison,x,candidate,064ae93087c86382ac25611c2daf2dde54815f1d59af80f34b29044998b6cf03,1,0,unobserved,,
+790,examples/support/relay.rs,126,16,5056,5072,if,x,candidate,6333345d1b6afe937879c7fe85265ebdae878a8973a1c708d762c1bfc3f8d9e7,1,1,complete,0=0 1=1,1:0/1
+791,examples/support/relay.rs,131,16,5314,5349,if,x,candidate,685ff0c365d7670bfd86b6d3bbfbc12cd416fe64d801b080feae30dd07eb3652,1,0,one-sided,0=0,
+792,examples/support/relay.rs,167,12,6763,6820,if,||xxx,candidate,75a927bab4b85c4e4060a2452aaa8a559e0c9c8689ff2e7eb9b863b25384889a,3,2,partial,000=0 01-=1 1--=1,1:000/1-- 2:000/01-
+793,examples/support/relay.rs,194,12,7743,7815,if,|xx,candidate,c3379b9955005773665364a45740379775829483e505da1e64d5fce1ae690f31,2,1,partial,00=0 1-=1,1:00/1-
+794,examples/support/relay.rs,221,31,8863,8890,comparison,x,candidate,943404693ab5a342416471bda5153053ba572a018755787b0e1e6ba0932494a2,1,1,complete,0=0 1=1,1:0/1
+795,examples/support/relay.rs,236,12,9379,9466,if,x,candidate,64f29674c66d246fe66836bb46d01a5aff24d8f4baf0ad47c667484382b704f5,1,1,complete,0=0 1=1,1:0/1
+796,examples/support/relay.rs,240,12,9649,9760,if,!x,candidate,c2d0babada08d2709bd08ef3394fc44598983df3ff4eb4725e3cde0d3cd51726,1,1,complete,0=1 1=0,1:0/1
+797,examples/support/relay.rs,242,26,9735,9759,comparison,x,candidate,064ae93087c86382ac25611c2daf2dde54815f1d59af80f34b29044998b6cf03,1,1,complete,0=0 1=1,1:0/1
 798,examples/support/secure_epp.rs,57,13,1804,1945,logic,&&&x!x!x!x,candidate,df619c2726289a9dd10ea84ca246fdb50ddd775bf60382d4ecd4d687ffc0bd36,4,4,complete,0---=0 1000=1 1001=0 101-=0 11--=0,1:0---/1000 2:1000/11-- 3:1000/101- 4:1000/1001
 799,examples/support/secure_epp.rs,73,21,2323,2333,if,x,candidate,7cdf8692c58fe685d5637d228562e911a6a726b6e51919a2c871b0ad17091af3,1,1,complete,0=0 1=1,1:0/1
 800,examples/support/secure_epp.rs,87,21,2808,2869,logic,&xx,candidate,e4947fe0beda03ef5b150cb048dfe36c37ce90d91e0312abe862a91580ee77f7,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
@@ -967,7 +967,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 965,examples/support/spp_contacts.rs,101,20,3119,3260,if,x,candidate,71504f1305d65729de2b78985580888c38d7fcb6e2288f66d08e6bef1df5fcb8,1,1,complete,0=0 1=1,1:0/1
 966,examples/support/spp_contacts.rs,119,8,3647,3685,if,x,candidate,20f4350bb5836c7d9d054e498675eac1378f8838df1cd463a5a165a39fc68440,1,1,complete,0=0 1=1,1:0/1
 967,examples/support/spp_contacts.rs,150,5,4473,4521,logic,&&&&xxxxx,candidate,c8564f5d8ac06cd96a5005bf6bfb402fb43d302a2800a93d699a58b0aa07bfd1,5,5,complete,0----=0 10---=0 110--=0 1110-=0 11110=0 11111=1,1:0----/11111 2:10---/11111 3:110--/11111 4:1110-/11111 5:11110/11111
-968,examples/support/spp_contacts.rs,159,8,4740,4757,if,x,candidate,a998fc2c32aaaa3563ee1e28e108eda4554ce30698a219b4e86af6fc90ef9482,1,0,one-sided,0=0,
+968,examples/support/spp_contacts.rs,159,8,4740,4757,if,x,candidate,a998fc2c32aaaa3563ee1e28e108eda4554ce30698a219b4e86af6fc90ef9482,1,1,complete,0=0 1=1,1:0/1
 969,examples/support/transmission.rs,19,5,648,694,logic,&!x|x&xx,candidate,4805f4991f0337242b132c420f4292301791fb1cd50bad6414d3b4473730ed2b,4,4,complete,000-=0 0010=0 0011=1 01--=1 1---=0,1:0011/1--- 2:000-/01-- 3:000-/0011 4:0010/0011
 970,examples/support/transmission.rs,23,5,787,827,logic,&&&xx!x!x,candidate,94e8718b1f7e00870795bb0f73c9320eb87b8e0091a9f36a11bdac901a0e5ea8,4,4,complete,0---=0 10--=0 1100=1 1101=0 111-=0,1:0---/1100 2:10--/1100 3:1100/111- 4:1100/1101
 971,examples/support/transmission.rs,27,5,920,962,logic,&&&xx!xx,candidate,043bba2d07b24968d8aeb0ded76556c2f841e2936140f9f4b5e87c415c9c1772,4,4,complete,0---=0 10--=0 1100=0 1101=1 111-=0,1:0---/1101 2:10--/1101 3:1101/111- 4:1100/1101
@@ -987,7 +987,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 985,examples/support/transmission.rs,195,16,5805,5870,if,|x!x,candidate,ab8efc6ae9bf13b4cfdd4cb348ee69b00a88cf2813390c38648056dfd2f238e4,2,2,complete,00=1 01=0 1-=1,1:01/1- 2:00/01
 986,examples/support/transmission.rs,198,23,5972,6031,comparison,x,candidate,3a626b3ab12b4f695d51dff259fe69da0f14b014cb26f8e4dd3096e534f5db70,1,1,complete,0=0 1=1,1:0/1
 987,examples/support/transmission.rs,200,12,6055,6247,logic,|x!x,candidate,169ed44a12eb97bea1e9b9f30537a036be695fe67b29c3a7e59c339d9f77e8d7,2,2,complete,00=1 01=0 1-=1,1:01/1- 2:00/01
-988,examples/support/transmission.rs,212,12,6445,6616,if,|x!x,candidate,f85e6c3bbcc83425f63bb7fe53129ea0789b479762a71a1fb07c8a355d35d11f,2,1,partial,00=1 01=0,2:00/01
+988,examples/support/transmission.rs,212,12,6445,6616,if,|x!x,candidate,f85e6c3bbcc83425f63bb7fe53129ea0789b479762a71a1fb07c8a355d35d11f,2,2,complete,00=1 01=0 1-=1,1:01/1- 2:00/01
 989,examples/support/transmission.rs,221,12,6779,6809,if,!x,candidate,a0cf2b803a177975c0161b946da30e5b7302480ab50bbab92d2c6802a5771cd4,1,1,complete,0=1 1=0,1:0/1
 990,examples/support/transmission.rs,234,12,7242,7409,if,!x,candidate,3118b6eabfeee3dfc3e8ebe7680648dacdba320e0c802a3b018d7693a0d4a9c0,1,1,complete,0=1 1=0,1:0/1
 991,examples/support/transmission.rs,235,13,7270,7293,comparison,x,candidate,8097c592a5326f6a5260367c601811c66e9a1380e9cb4a61682dfc134574d9d3,1,1,complete,0=0 1=1,1:0/1
@@ -999,11 +999,11 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 997,examples/support/transmission.rs,306,12,9573,9595,if,x,candidate,18865729b32d47f046fabf599e106167c1d2c7ae8d6a87b47fcc122800e00439,1,1,complete,0=0 1=1,1:0/1
 998,examples/support/transmission.rs,332,21,10578,10700,logic,&xx,candidate,8a73105c2abf74166b66566cd737e51f9fb73f3e0c55fb7e5830123a7b7df634,2,0,one-sided,11=1,
 999,examples/support/transmission.rs,362,19,11641,11773,logic,&&xxx,candidate,ffad9b515c741b1d92bc99c069751fedaaf963966d52016a8217a3d0ccee492f,3,2,partial,0--=0 10-=0 111=1,1:0--/111 2:10-/111
-1000,examples/support/transmission.rs,372,12,12088,12124,if,!x,candidate,730ed8a4c39293bd4d38b2e82f6f13bd9c0c3dcb50acf7241f70463e5494896f,1,0,one-sided,1=0,
+1000,examples/support/transmission.rs,372,12,12088,12124,if,!x,candidate,730ed8a4c39293bd4d38b2e82f6f13bd9c0c3dcb50acf7241f70463e5494896f,1,1,complete,0=1 1=0,1:0/1
 1001,examples/support/transmission.rs,375,12,12184,12268,pattern,-,candidate,b519ca24bbff362ab3f65cd5e282d884ad06471b50adaf51299bb4510caa1b39,0,0,pattern,,
 1002,examples/support/transmission.rs,382,13,12419,12473,logic,|xx,candidate,6b22d7f2afc510c751f9ebf292823b735e0a2ea50bfd34d05c5ea0f9e99f5efb,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 1003,examples/support/transmission.rs,394,12,12708,12750,if,x,candidate,c04998aa701dce84d6fc8cb80c43aff3ef7203f5b8646800182f641e1f1031dc,1,1,complete,0=0 1=1,1:0/1
-1004,examples/support/transmission.rs,396,16,12849,12858,if,x,candidate,f459e6fa950980bbd1bc2b9db30f1f38bb084cf9b0a5a3160fd8eb765a216c6a,1,0,one-sided,1=1,
+1004,examples/support/transmission.rs,396,16,12849,12858,if,x,candidate,f459e6fa950980bbd1bc2b9db30f1f38bb084cf9b0a5a3160fd8eb765a216c6a,1,1,complete,0=0 1=1,1:0/1
 1005,examples/support/transmission.rs,403,12,13048,13057,if,x,candidate,f459e6fa950980bbd1bc2b9db30f1f38bb084cf9b0a5a3160fd8eb765a216c6a,1,1,complete,0=0 1=1,1:0/1
 1006,examples/support/transmission.rs,409,12,13222,13244,if,x,candidate,a84e693d7c7cd4536575bf377be94f14a9fe1b61a397fa344b81ff0ad3c1b27f,1,1,complete,0=0 1=1,1:0/1
 1007,examples/support/transmission.rs,423,36,13620,13671,comparison,x,candidate,7391ce659efe4139d66f17fada296ab2781ba9637ee2028d35f3fee48b4e8bca,1,1,complete,0=0 1=1,1:0/1
@@ -1012,7 +1012,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1010,examples/support/transmission.rs,437,49,14100,14139,logic,|x!x,candidate,a644209f081f51c916e1b70c663ad059e95f6559039eae23c97023618035db05,2,2,complete,00=1 01=0 1-=1,1:01/1- 2:00/01
 1011,examples/support/transmission.rs,438,19,14161,14192,pattern,-,candidate,221fdb2a4e736184c385858c3b7076a1b12ed9b88b7f91ce9ad98181bbf9a8c7,0,0,pattern,,
 1012,examples/support/transmission.rs,444,20,14469,14522,if,|xx,candidate,a3f80bd5a1cbcaefa2cae37b7730d2c941874fe1b8896536837322a00f55741e,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
-1013,examples/support/transmission.rs,456,12,14904,15184,if,||xx&x!x,candidate,762e9a5ca7b527c25262c04c44ccd182231e7c4a573dccb9a2411bb23b6a98d0,4,3,partial,000-=0 0010=1 0011=0 1---=1,1:000-/1--- 3:000-/0010 4:0010/0011
+1013,examples/support/transmission.rs,456,12,14904,15184,if,||xx&x!x,candidate,762e9a5ca7b527c25262c04c44ccd182231e7c4a573dccb9a2411bb23b6a98d0,4,4,complete,000-=0 0010=1 0011=0 01--=1 1---=1,1:000-/1--- 2:000-/01-- 3:000-/0010 4:0010/0011
 1014,examples/support/transmission.rs,466,12,15242,15260,pattern,-,candidate,dce3e5c805bec1a5c2b6561b4e4a5653395917cf7790a077453fdc458a76566c,0,0,pattern,,
 1015,examples/support/transmission.rs,467,13,15275,15450,logic,&!xx,candidate,a0a7ed1a15e39eedacb8183433edea8e9395486dadf21a2b36c1fb961d177a29,2,2,complete,00=0 01=1 1-=0,1:01/1- 2:00/01
 1016,examples/support/transmission.rs,471,13,15480,15641,logic,|xx,candidate,954d04458fc62b44cddf2a592f480c7667a456d7063e16c4da4a6633c7a68738,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
@@ -1040,7 +1040,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1038,examples/support/transmission.rs,672,24,22502,22556,if,&xx,candidate,99cc1fa17a85245f5aace9259894f3a5f9ed906a819726fd2497010bf3050a4c,2,1,partial,0-=0 11=1,1:0-/11
 1039,examples/support/transmission.rs,677,27,22667,22792,if,x,candidate,5ce1bea62e60e4357fef6442daa47826ffe244cd1607cd443fb4b2de9d0cb219,1,1,complete,0=0 1=1,1:0/1
 1040,examples/support/transmission.rs,681,9,22776,22785,comparison,x,candidate,5ed0f53376edc539c345324bb57b37d50576c5aca978b8a99035718fe9925273,1,1,complete,0=0 1=1,1:0/1
-1041,examples/support/video_sink.rs,50,27,1595,1639,guard,x,candidate,dcbf92bdf9fdce741e8e03ef4f0d8d7a46a44488ae8f2e6e891729cd7d217266,1,0,one-sided,1=1,
+1041,examples/support/video_sink.rs,50,27,1595,1639,guard,x,candidate,dcbf92bdf9fdce741e8e03ef4f0d8d7a46a44488ae8f2e6e891729cd7d217266,1,1,complete,0=0 1=1,1:0/1
 1042,examples/support/video_sink.rs,96,12,3482,3537,if,x,candidate,d1c37471ed662c0aae77066bd9025bf9662f9bca9b485bce8adc3a87ed88879b,1,1,complete,0=0 1=1,1:0/1
 1043,examples/support/video_sink.rs,101,12,3706,3714,if,x,candidate,eebbf6457e46a7f63acdf9b97390f790ba443d60cfa44b607da7e5c40aa1cc1d,1,1,complete,0=0 1=1,1:0/1
 1044,examples/support/video_sink.rs,116,12,4039,4160,if,x,candidate,ddbed22aa955bc0896b380e7774bbffaf87e994605ba5d162a539a1b29f0dca9,1,1,complete,0=0 1=1,1:0/1
@@ -1062,7 +1062,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1060,examples/support/video_sink.rs,186,36,6755,6768,comparison,x,candidate,5469a96ce0b04c32caf49ffd3246d7bf4ee41a6deddef77201441993a9845883,1,1,complete,0=0 1=1,1:0/1
 1061,examples/support/video_sink.rs,199,12,7247,7272,if,x,candidate,b53739588df7f604a75352d59b7081864ce3e755ac4da48a4838b867f4b55aa1,1,1,complete,0=0 1=1,1:0/1
 1062,examples/support/video_sink.rs,200,16,7290,7323,if,x,candidate,a3d8689a2cd3b30e1095bacdc2c59e6138001acb06bb0cd1ec5e8fa0b3253e3d,1,1,complete,0=0 1=1,1:0/1
-1063,examples/support/video_sink.rs,226,8,8133,8173,logic,&xx,candidate,681073184262e57c9b5f6d253ba54807dcb978944db0edfa08607b02e30218f8,2,1,partial,10=0 11=1,2:10/11
+1063,examples/support/video_sink.rs,226,8,8133,8173,logic,&xx,candidate,681073184262e57c9b5f6d253ba54807dcb978944db0edfa08607b02e30218f8,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 1064,examples/support/video_sink.rs,242,16,8831,9047,if,x,candidate,7c019d178c3965e40eae19e14ff36a838f7b925cc02a58f2279b1fa0bb7f65ca,1,0,unobserved,,
 1065,examples/support/video_sink.rs,258,8,9316,9346,comparison,x,candidate,a84f3665e3e17ecc0879a5f35dcc02f2042fb7b0e73c4f3734cef15935b9102a,1,0,unobserved,,
 1066,examples/support/video_sink.rs,271,5,9723,9799,logic,&&&&xxxxx,candidate,fc72746ffcc4020fc31de9162ad71f1c9b2ede35d15dc47538c60df3a5acf080,5,5,complete,0----=0 10---=0 110--=0 1110-=0 11110=0 11111=1,1:0----/11111 2:10---/11111 3:110--/11111 4:1110-/11111 5:11110/11111
@@ -1223,14 +1223,14 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1221,src/bpsec.rs,428,8,15274,15289,if,x,candidate,31af29736f656477ba65afb05b2902c8ea71f319d05948bd52069f897ce0b6aa,1,1,complete,0=0 1=1,1:0/1
 1222,src/bpsec.rs,439,8,15663,15679,if,!x,candidate,54b0ddf8be01c5e8da0231998cceb10f95f860652079230f49a94b57ad596421,1,1,complete,0=1 1=0,1:0/1
 1223,src/bpsec.rs,459,8,16367,16412,if,&x!x,candidate,1bd9027a99c33e80364096ab09fd6fe2586c23e1c85bcde1209fc786ec484f28,2,2,complete,0-=0 10=1 11=0,1:0-/10 2:10/11
-1224,src/bpsec.rs,464,8,16576,16588,if,x,candidate,f5544ec698c984fcfbb9d9cdfe67b00f791656821c98db8ef1576c93c11e7d32,1,0,one-sided,0=0,
+1224,src/bpsec.rs,464,8,16576,16588,if,x,candidate,f5544ec698c984fcfbb9d9cdfe67b00f791656821c98db8ef1576c93c11e7d32,1,1,complete,0=0 1=1,1:0/1
 1225,src/bpsec.rs,483,8,17261,17278,if,x,candidate,36117e547f2b04587075a4df69d38496c3c7b5c7ff53ceee079f7c3242f0d280,1,1,complete,0=0 1=1,1:0/1
 1226,src/bpsec.rs,486,8,17319,17384,if,&!xx,candidate,8ba71d8d28f4efe32a75bb50b783451623744d155819d32304f72a290822ecbd,2,2,complete,00=0 01=1 1-=0,1:01/1- 2:00/01
 1227,src/bpsec.rs,492,8,17549,17575,if,x,candidate,fdef13ec1c68d908963548d6bca7bc58b375ceb73276d4bd0f701416d5f3f416,1,1,complete,0=0 1=1,1:0/1
 1228,src/bpsec.rs,497,8,17706,17726,comparison,x,candidate,65f34006f2256bcf43670bc8f537ed6be974a29de6b7389a9a01d170e21cf98e,1,1,complete,0=0 1=1,1:0/1
 1229,src/bpsec.rs,522,8,18763,18799,if,x,candidate,15cdac67f7dd7854c372aa225852b7f026d7561b6e7fb669cd63297343fe4084,1,1,complete,0=0 1=1,1:0/1
 1230,src/bpsec.rs,529,12,18995,19004,if,x,candidate,8332148fe66575fe5a3342639141e72ac65b462d645747a858699d1b41e0d66c,1,1,complete,0=0 1=1,1:0/1
-1231,src/bpsec.rs,534,44,19183,19199,comparison,x,candidate,aff80ec1d48356c00d1e0816daaf36c00160f8887852a88960b779937f269050,1,0,one-sided,1=1,
+1231,src/bpsec.rs,534,44,19183,19199,comparison,x,candidate,aff80ec1d48356c00d1e0816daaf36c00160f8887852a88960b779937f269050,1,1,complete,0=0 1=1,1:0/1
 1232,src/bpsec.rs,537,12,19304,19340,if,|!xx,candidate,0132c98ffe710a3a452e5157b439538800a9c094315280d99edc1abd4feca7fd,2,1,partial,0-=1 10=0,1:0-/10
 1233,src/bpsec.rs,587,8,21480,21593,if,||xxx,candidate,3a1d41afba45e82e04f1c6032257ae694eed7df6e4e633ff114c11f0b8cf83b0,3,3,complete,000=0 001=1 01-=1 1--=1,1:000/1-- 2:000/01- 3:000/001
 1234,src/bpsec.rs,593,8,21694,21716,if,x,candidate,ce356cd023a72edc789a18f8819635b14c600a978cb1d2033ca4cf98ac4a2440,1,1,complete,0=0 1=1,1:0/1
@@ -1284,8 +1284,8 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1282,src/bpsec.rs,1111,29,40787,40803,comparison,x,candidate,247f4dc55e5d540eb13fcda34cebe062ee41635e7d3c2167b19389586ccf0911,1,1,complete,0=0 1=1,1:0/1
 1283,src/bpsec.rs,1129,28,41682,41702,if,x,candidate,625c7fcf7c8350ba943db31a628d624cc25dce658ffdbd1d623e4c4823065a94,1,0,one-sided,0=0,
 1284,src/bpsec.rs,1134,24,41894,41908,if,x,candidate,ebe3563c06a40476a3bb22c6af2dc2bea0d02a38c640fea1f1a48c3bf495256e,1,1,complete,0=0 1=1,1:0/1
-1285,src/bpsec.rs,1161,32,42872,42914,guard,&xx,candidate,8ad4415335c02e1d52fa01ba2cb96cff97c2c6bd21fbbc0f1739b17bf8373649,2,1,partial,0-=0 11=1,1:0-/11
-1286,src/bpsec.rs,1166,32,43115,43157,guard,&xx,candidate,0ff7496778b71a75e77f5ddf551a25cd5fbe2d1d7127cd5927f64aa8e3bc3c10,2,1,partial,0-=0 11=1,1:0-/11
+1285,src/bpsec.rs,1161,32,42872,42914,guard,&xx,candidate,8ad4415335c02e1d52fa01ba2cb96cff97c2c6bd21fbbc0f1739b17bf8373649,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
+1286,src/bpsec.rs,1166,32,43115,43157,guard,&xx,candidate,0ff7496778b71a75e77f5ddf551a25cd5fbe2d1d7127cd5927f64aa8e3bc3c10,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 1287,src/bpsec.rs,1170,59,43331,43336,guard,x,candidate,a116c9ed46d6207734a43317d30fd88f52ac8634c37d904bbf4e41d865f90475,1,1,complete,0=0 1=1,1:0/1
 1288,src/bpsec.rs,1175,32,43607,43617,if,x,candidate,3d6fb1e922675b3f5672eaf047c987f34462c5c6d799ada13ec17d54635494c6,1,1,complete,0=0 1=1,1:0/1
 1289,src/bpsec.rs,1176,36,43655,43672,if,x,candidate,7a13b76de4acee30741a54d30b1e54269c574199ae4f92808148484c7349dfe1,1,0,one-sided,0=0,
@@ -1365,8 +1365,8 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1363,src/combined.rs,288,8,9441,9471,if,x,candidate,30829484cbd26bbdfb884c4806bf231f6091fddc58585ae90eafb9830cfbf818,1,0,unobserved,,
 1364,src/combined.rs,301,8,9891,9920,if,!x,candidate,4c7fa33ce308e42cc3d9ef00a87baa036e812e38f2fa11a0a8c5c3a17de79296,1,1,complete,0=1 1=0,1:0/1
 1365,src/combined.rs,310,8,10152,10167,if,!x,candidate,ac5980d4c4e169f5d4f58943782d538b72dfe7d0915cb84a8bc2e06c4f5ddf73,1,1,complete,0=1 1=0,1:0/1
-1366,src/combined.rs,334,8,10913,10990,if,|!xx,candidate,13721b0bff2a153b0cc2e51a73e0c07b0e028d701bcf4cbef47aadd47dfd5f3a,2,1,partial,10=0 11=1,2:10/11
-1367,src/combined.rs,351,8,11589,11609,if,x,candidate,63d5381f5f58fb1c20cb6f2683c9eec6dc724986c6456bae5b302c73f2f13ccd,1,0,one-sided,0=0,
+1366,src/combined.rs,334,8,10913,10990,if,|!xx,candidate,13721b0bff2a153b0cc2e51a73e0c07b0e028d701bcf4cbef47aadd47dfd5f3a,2,2,complete,0-=1 10=0 11=1,1:0-/10 2:10/11
+1367,src/combined.rs,351,8,11589,11609,if,x,candidate,63d5381f5f58fb1c20cb6f2683c9eec6dc724986c6456bae5b302c73f2f13ccd,1,1,complete,0=0 1=1,1:0/1
 1368,src/combined.rs,372,8,12332,12501,if,x,candidate,865e7a00b22e4f4131dd1cf98073b999b06f535ca128f47d1c3eba84ead22c40,1,1,complete,0=0 1=1,1:0/1
 1369,src/combined.rs,373,9,12367,12494,logic,|xx,candidate,3abf1a1cf4a7b6a20490d57afc99e990f1195b960c6c43a9e0fb0d00ef1041a5,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 1370,src/combined.rs,394,8,13188,13202,if,x,candidate,45f63781dce58d605d2017083db04889cf664349eb0c45f98eb821de4aaf0151,1,1,complete,0=0 1=1,1:0/1
@@ -1455,15 +1455,15 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1453,src/epp.rs,215,12,7208,7230,pattern,-,candidate,24c7c581cb8c296b962d537485e58abf6a4933d61fb2f19573f8ace2b64cf51b,0,0,pattern,,
 1454,src/epp.rs,221,12,7532,7595,if,x,candidate,4a2648cb8e5bdfe663277e3502a906a3d540db3a6a46fd22b5013b143bef8d26,1,0,one-sided,0=0,
 1455,src/epp.rs,223,23,7668,7706,if,x,candidate,2657665d2b4186375781b4198b242ba499b34ccc05e8fabd0df49e1456ce152d,1,0,unobserved,,
-1456,src/epp.rs,229,12,7815,7928,if,x,candidate,1bd2ee49039e60c9f519e625f985524035f240d6cee0a448bff281e05014e4fd,1,0,one-sided,0=0,
-1457,src/epp.rs,231,23,7861,7927,comparison,x,candidate,0e9be5092f3a1ef851579af4138522613b34d1d7df47a73d501e099bef330763,1,0,one-sided,0=0,
+1456,src/epp.rs,229,12,7815,7928,if,x,candidate,1bd2ee49039e60c9f519e625f985524035f240d6cee0a448bff281e05014e4fd,1,1,complete,0=0 1=1,1:0/1
+1457,src/epp.rs,231,23,7861,7927,comparison,x,candidate,0e9be5092f3a1ef851579af4138522613b34d1d7df47a73d501e099bef330763,1,1,complete,0=0 1=1,1:0/1
 1458,src/epp.rs,235,32,8047,8077,comparison,x,candidate,4660fdbd84095169027889f51a9a1efc5002c22e231f9b35d96006a206235bc4,1,1,complete,0=0 1=1,1:0/1
 1459,src/epp.rs,253,12,8717,8744,if,!x,candidate,f1a6e1a21354db3e679b72f7c939eef0dab9808e7c7409a5c4a5c7e9d68dd9c2,1,1,complete,0=1 1=0,1:0/1
 1460,src/epp.rs,259,16,8949,8965,if,!x,candidate,7b354284257e7d1767e558c5fa6dcc5795da77646a91baae9308cbd55159a31b,1,1,complete,0=1 1=0,1:0/1
 1461,src/epp.rs,275,27,9438,9454,guard,!x,candidate,7b354284257e7d1767e558c5fa6dcc5795da77646a91baae9308cbd55159a31b,1,1,complete,0=1 1=0,1:0/1
 1462,src/epp.rs,286,23,9804,9841,guard,x,candidate,694ed0dbf2c42bfdaca7088537bd4e70e7aa19dc523d67bd608743ffbb254477,1,0,one-sided,1=1,
 1463,src/epp.rs,290,12,9945,9972,pattern,-,candidate,acde856d8708513c4c2562e0e00d1c3e18abf1658342a694c7fa0e49fa4ab2fa,0,0,pattern,,
-1464,src/epp.rs,293,34,10080,10101,comparison,x,candidate,b04ee1392b1e4013dd20878db0e235077dcd507d180ae7e77738228206edde7c,1,0,one-sided,1=1,
+1464,src/epp.rs,293,34,10080,10101,comparison,x,candidate,b04ee1392b1e4013dd20878db0e235077dcd507d180ae7e77738228206edde7c,1,1,complete,0=0 1=1,1:0/1
 1465,src/epp.rs,298,12,10294,10317,if,x,candidate,b4ac23f67a635129041b8df66a520ebe3f49aa8b38f3ae934fcec7b6d008d991,1,1,complete,0=0 1=1,1:0/1
 1466,src/flight_ingress.rs,19,8,765,829,if,|xx,candidate,abca5160c82b84766693083dbe1c4c69f735140c21d15911fb4257351eabfba9,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 1467,src/flight_ingress.rs,40,8,1507,1534,if,x,candidate,0298d3d85e1ae429565619cc40fe0d843a5d54c1331cf18fced4e2eeb0cd3a7e,1,1,complete,0=0 1=1,1:0/1
@@ -1476,7 +1476,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1474,src/host_custody.rs,253,12,10135,10154,if,!x,candidate,b7992e34b1ddc652b016a84727caaac73c8cace51f626cdde0270a3a6e536147,1,1,complete,0=1 1=0,1:0/1
 1475,src/host_custody.rs,269,12,10833,10852,if,!x,candidate,b7992e34b1ddc652b016a84727caaac73c8cace51f626cdde0270a3a6e536147,1,1,complete,0=1 1=0,1:0/1
 1476,src/host_custody.rs,359,12,14651,14677,if,!x,candidate,56db7d62299cf1047a916c038ce0e0b0a607d5a499bc8b95c2d8d0de2a3bdd37,1,1,complete,0=1 1=0,1:0/1
-1477,src/host_custody.rs,369,26,15122,15128,comparison,x,candidate,c10ca846236aa936949f0a2ac88b73bf624cb8cfd23d59aa1deb8f54c31ee8ac,1,0,one-sided,1=1,
+1477,src/host_custody.rs,369,26,15122,15128,comparison,x,candidate,c10ca846236aa936949f0a2ac88b73bf624cb8cfd23d59aa1deb8f54c31ee8ac,1,1,complete,0=0 1=1,1:0/1
 1478,src/host_custody.rs,426,16,17523,17557,pattern,-,candidate,a9b7fc1dd68a7289d803c2f7b72c39d6882c17e1b736331803862b77c3fd7928,0,0,pattern,,
 1479,src/host_custody.rs,453,12,18670,18683,if,x,candidate,319498e1a0ad2ce03dfba318fd3ff970f84657cceb2214ecb570a95efe258d81,1,1,complete,0=0 1=1,1:0/1
 1480,src/host_custody.rs,460,16,18937,18957,if,x,candidate,023062cc3ba71c9478f202c018d262b29b04a49c15ef21d5f3ea3346f9fdbbc6,1,1,complete,0=0 1=1,1:0/1
@@ -1503,7 +1503,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1501,src/host_custody.rs,882,23,36019,36039,comparison,x,candidate,21b9e4d472edde97dbc0edd3329e60f7484ef263ea1ac9a6d055ac42a9fdc8c3,1,1,complete,0=0 1=1,1:0/1
 1502,src/host_custody.rs,883,12,36052,36059,if,x,candidate,73060ad79f2c28d9235e910e8040ca93e7e6a611a3df4f0aa3d0cf3616b37ba5,1,1,complete,0=0 1=1,1:0/1
 1503,src/host_custody.rs,888,12,36276,36283,if,x,candidate,73060ad79f2c28d9235e910e8040ca93e7e6a611a3df4f0aa3d0cf3616b37ba5,1,1,complete,0=0 1=1,1:0/1
-1504,src/host_custody.rs,894,16,36465,36542,if,&xx,candidate,db092be2011230cf2d9827f17de7cf11155af958ef3b9eae45b1374cacf6bc3e,2,1,partial,10=0 11=1,2:10/11
+1504,src/host_custody.rs,894,16,36465,36542,if,&xx,candidate,db092be2011230cf2d9827f17de7cf11155af958ef3b9eae45b1374cacf6bc3e,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 1505,src/host_custody.rs,917,34,37361,37367,if,x,candidate,8d906d61f92c9696387e566ecee255b733c79536074173a8eab915bad2d1fa28,1,1,complete,0=0 1=1,1:0/1
 1506,src/host_custody.rs,936,28,38252,38258,if,x,candidate,8d906d61f92c9696387e566ecee255b733c79536074173a8eab915bad2d1fa28,1,1,complete,0=0 1=1,1:0/1
 1507,src/host_custody.rs,944,12,38560,38598,pattern,-,candidate,288c5f79a9c1f4eebd1f87ad3a35a1af7c9edf17b27f198b78b49ba6061f9a50,0,0,pattern,,
@@ -1587,7 +1587,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1585,src/host_custody.rs,2156,17,89010,89052,comparison,x,candidate,07e85ef16a8b45968b924e43a644ec287186109eb025179b9e1d65c35a112aef,1,1,complete,0=0 1=1,1:0/1
 1586,src/host_custody.rs,2167,26,89347,89378,logic,|xx,candidate,0e4b5c9951466ba2b39d7196864001b5556357040b75c4b94ad1380f59c6078f,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 1587,src/host_custody.rs,2176,16,89765,89799,pattern,-,candidate,006dd3797d0a77b35482ac99b34469e9a757bc92b49fd6b9987cbb2a46f7a0bd,0,0,pattern,,
-1588,src/host_custody.rs,2246,16,92544,92680,if,||xxx,candidate,05cb25293f183c1891b38920ead62626e1685736e1be6464d9071e556317388c,3,1,partial,000=0 01-=1,2:000/01-
+1588,src/host_custody.rs,2246,16,92544,92680,if,||xxx,candidate,05cb25293f183c1891b38920ead62626e1685736e1be6464d9071e556317388c,3,3,complete,000=0 001=1 01-=1 1--=1,1:000/1-- 2:000/01- 3:000/001
 1589,src/host_custody.rs,2257,27,92958,92995,guard,x,candidate,694ed0dbf2c42bfdaca7088537bd4e70e7aa19dc523d67bd608743ffbb254477,1,0,one-sided,1=1,
 1590,src/host_custody.rs,2304,12,94554,94574,pattern,-,candidate,9695969477f639c8add032b369f0fd65cf9c0df9bcf0a7e7d993b26733bec54e,0,0,pattern,,
 1591,src/host_custody.rs,2314,16,94959,95167,pattern,-,candidate,96ef1e014616fe3e1d43a2fb8884802a12a59c0b160c88894a164509cdb18f39,0,0,pattern,,
@@ -1888,7 +1888,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1886,src/relay_store.rs,324,12,12886,12903,if,x,candidate,7890f0be297c46818619e46e82414d782ed0ee86a29b754643cbfc8b257a2fc4,1,1,complete,0=0 1=1,1:0/1
 1887,src/relay_store.rs,326,19,12993,13044,if,!x,candidate,ace48f1a8fa734a70785f711524822f1fe2f3a88c036f376045a5f1863ad0d65,1,1,complete,0=1 1=0,1:0/1
 1888,src/relay_store.rs,329,12,13142,13168,if,x,candidate,787311d5ea9c5e04dedb23ce0f36860f49cc9ccfaf58adf6d00ce1926161177e,1,1,complete,0=0 1=1,1:0/1
-1889,src/relay_store.rs,343,27,13652,13691,guard,x,candidate,cfc5c3f8dcefa9ab4172ae2fcd79e43b02c28612055fd1d398cdc437b7a22031,1,0,one-sided,1=1,
+1889,src/relay_store.rs,343,27,13652,13691,guard,x,candidate,cfc5c3f8dcefa9ab4172ae2fcd79e43b02c28612055fd1d398cdc437b7a22031,1,1,complete,0=0 1=1,1:0/1
 1890,src/relay_store.rs,346,12,13779,13852,if,&xx,candidate,4e538881bc93e1cbcd8892fce1a8274968eb3d14e682c35e0e9da52f2b0720d4,2,2,complete,0-=0 10=0 11=1,1:0-/11 2:10/11
 1891,src/relay_store.rs,350,12,13959,13977,if,x,candidate,81214ab2222747f2ce7a0c45f689760ff3c02a610ed84d3205dba7f05dd019ff,1,1,complete,0=0 1=1,1:0/1
 1892,src/relay_store.rs,353,13,14074,14094,comparison,x,candidate,13f15a79479e8e91b2aca6b49f9e0f5c5753aac6af7fd7bacd059510e025210c,1,1,complete,0=0 1=1,1:0/1
@@ -1925,14 +1925,14 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1923,src/report_archive.rs,147,74,5524,5543,comparison,x,candidate,01b133569cd9288ecc0e77d96d2de844f3795f0593156a1d37113ec00dda2b58,1,1,complete,0=0 1=1,1:0/1
 1924,src/report_archive.rs,155,8,5982,6007,if,x,candidate,9547415fe4e6cd3d34e22c61ba56fc991d35d14ccbb3cc80ea556002c387c469,1,1,complete,0=0 1=1,1:0/1
 1925,src/report_archive.rs,159,19,6111,6175,pattern,-,candidate,7e3cfa96db1462c29d46a0fb4aae4c68d5beba6fa1457b76149dfe3e9f672fc9,0,0,pattern,,
-1926,src/report_archive.rs,160,12,6189,6209,if,x,candidate,1f1213ee633917b43a58615523ccf296da852506c6639f68979660f52ec313a4,1,0,one-sided,0=0,
-1927,src/report_archive.rs,164,12,6398,6417,if,x,candidate,776e86c9e7d54b1de5b85ce842a1a53de950415a8061efc59c31917251ecd003,1,0,one-sided,0=0,
+1926,src/report_archive.rs,160,12,6189,6209,if,x,candidate,1f1213ee633917b43a58615523ccf296da852506c6639f68979660f52ec313a4,1,1,complete,0=0 1=1,1:0/1
+1927,src/report_archive.rs,164,12,6398,6417,if,x,candidate,776e86c9e7d54b1de5b85ce842a1a53de950415a8061efc59c31917251ecd003,1,1,complete,0=0 1=1,1:0/1
 1928,src/report_archive.rs,184,8,7156,7186,if,x,candidate,b455942259959de60c12e6f7e939cc9eef4ff4fcda0658f6c1d21a0c3de649c8,1,1,complete,0=0 1=1,1:0/1
 1929,src/report_archive.rs,188,8,7302,7353,if,x,candidate,2723764de80875361b6e45b2f01a6869df71c743e5beb8872357c0a224234faa,1,1,complete,0=0 1=1,1:0/1
 1930,src/report_archive.rs,222,12,8590,8622,if,x,candidate,a4609f1f7d84dfb3e710e4f5dfa8680bf8566b093ca437d93695f839a9406686,1,1,complete,0=0 1=1,1:0/1
 1931,src/report_archive.rs,227,16,8822,8849,pattern,-,candidate,055fa97cb88bfe0a475925f481112b4e7734fa70f4397794a240f71da21df54e,0,0,pattern,,
 1932,src/report_archive.rs,266,24,10263,10327,pattern,-,candidate,ff4125cc39bbf67eaf8f759a903dce775903932aed1ff4c508af1e014c9a85fd,0,0,pattern,,
-1933,src/report_archive.rs,305,8,11422,11439,if,!x,candidate,532270b006e1aecfb90e5b18f32d818a7c0aa85919c3ab666acae3a8bfb1dd5e,1,0,one-sided,1=0,
+1933,src/report_archive.rs,305,8,11422,11439,if,!x,candidate,532270b006e1aecfb90e5b18f32d818a7c0aa85919c3ab666acae3a8bfb1dd5e,1,1,complete,0=1 1=0,1:0/1
 1934,src/report_body.rs,9,8,351,361,if,x,candidate,d7d8f40a9fde72365bd488b4e3910b667a3eadb8ff18daef0bfb0508739ba324,1,1,complete,0=0 1=1,1:0/1
 1935,src/report_body.rs,17,17,610,638,guard,|xx,candidate,87034f5c581508fb6edbe69398d65c44b5e151f2510eee5cfdd55056ce629aee,2,2,complete,00=0 01=1 1-=1,1:00/1- 2:00/01
 1936,src/report_body.rs,22,20,824,876,if,&x!x,candidate,8cff369a358c5f9677529bf0be13162f95471c76e26794e09bb202a6ee8044c7,2,2,complete,0-=0 10=1 11=0,1:0-/10 2:10/11

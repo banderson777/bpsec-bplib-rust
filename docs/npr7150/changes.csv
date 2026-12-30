@@ -1,4 +1,6 @@
 commit,author_date,subject
+bae54bf636ed08f1264c72f972f2aa98c5ac8169,2026-12-30T11:44:09-05:00,"Exercise durable dispatch, TCPCL recovery, BP validation and bounded flight workers"
+9302e03ab5527f6afe5289a22761a39cbf21c048,2026-12-30T11:31:08-05:00,Trace 375 remaining Rust conditions and verify AlmaLinux mission driver evidence
 e5a49431222efbccf65e5e97f3744c4408423940,2026-12-30T11:19:03-05:00,Prove the empty lunar dispatch turn and reject misaddressed frames and duplicate PAUSE routes
 29c11d35c7a6eee5b031918e5d87fc96cae77fc4,2026-12-30T11:09:38-05:00,"Exercise flight custody fallback, authenticated source recovery, bounded video and dispatch decisions"
 8c3163e6fd42dbcdb74e5b8fcee213fa649f5a8e,2026-12-30T09:30:34-05:00,Publish AlmaLinux MC/DC evidence for 664 flight-path gaps and paired custody replays

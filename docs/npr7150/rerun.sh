@@ -11,10 +11,10 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar e5a49431222efbccf65e5e97f3744c4408423940 >"$out/source.tar"
+    git -C "../.." archive --format=tar bae54bf636ed08f1264c72f972f2aa98c5ac8169 >"$out/source.tar"
 fi
 cd "$out"
-echo '325818dbc16492187daba97a5aa3dede23f87ba8e08c32b761fda45c0ce10993  source.tar' | sha256sum -c -
+echo '6d1792be24ca2b7696e37d181d01b8337e2f93239bfc027f8370f2e9b45ed029  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
@@ -58,6 +58,7 @@ python3 "$here/isolate.py" "$out"
 python3 "$here/boundary.py" "$out"
 diff -u "$here/boundary.csv" "$out/boundary/boundary.csv"
 python3 "$here/variant.py" "$out"
+python3 "$here/plain_dispatch.py" "$out"
 diff -u "$here/reduced.csv" "$out/reduced/reduced.csv"
 if ! diff -u "$here/isolated.csv" "$out/isolated/isolated.csv" >"$out/isolated.diff"; then
     echo "Review per-procedure path changes in $out/isolated.diff" >&2

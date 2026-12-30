@@ -21,6 +21,24 @@ class EvidenceTests(unittest.TestCase):
         with redirect_stdout(StringIO()):
             verify.verify(SimpleNamespace(appendix_c=None, software_class='A', output=None))
 
+    def test_missing_dispatch_replay(self):
+        checks = verify.rows('isolated.csv')
+        verify.check_dispatch_replays(checks)
+        for name in ['T538', 'T552', 'T555', 'T561', 'T564']:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                verify.check_dispatch_replays([r for r in checks if r['trace'] != name])
+
+    def test_separate_builds_cannot_complete_one_another(self):
+        import feature_witnesses
+        rows = [{'file': 'x', 'site': '1', 'operand': '1', 'current_pair': ''}]
+        feature = dict(file='x', id='1', conditions='1', demonstrated='0', witnesses='', paths='0=0')
+        other = dict(feature, paths='1=1')
+        result = feature_witnesses.supplement(rows, [feature], [other])
+        self.assertEqual(len(result.splitlines()), 1)
+        feature.update(demonstrated='1', witnesses='1:0/1', paths='0=0 1=1')
+        result = feature_witnesses.supplement(rows, [feature], [other])
+        self.assertEqual(result.splitlines()[1], 'x,1,1,,0/1,')
+
     def test_external_driver_evidence(self):
         import json
         import mission_drivers

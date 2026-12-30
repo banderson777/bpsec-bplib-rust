@@ -51,7 +51,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 350,examples/full_endpoint.rs,652,10,23336,23353,comparison,x,candidate,9a2244bfa722b9158b320b64cf6d30b80ecebd00a19897900e7293bfdb75b767,1,0,one-sided,1=1,
 351,examples/full_endpoint.rs,670,32,24128,24155,if,x,candidate,a03a29911181f84ac78c6a30299d2dd75bc87b053b26eec296969053d3d523d8,1,0,one-sided,0=0,
 352,examples/full_endpoint.rs,704,12,25119,25125,if,x,candidate,44ff7b02c80d38b26dd6aa31d9470aed81b32e10331a3c994fb1a9945fd847ba,1,1,complete,0=0 1=1,1:0/1
-353,examples/full_endpoint.rs,706,19,25191,25207,while,x,candidate,30a81e80b16aeb5fd9a50ba8870027160d96f7741039a762d869558668aef7e4,1,1,complete,0=0 1=1,1:0/1
+353,examples/full_endpoint.rs,706,19,25191,25207,while,x,candidate,30a81e80b16aeb5fd9a50ba8870027160d96f7741039a762d869558668aef7e4,1,0,one-sided,1=1,
 354,examples/full_endpoint.rs,709,31,25342,25384,guard,x,candidate,4e5326042455aa14bd77e9891b40d0fdd650dee160de3ceca406f21b8546f451,1,0,one-sided,1=1,
 355,examples/full_endpoint.rs,716,20,25678,25694,if,x,candidate,e63d31ecc99aabae0eb796b98385e81570d8daff280cadeab3d51a3d57f6c105,1,0,one-sided,0=0,
 356,examples/full_endpoint.rs,724,28,25917,25924,if,x,candidate,8425f902b3b0be3e8e9e528485bd05cd114f96d3d7d715e49be5fa3f440e6fc2,1,1,complete,0=0 1=1,1:0/1

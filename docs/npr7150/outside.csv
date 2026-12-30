@@ -11,27 +11,13 @@ bpsec-kem/src/lib.rs,71,9,4,2,open,,one-sided,,,,,&xx,11=1,"EVP_PKEY_decapsulate
 bpsec-kem/src/lib.rs,74,8,5,1,open,,one-sided,,,,,|!xx,10=0,!ok || m != 32
 bpsec-kem/src/lib.rs,74,8,5,2,open,,one-sided,,,,,|!xx,10=0,!ok || m != 32
 crypto/src/bpk1.rs,41,12,6,1,open,,one-sided,,,,,x,0=0,k.derive(Some(out))? != out.len()
-crypto/src/bpk1.rs,56,8,7,1,gained,0-/11,complete,T519,,,,|!x!x,0-=1 10=1 11=0,!sign.is_a(KeyType::ML_DSA_65) || !kem.is_a(KeyType::ML_KEM_768)
-crypto/src/bpk1.rs,56,8,7,2,gained,10/11,complete,T519,,,,|!x!x,0-=1 10=1 11=0,!sign.is_a(KeyType::ML_DSA_65) || !kem.is_a(KeyType::ML_KEM_768)
 crypto/src/bpk1.rs,67,8,8,1,open,,one-sided,,,,,x,0=0,sig.len() != SIGNATURE
-crypto/src/bpk1.rs,79,8,9,1,gained,0----/11001,complete,T519,,,,||||!x!xxx!x,0----=1 10---=1 11000=1 11001=0 1101-=1 111--=1,"!sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || packet.len() != SIZE\n        || packet[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !Verifier::new_without_digest(&sign)?\n            .verify_oneshot(&packet[SIGNED..], &packet[..SIGNED])?"
-crypto/src/bpk1.rs,79,8,9,2,gained,10---/11001,complete,T519,,,,||||!x!xxx!x,0----=1 10---=1 11000=1 11001=0 1101-=1 111--=1,"!sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || packet.len() != SIZE\n        || packet[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !Verifier::new_without_digest(&sign)?\n            .verify_oneshot(&packet[SIGNED..], &packet[..SIGNED])?"
-crypto/src/bpk1.rs,79,8,9,3,gained,11001/111--,complete,T519,,,,||||!x!xxx!x,0----=1 10---=1 11000=1 11001=0 1101-=1 111--=1,"!sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || packet.len() != SIZE\n        || packet[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !Verifier::new_without_digest(&sign)?\n            .verify_oneshot(&packet[SIGNED..], &packet[..SIGNED])?"
-crypto/src/bpk1.rs,79,8,9,5,gained,11000/11001,complete,T519,,,,||||!x!xxx!x,0----=1 10---=1 11000=1 11001=0 1101-=1 111--=1,"!sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || packet.len() != SIZE\n        || packet[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !Verifier::new_without_digest(&sign)?\n            .verify_oneshot(&packet[SIGNED..], &packet[..SIGNED])?"
 crypto/src/bpk1.rs,118,8,10,1,open,,one-sided,,,,,x,0=0,signature.len() != SIGNATURE
 crypto/src/bpk1.rs,129,8,11,1,open,,partial,,,,,||||x!x!xx!x,00---=1 010--=1 01100=1 01101=0 0111-=1,"state.len() != CACHE_SIZE\n        || !sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || state[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !verify_source_signatures(&sign, state)?"
-crypto/src/bpk1.rs,129,8,11,2,gained,00---/01101,partial,T519,,,,||||x!x!xx!x,00---=1 010--=1 01100=1 01101=0 0111-=1,"state.len() != CACHE_SIZE\n        || !sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || state[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !verify_source_signatures(&sign, state)?"
-crypto/src/bpk1.rs,129,8,11,3,gained,010--/01101,partial,T519,,,,||||x!x!xx!x,00---=1 010--=1 01100=1 01101=0 0111-=1,"state.len() != CACHE_SIZE\n        || !sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || state[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !verify_source_signatures(&sign, state)?"
-crypto/src/bpk1.rs,129,8,11,5,gained,01100/01101,partial,T519,,,,||||x!x!xx!x,00---=1 010--=1 01100=1 01101=0 0111-=1,"state.len() != CACHE_SIZE\n        || !sign.is_a(KeyType::ML_DSA_65)\n        || !kem.is_a(KeyType::ML_KEM_768)\n        || state[..88]\n            != header(\n                session,\n                &sign.public_key_to_der()?,\n                &kem.public_key_to_der()?,\n            )\n        || !verify_source_signatures(&sign, state)?"
 crypto/src/bpk1.rs,148,8,12,1,open,,one-sided,,,,,x,0=0,bytes.len() != 96
 crypto/src/bpk1.rs,171,19,13,1,open,,one-sided,,,,,x,1=1,e.kind() == std::io::ErrorKind::NotFound
-crypto/src/bpk1.rs,175,8,14,1,gained,0-/10,complete,T519,,,,|!xx,0-=1 10=0 11=1,!metadata.is_file() || metadata.len() != CACHE_SIZE as u64
-crypto/src/bpk1.rs,175,8,14,2,gained,10/11,complete,T519,,,,|!xx,0-=1 10=0 11=1,!metadata.is_file() || metadata.len() != CACHE_SIZE as u64
-crypto/src/bpk1.rs,181,12,15,1,gained,0/1,complete,T519,,,,x,0=0 1=1,metadata.permissions().mode() & 0o077 != 0
-crypto/src/bpk1.rs,230,8,17,1,gained,0-/11,complete,T519,,,,&xx,0-=0 10=0 11=1,"Verifier::new_without_digest(sign)?\n        .verify_oneshot(&state[SIGNED..SIZE], &state[..SIGNED])?\n        && Verifier::new_without_digest(sign)?\n            .verify_oneshot(&state[CACHE_BODY..], &cache_message(&state[..CACHE_BODY]))?"
-crypto/src/bpk1.rs,230,8,17,2,gained,10/11,complete,T519,,,,&xx,0-=0 10=0 11=1,"Verifier::new_without_digest(sign)?\n        .verify_oneshot(&state[SIGNED..SIZE], &state[..SIGNED])?\n        && Verifier::new_without_digest(sign)?\n            .verify_oneshot(&state[CACHE_BODY..], &cache_message(&state[..CACHE_BODY]))?"
-crypto/src/lib.rs,219,12,26,1,open,,one-sided,,,,,x,0=0,mac.len() != variant.size()
-crypto/src/lib.rs,227,20,27,1,open,,one-sided,,,,,x,1=1,"k.short_mac(variant, input)?.ct_eq(mac).into()"
+crypto/src/lib.rs,219,12,26,1,gained,0/1,complete,T542,,,,x,0=0 1=1,mac.len() != variant.size()
+crypto/src/lib.rs,227,20,27,1,gained,0/1,complete,T542,,,,x,0=0 1=1,"k.short_mac(variant, input)?.ct_eq(mac).into()"
 crypto/src/pkcs11.rs,63,12,31,1,open,,one-sided,,,,,!x,1=0,"!self.allowed(id, Usage::Confidentiality)?.encrypt"
 crypto/src/pkcs11.rs,87,12,32,1,open,,one-sided,,,,,!x,1=0,"!self.allowed(id, Usage::Confidentiality)?.decrypt"
 crypto/src/pkcs11.rs,95,12,33,1,open,,one-sided,,,,,!x,0=1,"!self.allowed(id, Usage::Integrity)?.sign"
@@ -45,121 +31,69 @@ crypto/src/software.rs,239,12,39,1,open,,unobserved,,,,,x,,self.1.is_some()
 crypto/src/software.rs,258,12,40,1,open,,unobserved,,,,,x,,self.1.is_some()
 crypto/src/software.rs,389,16,41,1,open,,one-sided,,,,,x,0=0,"signer.sign(&mut mac).map_err(|_| ""HMAC failed"")? != 64"
 examples/cfs_stcp_app.rs,47,8,274,1,open,,unobserved,,,,,x,,"[\n        ""RUST_BPSEC_COMBINED_SINK_OUTPUT"",\n        ""RUST_BPSEC_PLAIN_SINK_OUTPUT"",\n        ""RUST_BPSEC_REPORT_PORT"",\n        ""RUST_BPSEC_RELAY_STORE"",\n        ""RUST_BPSEC_SOURCE_DIR"",\n        ""RUST_TCPCL_RELAY_PORT_BASE"",\n    ]\n    .iter()\n    .any(|name| std::env::var_os(name).is_some())"
-examples/cfs_stcp_app.rs,94,24,279,1,gained,0/1,complete,T533,,,,x,0=0 1=1,keys.is_some()
-examples/cfs_stcp_app.rs,108,39,280,1,gained,0/1,complete,T533,,,,x,0=0 1=1,session.is_some()
-examples/cfs_stcp_app.rs,115,8,281,1,gained,0/1,complete,T533,,,,x,0=0 1=1,"handshake(&mut DeadlineStream::new(&mut socket, wait)?, false, &local)?.node_id != ""ipn:40.0"""
-examples/cfs_stcp_app.rs,150,34,283,1,gained,0/1,complete,T533,,,,x,0=0 1=1,bundle.creation_time_ms == 0
 examples/cfs_stcp_app.rs,157,20,284,1,open,,partial,,,,,|||xxxx,0000=0 0001=1 001-=1 01--=1,wire[1] != 0x89\n                    || bundle.destination != destination\n                    || bundle.source.0 == 0\n                    || elapsed > bundle.lifetime_ms.into()
-examples/cfs_stcp_app.rs,157,20,284,2,gained,0000/01--,partial,T533,,,,|||xxxx,0000=0 0001=1 001-=1 01--=1,wire[1] != 0x89\n                    || bundle.destination != destination\n                    || bundle.source.0 == 0\n                    || elapsed > bundle.lifetime_ms.into()
-examples/cfs_stcp_app.rs,157,20,284,3,gained,0000/001-,partial,T533,,,,|||xxxx,0000=0 0001=1 001-=1 01--=1,wire[1] != 0x89\n                    || bundle.destination != destination\n                    || bundle.source.0 == 0\n                    || elapsed > bundle.lifetime_ms.into()
-examples/cfs_stcp_app.rs,157,20,284,4,gained,0000/0001,partial,T533,,,,|||xxxx,0000=0 0001=1 001-=1 01--=1,wire[1] != 0x89\n                    || bundle.destination != destination\n                    || bundle.source.0 == 0\n                    || elapsed > bundle.lifetime_ms.into()
-examples/cfs_stcp_app.rs,175,12,286,1,gained,0/1,complete,T533,,,,x,0=0 1=1,complete
 examples/cfs_stcp_app.rs,206,23,287,1,open,,one-sided,,,,,x,1=1,e.kind() == io::ErrorKind::AlreadyExists
 examples/cfs_stcp_app.rs,271,8,290,1,open,,unobserved,,,,,x,,"&wire != b""\0\0\0\x03DTN"""
-examples/cfs_stcp_app.rs,307,8,292,1,open,,unobserved,,,,,x,,"session.receive()? != b""ACK"""
-examples/cfs_stcp_peer.rs,15,8,296,1,open,,unobserved,,,,,x,,u32::from_be_bytes(length) as usize != fixture.len()
-examples/cfs_stcp_peer.rs,23,8,297,1,open,,unobserved,,,,,x,,&request != fixture
-examples/cfs_stcp_peer.rs,46,20,298,1,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
-examples/cfs_stcp_peer.rs,46,20,298,2,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
+examples/cfs_stcp_app.rs,307,8,292,1,gained,0/1,complete,T548,,,,x,0=0 1=1,"session.receive()? != b""ACK"""
+examples/cfs_stcp_peer.rs,15,8,296,1,gained,0/1,complete,T549,,,,x,0=0 1=1,u32::from_be_bytes(length) as usize != fixture.len()
+examples/cfs_stcp_peer.rs,23,8,297,1,gained,0/1,complete,T549,,,,x,0=0 1=1,&request != fixture
+examples/cfs_stcp_peer.rs,46,20,298,1,open,,one-sided,,,,,&xx,11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
+examples/cfs_stcp_peer.rs,46,20,298,2,open,,one-sided,,,,,&xx,11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
 examples/cfs_stcp_smoke.rs,14,8,299,1,open,,one-sided,,,,,x,1=1,"matches!(result, Ok(Ok(())))"
 examples/cfs_stcp_smoke.rs,25,8,300,1,open,,one-sided,,,,,|xx,00=0,"frame != b""\0\0\0\x02BP"" || read_stcp_frame(&mut frame.as_slice(), 2)? != b""BP"""
 examples/cfs_stcp_smoke.rs,25,8,300,2,open,,one-sided,,,,,|xx,00=0,"frame != b""\0\0\0\x02BP"" || read_stcp_frame(&mut frame.as_slice(), 2)? != b""BP"""
-examples/support/bib_exchange.rs,30,8,548,1,gained,00/1-,complete,T524 T525,,,,|xx,00=0 01=1 1-=1,"experimental.is_some() != encryption.is_some() || experimental.is_some_and(|v| v != ""1"")"
-examples/support/bib_exchange.rs,30,8,548,2,gained,00/01,complete,T524 T525,,,,|xx,00=0 01=1 1-=1,"experimental.is_some() != encryption.is_some() || experimental.is_some_and(|v| v != ""1"")"
-examples/support/bib_exchange.rs,30,87,549,1,gained,0/1,complete,T524 T525,,,,x,0=0 1=1,"v != ""1"""
-examples/support/bib_exchange.rs,48,8,550,1,gained,0-/11,complete,T524 T525,,,,|!x!x,0-=1 10=1 11=0,!peer.is_ipv4() || !peer.ip().is_loopback()
-examples/support/bib_exchange.rs,48,8,550,2,gained,10/11,complete,T524 T525,,,,|!x!x,0-=1 10=1 11=0,!peer.is_ipv4() || !peer.ip().is_loopback()
-examples/support/bib_exchange.rs,72,8,552,1,open,,unobserved,,,,,|xx,,bundle.destination != DESTINATION || bundle.source != SOURCE
-examples/support/bib_exchange.rs,72,8,552,2,open,,unobserved,,,,,|xx,,bundle.destination != DESTINATION || bundle.source != SOURCE
-examples/support/bib_exchange.rs,124,20,554,1,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
-examples/support/bib_exchange.rs,124,20,554,2,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
-examples/support/bib_exchange.rs,139,24,555,1,gained,01/1-,complete,T526 T527,,,,&!xx,00=0 01=1 1-=0,!expect_rejection && payload == PAYLOAD
-examples/support/bib_exchange.rs,139,24,555,2,gained,00/01,complete,T526 T527,,,,&!xx,00=0 01=1 1-=0,!expect_rejection && payload == PAYLOAD
-examples/support/bib_exchange.rs,143,23,556,1,gained,0-/11,complete,T526 T527,,,,&xx,0-=0 10=0 11=1,expect_rejection && error.kind() == io::ErrorKind::UnexpectedEof
-examples/support/bib_exchange.rs,143,23,556,2,gained,10/11,complete,T526 T527,,,,&xx,0-=0 10=0 11=1,expect_rejection && error.kind() == io::ErrorKind::UnexpectedEof
+examples/support/bib_exchange.rs,72,8,552,1,gained,00/1-,complete,T550 T551,,,,|xx,00=0 01=1 1-=1,bundle.destination != DESTINATION || bundle.source != SOURCE
+examples/support/bib_exchange.rs,72,8,552,2,gained,00/01,complete,T550 T551,,,,|xx,00=0 01=1 1-=1,bundle.destination != DESTINATION || bundle.source != SOURCE
+examples/support/bib_exchange.rs,124,20,554,1,open,,one-sided,,,,,&xx,11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
+examples/support/bib_exchange.rs,124,20,554,2,open,,one-sided,,,,,&xx,11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
 examples/support/egress.rs,100,6,585,1,open,,one-sided,,,,,x,1=1,ms != 0
-examples/support/egress.rs,200,16,591,2,open,,partial,,,,,&xx,0-=0 11=1,policy.is_some() && tcpcl.is_none()
+examples/support/egress.rs,200,16,591,2,gained,10/11,complete,,,,,&xx,0-=0 10=0 11=1,policy.is_some() && tcpcl.is_none()
 examples/support/egress.rs,210,12,592,1,open,,one-sided,,,,,!x,1=0,"!start_handoff(workers, pacing, report_node)"
 examples/support/egress.rs,349,9,605,1,open,,partial,,,,,&xx,10=0 11=1,"cfg!(feature = ""ltp"") && std::env::var(""RUST_BPNODE_LTP_ROLE"").as_deref() == Ok(""relay"")"
 examples/support/egress.rs,350,21,606,2,open,,partial,,,,,&xx,0-=0 11=1,"ltp_relay && std::env::var_os(""BPNODE_WORKER_SLEEP_MS"").is_none()"
 examples/support/egress.rs,372,24,608,1,open,,one-sided,,,,,x,0=0,"route.update(&output, report_node)?"
 examples/support/egress.rs,407,24,615,1,open,,unobserved,,,,,x,,retry_queue_pressure(&error)
 examples/support/egress.rs,506,16,622,1,open,,one-sided,,,,,x,0=0,"workers\n                .start(format!(""bpnode-egress-{contact}""), move |stop| {\n                    let mut redial = ContactRedial {\n                        delay,\n                        eligible_at: None,\n                    };\n                    let mut seen = 0;\n                    let mut idle = Duration::ZERO;\n                    loop {\n                        let mut scheduled = std::collections::VecDeque::new();\n                        let frame = if graph_mode {\n                            // The dispatcher owns every sender. Its exit disconnects\n                            // blocked receivers, including during partial startup.\n                            if !wait_for_worker_cycle(&stop, pacing) {\n                                break;\n                            }\n                            let Ok(mut ids) = receiver.recv() else { break };\n                            if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {\n                                break;\n                            }\n                            let Some(seq) = ids.pop_front() else { continue };\n                            scheduled = ids;\n                            queue.reserved_send(Some(seq))\n                        } else {\n                            if !events::SEND.wait(&stop, &mut seen, pacing, idle) {\n                                break;\n                            }\n                            idle = events::RESYNC;\n                            let Some(now) = dtn_now_ms() else {\n                                continue;\n                            };\n                            let snapshot = native_routes::active();\n                            queue.reserved_eligible(now, |frame| {\n                                if let Some(t) = &snapshot {\n                                    return !DispatchClaim::held(frame)\n                                        && planned_contact(t, &queue, frame, now, key.as_deref())\n                                            == Some(contact.trailing_zeros() as usize);\n                                }\n                                alt_dest.is_some_and(|d| uses_alternate(frame, d))\n                                    == (contact == ALTERNATE_CONTACT)\n                            })\n                        };\n\n                        let result = frame.map_err(std::io::Error::other).and_then(|frame| {\n                            forward_tcpcl_route(\n                                &queue,\n                                frame,\n                                address,\n                                &local,\n                                &remote,\n                                key.as_deref(),\n                                report_node,\n                                contact,\n                                &mut redial,\n                                batch,\n                                graph_mode.then_some(&mut scheduled),\n                                rolling.as_ref(),\n                            )\n                        });\n                        let retry = result.as_ref().err().is_some_and(retry_queue_pressure);\n                        if let Err(error) = &result {\n                            if !retry {\n                                eprintln!(""Rust BPNode forward: {error}"");\n                            }\n                        }\n                        if graph_mode {\n                            if !resume_lane(&stop, &mut redial, &ready) {\n                                break;\n                            }\n                        } else {\n                            idle = static_delay(\n                                &queue,\n                                redial.eligible_at,\n                                idle,\n                                retry || matches!(result, Ok(true)),\n                            );\n                        }\n                    }\n                })\n                .is_err()"
-examples/support/egress.rs,519,32,624,1,open,,one-sided,,,,,!x,1=0,"!wait_for_worker_cycle(&stop, pacing)"
+examples/support/egress.rs,519,32,624,1,gained,0/1,complete,T555,,,,!x,0=1 1=0,"!wait_for_worker_cycle(&stop, pacing)"
 examples/support/egress.rs,523,32,625,1,open,,one-sided,,,,,!x,1=0,"!matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty))"
 examples/support/egress.rs,567,32,632,1,open,,one-sided,,,,,!x,0=1,!retry
 examples/support/egress.rs,572,32,634,1,open,,one-sided,,,,,!x,1=0,"!resume_lane(&stop, &mut redial, &ready)"
 examples/support/egress.rs,580,33,635,1,open,,partial,,,,,|xx,00=0 01=1,"retry || matches!(result, Ok(true))"
 examples/support/egress.rs,594,16,637,1,open,,one-sided,,,,,x,0=0,"workers\n                .start(""bpnode-graph-dispatch"".into(), move |stop| {\n                    let mut seen = 0;\n                    let mut idle = Duration::ZERO;\n                    while events::SEND.wait(&stop, &mut seen, pacing, idle) {\n                        idle = events::RESYNC;\n                        if let (Some(now), Some(plan)) = (dtn_now_ms(), native_routes::active()) {\n                            if let Err(err) = trace_tcpcl(""queue_select"", || {\n                                dispatch_graph(&queue, &plan, now, key.as_deref(), &slots, burst)\n                            }) {\n                                eprintln!(""Rust BPNode graph dispatch: {err}"");\n                            }\n                            idle = events::dispatch_delay(&queue, now);\n                        }\n                    }\n                })\n                .is_err()"
-examples/support/egress.rs,598,27,638,1,open,,one-sided,,,,,x,1=1,"events::SEND.wait(&stop, &mut seen, pacing, idle)"
-examples/support/egress.rs,642,24,644,1,open,,one-sided,T506,,,,!x,1=0,!contact_open(PRIMARY_CONTACT)
+examples/support/egress.rs,598,27,638,1,gained,0/1,complete,T555,,,,x,0=0 1=1,"events::SEND.wait(&stop, &mut seen, pacing, idle)"
+examples/support/egress.rs,642,24,644,1,gained,0/1,complete,T506,,,,!x,0=1 1=0,!contact_open(PRIMARY_CONTACT)
 examples/support/egress.rs,651,27,646,2,open,,partial,,,,,|xx,00=0 1-=1,"matches!(result, Ok(true))\n                    || result.as_ref().err().is_some_and(retry_queue_pressure)"
-examples/support/egress.rs,678,13,647,2,open,,partial,,,,,&&|!xxx!x,0-0-=0 0-10=1 0-11=0 10--=0,"(!epp || std::env::var_os(""RUST_BPNODE_LTP_PEER_ID"").is_some())\n                && engine.is_none()\n                && !transit_custody_enabled()"
-examples/support/five_node.rs,38,12,648,1,gained,00/1-,complete,T529,,,,|xx,00=0 01=1 1-=1,"experimental.is_some() != integrity.is_some() || experimental.is_some_and(|v| v != ""1"")"
-examples/support/five_node.rs,38,12,648,2,gained,00/01,complete,T529,,,,|xx,00=0 01=1 1-=1,"experimental.is_some() != integrity.is_some() || experimental.is_some_and(|v| v != ""1"")"
-examples/support/five_node.rs,38,90,649,1,gained,0/1,complete,T529,,,,x,0=0 1=1,"v != ""1"""
-examples/support/five_node.rs,46,75,650,1,gained,0/1,complete,T529,,,,x,0=0 1=1,"ext == ""adu"""
-examples/support/five_node.rs,48,12,651,1,gained,0/1,complete,T529,,,,x,0=0 1=1,entries.is_empty()
+examples/support/egress.rs,678,13,647,2,gained,10--/1110,complete,,,,,&&|!xxx!x,0-0-=0 0-10=1 0-11=0 10--=0 1110=1,"(!epp || std::env::var_os(""RUST_BPNODE_LTP_PEER_ID"").is_some())\n                && engine.is_none()\n                && !transit_custody_enabled()"
 examples/support/five_node.rs,61,27,652,1,open,,one-sided,,,,,x,1=1,error.kind() == io::ErrorKind::AlreadyExists
-examples/support/five_node.rs,65,35,653,1,gained,0/1,complete,T529,,,,x,0=0 1=1,timestamp_path.try_exists()?
-examples/support/five_node.rs,83,13,654,1,gained,00/1-,complete,T529,,,,|xx,00=0 01=1 1-=1,"reclaim_custody || std::env::var_os(""RUST_BPSEC_OBSERVE_CUSTODY"").is_some()"
-examples/support/five_node.rs,83,13,654,2,gained,00/01,complete,T529,,,,|xx,00=0 01=1 1-=1,"reclaim_custody || std::env::var_os(""RUST_BPSEC_OBSERVE_CUSTODY"").is_some()"
-examples/support/five_node.rs,84,12,655,1,gained,0-/11,partial,T529,,,,&xx,0-=0 11=1,integrity.is_some() && observe_custody
-examples/support/five_node.rs,84,12,655,2,open,,partial,,,,,&xx,0-=0 11=1,integrity.is_some() && observe_custody
-examples/support/five_node.rs,104,28,656,1,gained,0/1,complete,T529,,,,x,0=0 1=1,observe_custody
-examples/support/five_node.rs,118,16,657,1,gained,0/1,complete,T529,,,,x,0=0 1=1,observe_custody
-examples/support/five_node.rs,122,24,659,1,gained,0-/11,partial,T529,,,,&xx,0-=0 11=1,reclaim_custody && can_reclaim
+examples/support/five_node.rs,84,12,655,2,gained,10/11,complete,T529,,,,&xx,0-=0 10=0 11=1,integrity.is_some() && observe_custody
 examples/support/five_node.rs,122,24,659,2,open,,partial,,,,,&xx,0-=0 11=1,reclaim_custody && can_reclaim
-examples/support/five_node.rs,131,12,660,1,gained,0/1,complete,T529,,,,x,0=0 1=1,restored()?
-examples/support/five_node.rs,136,16,661,1,gained,0/1,complete,T529,,,,x,0=0 1=1,contact.is_none()
-examples/support/five_node.rs,153,16,662,1,gained,0/1,complete,T529,,,,x,0=0 1=1,observe_custody
-examples/support/five_node.rs,160,24,663,1,open,,unobserved,,,,,x,,error.kind() == io::ErrorKind::TimedOut
-examples/support/five_node.rs,167,20,664,1,gained,0/1,complete,T529,,,,!x,0=1 1=0,!signals.iter().any(|signal| {\n                    signal.accepted\n                        && signal.sequence_id == creation_time_ms\n                        && signal\n                            .ranges\n                            .iter()\n                            .any(|range| range.contains(&(sequence as u64)))\n                })
-examples/support/five_node.rs,168,21,665,1,open,,partial,,,,,&&xxx,10-=0 110=0 111=1,signal.accepted\n                        && signal.sequence_id == creation_time_ms\n                        && signal\n                            .ranges\n                            .iter()\n                            .any(|range| range.contains(&(sequence as u64)))
-examples/support/five_node.rs,168,21,665,2,gained,10-/111,partial,T529,,,,&&xxx,10-=0 110=0 111=1,signal.accepted\n                        && signal.sequence_id == creation_time_ms\n                        && signal\n                            .ranges\n                            .iter()\n                            .any(|range| range.contains(&(sequence as u64)))
-examples/support/five_node.rs,168,21,665,3,gained,110/111,partial,T529,,,,&&xxx,10-=0 110=0 111=1,signal.accepted\n                        && signal.sequence_id == creation_time_ms\n                        && signal\n                            .ranges\n                            .iter()\n                            .any(|range| range.contains(&(sequence as u64)))
-examples/support/five_node.rs,179,20,666,1,gained,0/1,complete,T529,,,,x,0=0 1=1,reclaim_custody
-examples/support/five_node.rs,189,16,667,1,gained,0/1,complete,T529,,,,x,0=0 1=1,sequence == 0
+examples/support/five_node.rs,160,24,663,1,open,,one-sided,,,,,x,0=0,error.kind() == io::ErrorKind::TimedOut
+examples/support/five_node.rs,168,21,665,1,gained,0--/111,complete,T529,,,,&&xxx,0--=0 10-=0 110=0 111=1,signal.accepted\n                        && signal.sequence_id == creation_time_ms\n                        && signal\n                            .ranges\n                            .iter()\n                            .any(|range| range.contains(&(sequence as u64)))
 examples/support/five_node.rs,213,20,669,1,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::ConnectionRefused && Instant::now() < startup
 examples/support/five_node.rs,213,20,669,2,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::ConnectionRefused && Instant::now() < startup
-examples/support/five_node.rs,231,8,670,1,gained,0/1,complete,T529,,,,x,0=0 1=1,"peer.node_id != ""ipn:20.0"""
-examples/support/five_node.rs,253,23,671,1,gained,0/1,complete,T528,,,,x,0=0 1=1,error.kind() == io::ErrorKind::NotFound
-examples/support/five_node.rs,258,26,672,1,gained,0/1,complete,T528,,,,x,0=0 1=1,digest.len() == 32
-examples/support/five_node.rs,261,25,674,1,gained,0/1,complete,T528,,,,x,0=0 1=1,bpsec_crypto::sha256(&wire) == digest
-examples/support/five_node.rs,263,27,675,1,gained,0/1,complete,T528,,,,x,0=0 1=1,error.kind() == io::ErrorKind::NotFound
-examples/support/five_node.rs,270,12,676,1,gained,00/1-,complete,T528,,,,|xx,00=0 01=1 1-=1,"saved != legacy || unprotect_rfc9173(key, &wire)? != plain"
-examples/support/five_node.rs,270,12,676,2,gained,00/01,complete,T528,,,,|xx,00=0 01=1 1-=1,"saved != legacy || unprotect_rfc9173(key, &wire)? != plain"
-examples/support/five_node.rs,282,23,677,1,gained,0/1,complete,T528,,,,x,0=0 1=1,error.kind() == io::ErrorKind::NotFound
-examples/support/five_node.rs,304,17,679,1,open,,unobserved,,,,,x,,Bundle::decode(&plain)? == Bundle::decode(expected_plain)?
-examples/support/five_node.rs,306,17,680,1,gained,0/1,complete,T528,,,,x,0=0 1=1,"unprotect_rfc9173(key, &wire)? == expected_plain"
-examples/support/five_node.rs,308,16,681,1,gained,0/1,complete,T528,,,,!x,0=1 1=0,!matches
-examples/support/five_node.rs,314,23,682,1,gained,0/1,complete,T528,,,,x,0=0 1=1,error.kind() == io::ErrorKind::NotFound
-examples/support/five_node.rs,341,8,684,1,gained,0/1,complete,T528,,,,x,0=0 1=1,result.is_err()
-examples/support/five_node.rs,351,11,685,1,open,,unobserved,,,,,!x,,!path.try_exists()?
-examples/support/five_node.rs,352,12,686,1,open,,unobserved,,,,,x,,Instant::now() >= deadline
-examples/support/live_relay.rs,71,8,690,1,gained,0/1,complete,T531,,,,!x,0=1 1=0,!value.trim().is_empty()
-examples/support/live_relay.rs,85,8,692,1,gained,0/1,complete,T531,,,,!x,0=1 1=0,!value.trim().is_empty()
-examples/support/live_relay.rs,94,16,693,1,gained,01/1-,complete,T531,,,,|x!x,00=1 01=0 1-=1,"node == 0 || !sources.insert(Ipn(node, service.parse()?))"
+examples/support/five_node.rs,304,17,679,1,gained,0/1,complete,T558,,,,x,0=0 1=1,Bundle::decode(&plain)? == Bundle::decode(expected_plain)?
+examples/support/five_node.rs,351,11,685,1,gained,0/1,complete,T558,,,,!x,0=1 1=0,!path.try_exists()?
+examples/support/five_node.rs,352,12,686,1,open,,one-sided,,,,,x,0=0,Instant::now() >= deadline
 examples/support/live_relay.rs,118,8,694,1,open,,unobserved,,,,,x,,"std::env::var_os(""RUST_BPSEC_RELAY_PAUSE_CONFIG"").is_some()"
-examples/support/live_relay.rs,121,8,695,1,open,,one-sided,,,,,|!xx,0-=1 11=1,!(1024..=65530).contains(&base) || count == 0
-examples/support/live_relay.rs,121,8,695,2,open,,one-sided,,,,,|!xx,0-=1 11=1,!(1024..=65530).contains(&base) || count == 0
-examples/support/live_relay.rs,148,30,696,1,open,,unobserved,,,,,x,,"value == ""1"""
-examples/support/live_relay.rs,157,25,697,1,open,,unobserved,,,,,x,,plain
-examples/support/live_relay.rs,161,24,698,1,open,,unobserved,,,,,x,,plain
+examples/support/live_relay.rs,121,8,695,1,gained,0-/10,complete,,,,,|!xx,0-=1 10=0 11=1,!(1024..=65530).contains(&base) || count == 0
+examples/support/live_relay.rs,121,8,695,2,gained,10/11,complete,,,,,|!xx,0-=1 10=0 11=1,!(1024..=65530).contains(&base) || count == 0
+examples/support/live_relay.rs,148,30,696,1,gained,0/1,complete,T552,,,,x,0=0 1=1,"value == ""1"""
+examples/support/live_relay.rs,157,25,697,1,gained,0/1,complete,T552,,,,x,0=0 1=1,plain
+examples/support/live_relay.rs,161,24,698,1,gained,0/1,complete,T552,,,,x,0=0 1=1,plain
 examples/support/live_relay.rs,206,24,699,1,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::ConnectionRefused\n                        && Instant::now() < deadline
 examples/support/live_relay.rs,206,24,699,2,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::ConnectionRefused\n                        && Instant::now() < deadline
-examples/support/live_relay.rs,219,12,700,1,open,,one-sided,,,,,x,0=0,"peer.node_id != ""ipn:40.0"""
-examples/support/live_relay.rs,256,39,701,1,open,,one-sided,,,,,x,0=0,store.is_none()
+examples/support/live_relay.rs,219,12,700,1,gained,0/1,complete,T554,,,,x,0=0 1=1,"peer.node_id != ""ipn:40.0"""
+examples/support/live_relay.rs,256,39,701,1,gained,0/1,complete,T552,,,,x,0=0 1=1,store.is_none()
 examples/support/live_relay.rs,284,28,702,1,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::ConnectionRefused\n                            && Instant::now() < deadline
 examples/support/live_relay.rs,284,28,702,2,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::ConnectionRefused\n                            && Instant::now() < deadline
-examples/support/live_relay.rs,297,16,703,1,open,,one-sided,,,,,x,0=0,"peer.node_id != format!(""ipn:{downstream_node}.0"")"
-examples/support/live_relay.rs,311,76,704,1,open,,unobserved,,,,,x,,"value == ""1"""
-examples/support/live_relay.rs,362,16,705,1,open,,one-sided,,,,,|xx,00=0,assigned.len() > count || assigned.iter().copied().ne(0..assigned.len() as u64)
-examples/support/live_relay.rs,362,16,705,2,open,,one-sided,,,,,|xx,00=0,assigned.len() > count || assigned.iter().copied().ne(0..assigned.len() as u64)
-examples/support/live_relay.rs,424,32,708,1,open,,unobserved,,,,,&&xxx,,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
-examples/support/live_relay.rs,424,32,708,2,open,,unobserved,,,,,&&xxx,,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
-examples/support/live_relay.rs,424,32,708,3,open,,unobserved,,,,,&&xxx,,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
-examples/support/live_relay.rs,478,20,711,1,open,,one-sided,,,,,x,0=0,"record.upstream.admin != Ipn(20, 0)"
+examples/support/live_relay.rs,297,16,703,1,gained,0/1,complete,T552,,,,x,0=0 1=1,"peer.node_id != format!(""ipn:{downstream_node}.0"")"
+examples/support/live_relay.rs,311,76,704,1,gained,0/1,complete,T552,,,,x,0=0 1=1,"value == ""1"""
+examples/support/live_relay.rs,362,16,705,1,gained,00/1-,complete,T552,,,,|xx,00=0 01=1 1-=1,assigned.len() > count || assigned.iter().copied().ne(0..assigned.len() as u64)
+examples/support/live_relay.rs,362,16,705,2,gained,00/01,complete,T552,,,,|xx,00=0 01=1 1-=1,assigned.len() > count || assigned.iter().copied().ne(0..assigned.len() as u64)
+examples/support/live_relay.rs,424,32,708,1,gained,0--/111,partial,T552,,,,&&xxx,0--=0 10-=0 111=1,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
+examples/support/live_relay.rs,424,32,708,2,gained,10-/111,partial,T552,,,,&&xxx,0--=0 10-=0 111=1,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
+examples/support/live_relay.rs,424,32,708,3,open,,partial,,,,,&&xxx,0--=0 10-=0 111=1,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
+examples/support/live_relay.rs,478,20,711,1,gained,0/1,complete,,,,,x,0=0 1=1,"record.upstream.admin != Ipn(20, 0)"
 examples/support/live_relay.rs,486,16,712,1,open,,one-sided,,,,,!x,0=1,!accepted
 examples/support/live_relay.rs,509,32,714,1,open,,unobserved,,,,,&&xxx,,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
 examples/support/live_relay.rs,509,32,714,2,open,,unobserved,,,,,&&xxx,,reopen_upstream && reconnects < 3 && is_contact_loss(&error)
@@ -168,102 +102,56 @@ examples/support/live_relay.rs,540,28,716,1,open,,unobserved,,,,,x,,instant.dura
 examples/support/live_relay.rs,579,16,719,1,open,,one-sided,,,,,x,0=0,accepted
 examples/support/live_relay.rs,626,16,723,1,open,,one-sided,,,,,x,0=0,Instant::now() >= deadline
 examples/support/live_relay.rs,668,20,724,1,open,,partial,,,,,&xx,10=0 11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
-examples/support/live_relay.rs,668,20,724,2,gained,10/11,partial,T532,,,,&xx,10=0 11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
-examples/support/live_relay.rs,681,8,725,1,gained,0/1,complete,T532,,,,x,0=0 1=1,"upstream_peer.node_id != ""ipn:20.0"""
 examples/support/live_relay.rs,699,12,726,1,open,,one-sided,,,,,x,1=1,now.saturating_sub(report.creation_time_ms) <= report.lifetime_ms
 examples/support/live_relay.rs,795,20,728,1,open,,one-sided,,,,,&&!xxx,011=1,"!reconnected\n                    && custodian == Ipn(40, 0)\n                    && matches!(\n                        error.kind(),\n                        io::ErrorKind::ConnectionReset\n                            | io::ErrorKind::ConnectionAborted\n                            | io::ErrorKind::BrokenPipe\n                            | io::ErrorKind::UnexpectedEof\n                            | io::ErrorKind::TimedOut\n                            | io::ErrorKind::WouldBlock\n                    )"
 examples/support/live_relay.rs,795,20,728,2,open,,one-sided,,,,,&&!xxx,011=1,"!reconnected\n                    && custodian == Ipn(40, 0)\n                    && matches!(\n                        error.kind(),\n                        io::ErrorKind::ConnectionReset\n                            | io::ErrorKind::ConnectionAborted\n                            | io::ErrorKind::BrokenPipe\n                            | io::ErrorKind::UnexpectedEof\n                            | io::ErrorKind::TimedOut\n                            | io::ErrorKind::WouldBlock\n                    )"
 examples/support/live_relay.rs,795,20,728,3,open,,one-sided,,,,,&&!xxx,011=1,"!reconnected\n                    && custodian == Ipn(40, 0)\n                    && matches!(\n                        error.kind(),\n                        io::ErrorKind::ConnectionReset\n                            | io::ErrorKind::ConnectionAborted\n                            | io::ErrorKind::BrokenPipe\n                            | io::ErrorKind::UnexpectedEof\n                            | io::ErrorKind::TimedOut\n                            | io::ErrorKind::WouldBlock\n                    )"
 examples/support/live_relay.rs,818,16,729,1,open,,one-sided,,,,,!x,1=0,"!store.acknowledge(record, &signals)?"
 examples/support/live_relay.rs,873,12,732,1,open,,one-sided,,,,,x,0=0,Instant::now() >= deadline
-examples/support/live_relay.rs,1293,8,733,1,open,,one-sided,,,,,x,0=0,pause_policy\n        .as_ref()\n        .is_some_and(|p| p.local != NODE.0 || p.upstream != 20)
-examples/support/live_relay.rs,1295,26,734,1,open,,unobserved,,,,,|xx,,p.local != NODE.0 || p.upstream != 20
-examples/support/live_relay.rs,1295,26,734,2,open,,unobserved,,,,,|xx,,p.local != NODE.0 || p.upstream != 20
-examples/support/native_packet.rs,126,31,739,1,open,,one-sided,,,,,x,1=1,contact_open(PRIMARY_CONTACT)
-examples/support/native_packet.rs,160,12,742,1,gained,01/1-,complete,T521,,,,&!xx,00=0 01=1 1-=0,"!reliable && std::env::var_os(""BPNODE_WORKER_SLEEP_MS"").is_some()"
-examples/support/native_packet.rs,160,12,742,2,gained,00/01,complete,,,,,&!xx,00=0 01=1 1-=0,"!reliable && std::env::var_os(""BPNODE_WORKER_SLEEP_MS"").is_some()"
+examples/support/live_relay.rs,1293,8,733,1,gained,0/1,complete,T553,,,,x,0=0 1=1,pause_policy\n        .as_ref()\n        .is_some_and(|p| p.local != NODE.0 || p.upstream != 20)
+examples/support/live_relay.rs,1295,26,734,1,gained,00/1-,complete,T553,,,,|xx,00=0 01=1 1-=1,p.local != NODE.0 || p.upstream != 20
+examples/support/live_relay.rs,1295,26,734,2,gained,00/01,complete,T553,,,,|xx,00=0 01=1 1-=1,p.local != NODE.0 || p.upstream != 20
+examples/support/native_packet.rs,126,31,739,1,gained,0/1,complete,T564,,,,x,0=0 1=1,contact_open(PRIMARY_CONTACT)
 examples/support/native_packet.rs,260,16,747,1,open,,one-sided,,,,,x,0=0,stopping
-examples/support/native_packet.rs,292,33,749,1,gained,0/1,complete,T522,,,,x,0=0 1=1,encap
 examples/support/native_packet.rs,317,20,750,1,open,,partial,,,,,&&&x!xxx,100-=0 1011=1,automatic && !failed && contact_open(PRIMARY_CONTACT) && rx.wait_turn(None)
 examples/support/native_packet.rs,317,20,750,2,open,,partial,,,,,&&&x!xxx,100-=0 1011=1,automatic && !failed && contact_open(PRIMARY_CONTACT) && rx.wait_turn(None)
 examples/support/native_packet.rs,317,20,750,4,open,,partial,,,,,&&&x!xxx,100-=0 1011=1,automatic && !failed && contact_open(PRIMARY_CONTACT) && rx.wait_turn(None)
 examples/support/native_routes.rs,124,20,759,1,open,,partial,,,,,|xx,00=0 01=1,"node.0 == 0 || peer != format!(""ipn:{}.0"", node.0)"
-examples/support/relay.rs,21,8,785,1,open,,unobserved,,,,,!x,,!(1024..=65530).contains(&base)
-examples/support/relay.rs,34,24,786,1,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
-examples/support/relay.rs,34,24,786,2,open,,unobserved,,,,,&xx,,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
-examples/support/relay.rs,53,12,787,1,open,,unobserved,,,,,x,,"outbound_relay.node_id != ""ipn:20.0"""
-examples/support/relay.rs,74,12,788,1,open,,unobserved,,,,,x,,"relay.node_id != ""ipn:20.0"""
-examples/support/relay.rs,126,16,790,1,open,,unobserved,,,,,x,,received != wire
-examples/support/relay.rs,131,16,791,1,open,,unobserved,,,,,x,,Bundle::decode(&decoded)? != bundle
-examples/support/relay.rs,167,12,792,1,open,,unobserved,,,,,||xxx,,received != bundle || flags != 0x74064 || wire != flagged
-examples/support/relay.rs,167,12,792,2,open,,unobserved,,,,,||xxx,,received != bundle || flags != 0x74064 || wire != flagged
-examples/support/relay.rs,167,12,792,3,open,,unobserved,,,,,||xxx,,received != bundle || flags != 0x74064 || wire != flagged
-examples/support/relay.rs,194,12,793,1,open,,unobserved,,,,,|xx,,forwarded != plain || Bundle::decode_legacy_lab(&forwarded)? != crc_free
-examples/support/relay.rs,194,12,793,2,open,,unobserved,,,,,|xx,,forwarded != plain || Bundle::decode_legacy_lab(&forwarded)? != crc_free
-examples/support/relay.rs,221,31,794,1,open,,unobserved,,,,,x,,"bytes == [0x86, 1, 1, 0, 1]"
-examples/support/relay.rs,236,12,795,1,open,,unobserved,,,,,x,,Bundle::decode_legacy_admin(&received_report)? != Bundle::decode_legacy_admin(&report)?
-examples/support/relay.rs,240,12,796,1,open,,unobserved,,,,,!x,,!received_report\n            .windows(hop_after_relay.len())\n            .any(|field| field == hop_after_relay)
-examples/support/relay.rs,242,26,797,1,open,,unobserved,,,,,x,,field == hop_after_relay
-examples/support/spp_contacts.rs,159,8,968,1,open,,one-sided,,,,,x,0=0,text.len() > 4096
-examples/support/transmission.rs,183,16,982,1,gained,0/1,complete,,,,,!x,0=1 1=0,!self.send_reply()?
-examples/support/transmission.rs,212,12,988,1,open,,partial,,,,,|x!x,00=1 01=0,"wire_dispatch(&plan, self.store, frame, now, len).map(|r| r.contact)\n            != Some(self.contact.trailing_zeros() as usize)\n            || !contact_open(self.contact)"
-examples/support/transmission.rs,234,12,990,1,gained,0/1,complete,T523,,,,!x,0=1 1=0,"!retry_allowed(\n            self.writer_retries < 2,\n            transit,\n            !self.claims.is_empty(),\n            native_routes::active().is_some(),\n        )"
-examples/support/transmission.rs,235,13,991,1,gained,0/1,complete,T523,,,,x,0=0 1=1,self.writer_retries < 2
-examples/support/transmission.rs,246,12,992,1,gained,0/1,complete,T523,,,,x,0=0 1=1,left <= tick
+examples/support/relay.rs,21,8,785,1,gained,0/1,complete,T559 T560,,,,!x,0=1 1=0,!(1024..=65530).contains(&base)
+examples/support/relay.rs,34,24,786,1,open,,one-sided,,,,,&xx,11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
+examples/support/relay.rs,34,24,786,2,open,,one-sided,,,,,&xx,11=1,error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline
+examples/support/relay.rs,53,12,787,1,gained,0/1,complete,T559 T560,,,,x,0=0 1=1,"outbound_relay.node_id != ""ipn:20.0"""
+examples/support/relay.rs,74,12,788,1,gained,0/1,complete,T559 T560,,,,x,0=0 1=1,"relay.node_id != ""ipn:20.0"""
+examples/support/relay.rs,126,16,790,1,gained,0/1,complete,T559 T560,,,,x,0=0 1=1,received != wire
+examples/support/relay.rs,131,16,791,1,open,,one-sided,,,,,x,0=0,Bundle::decode(&decoded)? != bundle
+examples/support/relay.rs,167,12,792,1,gained,000/1--,partial,T559 T560,,,,||xxx,000=0 01-=1 1--=1,received != bundle || flags != 0x74064 || wire != flagged
+examples/support/relay.rs,167,12,792,2,gained,000/01-,partial,T559 T560,,,,||xxx,000=0 01-=1 1--=1,received != bundle || flags != 0x74064 || wire != flagged
+examples/support/relay.rs,167,12,792,3,open,,partial,,,,,||xxx,000=0 01-=1 1--=1,received != bundle || flags != 0x74064 || wire != flagged
+examples/support/relay.rs,194,12,793,1,gained,00/1-,partial,T559 T560,,,,|xx,00=0 1-=1,forwarded != plain || Bundle::decode_legacy_lab(&forwarded)? != crc_free
+examples/support/relay.rs,194,12,793,2,open,,partial,,,,,|xx,00=0 1-=1,forwarded != plain || Bundle::decode_legacy_lab(&forwarded)? != crc_free
+examples/support/relay.rs,221,31,794,1,gained,0/1,complete,T559 T560,,,,x,0=0 1=1,"bytes == [0x86, 1, 1, 0, 1]"
+examples/support/relay.rs,236,12,795,1,gained,0/1,complete,T559 T560,,,,x,0=0 1=1,Bundle::decode_legacy_admin(&received_report)? != Bundle::decode_legacy_admin(&report)?
+examples/support/relay.rs,240,12,796,1,gained,0/1,complete,T559 T560,,,,!x,0=1 1=0,!received_report\n            .windows(hop_after_relay.len())\n            .any(|field| field == hop_after_relay)
+examples/support/relay.rs,242,26,797,1,gained,0/1,complete,T559 T560,,,,x,0=0 1=1,field == hop_after_relay
+examples/support/spp_contacts.rs,159,8,968,1,gained,0/1,complete,T547,,,,x,0=0 1=1,text.len() > 4096
+examples/support/transmission.rs,212,12,988,1,gained,01/1-,complete,T513,,,,|x!x,00=1 01=0 1-=1,"wire_dispatch(&plan, self.store, frame, now, len).map(|r| r.contact)\n            != Some(self.contact.trailing_zeros() as usize)\n            || !contact_open(self.contact)"
 examples/support/transmission.rs,249,12,993,1,open,,one-sided,,,,,|xx,00=0,"self.session.buffered() || wait_duplex(probe, tick)?"
 examples/support/transmission.rs,249,12,993,2,open,,one-sided,,,,,|xx,00=0,"self.session.buffered() || wait_duplex(probe, tick)?"
-examples/support/transmission.rs,252,12,994,1,gained,0101/1---,complete,T523,,,,|||x!xx!x,00--=1 0100=1 0101=0 011-=1 1---=1,self.feedback.refused\n            || !self.feedback.replies.is_empty()\n            || self.feedback.outstanding.is_empty()\n            || !self.store.is_pending(frame)?
-examples/support/transmission.rs,252,12,994,2,gained,00--/0101,complete,T523,,,,|||x!xx!x,00--=1 0100=1 0101=0 011-=1 1---=1,self.feedback.refused\n            || !self.feedback.replies.is_empty()\n            || self.feedback.outstanding.is_empty()\n            || !self.store.is_pending(frame)?
-examples/support/transmission.rs,252,12,994,3,gained,0101/011-,complete,T523,,,,|||x!xx!x,00--=1 0100=1 0101=0 011-=1 1---=1,self.feedback.refused\n            || !self.feedback.replies.is_empty()\n            || self.feedback.outstanding.is_empty()\n            || !self.store.is_pending(frame)?
-examples/support/transmission.rs,252,12,994,4,gained,0100/0101,complete,T523,,,,|||x!xx!x,00--=1 0100=1 0101=0 011-=1 1---=1,self.feedback.refused\n            || !self.feedback.replies.is_empty()\n            || self.feedback.outstanding.is_empty()\n            || !self.store.is_pending(frame)?
-examples/support/transmission.rs,274,12,995,1,gained,0/1,complete,,,,,x,0=0 1=1,transfer.admin != tcpcl_admin_eid(&self.local.node_id)?
 examples/support/transmission.rs,298,20,996,1,open,,one-sided,,,,,&x!x,10=1,e.kind() == io::ErrorKind::WouldBlock\n                    && !self.feedback.outstanding.is_empty()
 examples/support/transmission.rs,298,20,996,2,open,,one-sided,,,,,&x!x,10=1,e.kind() == io::ErrorKind::WouldBlock\n                    && !self.feedback.outstanding.is_empty()
 examples/support/transmission.rs,332,21,998,1,open,,one-sided,,,,,&xx,11=1,"route.contact == self.contact.trailing_zeros() as usize\n                        && route.permits(checked_at, dtn_now_ms())"
 examples/support/transmission.rs,332,21,998,2,open,,one-sided,,,,,&xx,11=1,"route.contact == self.contact.trailing_zeros() as usize\n                        && route.permits(checked_at, dtn_now_ms())"
 examples/support/transmission.rs,362,19,999,3,open,,partial,,,,,&&xxx,0--=0 10-=0 111=1,"image.custody.is_some()\n            && image.transit.is_none()\n            && matches!(image.subject, std::borrow::Cow::Borrowed(_))"
-examples/support/transmission.rs,372,12,1000,1,open,,one-sided,,,,,!x,1=0,"!self.claim(frame, now, wire.len())?"
-examples/support/transmission.rs,396,16,1004,1,open,,one-sided,,,,,x,1=1,custodial
-examples/support/transmission.rs,456,12,1013,2,open,,partial,,,,,||xx&x!x,000-=0 0010=1 0011=0 1---=1,self.offered.iter().any(|id| candidate.starts_with(id))\n            || self\n                .feedback\n                .outstanding\n                .iter()\n                .any(|o| candidate.starts_with(&o.id))\n            || (self.rolling.is_none() && !self.compatible(candidate))
+examples/support/transmission.rs,372,12,1000,1,gained,0/1,complete,,,,,!x,0=1 1=0,"!self.claim(frame, now, wire.len())?"
+examples/support/transmission.rs,396,16,1004,1,gained,0/1,complete,T523,,,,x,0=0 1=1,custodial
+examples/support/transmission.rs,456,12,1013,2,gained,000-/01--,complete,,,,,||xx&x!x,000-=0 0010=1 0011=0 01--=1 1---=1,self.offered.iter().any(|id| candidate.starts_with(id))\n            || self\n                .feedback\n                .outstanding\n                .iter()\n                .any(|o| candidate.starts_with(&o.id))\n            || (self.rolling.is_none() && !self.compatible(candidate))
 examples/support/transmission.rs,497,12,1022,1,open,,one-sided,,,,,!x,0=1,!self.session.buffered()
 examples/support/transmission.rs,506,27,1024,2,open,,partial,,,,,&xx,0-=0 11=1,before == 0 && e.kind() == io::ErrorKind::UnexpectedEof
-examples/support/transmission.rs,541,15,1028,1,gained,0/1,complete,T523,,,,x,0=0 1=1,self.live(idle)?
-examples/support/transmission.rs,542,16,1029,1,gained,0/1,complete,T523,,,,x,0=0 1=1,self.send_reply()?
 examples/support/transmission.rs,672,24,1038,2,open,,partial,,,,,&xx,0-=0 11=1,rolling.is_some() && native_routes::active().is_none()
-examples/support/video_sink.rs,50,27,1041,1,open,,one-sided,,,,,x,1=1,error.kind() == io::ErrorKind::AlreadyExists
-examples/support/video_sink.rs,116,12,1044,1,gained,0/1,complete,T534,,,,x,0=0 1=1,self\n            .total\n            .or((total != 0).then_some(total))\n            .is_some_and(|limit| segment >= limit)
-examples/support/video_sink.rs,118,18,1045,1,gained,0/1,complete,,,,,x,0=0 1=1,total != 0
-examples/support/video_sink.rs,119,34,1046,1,gained,0/1,complete,T534,,,,x,0=0 1=1,segment >= limit
-examples/support/video_sink.rs,127,12,1047,1,gained,0/1,complete,T534,,,,x,0=0 1=1,entry.count != count
-examples/support/video_sink.rs,135,16,1050,1,gained,00/1-,complete,T535,,,,|xx,00=0 01=1 1-=1,self.records == MAX_RECORDS || self.bytes + data.len() > MAX_BYTES
-examples/support/video_sink.rs,135,16,1050,2,gained,00/01,complete,T535,,,,|xx,00=0 01=1 1-=1,self.records == MAX_RECORDS || self.bytes + data.len() > MAX_BYTES
-examples/support/video_sink.rs,145,9,1051,2,gained,10-/111,complete,T536,,,,&&xxx,0--=0 10-=0 110=0 111=1,self.end_received\n            && self.total == Some(self.segments.len() as u32)\n            && self\n                .segments\n                .values()\n                .all(|segment| segment.parts.len() == segment.count as usize)
-examples/support/video_sink.rs,155,12,1053,1,gained,00/1-,complete,T534,,,,|xx,00=0 01=1 1-=1,record.len() < 40 || record[4..20] != self.session
-examples/support/video_sink.rs,155,12,1053,2,gained,00/01,complete,T534,,,,|xx,00=0 01=1 1-=1,record.len() < 40 || record[4..20] != self.session
-examples/support/video_sink.rs,166,12,1054,1,gained,000-/1---,complete,T534,,,,||xx&xx,000-=0 0010=0 0011=1 01--=1 1---=1,size as usize != data.len()\n            || total > MAX_SEGMENTS\n            || (total != 0 && self.total.is_some_and(|known| total != known))
-examples/support/video_sink.rs,166,12,1054,2,gained,000-/01--,complete,T534,,,,||xx&xx,000-=0 0010=0 0011=1 01--=1 1---=1,size as usize != data.len()\n            || total > MAX_SEGMENTS\n            || (total != 0 && self.total.is_some_and(|known| total != known))
-examples/support/video_sink.rs,166,12,1054,3,gained,000-/0011,complete,T534,,,,||xx&xx,000-=0 0010=0 0011=1 01--=1 1---=1,size as usize != data.len()\n            || total > MAX_SEGMENTS\n            || (total != 0 && self.total.is_some_and(|known| total != known))
-examples/support/video_sink.rs,166,12,1054,4,gained,0010/0011,complete,T534,,,,||xx&xx,000-=0 0010=0 0011=1 01--=1 1---=1,size as usize != data.len()\n            || total > MAX_SEGMENTS\n            || (total != 0 && self.total.is_some_and(|known| total != known))
-examples/support/video_sink.rs,168,62,1055,1,gained,0/1,complete,T534,,,,x,0=0 1=1,total != known
-examples/support/video_sink.rs,173,24,1056,1,gained,0/1,complete,T534,,,,x,0=0 1=1,"valid_part(segment, part, count, data)"
-examples/support/video_sink.rs,176,24,1057,1,gained,0/1,complete,T534,,,,x,0=0 1=1,"valid_end(total, segment, part, count, data)"
-examples/support/video_sink.rs,181,12,1058,1,gained,0/1,complete,T536,,,,x,0=0 1=1,total != 0
-examples/support/video_sink.rs,182,16,1059,1,gained,0/1,complete,T536,,,,x,0=0 1=1,self\n                .segments\n                .keys()\n                .next_back()\n                .is_some_and(|max| *max >= total)
-examples/support/video_sink.rs,186,36,1060,1,gained,0/1,complete,T536,,,,x,0=0 1=1,*max >= total
-examples/support/video_sink.rs,226,8,1063,1,open,,partial,,,,,&xx,10=0 11=1,a.dev() == b.dev() && a.ino() == b.ino()
+examples/support/video_sink.rs,50,27,1041,1,gained,0/1,complete,,,,,x,0=0 1=1,error.kind() == io::ErrorKind::AlreadyExists
+examples/support/video_sink.rs,226,8,1063,1,gained,0-/11,complete,T557,,,,&xx,0-=0 10=0 11=1,a.dev() == b.dev() && a.ino() == b.ino()
 examples/support/video_sink.rs,242,16,1064,1,open,,unobserved,,,,,x,,"GetFileInformationByHandleEx(\n                file.as_raw_handle() as _,\n                FileIdInfo,\n                info.as_mut_ptr().cast(),\n                mem::size_of::<FILE_ID_INFO>() as u32,\n            ) == 0"
 examples/support/video_sink.rs,258,8,1065,1,open,,unobserved,,,,,x,,identity(&a)? == identity(&b)?
-examples/support/video_sink.rs,271,5,1066,1,gained,0----/11111,complete,T534,,,,&&&&xxxxx,0----=0 10---=0 110--=0 1110-=0 11110=0 11111=1,total != 0 && segment == total && part == 0 && count == 0 && data.is_empty()
-examples/support/video_sink.rs,271,5,1066,2,gained,10---/11111,complete,T534,,,,&&&&xxxxx,0----=0 10---=0 110--=0 1110-=0 11110=0 11111=1,total != 0 && segment == total && part == 0 && count == 0 && data.is_empty()
-examples/support/video_sink.rs,271,5,1066,3,gained,110--/11111,complete,T534,,,,&&&&xxxxx,0----=0 10---=0 110--=0 1110-=0 11110=0 11111=1,total != 0 && segment == total && part == 0 && count == 0 && data.is_empty()
-examples/support/video_sink.rs,271,5,1066,4,gained,1110-/11111,complete,T534,,,,&&&&xxxxx,0----=0 10---=0 110--=0 1110-=0 11110=0 11111=1,total != 0 && segment == total && part == 0 && count == 0 && data.is_empty()
-examples/support/video_sink.rs,271,5,1066,5,gained,11110/11111,complete,T534,,,,&&&&xxxxx,0----=0 10---=0 110--=0 1110-=0 11110=0 11111=1,total != 0 && segment == total && part == 0 && count == 0 && data.is_empty()
-examples/support/video_sink.rs,275,5,1067,1,gained,0----/11110,complete,T534,,,,&&&&xxxx!x,0----=0 10---=0 110--=0 1110-=0 11110=1 11111=0,segment < MAX_SEGMENTS && count != 0 && count <= MAX_PARTS && part < count && !data.is_empty()
-examples/support/video_sink.rs,275,5,1067,2,gained,10---/11110,complete,T534,,,,&&&&xxxx!x,0----=0 10---=0 110--=0 1110-=0 11110=1 11111=0,segment < MAX_SEGMENTS && count != 0 && count <= MAX_PARTS && part < count && !data.is_empty()
-examples/support/video_sink.rs,275,5,1067,3,gained,110--/11110,complete,T534,,,,&&&&xxxx!x,0----=0 10---=0 110--=0 1110-=0 11110=1 11111=0,segment < MAX_SEGMENTS && count != 0 && count <= MAX_PARTS && part < count && !data.is_empty()
-examples/support/video_sink.rs,275,5,1067,4,gained,1110-/11110,complete,T534,,,,&&&&xxxx!x,0----=0 10---=0 110--=0 1110-=0 11110=1 11111=0,segment < MAX_SEGMENTS && count != 0 && count <= MAX_PARTS && part < count && !data.is_empty()
-examples/support/video_sink.rs,275,5,1067,5,gained,11110/11111,complete,T534,,,,&&&&xxxx!x,0----=0 10---=0 110--=0 1110-=0 11110=1 11111=0,segment < MAX_SEGMENTS && count != 0 && count <= MAX_PARTS && part < count && !data.is_empty()
-examples/support/worker_events.rs,84,16,1073,1,gained,0/1,complete,T520,,,,x,0=0 1=1,edge > scanned_at
 examples/support/worker_events.rs,116,12,1075,1,open,,one-sided,,,,,x,1=1,result >= 0
 examples/support/worker_events.rs,117,20,1076,2,open,,partial,,,,,&xx,0-=0 11=1,fds[1].revents == 0 && fds[0].revents & libc::POLLIN != 0
 examples/support/worker_events.rs,120,12,1077,1,open,,unobserved,,,,,x,,err.kind() != std::io::ErrorKind::Interrupted
@@ -273,46 +161,34 @@ src/bib.rs,237,12,1137,2,open,,partial,,,,,&xx,0-=0 11=1,"matches!(primary[3], 2
 src/bib.rs,413,12,1160,1,open,,one-sided,,,,,x,0=0,canonical != primary[1..]
 src/bin/custody_node.rs,18,22,1162,1,open,,unobserved,,,,,x,,pipeline
 src/bin/custody_node.rs,20,15,1163,1,open,,unobserved,,,,,x,,window
-src/bin/custody_node.rs,46,49,1165,1,gained,0-/11,complete,T518,,,,&xx,0-=0 10=0 11=1,"cmd == ""run"" && config.len() <= 1"
 src/bin/custody_node.rs,50,29,1166,1,open,,one-sided,,,,,x,1=1,"cfg!(feature = ""pause"")"
 src/bin/custody_node.rs,79,20,1168,1,open,,unobserved,,,,,x,,"v == ""16"""
 src/bin/custody_node.rs,84,20,1169,1,open,,unobserved,,,,,&xx,,"v == ""1"" && window"
 src/bin/custody_node.rs,84,20,1169,2,open,,unobserved,,,,,&xx,,"v == ""1"" && window"
 src/bin/custody_node.rs,87,8,1170,1,open,,unobserved,,,,,x,,pipeline
 src/bin/custody_node.rs,95,8,1171,1,open,,unobserved,,,,,!x,,!config.is_empty()
-src/bin/custody_node.rs,112,8,1173,1,gained,0/1,complete,T518,,,,x,0=0 1=1,"env::var_os(""BPNODE_STCP_PIPELINE"").is_some()"
 src/bin/custody_node.rs,154,37,1176,1,open,,unobserved,,,,,x,,pipeline
 src/bin/custody_node.rs,158,32,1177,1,open,,unobserved,,,,,x,,committed
 src/bin/custody_node.rs,183,29,1180,1,open,,unobserved,,,,,x,,err.kind() == io::ErrorKind::Interrupted
-src/bin/custody_node.rs,202,16,1183,1,gained,00/1-,complete,T518,,,,|xx,00=0 01=1 1-=1,other == peer || node == p.downstream
-src/bin/custody_node.rs,202,16,1183,2,gained,00/01,complete,T518,,,,|xx,00=0 01=1 1-=1,other == peer || node == p.downstream
 src/bin/lunar_node.rs,81,8,1188,1,open,,unobserved,,,,,x,,"dir.join(""pause.conf"").try_exists()?"
 src/bin/lunar_node.rs,106,28,1189,1,open,,one-sided,,,,,x,0=0,interval.elapsed() >= Duration::from_secs(1)
 src/bin/lunar_node.rs,126,27,1191,1,open,,one-sided,,,,,x,1=1,e.kind() == io::ErrorKind::WouldBlock
 src/bin/lunar_node.rs,192,8,1195,1,open,,unobserved,,,,,|xx,,files.is_empty() || files.len() > 4096
 src/bin/lunar_node.rs,192,8,1195,2,open,,unobserved,,,,,|xx,,files.is_empty() || files.len() > 4096
 src/bin/lunar_node.rs,224,12,1196,1,open,,unobserved,,,,,x,,frame.len() > MAX_FRAME - 16
-src/bin/lunar_node.rs,281,8,1197,1,gained,0/1,complete,BP11 LUNAR-2 LUNAR-3 LUNAR-4 LUNAR-5 LUNAR-6 LUNAR-7 LUNAR-8 LUNAR-9 LUNAR-10,,,,x,0=0 1=1,"b.destination != Ipn(10, b.source.1)"
 src/bpsec.rs,230,8,1205,3,open,,partial,,,,,|x&x!x,00-=0 010=1 1--=1,layout.custody.is_none() || (layout.security.is_none() && !layout.combined)
-src/bpsec.rs,464,8,1224,1,open,,one-sided,,,,,x,0=0,size > LIMIT
-src/bpsec.rs,534,44,1231,1,open,,one-sided,,,,,x,1=1,block[0] == 0x86
+src/bpsec.rs,464,8,1224,1,gained,0/1,complete,T561,,,,x,0=0 1=1,size > LIMIT
+src/bpsec.rs,534,44,1231,1,gained,0/1,complete,T562,,,,x,0=0 1=1,block[0] == 0x86
 src/bpsec.rs,537,12,1232,2,open,,partial,,,,,|!xx,0-=1 10=0,!data.is_empty() || result.is_some()
-src/bpsec.rs,587,8,1233,2,gained,000/01-,complete,T515,,,,||xxx,000=0 001=1 01-=1 1--=1,layout.destination.0 != destination_node\n        || destination_node == 0\n        || layout.subject.source.0 == 0
-src/bpsec.rs,587,8,1233,3,gained,000/001,complete,T515,,,,||xxx,000=0 001=1 01-=1 1--=1,layout.destination.0 != destination_node\n        || destination_node == 0\n        || layout.subject.source.0 == 0
-src/bpsec.rs,593,8,1234,1,gained,0/1,complete,T515,,,,x,0=0 1=1,layout.flags & !4 != 0
 src/bpsec.rs,629,8,1235,5,open,,partial,,,,,||||xx!x!xx,000--=1 0010-=1 00110=0 01---=1 1----=1,layout.report_to.is_none()\n        || layout.flags & REPORT_DELETION == 0\n        || !policy.report_to_nodes.contains(&layout.subject.report_to.0)\n        || !policy.sources.contains(&layout.subject.source)\n        || layout.subject.source.0 == 0
-src/bpsec.rs,655,8,1237,1,gained,0/1,complete,,,,,!x,0=1 1=0,!layout.combined
 src/bpsec.rs,670,8,1238,2,open,,partial,,,,,|xx,00=0 1-=1,layout.subject.creation_time_ms != 0 || layout.custody.is_some()
-src/bpsec.rs,689,12,1241,3,gained,100/101,complete,T514,,,,||!xxx,0--=1 100=0 101=1 11-=1,!data.is_empty() || value > layout.lifetime_ms || result.is_some()
 src/bpsec.rs,742,12,1244,2,open,,partial,,,,,|!xx,0-=1 10=0,!data.is_empty() || age.replace(value).is_some()
-src/bpsec.rs,801,12,1248,1,gained,0/1,complete,T514,,,,x,0=0 1=1,"std::mem::replace(&mut seen[slot], true)"
-src/bpsec.rs,828,16,1253,1,gained,0/1,complete,,,,,!x,0=1 1=0,!data.is_empty()
 src/bpsec.rs,859,8,1260,1,open,,one-sided,,,,,x,0=0,out.len() > LIMIT
 src/bpsec.rs,972,8,1266,1,open,,one-sided,,,,,!x,1=0,"!LunarPair::DEFAULT.permits(layout.subject.source, layout.destination)"
 src/bpsec.rs,1109,29,1280,1,open,,one-sided,,,,,x,1=1,primary_flags == REPORT_STATUS_TIME
 src/bpsec.rs,1129,28,1283,1,open,,one-sided,,,,,x,0=0,primary != canonical
-src/bpsec.rs,1161,32,1285,2,open,,partial,,,,,&xx,0-=0 11=1,mode == Mode::IonBib && security.is_none()
-src/bpsec.rs,1166,32,1286,2,open,,partial,,,,,&xx,0-=0 11=1,mode != Mode::IonBib && security.is_none()
+src/bpsec.rs,1161,32,1285,2,gained,10/11,complete,T562,,,,&xx,0-=0 10=0 11=1,mode == Mode::IonBib && security.is_none()
+src/bpsec.rs,1166,32,1286,2,gained,10/11,complete,T562,,,,&xx,0-=0 10=0 11=1,mode != Mode::IonBib && security.is_none()
 src/bpsec.rs,1176,36,1289,1,open,,one-sided,,,,,x,0=0,custody.is_some()
 src/bundle.rs,648,8,1324,2,open,,partial,,,,,&xx,0-=0 11=1,"header.len() >= 64 && std::is_x86_feature_detected!(""sse4.2"")"
 src/bundle.rs,730,11,1329,1,open,,partial,,,,,&xx,10=0 11=1,"matches!(wire.first(), Some(0x85 | 0x86)) && wire.get(1) != Some(&1)"
@@ -340,37 +216,32 @@ src/combined.rs,210,8,1361,3,open,,unobserved,,,,,|||xxxx,,wires.is_empty()\n   
 src/combined.rs,210,8,1361,4,open,,unobserved,,,,,|||xxxx,,wires.is_empty()\n        || wires.len() > 16\n        || wires.iter().any(|w| w.len() > LIMIT)\n        || wires.iter().map(|w| w.len()).sum::<usize>() > 32 * 1024 * 1024
 src/combined.rs,212,33,1362,1,open,,unobserved,,,,,x,,w.len() > LIMIT
 src/combined.rs,288,8,1363,1,open,,unobserved,,,,,x,,plain.len() != items.len() * 2
-src/combined.rs,334,8,1366,1,open,,partial,,,,,|!xx,10=0 11=1,"!(2..=21).contains(&bib_number) || bib_header != [0x85, 11, bib_number, 0, 0]"
-src/combined.rs,351,8,1367,1,open,,one-sided,,,,,x,0=0,payload_iv == bib_iv
+src/combined.rs,334,8,1366,1,gained,0-/10,complete,T542,,,,|!xx,0-=1 10=0 11=1,"!(2..=21).contains(&bib_number) || bib_header != [0x85, 11, bib_number, 0, 0]"
+src/combined.rs,351,8,1367,1,gained,0/1,complete,T542,,,,x,0=0 1=1,payload_iv == bib_iv
 src/connection.rs,73,12,1377,3,open,,partial,,,,,||xxx,000=0 01-=1 1--=1,bundle.is_empty() || bundle.len() > self.max_len || u32::try_from(bundle.len()).is_err()
 src/custody.rs,328,30,1401,1,open,,one-sided,,,,,x,1=1,crc
 src/custody.rs,332,8,1402,1,open,,one-sided,,,,,!x,1=0,!age_data.is_empty()
 src/epp.rs,221,12,1454,1,open,,one-sided,,,,,x,0=0,"unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) } < 0"
 src/epp.rs,223,23,1455,1,open,,unobserved,,,,,x,,e.kind() == io::ErrorKind::Interrupted
-src/epp.rs,229,12,1456,1,open,,one-sided,,,,,x,0=0,fds\n            .iter()\n            .any(|fd| fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0)
-src/epp.rs,231,23,1457,1,open,,one-sided,,,,,x,0=0,fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+src/epp.rs,229,12,1456,1,gained,0/1,complete,T541,,,,x,0=0 1=1,fds\n            .iter()\n            .any(|fd| fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0)
+src/epp.rs,231,23,1457,1,gained,0/1,complete,T541,,,,x,0=0 1=1,fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
 src/epp.rs,286,23,1462,1,open,,one-sided,,,,,x,1=1,e.kind() == io::ErrorKind::WouldBlock
-src/epp.rs,293,34,1464,1,open,,one-sided,,,,,x,1=1,b.len() <= MAX_BUNDLE
+src/epp.rs,293,34,1464,1,gained,0/1,complete,T541,,,,x,0=0 1=1,b.len() <= MAX_BUNDLE
 src/host_custody.rs,142,19,1472,1,open,,partial,,,,,&xx,10=0 11=1,"cfg!(feature = ""ltp"")\n            && matches!(\n                std::env::var(""RUST_BPNODE_LTP_ROLE"").as_deref(),\n                Ok(""source"" | ""relay"" | ""destination"")\n            )"
-src/host_custody.rs,269,12,1475,1,gained,0/1,complete,T516,,,,!x,0=1 1=0,!path.try_exists()?
-src/host_custody.rs,369,26,1477,1,open,,one-sided,,,,,x,1=1,n != 0
-src/host_custody.rs,894,16,1504,1,open,,partial,,,,,&xx,10=0 11=1,bounded && err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
-src/host_custody.rs,894,16,1504,2,gained,10/11,partial,T517,,,,&xx,10=0 11=1,bounded && err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
-src/host_custody.rs,1466,16,1543,1,gained,0-/11,complete,T516,,,,&xx,0-=0 10=0 11=1,coalesce && rows.len() < 16
-src/host_custody.rs,1466,16,1543,2,gained,10/11,complete,T516,,,,&xx,0-=0 10=0 11=1,coalesce && rows.len() < 16
-src/host_custody.rs,1484,19,1546,1,gained,0-/11,complete,T516,,,,&xx,0-=0 10=0 11=1,sent.is_ok()\n                && batches\n                    .peek()\n                    .is_some_and(|batch| links.len() + batch.len() <= 16)
+src/host_custody.rs,369,26,1477,1,gained,0/1,complete,,,,,x,0=0 1=1,n != 0
+src/host_custody.rs,894,16,1504,1,gained,0-/11,complete,,,,,&xx,0-=0 10=0 11=1,bounded && err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
 src/host_custody.rs,2152,34,1582,1,open,,one-sided,,,,,x,1=1,e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
-src/host_custody.rs,2246,16,1588,1,open,,partial,,,,,||xxx,000=0 01-=1,"frames.len() == 16\n                || bytes >= 4 * 1024 * 1024\n                || std::env::var_os(""RUST_BPNODE_MEMORY_BYTES"").is_some()"
-src/host_custody.rs,2246,16,1588,3,open,,partial,,,,,||xxx,000=0 01-=1,"frames.len() == 16\n                || bytes >= 4 * 1024 * 1024\n                || std::env::var_os(""RUST_BPNODE_MEMORY_BYTES"").is_some()"
+src/host_custody.rs,2246,16,1588,1,gained,000/1--,complete,T539,,,,||xxx,000=0 001=1 01-=1 1--=1,"frames.len() == 16\n                || bytes >= 4 * 1024 * 1024\n                || std::env::var_os(""RUST_BPNODE_MEMORY_BYTES"").is_some()"
+src/host_custody.rs,2246,16,1588,3,gained,000/001,complete,,,,,||xxx,000=0 001=1 01-=1 1--=1,"frames.len() == 16\n                || bytes >= 4 * 1024 * 1024\n                || std::env::var_os(""RUST_BPNODE_MEMORY_BYTES"").is_some()"
 src/host_custody.rs,2257,27,1589,1,open,,one-sided,,,,,x,1=1,e.kind() == io::ErrorKind::WouldBlock
 src/host_custody/delivery.rs,27,8,1601,1,open,,one-sided,,,,,x,0=0,file.read(&mut buf[..1])? != 0
 src/host_custody/delivery.rs,66,19,1605,1,open,,one-sided,,,,,x,1=1,e.kind() == io::ErrorKind::NotFound
 src/relay_store.rs,72,12,1862,1,open,,unobserved,,,,,x,,name.contains(&0)
 src/relay_store.rs,82,8,1863,1,open,,unobserved,,,,,x,,"unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0"
-src/relay_store.rs,343,27,1889,1,open,,one-sided,,,,,x,1=1,error.kind() == io::ErrorKind::NotFound
+src/relay_store.rs,343,27,1889,1,gained,0/1,complete,T543,,,,x,0=0 1=1,error.kind() == io::ErrorKind::NotFound
 src/report_archive.rs,51,16,1916,1,open,,unobserved,,,,,|x!x,,error.kind() != io::ErrorKind::AlreadyExists || !path.is_dir()
 src/report_archive.rs,51,16,1916,2,open,,unobserved,,,,,|x!x,,error.kind() != io::ErrorKind::AlreadyExists || !path.is_dir()
 src/report_archive.rs,118,20,1921,1,open,,partial,,,,,|x!x,00=1 01=0,error.kind() != io::ErrorKind::AlreadyExists\n                    || !fs::symlink_metadata(&published)?.is_file()
-src/report_archive.rs,160,12,1926,1,open,,one-sided,,,,,x,0=0,directory.is_empty()
-src/report_archive.rs,164,12,1927,1,open,,one-sided,,,,,x,0=0,primary[3] & 2 == 0
-src/report_archive.rs,305,8,1933,1,open,,one-sided,,,,,!x,1=0,!status.success()
+src/report_archive.rs,160,12,1926,1,gained,0/1,complete,T544,,,,x,0=0 1=1,directory.is_empty()
+src/report_archive.rs,164,12,1927,1,gained,0/1,complete,T544,,,,x,0=0 1=1,primary[3] & 2 == 0
+src/report_archive.rs,305,8,1933,1,gained,0/1,complete,T545,,,,!x,0=1 1=0,!status.success()
