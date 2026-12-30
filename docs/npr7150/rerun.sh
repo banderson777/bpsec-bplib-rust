@@ -11,10 +11,10 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar 11eceb626da7b638ddf5a7b377ae5acef15bdc6f >"$out/source.tar"
+    git -C "../.." archive --format=tar b2a471b651183aaf6f3f38c880efe10a1c36fea9 >"$out/source.tar"
 fi
 cd "$out"
-echo 'c24784e5324f41a59cd2eaa6f14119c0eacc794922a1d13694bb61e39634a66f  source.tar' | sha256sum -c -
+echo '674faa2dd2f79ed948cc849cfb11793c76a34961904c5cce0c665fd74e145423  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust

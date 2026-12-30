@@ -6,6 +6,8 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,concurrent_contacts::four_mocs_and_t
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,concurrent_contacts::lost_orbiter_downlink_recomputes_path_and_drains_custody,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,concurrent_contacts::slow_peers_do_not_block_other_contacts,ok,2,2
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,constellation_host::run_node,ignored,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::contact_checks::pressure_retry_and_graph_redial_preserve_source,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::contact_checks::thread_limit_rejects_partial_start,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::dispatch_checks::closed_stcp_queue_survives_an_unavailable_peer,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::dispatch_checks::preserve_work_over_graph_shutdown,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,egress::flight_checks::redial_and_paged_expiry,ok,1,1
@@ -26,6 +28,7 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::queued_event_obeys_fl
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,events::tests::released_or_already_due_retries_do_not_wake_idle_workers,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,mcdc_cfs_bpnode_app_policy,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,mission_epoch_rejects_invalid_calendar_boundaries,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::contact_checks::induct_recovers_from_peer_socket_error,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::dispatch_checks::withdraw_ltp_contact_before_shutdown,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::flight_checks::direct_epp_contact_drains_and_recovers,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_packet::flight_checks::packet_limits_and_transport_selection,ok,1,1
@@ -177,10 +180,12 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::transit_handoff_keeps_the_wir
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::worker_shutdown_interrupts_maximum_sleep,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::worker_sleep_config_accepts_only_supported_milliseconds,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,tests::zero_worker_sleep_still_checks_for_shutdown,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::contact_checks::pending_plaintext_precedes_socket_wait,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::flight_checks::rolling_contact_claims_and_feedback,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mcdc_contact_decisions,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::mission_checks::writer_pressure_and_reverse_replies,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,transmission::resilience_checks::interrupted_offers_and_first_write_checks,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::contact_checks::closed_bib_listener_is_terminal,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::dispatch_checks::signed_exchange_checks_both_endpoints,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,ok,1,1
@@ -212,6 +217,7 @@ bpsec-bplib-rust,examples/cfs_stcp_app.rs,mission_checks::destination_commit_and
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,native_exchange_validates_each_reply_field,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,plain_delivery_replays_without_replacing_output,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,recovery_checks::failed_link_leaves_no_staging_file,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_app.rs,relay::contact_checks::closed_relay_listener_is_terminal,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,relay::dispatch_checks::reverse_report_and_forwarding_contract,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,relay::resilience_checks::relay_requires_an_outbound_contact,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::dispatch_checks::file_identity_and_missing_session_parent,ok,1,1
@@ -219,6 +225,7 @@ bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::check_part
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::independent_video_admission_budgets,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::mission_checks::unknown_total_is_rechecked_on_restart,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_app.rs,video_sink::tests::completes_only_after_missing_parts_arrive,ok,1,1
+bpsec-bplib-rust,examples/cfs_stcp_peer.rs,contact_checks::closed_stcp_listener_is_terminal,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_peer.rs,dispatch_checks::peer_checks_length_and_exact_fixture,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_peer.rs,resilience_checks::stcp_peer_expires_without_a_source,ok,1,1
 bpsec-bplib-rust,examples/cfs_stcp_smoke.rs,cfe_library_probe_reports_success,ok,1,1
@@ -247,12 +254,16 @@ bpsec-bplib-rust,examples/full_endpoint.rs,staging_is_private_and_link_conflicts
 bpsec-bplib-rust,examples/full_endpoint.rs,sync_budget_preserves_the_full_group_at_every_width,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,validates_configured_segment_before_custody,ok,1,1
 bpsec-bplib-rust,examples/full_endpoint.rs,validates_end_record_before_custody,ok,1,1
+bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::contact_checks::closed_bib_listener_is_terminal,ok,1,1
 bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::dispatch_checks::signed_exchange_checks_both_endpoints,ok,1,1
 bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,ok,1,1
 bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,ok,1,1
 bpsec-bplib-rust,examples/host_bib.rs,bib_exchange::resilience_checks::bib_destination_expires_without_a_source,ok,1,1
+bpsec-bplib-rust,examples/tcpcl_relay.rs,relay::contact_checks::closed_relay_listener_is_terminal,ok,1,1
 bpsec-bplib-rust,examples/tcpcl_relay.rs,relay::dispatch_checks::reverse_report_and_forwarding_contract,ok,1,1
 bpsec-bplib-rust,examples/tcpcl_relay.rs,relay::resilience_checks::relay_requires_an_outbound_contact,ok,1,1
+bpsec-bplib-rust,src/bin/custody_node.rs,contact_checks::interrupted_custody_listener_retries_until_shutdown,ok,1,1
+bpsec-bplib-rust,src/bin/lunar_node.rs,contact_checks::closed_scheduled_listener_is_terminal,ok,1,1
 bpsec-bplib-rust,src/bin/lunar_node.rs,tests::bounded_lunar_injection,ok,1,1
 bpsec-bplib-rust,src/bin/lunar_node.rs,window_phase_and_period_boundaries,ok,1,1
 bpsec-bplib-rust,src/lib.rs,bib::algorithm_policy_tests::policy_verifies_rfc_defaults_and_rejects_ambiguous_parameters,ok,1,1

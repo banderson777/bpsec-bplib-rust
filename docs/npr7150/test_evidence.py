@@ -103,6 +103,16 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, key):
                 verify.check_resilience_replays(changed)
 
+    def test_contact_replay_cannot_borrow_another_procedures_pair(self):
+        cases = verify.rows('isolated.csv')
+        verify.check_contact_replays(cases)
+        for key, pair in [('T608', '635.1'), ('T610', '554.1'), ('T615', '1191.1')]:
+            changed = [dict(r, site_operands=' '.join(
+                item for item in r['site_operands'].split() if item != pair))
+                       if r['trace'] == key else r for r in cases]
+            with self.assertRaisesRegex(ValueError, key):
+                verify.check_contact_replays(changed)
+
     def test_missing_dispatch_replay(self):
         checks = verify.rows('isolated.csv')
         verify.check_dispatch_replays(checks)

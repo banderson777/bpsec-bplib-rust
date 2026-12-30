@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in [394,450,*range(461,606)]]
+    ids = [f'T{i}' for i in [394,450,*range(461,617)]]
     items = {r['id']:r for r in traces}
     # Cargo reports both library targets as src/lib.rs. Resolve the
     # workspace member before looking up the instrumented executable.
@@ -126,14 +126,15 @@ def run(out, folder='isolated'):
         paths = {}
         for line in result.stdout.splitlines():
             obj = json.loads(line)
-            if obj.get('executable'):
+            # Integration tests also build non-test binaries at the same source path.
+            if obj.get('executable') and (args[0] != 'test' or obj['profile']['test']):
                 path = Path(obj['target']['src_path']).relative_to(probe)
                 paths[str(path)] = obj['executable']
         return paths
 
     examples = ['full_endpoint', 'cfs_bpnode_app', 'cfs_stcp_app', 'host_bib',
                 'cfs_stcp_peer', 'tcpcl_relay', 'cfs_stcp_smoke']
-    targets = build('test', '--no-run', '--workspace', '--test', 'standalone', '--lib',
+    targets = build('test', '--no-run', '--workspace', '--test', 'standalone', '--lib', '--bin', 'lunar_node', '--bin', 'custody_node',
                     *(arg for name in examples for arg in ('--example', name)))
     app = build('build','--example','full_endpoint')['examples/full_endpoint.rs']
     with (ROOT/'traces.csv').open() as f:
