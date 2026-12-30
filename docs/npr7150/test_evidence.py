@@ -83,9 +83,23 @@ class EvidenceTests(unittest.TestCase):
         cuda = [dict(id='2', conditions='1', demonstrated='1', witnesses='1:0/1')]
         with patch.object(condition_delta, 'PRIORITY', {'example': 1}):
             table = condition_delta.priority(delta, [], cuda, previous)
-            self.assertEqual(table.splitlines()[1:], ['example,10,2,2,1,open,,one-sided,,0/1'])
+            self.assertEqual(table.splitlines()[1:], ['example,10,2,2,1,open,,one-sided,,0/1,,'])
             with self.assertRaisesRegex(ValueError,'prior unresolved inventory'):
                 condition_delta.priority(delta, [], cuda, previous[:2])
+
+    def test_repeated_input_review_rejects_inconsistent_evidence(self):
+        import feasibility
+        sites = verify.rows('decisions.csv')
+        sites[811]['paths'] += ' 000-010-=1'
+        with self.assertRaisesRegex(ValueError,'observed path contradicts'):
+            list(feasibility.review(sites))
+
+    def test_lunar_contact_alone_is_insufficient(self):
+        name = 'lunar_cli_delivers_over_contact_and_checks_crc'
+        with patch.object(isolate,'cases',return_value=[('BP11','tests/standalone.rs',name)]):
+            events = [('BP11','1192','5','0'),('BP11','1192','2','1')]
+            with self.assertRaisesRegex(ValueError, 'missing lunar hold'):
+                isolate.summarize(verify.rows('decisions.csv'),[],events)
 
     def test_no_credit_for_missing_replay(self):
         with self.assertRaisesRegex(ValueError,'isolated case inventory'):
@@ -158,6 +172,8 @@ class EvidenceTests(unittest.TestCase):
             ('priority','change','incorrect'),
             ('condition_delta','change','fabricated'),
             ('isolated','trace','absent'),
+            ('reduced','paths','bad'),
+            ('boundary','paths','bad'),
             ('decisions','shape','|xx'),
             ('decisions','paths','0=0'),
             ('decisions','witnesses','1:1/1'),

@@ -24,15 +24,19 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::tests::rejects_ambigu
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::tests::rejects_invalid_graph_configuration,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::tests::timed_routes_have_exact_boundaries_and_reject_overlaps,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,native_routes::tests::timers_follow_all_graph_edges_in_order,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::bounded_duplex_and_return_path,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::clockless_ccs_requires_an_age,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::clockless_delivery_and_missing_age,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::duplex_peer_reset_propagates,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::exceptional_offer_and_signal_scope,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::failed_compaction_counts_rejection,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::failed_release_reopens_durable_reader,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::graph_retry_after_reservation_release,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::graph_sizing_and_contact_recheck,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::local_delivery_requires_a_custodian_admin_endpoint,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::plain_packet_ingress_lifecycle,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::preflight_limits_and_closed_contact,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::reject_excessive_exchange_limits,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::route_snapshot_limits_delivery_and_return,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::trace_distinguishes_shutdown_deadline_and_eof,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,qualification::transit_release_rollback_and_retry,ok,1,1
@@ -67,6 +71,8 @@ bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::pacing_cannot_aut
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::pipeline_pacing_limits_and_shutdown,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::protected_chain,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::burst_deadline_and_closed_contact_keep_custody,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::eight_record_signed_chain,ok,1,1
+bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_induct_and_explicit_sender_pacing,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::invalidated_tail_never_leaves_the_outduct,ok,1,1
 bpsec-bplib-rust,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::managed_induct_contacts_and_restart,ok,1,1
@@ -274,6 +280,7 @@ bpsec-bplib-rust,src/lib.rs,ltp::mcdc_receive_decisions,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::mcdc_sender_decisions,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::priority::tests::bound_bypass_under_saturation,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::qualification::admitted_session_and_peer_cancel,ok,1,1
+bpsec-bplib-rust,src/lib.rs,ltp::qualification::cancellation_receives_timeout_and_hard_error,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::qualification::connected_udp_refusal_then_rebind,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::qualification::poll_faults_recover_without_session_loss,ok,1,1
 bpsec-bplib-rust,src/lib.rs,ltp::qualification::serial_retry_budget_and_checkpoint_ceiling,ok,1,1

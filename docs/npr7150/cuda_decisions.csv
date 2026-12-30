@@ -1,7 +1,7 @@
 id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demonstrated,status,paths,witnesses
 301,examples/full_endpoint.rs,25,8,947,994,if,|xx,candidate,aac3aa7c4ec387c27514342ced652a6221ff02a8a892b6a62d5edade6f1925a9,2,0,one-sided,00=0,
 302,examples/full_endpoint.rs,29,34,1093,1111,if,x,candidate,c045b47f804090e4f2482408e9d0a1a3510f1d8dc9b4b02da320762189dafaa3,1,1,complete,0=0 1=1,1:0/1
-303,examples/full_endpoint.rs,34,5,1207,1514,logic,&&&&&&xxxxxxx,candidate,2c59c0e57653f093e67e699ac0efee49bbfb56fd9991ca86e4bc220d61cb8a86,7,0,one-sided,1111111=1,
+303,examples/full_endpoint.rs,34,5,1207,1514,logic,&&&&&&xxxxxxx,candidate,2c59c0e57653f093e67e699ac0efee49bbfb56fd9991ca86e4bc220d61cb8a86,7,1,partial,111110-=0 1111111=1,6:111110-/1111111
 304,examples/full_endpoint.rs,73,12,2462,2469,if,x,candidate,0fcd568a5cb9bdb4677b69354b11ee415af8f784519cff3da49a26f84eaee7f2,1,0,unobserved,,
 305,examples/full_endpoint.rs,77,16,2670,2729,if,|xx,candidate,d9cc3ef0c3338e9aead127e6020c76c706786388f33eba81701bc315c87f640b,2,0,unobserved,,
 306,examples/full_endpoint.rs,85,16,2961,3043,if,||xxx,candidate,527d7c18bf7a303cd6a1817519d7d613f54a866c25e9c4c7bade87d03d450898,3,0,unobserved,,
@@ -39,12 +39,12 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 338,examples/full_endpoint.rs,506,20,18497,18531,pattern,-,candidate,68696686ca450271078336ad75dbeca0f595cabda7b6e9f37e600f04cebc2e7f,0,0,pattern,,
 339,examples/full_endpoint.rs,507,24,18557,18593,if,x,candidate,89a4a5f98bf76daa0b602852b00f79e958efd0c4321c711517da6ce43e35b4d2,1,0,one-sided,0=0,
 340,examples/full_endpoint.rs,515,27,19022,19030,if,x,candidate,23bf0d244a4cb62c85fc3aa0e8ebf8eb7eb970522a51326adf1ac015fc738c7c,1,1,complete,0=0 1=1,1:0/1
-341,examples/full_endpoint.rs,516,24,19056,19091,if,!x,candidate,82298e3968c0bb68d3bb45a445ae524c8c7f2ff6fd325e394fab6a518d0b0e1e,1,0,one-sided,1=0,
-342,examples/full_endpoint.rs,523,16,19326,19344,if,!x,candidate,f9bbfdf1fa7c2945b29b83ab4f0b1edbeda30708c57510af0fc30e740ba283fb,1,0,one-sided,1=0,
-343,examples/full_endpoint.rs,563,20,20442,20711,if,||||xx!xxx,candidate,d0fa13c9cad79ebfd22360005232ca4a951ab64e96687a6fe289421cdaf4f701,5,0,one-sided,00100=0,
+341,examples/full_endpoint.rs,516,24,19056,19091,if,!x,candidate,82298e3968c0bb68d3bb45a445ae524c8c7f2ff6fd325e394fab6a518d0b0e1e,1,1,complete,0=1 1=0,1:0/1
+342,examples/full_endpoint.rs,523,16,19326,19344,if,!x,candidate,f9bbfdf1fa7c2945b29b83ab4f0b1edbeda30708c57510af0fc30e740ba283fb,1,1,complete,0=1 1=0,1:0/1
+343,examples/full_endpoint.rs,563,20,20442,20711,if,||||xx!xxx,candidate,d0fa13c9cad79ebfd22360005232ca4a951ab64e96687a6fe289421cdaf4f701,5,1,partial,000--=1 00100=0,3:000--/00100
 344,examples/full_endpoint.rs,571,20,20800,20844,if,x,candidate,d2b9695b7eb07190162813f690d8f1d93c6a0ff2b87154be35498912b8ebb0aa,1,0,one-sided,0=0,
 345,examples/full_endpoint.rs,571,45,20825,20843,comparison,x,candidate,35b0873b8d23551937313d8582f1f3d847374aaaf0ecfef36b41ef5aadac0361,1,0,unobserved,,
-346,examples/full_endpoint.rs,580,12,21087,21281,if,|xx,candidate,3b5ca7e4a1f20f0f67f9db15e3dc7778413b05b4354127c9094562527b270efe,2,0,one-sided,00=0,
+346,examples/full_endpoint.rs,580,12,21087,21281,if,|xx,candidate,3b5ca7e4a1f20f0f67f9db15e3dc7778413b05b4354127c9094562527b270efe,2,1,partial,00=0 1-=1,1:00/1-
 347,examples/full_endpoint.rs,584,39,21236,21280,logic,&xx,candidate,6e4dc38782058ebb501bcc49870bce7b6a15ede7d4311de4c575bf33b50a55e8,2,0,one-sided,0-=0 10=0,
 348,examples/full_endpoint.rs,590,23,21432,21475,guard,x,candidate,9ce9fad064562b29ee2b6e12978422e23a30b44e6b383e12e885ddc5d635ed2f,1,0,unobserved,,
 349,examples/full_endpoint.rs,625,28,22632,22659,if,x,candidate,a03a29911181f84ac78c6a30299d2dd75bc87b053b26eec296969053d3d523d8,1,0,one-sided,0=0,

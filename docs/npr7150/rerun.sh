@@ -11,10 +11,10 @@ python3 verify.py
 if test -f source.tar; then
     cp source.tar "$out/"
 else
-    git -C "../.." archive --format=tar 3727c21f19977d0567f18dee459e8a2c5c885c4c >"$out/source.tar"
+    git -C "../.." archive --format=tar 36a65075506262d95817f9338a2c81f8ef1f5689 >"$out/source.tar"
 fi
 cd "$out"
-echo 'c908f245415bd56611c3e76812b51747e0fdf6017e238219cef060bc7025e448  source.tar' | sha256sum -c -
+echo '62b48efa518e89da2d1c9e341caa46f9ce3cbd3a407bcf3943e6fd8eb030b091  source.tar' | sha256sum -c -
 mkdir rust
 tar xf source.tar -C rust
 cd rust
@@ -28,6 +28,21 @@ if ! diff -u "$here/coverage.csv" "$out/summary/coverage.csv" >"$out/coverage.di
     echo "Review variable coverage in $out/coverage.diff" >&2
 fi
 # Require the same syntax and source identity even if paths vary with timing.
+python3 - "$out/summary" <<'PY'
+import csv, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+with (root/'decisions.csv').open() as f:
+    site = list(csv.DictReader(f))[1192]
+with (root/'coverage.csv').open() as f:
+    row, = [r for r in csv.DictReader(f) if r['file']=='src/bin/lunar_node.rs']
+missed = set()
+for span in row['missed_lines'].split():
+    ends = list(map(int,span.split('-')))
+    missed.update(range(ends[0],ends[-1]+1))
+if (site['file'] != row['file'] or site['status'] != 'complete'
+        or int(row['covered']) < 140 or missed.intersection({161,162,163})):
+    sys.exit('lunar retry coverage regression')
+PY
 cut -d, -f1-11 "$here/decisions.csv" >"$out/expected-sites"
 cut -d, -f1-11 "$out/summary/decisions.csv" >"$out/new-sites"
 cmp "$out/expected-sites" "$out/new-sites"
@@ -36,6 +51,10 @@ if ! diff -u "$here/decisions.csv" "$out/summary/decisions.csv" >"$out/decisions
 fi
 python3 "$here/condition_delta.py" "$here/decisions.csv" "$out/summary/decisions.csv" >"$out/replay_delta.csv"
 python3 "$here/isolate.py" "$out"
+python3 "$here/boundary.py" "$out"
+diff -u "$here/boundary.csv" "$out/boundary/boundary.csv"
+python3 "$here/variant.py" "$out"
+diff -u "$here/reduced.csv" "$out/reduced/reduced.csv"
 if ! diff -u "$here/isolated.csv" "$out/isolated/isolated.csv" >"$out/isolated.diff"; then
     echo "Review per-procedure path changes in $out/isolated.diff" >&2
 fi

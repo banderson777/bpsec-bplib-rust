@@ -1,4 +1,6 @@
 commit,author_date,subject
+36a65075506262d95817f9338a2c81f8ef1f5689,2026-12-30T08:48:30-05:00,"Exercise lunar retry holds, bounded custody paths, LTP cancellation and endpoint replay"
+4882a9ec263322ae41670d627c3fd652d49e3e8a,2026-12-30T08:35:37-05:00,Record AlmaLinux and CUDA qualification against 91 priority conditions and verify repeated shutdown
 3727c21f19977d0567f18dee459e8a2c5c885c4c,2026-12-30T08:21:43-05:00,"Exercise deterministic custody shutdown, interrupted admission and endpoint boundaries"
 e45bf0b1d88d9cc7bbf7c85ac7630a5ee2c787f6,2026-12-30T08:08:11-05:00,"Publish AlmaLinux qualification, priority ledger and separate CUDA endpoint evidence"
 289a3ad3423c99f2b6127a7e7a370ed2758ff365,2026-12-30T07:57:49-05:00,"Test OS errors, worker stop ordering, exceptional custody and GPU endpoint boundaries"

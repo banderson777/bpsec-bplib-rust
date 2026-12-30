@@ -47,17 +47,19 @@ def compare(before, after):
     return out.getvalue()
 
 
-PRIORITY = {'examples/cfs_bpnode_app.rs':36, 'examples/support/secure_epp.rs':27,
-            'src/ltp.rs':10, 'examples/full_endpoint.rs':18}
+PRIORITY = {'examples/cfs_bpnode_app.rs':19, 'examples/support/secure_epp.rs':6,
+            'src/ltp.rs':6, 'examples/full_endpoint.rs':8}
 
 
-def priority(delta, isolated, cuda, previous):
+def priority(delta, isolated, cuda, previous, reduced=(), injected=()):
     """Freeze the original four backlogs and link individually observed pairs."""
     remaining = {(r['site'],r['operand']) for r in previous
-                 if r['change']=='open' and not r['gpu_build_pair']}
+                 if r['change']=='open' and not r['gpu_build_pair'] and not r.get('stcp_build_pair')}
     if len(remaining) != sum(PRIORITY.values()):
         raise ValueError('prior unresolved inventory')
     device = {(r['id'], str(i)): pair for r in cuda for i, pair in pairs(r).items()}
+    stcp = {(r['id'], str(i)): pair for r in reduced for i, pair in pairs(r).items()}
+    simulated = {(r['site'], '1'): r['procedure'] for r in injected}
     by_operand = {}
     for procedure in isolated:
         for key in procedure['site_operands'].split():
@@ -65,7 +67,7 @@ def priority(delta, isolated, cuda, previous):
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     fields = 'file line column site operand change current_pair current_status'.split()
-    writer.writerow(fields + ['isolated_pairs', 'gpu_build_pair'])
+    writer.writerow(fields + ['isolated_pairs', 'gpu_build_pair', 'stcp_build_pair', 'boundary_procedure'])
     for path, count in PRIORITY.items():
         gaps = [r for r in delta if r['file'] == path and not r['previous_pair']
                 and (r['site'],r['operand']) in remaining]
@@ -74,7 +76,9 @@ def priority(delta, isolated, cuda, previous):
         for r in gaps:
             key = r['site'] + '.' + r['operand']
             writer.writerow([r[k] for k in fields] + [
-                ' '.join(by_operand.get(key, [])), device.get((r['site'], r['operand']), '')])
+                ' '.join(by_operand.get(key, [])), device.get((r['site'], r['operand']), ''),
+                stcp.get((r['site'], r['operand']), ''),
+                simulated.get((r['site'], r['operand']), '')])
     return output.getvalue()
 
 

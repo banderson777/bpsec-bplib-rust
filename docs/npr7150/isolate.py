@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in [394,*range(438,461)]]
+    ids = [f'T{i}' for i in [394,450,*range(461,468)]]
     items = {r['id']:r for r in traces}
     selected = [(key,items[key]['target'],items[key]['name']) for key in ids]
     stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
@@ -28,7 +28,9 @@ def cases(traces):
     selected.extend((f'REPLY-{i}',*worker[1:]) for i in range(2,11))
     return selected + [(f'STOP-{i}',*stop[1:]) for i in range(2,11)] + [
         *[(f'WINDOW-{i}','full_endpoint','sixteen queued transfers and EOF') for i in range(1,4)],
-        ('ENDPOINT','full_endpoint','serial + pipeline + pq-restart + ack-reset')]
+        ('ENDPOINT','full_endpoint','serial + pipeline + pq-restart + ack-reset'),
+        *[(('BP11' if i==1 else f'LUNAR-{i}'),items['BP11']['target'],items['BP11']['name'])
+          for i in range(1,11)]]
 
 
 def summarize(sites, traces, events):
@@ -77,6 +79,9 @@ def summarize(sites, traces, events):
             check(sites[353]['file'] == 'examples/full_endpoint.rs' and
                   sites[353]['line'] == '706' and '353.1' in pairs,
                   'missing receive window boundary')
+        if name == 'lunar_cli_delivers_over_contact_and_checks_crc':
+            check(sites[1192]['file']=='src/bin/lunar_node.rs' and
+                  {'1192.1','1192.2'} <= set(pairs), 'missing lunar hold or contact')
         writer.writerow([key,target,name,counts[key],len(candidate),len(pairs),' '.join(pairs)])
     return out.getvalue()
 
@@ -100,7 +105,7 @@ def run(out, folder='isolated'):
                 paths[str(path)] = obj['executable']
         return paths
 
-    targets = build('test','--no-run','--lib','--example','full_endpoint','--example','cfs_bpnode_app')
+    targets = build('test','--no-run','--test','standalone','--lib','--example','full_endpoint','--example','cfs_bpnode_app')
     app = build('build','--example','full_endpoint')['examples/full_endpoint.rs']
     with (ROOT/'traces.csv').open() as f:
         traces = list(csv.DictReader(f))

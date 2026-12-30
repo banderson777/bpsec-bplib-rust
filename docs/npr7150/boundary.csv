@@ -1,0 +1,4 @@
+procedure,site,file,line,paths,witnesses
+pending_recheck,76,examples/cfs_bpnode_app.rs,561,0=0 1=1,1:0/1
+startup_rollback,248,examples/cfs_bpnode_app.rs,3083,0=0 1=1,1:0/1
+startup_rollback,249,examples/cfs_bpnode_app.rs,3138,0=0 1=1,1:0/1

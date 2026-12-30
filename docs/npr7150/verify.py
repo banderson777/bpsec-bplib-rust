@@ -8,6 +8,9 @@ import condition_delta
 import isolate
 import gpu
 import gzip
+import boundary
+import feasibility
+import variant
 from rollup import summary as decision_summary
 from comparison import compare
 import argparse
@@ -28,7 +31,7 @@ dependencies.csv runs.csv tests.csv clippy.csv routes.csv mtls.txt toolchain.txt
 collect.py verify.py rerun.sh coverage.sh analyze.sh screen.sh measure.py test_evidence.py mcdc.py mcdc.csv mcdc_vectors.csv
 complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.csv coverage.csv
 instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 repeat_cli.sh cli-repeats.sha256 faults.py faults.csv comparison.py comparison.csv endpoint.py endpoint.csv apps.sh probe.sh decisions.py decisions.csv
-condition_delta.py condition_delta.csv priority.csv window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
+condition_delta.py condition_delta.csv priority.csv variant.py feasibility.py boundary.py boundary.rs boundary.csv boundary.gz reduced.csv reduced.gz window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
 
 
 def require(valid, detail):
@@ -84,7 +87,7 @@ def verify(args):
         previous_priority = list(csv.DictReader(io.StringIO(
             tf.extractfile('docs/npr7150/priority.csv').read().decode())))
         prior_tests = list(csv.DictReader(io.StringIO(tf.extractfile('docs/npr7150/tests.csv').read().decode())))
-        for tool in ('probe.sh','apps.sh','endpoint.py','window.py','gpu.sh','gpu.py','qualify.sh','coverage.sh','decisions.py',
+        for tool in ('probe.sh','variant.py','apps.sh','endpoint.py','window.py','gpu.sh','gpu.py','qualify.sh','coverage.sh','decisions.py',
                      'complexity/src/main.rs','complexity/src/decisions.rs','complexity/src/runtime.in'):
             require(tf.extractfile('docs/npr7150/'+tool).read()==bundle[tool],tool)
         files = {f.name for f in tf if f.isfile()}
@@ -118,7 +121,7 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 461 and len(observed) == 456 and
+    require(len(tests) == 468 and len(observed) == 463 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
@@ -128,7 +131,7 @@ def verify(args):
     inventory = {test_key(t):t['result'] for t in tests}
     require(len(traces)==len({r['id'] for r in traces})==len(tests)
             and {test_key(r):r['result'] for r in traces}==inventory
-            and len(prior_tests)==438 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
+            and len(prior_tests)==461 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
             'full trace inventory and outcome consistency')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
@@ -156,7 +159,7 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','461','5'),('test2.log','461','5'),('doc.log','3','0'),
+            [('test1.log','468','5'),('test2.log','468','5'),('doc.log','3','0'),
              ('minimal.log','42','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -179,6 +182,9 @@ def verify(args):
             bounds = list(map(int,run.split('-')))
             require(1 <= bounds[0] <= bounds[-1] <= len(source[r['file']]),run)
             missing.update(range(bounds[0],bounds[-1]+1))
+        if r['file']=='src/bin/lunar_node.rs':
+            require(int(r['covered']) >= 140 and missing.isdisjoint({161,162,163}),
+                    'lunar retry lines')
         require(0 <= int(r['covered']) == lines-len(missing) and
                 r['status'] == ('mapped' if lines else 'unmeasured'),r['file'])
     require(len(rows('instrumentation.csv')) == 4 and
@@ -213,6 +219,7 @@ def verify(args):
     observations = gzip.decompress(bundle['observations.gz'])
     require(digest(observations)==logs[2][:64], 'unmatched observations')
     events = csv.reader(io.StringIO(observations.decode('ascii')))
+    require(len(list(feasibility.review(sites)))==2,'coupled operand review')
     rendered = decisions.render(sites,events,src)
     require(rendered.encode()==bundle['decisions.csv'] and
             list(csv.DictReader(io.StringIO(rendered)))==sites and
@@ -223,7 +230,7 @@ def verify(args):
             list(csv.DictReader(io.StringIO(delta)))==rows('condition_delta.csv'),
             'condition movement')
     moved = rows('condition_delta.csv')
-    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==775,
+    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==720,
             'candidate baseline')
     events = csv.reader(io.StringIO(gzip.decompress(bundle['isolated.gz']).decode('ascii')))
     replay = isolate.summarize(sites,traces,events)
@@ -246,10 +253,30 @@ def verify(args):
     cuda_results = gpu.counters(bundle['cuda.txt'].decode())
     require(cuda_results.encode() == bundle['cuda.csv'] and
             list(csv.DictReader(io.StringIO(cuda_results)))==rows('cuda.csv'), 'CUDA execution counters')
-    priority = condition_delta.priority(moved,rows('isolated.csv'),rows('cuda_decisions.csv'),previous_priority)
+    require(sites[1192]['file']=='src/bin/lunar_node.rs' and sites[1192]['shape']=='|xx'
+            and sites[1192]['status']=='complete', 'lunar contact regression')
+    events = csv.reader(io.StringIO(gzip.decompress(bundle['reduced.gz']).decode('ascii')))
+    reduced = variant.ledger(sites,events,src)
+    require(reduced.encode()==bundle['reduced.csv'] and
+            list(csv.DictReader(io.StringIO(reduced)))==rows('reduced.csv'), 'STCP-only paths')
+    events = csv.reader(io.StringIO(gzip.decompress(bundle['boundary.gz']).decode('ascii')))
+    injected = boundary.ledger(sites,events,src)
+    require(injected.encode()==bundle['boundary.csv'] and
+            list(csv.DictReader(io.StringIO(injected)))==rows('boundary.csv'), 'boundary replay')
+    priority = condition_delta.priority(moved,rows('isolated.csv'),rows('cuda_decisions.csv'),previous_priority,rows('reduced.csv'),rows('boundary.csv'))
     require(priority.encode()==bundle['priority.csv'] and
             list(csv.DictReader(io.StringIO(priority)))==rows('priority.csv'),
             'priority condition evidence')
+    # Three pairs span procedures within one instrumented CPU configuration.
+    expected = {('T464','257','1','0'), ('T467','257','2','1'),
+                ('T466','888','6','0'), ('T467','888','10','1'),
+                ('T466','941','6','0'), ('T467','941','10','1')}
+    data = gzip.decompress(bundle['isolated.gz']).decode('ascii')
+    require(expected <= set(map(tuple,csv.reader(io.StringIO(data)))), 'cross-test paths')
+    gained = [r for r in rows('priority.csv') if r['current_pair']]
+    require(len(gained)==13 and {r['site'] for r in gained if not r['isolated_pairs']}
+            == {'257','888','941'} and sum(bool(r['stcp_build_pair']) and not r['current_pair']
+            for r in rows('priority.csv'))==7, 'priority replay inventory')
     scores = rows('complexity.csv')
     require(len(scores) == 2122 and max(int(r['score']) for r in scores) == 15,
             'complexity inventory')
