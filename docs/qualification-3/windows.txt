@@ -1,0 +1,27 @@
+rustc 1.77.2 (25ef9e3d8 2024-04-09)
+binary: rustc
+commit-hash: 25ef9e3d85d934b27d9dada2f9dd52b1dc63bb04
+commit-date: 2024-04-09
+host: x86_64-pc-windows-msvc
+release: 1.77.2
+LLVM version: 17.0.6
+F2CA15662E7BF9BFFA9CEBA9AD97D46D22DA959D3857BF964A38864926BD2F7E
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling windows-targets v0.52.6
+   Compiling windows-sys v0.52.0
+    Finished test [unoptimized + debuginfo] target(s) in 2.79s
+     Running unittests src\lib.rs (build-original\debug\deps\file_contract-ca68e7380c57e1b9.exe)
+running 2 tests
+test tests::compare_native_file_ids ... ok
+test tests::publish_without_overwrite ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+71AC8F1F6FCAFF9A53294796E6D5284531616FAE83CF522968B07934C99661CB
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling windows-targets v0.52.6
+   Compiling windows-sys v0.52.0
+    Finished test [unoptimized + debuginfo] target(s) in 2.17s
+     Running unittests src\lib.rs (build-measured\debug\deps\file_contract-ca68e7380c57e1b9.exe)
+running 2 tests
+test tests::compare_native_file_ids ... ok
+test tests::publish_without_overwrite ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

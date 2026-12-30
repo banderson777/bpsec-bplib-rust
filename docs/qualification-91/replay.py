@@ -31,7 +31,10 @@ def cases(traces):
     # four-byte frame boundary and all new CPU procedures from its own traces.
     if 'T625' in items:
         last = 637 if 'T637' in items else 633
-        for key in ['T366', 'T390', *(f'T{i}' for i in range(625,last+1))]:
+        procedures = ['T366', 'T390', *(f'T{i}' for i in range(625,last+1))]
+        if 'T646' in items:
+            procedures.extend(['T382', 'T439', *(f'T{i}' for i in range(638,647))])
+        for key in procedures:
             item = items[key]
             prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
             selected.append((key, prefix + item['target'], item['name']))
@@ -67,6 +70,14 @@ def cases(traces):
 
 def summarize(sites, traces, events):
     """Recheck isolated observations independently of pooled witness selection."""
+    # Source anchors for the two reviewed inventories. Each assertion below
+    # still requires the corresponding location and observed paths.
+    if any(r['id']=='T646' for r in traces):
+        stop_line, response, reply_line, window, window_line = '3197', 936, '1635', 351, '733'
+        lunar, admission, group = 1196, 1525, 1535
+    else:
+        stop_line, response, reply_line, window, window_line = '3182', 935, '1620', 352, '725'
+        lunar, admission, group = 1195, 1524, 1534
     counts = {}
     seen = {}
     exits = {}
@@ -82,9 +93,9 @@ def summarize(sites, traces, events):
         check(evaluate(shape,v)==int(outcome), 'isolated result')
         if i == 250 and v == '0' and outcome == '1':
             exits[key] = exits.get(key,0) + 1
-        if i == 935 and v == '1' and outcome == '1':
+        if i == response and v == '1' and outcome == '1':
             entered[key] = entered.get(key,0)+1
-        if i == 935 and v == '0' and outcome == '0':
+        if i == response and v == '0' and outcome == '0':
             replies[key] = replies.get(key,0)+1
         seen.setdefault(key,{}).setdefault(i,set()).add(v)
         counts[key] = counts.get(key,0)+1
@@ -97,23 +108,23 @@ def summarize(sites, traces, events):
         if name == 'recovery::ingress_shutdown_and_rebind':
             # Each of two generations has two workers. Each branch exits its loop.
             check(sites[250]['file'] == 'examples/cfs_bpnode_app.rs' and
-                  sites[250]['line'] == '3182' and sites[250]['shape'] == '!x' and
+                  sites[250]['line'] == stop_line and sites[250]['shape'] == '!x' and
                   exits.get(key,0) >= 4, 'missing listener shutdown observation')
         candidate = [i for i in sorted(seen[key]) if sites[i]['scope']=='candidate']
         pairs = [f'{i}.{j+1}' for i in candidate
                  for j in sorted(witnesses(sites[i]['shape'],seen[key][i]))]
         if name.endswith('::idle_response_worker_stops_with_queue_connected'):
-            check(sites[935]['file']=='examples/support/secure_epp.rs' and
-                  sites[935]['line']=='1620' and sites[935]['shape']=='x' and
-                  entered.get(key,0) >= 2 and replies.get(key,0) >= 2 and '935.1' in pairs,
+            check(sites[response]['file']=='examples/support/secure_epp.rs' and
+                  sites[response]['line']==reply_line and sites[response]['shape']=='x' and
+                  entered.get(key,0) >= 2 and replies.get(key,0) >= 2 and f'{response}.1' in pairs,
                   'missing signed response shutdown')
         if key.startswith('WINDOW-'):
-            check(sites[352]['file'] == 'examples/full_endpoint.rs' and
-                  sites[352]['line'] == '725' and '352.1' in pairs,
+            check(sites[window]['file'] == 'examples/full_endpoint.rs' and
+                  sites[window]['line'] == window_line and f'{window}.1' in pairs,
                   'missing receive window boundary')
         if name == 'lunar_cli_delivers_over_contact_and_checks_crc':
-            check(sites[1195]['file']=='src/bin/lunar_node.rs' and
-                  {'1195.1','1195.2'} <= set(pairs), 'missing lunar hold or contact')
+            check(sites[lunar]['file']=='src/bin/lunar_node.rs' and
+                  {f'{lunar}.1',f'{lunar}.2'} <= set(pairs), 'missing lunar hold or contact')
         writer.writerow([key,target,name,counts[key],len(candidate),len(pairs),' '.join(pairs)])
     # Check all ten staged-group passes separately so a fast-path-only run
     # cannot borrow its missing fallback path from a different execution.
@@ -122,11 +133,11 @@ def summarize(sites, traces, events):
         single = 'DB09' if i==1 else f'SINGLE-{i}'
         # T485 deliberately stages two dispatches. Only DB09 exercises the
         # singleton guard. Never credit either procedure with the other's paths.
-        group_paths = seen[key].get(1534,set())
-        single_paths = seen[single].get(1534,set())
-        check(sites[1524]['file']==sites[1534]['file']=='src/host_custody.rs' and
-              sites[1524]['shape']=='x' and sites[1534]['shape']=='&&xxx' and
-              set(witnesses('x',seen[key].get(1524,())))=={0} and
+        group_paths = seen[key].get(group,set())
+        single_paths = seen[single].get(group,set())
+        check(sites[admission]['file']==sites[group]['file']=='src/host_custody.rs' and
+              sites[admission]['shape']=='x' and sites[group]['shape']=='&&xxx' and
+              set(witnesses('x',seen[key].get(admission,())))=={0} and
               {'10-', '110', '111'} <= group_paths and '0--' in single_paths and
               set(witnesses('&&xxx',group_paths | single_paths))=={0,1,2},
               'missing staged custody group path '+key)

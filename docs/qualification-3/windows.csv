@@ -1,0 +1,5 @@
+id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demonstrated,status,paths,witnesses
+1068,examples/support/video_sink.rs,247,16,9111,9327,if,x,candidate,7c019d178c3965e40eae19e14ff36a838f7b925cc02a58f2279b1fa0bb7f65ca,1,1,complete,0=0 1=1,1:0/1
+1069,examples/support/video_sink.rs,263,8,9596,9626,comparison,x,candidate,a84f3665e3e17ecc0879a5f35dcc02f2042fb7b0e73c4f3734cef15935b9102a,1,1,complete,0=0 1=1,1:0/1
+1871,src/relay_store.rs,74,12,2690,2707,if,x,candidate,2fd558d2dbe6ca0ff4919ff325bda32be5d6bf76465050fbfe3b16172da5b59d,1,1,complete,0=0 1=1,1:0/1
+1872,src/relay_store.rs,84,8,3052,3131,if,x,candidate,56ce81c0a6a18be5b9f1c66e44d9c1a024043b31b4be0dafc6055d962b8c9639,1,1,complete,0=0 1=1,1:0/1

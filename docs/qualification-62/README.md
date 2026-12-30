@@ -3,6 +3,8 @@
 
 30 December 2026 · [Tested source 04aa3f4](https://github.com/banderson777/bpsec-bplib-rust/tree/04aa3f45c6ea9cc75b44bc751dccd7361303f2fe) · [Previous assessment](../qualification-78/README.md)
 
+The [next review](../qualification-3/README.md) tests the three fixed policies and traces all 91 remaining conditions.
+
 **The AlmaLinux build gained 12 independent-effect pairs, retained all 2,221 previous pairs and lost none.** Of the 50 remaining conditions outside the four priority files, 47 have pairs in separate builds. The other three are fixed feature choices. Both settings ran in separate executables. No conditions were waived or removed.
 
 | Primary source-probe scope | Previous | Current | Open |
