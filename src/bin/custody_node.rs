@@ -143,7 +143,12 @@ fn run(db: &str, listen: &str, next: &str, config: &[String]) -> Result<(), Box<
             0,
             0u64,
         );
-        for stream in listener.incoming() {
+        let incoming = listener.incoming();
+        // std may retry EINTR internally. Exercise the application retry as well,
+        // followed by a real accept and the existing hard shutdown test.
+        #[cfg(test)]
+        let incoming = std::iter::once(Err(io::ErrorKind::Interrupted.into())).chain(incoming);
+        for stream in incoming {
             match stream {
                 Ok(stream) => {
                     #[cfg(not(feature = "pause"))]

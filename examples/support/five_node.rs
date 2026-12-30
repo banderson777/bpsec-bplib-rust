@@ -18,6 +18,16 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Keep the normal deadline outside the isolated silent-peer regression.
+#[cfg(test)]
+fn test_custody_deadline(default: Duration) -> Duration {
+    if std::env::var("BP_SOURCE_CHECK").as_deref() == Ok("silent") {
+        Duration::from_millis(150)
+    } else {
+        default
+    }
+}
+
 /// Sends each staged ADU in order to legacy node 2 using the run's endpoint key.
 pub fn send_run(
     input: &Path,
@@ -151,8 +161,12 @@ pub fn send_run(
         sent += 1;
         let mut commit_acceptance = || {
             if observe_custody {
+                let wait = Duration::from_secs(12);
+                // Only the isolated silent-peer test uses the shorter deadline.
+                #[cfg(test)]
+                let wait = test_custody_deadline(wait);
                 let (_, signal) = receive_bundle(
-                    &mut DeadlineStream::new(socket, Duration::from_secs(12))?,
+                    &mut DeadlineStream::new(socket, wait)?,
                     local,
                     17000,
                 )
@@ -445,6 +459,7 @@ mod mission_checks {
                 "conflict",
                 "refuse",
                 "disconnect",
+                "silent",
                 "combined",
             ] {
                 let root = temp();
@@ -470,7 +485,7 @@ mod mission_checks {
                     "reclaim" => {
                         command.env("RUST_BPSEC_RECLAIM_CUSTODY", "1");
                     }
-                    "observe" | "sequence" | "scope" | "refuse" | "disconnect" => {
+                    "observe" | "sequence" | "scope" | "refuse" | "disconnect" | "silent" => {
                         command.env("RUST_BPSEC_OBSERVE_CUSTODY", "1");
                     }
                     "combined" => {
@@ -554,6 +569,12 @@ mod mission_checks {
                 if purpose == "scope" {
                     ct.sequence_id += 1;
                 }
+                // Confirm transfer-layer acceptance alone never releases custody.
+                if purpose == "silent" {
+                    use std::io::Read;
+                    assert_eq!(io.read(&mut [0]).unwrap(), 0);
+                    return;
+                }
                 if purpose == "disconnect" {
                     return;
                 }
@@ -570,7 +591,13 @@ mod mission_checks {
             }
         });
         let result = send_run(input, key, port);
-        if matches!(
+        if mode == "silent" {
+            let error = result.unwrap_err().downcast::<io::Error>().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(error.to_string(), "custody signal deadline expired");
+            assert!(Path::new("protected-outbox/00000000.cbor").is_file());
+            assert!(!Path::new("protected-outbox/00000000.accepted").exists());
+        } else if matches!(
             mode.as_str(),
             "identity" | "sequence" | "scope" | "refuse" | "disconnect"
         ) {

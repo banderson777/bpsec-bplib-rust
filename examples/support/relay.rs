@@ -345,8 +345,22 @@ mod dispatch_checks {
                         .unwrap()
                     };
                 }
+                // Preserve flags and decoded data but change the payload CRC encoding.
+                if mode == "wire" {
+                    let (b, _) = Bundle::decode_legacy_data_with_flags(&flagged).unwrap();
+                    let alternate = b.encode();
+                    let original = b.encode_with_block_crcs();
+                    let start = original
+                        .iter()
+                        .zip(&alternate)
+                        .position(|(x, y)| x != y)
+                        .unwrap();
+                    let end = flagged.len() - (original.len() - start);
+                    flagged.splice(end.., alternate[start..].iter().copied());
+                    Bundle::decode_legacy_data_with_flags(&flagged).unwrap();
+                }
                 send_bundle(&mut out, &sink, 1, 32, &flagged).unwrap();
-                if mode == "flags" || mode == "payload" {
+                if matches!(mode, "flags" | "payload" | "wire") {
                     return;
                 }
                 let mut plain = read(&mut input);
@@ -403,6 +417,7 @@ mod dispatch_checks {
             ("out", "outbound relay identity"),
             ("in", "inbound relay identity"),
             ("payload", "payload mismatch"),
+            ("wire", "payload mismatch"),
             ("flags", "payload mismatch"),
             ("crc", "CRC-free application"),
             ("hop", "Hop Count"),

@@ -894,6 +894,33 @@ mod flight_checks {
         assert_eq!(input(&other).unwrap_err(), "BIB requires deterministic primary encoding");
     }
 
+    /// [T629] Only Previous Node #2 may precede this payload under BIB #3.
+    /// Check the numbering decision before processing the incomplete test ASB.
+    #[test]
+    fn require_previous_node_number_two() {
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        let wire = sample().encode();
+        let (primary, payload, _) = split_signable_primary(&wire).unwrap();
+        for number in [2, 4] {
+            let mut node = vec![0x86, 6, number, 16, 2, 0x46, 0x82, 2, 0x82, 0x18, 40, 0];
+            Crc::Crc32c.append(&mut node, 0);
+            let input = [primary, HEADER_AFTER_AGE, &[0x40], &node, payload].concat();
+            let error = verify_payload_bib_header(
+                &input,
+                &key,
+                Ipn(10, 0),
+                IntegrityScope::FULL,
+                HEADER_AFTER_AGE,
+                ShaVariant::Sha512,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error == "invalid Previous Node or BIB payload layout",
+                number != 2
+            );
+        }
+    }
+
     // [T468] Enforce BIB signing preconditions and wire size limits.
     #[test]
     fn signing_prerequisites_and_size() {

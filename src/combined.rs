@@ -292,6 +292,8 @@ pub fn open_cuda_batch(
         })
         .collect::<Vec<_>>();
     let plain = bpsec_crypto::SoftwareCryptoProvider::open_cuda_batch(encryption_key, &inputs)?;
+    #[cfg(test)]
+    let plain = device_contract::response(plain);
     if plain.len() != items.len() * 2 {
         return Err("missing CUDA plaintext");
     }
@@ -772,5 +774,48 @@ mod recovery_checks {
             assemble(primary, src, seal_data(LIMIT), seal_data(64)),
             Err("combined BPSec bundle exceeds lab limit")
         );
+    }
+}
+
+#[cfg(all(test, feature = "gpu-gcm"))]
+mod device_contract {
+    use super::*;
+    use bpsec_crypto::SoftwareCryptoProvider as Software;
+
+    thread_local! {
+        static SHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Simulate an omitted target only after the device has completed authentication.
+    pub(super) fn response(mut plain: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        if SHORT.replace(false) {
+            plain.pop();
+        }
+        plain
+    }
+
+    /// A missing target must reject the entire group before any bundle is returned.
+    #[test]
+    #[ignore = "requires the CUDA qualification driver"]
+    fn incomplete_device_group_is_rejected() {
+        let (mac, key) = Software::relay_vectors();
+        let key = Software::enable_cuda_gcm(key, 0).unwrap();
+        let source = Ipn(10, 0);
+        let original = include_bytes!("../tests/fixtures/bpv7-primary-crc16.cbor");
+        let mut bundle = crate::bundle::Bundle::decode(original).unwrap();
+        bundle.creation_time_ms = 123;
+        let wire = bundle.encode();
+        let sealed = seal_cuda_batch(&[&wire, &wire], &mac, &key, source).unwrap();
+        let group = [sealed[0].as_slice(), sealed[1].as_slice()];
+        SHORT.set(true);
+        assert_eq!(
+            open_cuda_batch(&group, &mac, &key, source),
+            Err("missing CUDA plaintext")
+        );
+        let opened = open_cuda_batch(&group, &mac, &key, source).unwrap();
+        assert_eq!(opened.len(), 2);
+        for data in opened {
+            assert_eq!(crate::bundle::Bundle::decode(&data).unwrap(), bundle);
+        }
     }
 }

@@ -38,7 +38,10 @@ fn derive(secret: &[u8; 32], packet: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         k.set_hkdf_salt(&salt)?;
         k.set_hkdf_key(secret)?;
         k.add_hkdf_info(label.as_bytes())?;
-        if k.derive(Some(out))? != out.len() {
+        let written = k.derive(Some(out))?;
+        #[cfg(all(test, unix))]
+        let written = contract::reported_length(written);
+        if written != out.len() {
             return Err("short HKDF output".into());
         }
     }
@@ -313,7 +316,32 @@ mod contract {
     use std::cell::Cell;
 
     thread_local! {
+        static SHORT_KEY: Cell<usize> = const { Cell::new(0) };
         static SHORT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Model a successful but incomplete result for the selected derivation only.
+    pub(super) fn reported_length(written: usize) -> usize {
+        if SHORT_KEY.get() == written {
+            SHORT_KEY.set(0);
+            return written - 1;
+        }
+        written
+    }
+
+    /// [T631] Never return partial key material, even if only the second output is short.
+    #[test]
+    fn reject_short_key_derivation() {
+        let packet = [0x45; SIGNED];
+        let secret = [0x91; 32];
+        for width in [32, 64] {
+            SHORT_KEY.set(width);
+            assert!(
+                matches!(derive(&secret, &packet), Err(e) if e.to_string() == "short HKDF output")
+            );
+            assert_eq!(SHORT_KEY.get(), 0);
+            assert_eq!(derive(&secret, &packet).unwrap().len(), 96);
+        }
     }
 
     /// Remove one output byte only for the calling unit test, once.

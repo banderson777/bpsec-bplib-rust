@@ -2169,6 +2169,63 @@ mod flight_checks {
             assert!(hop_fields(&mut { x }).is_err());
         }
     }
+    /// [T625] Deny reports about a zero source even if both lists explicitly include it.
+    #[test]
+    fn report_policy_rejects_zero_origin() {
+        let transfer = CustodyTransfer {
+            admin: Ipn(10, 0),
+            sequence_id: 5,
+            sequence_number: 9,
+        };
+        let policy = DeletionReportPolicy {
+            sources: [Ipn(0, 1), Ipn(10, 1)].into(),
+            report_to_nodes: [10].into(),
+        };
+        for node in [10, 0] {
+            let subject = Bundle {
+                source: Ipn(node, 1),
+                ..sample()
+            };
+            let wire = subject.encode_with_deletion_request(transfer, true);
+            let report = requested_expiration_report(&wire, Ipn(20, 0), 70000, 2, &policy).unwrap();
+            assert_eq!(report.is_some(), node == 10);
+        }
+    }
+
+    /// [T626] Read only the routing metadata from a combined protected custody frame.
+    /// A plain custody block or a protected frame without custody cannot substitute.
+    #[test]
+    fn combined_custody_requires_both_layers() {
+        let (mac, key) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        let bundle = sample();
+        let source = Ipn(10, 0);
+        let mut sealed =
+            crate::experimental_combined::seal(&bundle.encode(), &mac, &key, source).unwrap();
+        let offset = crate::experimental_combined::relay_extension_offset(&sealed, source).unwrap();
+        let transfer = CustodyTransfer {
+            admin: source,
+            sequence_id: 7,
+            sequence_number: 1,
+        };
+        let plain = bundle.encode_with_custody(7, 1, source);
+        for wire in [&plain, &sealed] {
+            assert_eq!(
+                protected_custody_metadata(wire).unwrap_err(),
+                "expected a protected custody bundle"
+            );
+        }
+        sealed.splice(offset..offset, transfer.encode(5, 0, Crc::X25));
+        let metadata = protected_custody_metadata(&sealed).unwrap();
+        assert_eq!(metadata.source, bundle.source);
+        assert_eq!(metadata.destination, bundle.destination);
+        assert_eq!(metadata.sequence, bundle.sequence);
+        assert!(metadata.payload.is_empty());
+        assert_eq!(custody_transfer(&sealed), Ok(Some(transfer)));
+        let (opened, _) =
+            crate::experimental_combined::open_for_delivery(&sealed, &mac, &key, source).unwrap();
+        assert_eq!(Bundle::decode(&opened).unwrap(), bundle);
+    }
+
     // [T470] Check deletion report authority and time selection.
     #[test]
     fn deletion_authority_and_time_selection() {
@@ -2449,6 +2506,37 @@ mod dispatch_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    /// [T627] Preserve the exact ION primary representation required by this profile.
+    /// Both forms decode to the same EIDs and have valid, recomputed CRCs.
+    #[test]
+    fn ion_primary_representation_is_pinned() {
+        let b = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"x",
+        };
+        for explicit in [false, true] {
+            let mut wire = vec![0x9f];
+            b.append_primary_with_forms(
+                &mut wire,
+                Crc::X25,
+                REPORT_STATUS_TIME,
+                [explicit, false, false],
+            );
+            wire.extend([0x85, 6, 2, 16, 0, 0x45, 0x82, 2, 0x82, 10, 0]);
+            wire.extend([0x85, 0x18, 193, 3, 1, 0, 0x45, 0x84, 0, 1, 0, 0]);
+            wire.extend([0x85, 7, 4, 1, 0, 0x41, 2]);
+            append_crc_block(&mut wire, 11, 5, 0, Crc::None, &[1]);
+            wire.extend([0x85, 1, 1, 1, 0, 0x41, 1, 0xff]);
+            let parsed = parse_blocks(&wire, Mode::IonBib, None);
+            assert_eq!(parsed.err(), explicit.then_some("noncanonical ION primary"));
+        }
+    }
+
     // [T577] Bound Bundle Age growth during forwarding and reject invalid ION endpoint identity or flags.
     #[test]
     fn reject_forwarding_growth_and_unexpected_ion_identity() {

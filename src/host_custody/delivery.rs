@@ -50,6 +50,22 @@ pub fn publish(dir: &Path, records: &[(u64, &[u8])]) -> io::Result<()> {
     directory.sync_all()
 }
 
+// One-shot test barrier between staging cleanup and final-name lookup.
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static LOOKUP_RACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Replace the private test directory only when requested by the current test.
+#[cfg(all(test, target_os = "linux"))]
+fn replace_parent_for_test(dir: &Path) -> io::Result<()> {
+    if LOOKUP_RACE.replace(false) {
+        fs::rename(dir, dir.with_extension("held"))?;
+        fs::write(dir, b"blocked")?;
+    }
+    Ok(())
+}
+
 // Verify a prior publication or stage and sync the exact record before linking its final name.
 fn publish_one(dir: &Path, id: u64, data: &[u8]) -> io::Result<()> {
     let path = dir.join(format!("record-{id}.adu"));
@@ -58,6 +74,8 @@ fn publish_one(dir: &Path, id: u64, data: &[u8]) -> io::Result<()> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => (),
     }
+    #[cfg(all(test, target_os = "linux"))]
+    replace_parent_for_test(dir)?;
     match fs::symlink_metadata(&path) {
         Ok(_) => {
             // All published files passed sync_data before the link.
@@ -176,6 +194,30 @@ mod flight_checks {
 ))]
 mod recovery_checks {
     use super::*;
+    /// [T630] Lose the parent directory after cleanup. Preserve the published prefix,
+    /// propagate the real lookup error and replay both records after restoration.
+    #[test]
+    fn retry_publication_after_parent_replacement() {
+        let dir = std::env::temp_dir().join(format!("delivery-race-{}", std::process::id()));
+        let held = dir.with_extension("held");
+        assert!(!held.try_exists().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let records = [(1, &b"one"[..]), (2, &b"two"[..])];
+        publish(&dir, &records[..1]).unwrap();
+        LOOKUP_RACE.with(|hook| hook.set(true));
+        let error = publish(&dir, &records[1..]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+        assert_eq!(fs::read(&dir).unwrap(), b"blocked");
+        verify(&held.join("record-1.adu"), b"one").unwrap();
+        assert!(!held.join("record-2.adu").try_exists().unwrap());
+        fs::remove_file(&dir).unwrap();
+        fs::rename(held, &dir).unwrap();
+        publish(&dir, &records).unwrap();
+        verify(&dir.join("record-1.adu"), b"one").unwrap();
+        verify(&dir.join("record-2.adu"), b"two").unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     // [T567] Detect more bytes than the metadata reports and preserve a published record on invalid path lookup.
     #[test]
     fn publication_rejects_inconsistent_length_and_failed_lookup() {

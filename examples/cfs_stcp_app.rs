@@ -268,14 +268,20 @@ fn check_connection() -> io::Result<()> {
     session.send(b"DTN")?;
     let mut wire = [0; 7];
     peer.read_exact(&mut wire)?;
+    check_request(wire)?;
+    peer.write_all(b"\0\0\0\x03ACK")?;
+    verify_response(&mut session)
+}
+
+/// Check the independent peer's exact wire image before it issues an acknowledgment.
+fn check_request(wire: [u8; 7]) -> io::Result<()> {
     if &wire != b"\0\0\0\x03DTN" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected STCP wire bytes",
         ));
     }
-    peer.write_all(b"\0\0\0\x03ACK")?;
-    verify_response(&mut session)
+    Ok(())
 }
 
 /// Sends the smoke request and verifies the peer response before returning.
@@ -567,6 +573,14 @@ mod dispatch_checks {
     // [T548] Require the exact STCP acknowledgment and reject a negative response.
     #[test]
     fn require_expected_ack_after_frame() {
+        // A framing or payload mismatch must stop the peer before it sends an ACK.
+        for request in [*b"\0\0\0\x02DTN", *b"\0\0\0\x03DNT"] {
+            assert_eq!(
+                check_request(request).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        check_request(*b"\0\0\0\x03DTN").unwrap();
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
         let mut peer = l.accept().unwrap().0;

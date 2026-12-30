@@ -407,7 +407,10 @@ mod platform {
                 .map_err(|_| "HMAC initialization failed")?;
             signer.update(input).map_err(|_| "HMAC update failed")?;
             let mut mac = [0; 64];
-            if signer.sign(&mut mac).map_err(|_| "HMAC failed")? != 64 {
+            let written = signer.sign(&mut mac).map_err(|_| "HMAC failed")?;
+            #[cfg(test)]
+            let written = contract::reported_length(written);
+            if written != 64 {
                 return Err("invalid MAC");
             }
             Ok(mac)
@@ -419,6 +422,32 @@ mod platform {
             } else {
                 Err("MAC verification failed")
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod contract {
+        use super::*;
+
+        thread_local! {
+            static SHORT_MAC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+
+        /// Alter one reported length, only after successful provider signing.
+        pub(super) fn reported_length(written: usize) -> usize {
+            written - usize::from(SHORT_MAC.replace(false))
+        }
+
+        /// [T632] Stop signing and verification on incomplete output. Retry with the same key.
+        #[test]
+        fn reject_short_mac_before_use() {
+            let key = SoftwareCryptoProvider::relay_vectors().0;
+            let tag = key.mac(b"bundle").unwrap();
+            SHORT_MAC.set(true);
+            assert_eq!(key.mac(b"bundle"), Err("invalid MAC"));
+            SHORT_MAC.set(true);
+            assert_eq!(key.verify(b"bundle", &tag), Err("invalid MAC"));
+            key.verify(b"bundle", &tag).unwrap();
         }
     }
 }

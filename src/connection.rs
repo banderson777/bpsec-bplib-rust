@@ -70,14 +70,19 @@ impl StcpConnection {
     /// Sends one frame. Invalid local frame lengths leave the connection usable.
     /// A socket error closes the session because a partial frame may be on wire.
     pub fn send(&mut self, bundle: &[u8]) -> io::Result<()> {
-        if bundle.is_empty() || bundle.len() > self.max_len || u32::try_from(bundle.len()).is_err()
-        {
+        self.check_frame_length(bundle.len())?;
+        self.transfer(|stream, max_len| write_stcp_frame(stream, bundle, max_len))
+    }
+
+    /// Validate the local ceiling and the four-byte wire length before socket I/O.
+    fn check_frame_length(&self, len: usize) -> io::Result<()> {
+        if len == 0 || len > self.max_len || u32::try_from(len).is_err() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid STCP frame length",
             ));
         }
-        self.transfer(|stream, max_len| write_stcp_frame(stream, bundle, max_len))
+        Ok(())
     }
 
     /// Runs one frame operation and releases the socket on error.
@@ -204,6 +209,18 @@ fn local_frame_limits_preserve_connection() {
     let mut rx = StcpConnection::new(server, 2, timeout).unwrap();
     assert!(tx.send(b"").is_err());
     assert!(tx.send(b"abc").is_err());
+    // Check 4 GiB without allocating a frame. A local refusal must leave TCP usable.
+    #[cfg(target_pointer_width = "64")]
+    {
+        tx.max_len = usize::MAX;
+        tx.check_frame_length(u32::MAX as usize).unwrap();
+        assert_eq!(
+            tx.check_frame_length(u32::MAX as usize + 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
     tx.send(b"ab").unwrap();
     assert_eq!(rx.receive().unwrap(), b"ab");
 }

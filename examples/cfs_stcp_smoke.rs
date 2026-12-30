@@ -1,6 +1,10 @@
 //! Load-time STCP smoke check for native Linux x86-64 cFE.
 
-use bpsec_bplib_rust::{read_stcp_frame, write_stcp_frame};
+#[cfg(not(test))]
+use bpsec_bplib_rust::read_stcp_frame;
+use bpsec_bplib_rust::write_stcp_frame;
+#[cfg(test)]
+use codec_fault::read_stcp_frame;
 use std::io::{self, Write};
 
 /// Checks the Rust framing codec and reports the outcome to the cFE loader.
@@ -22,6 +26,8 @@ pub extern "C" fn RustStcp_LibInit(_library_id: u32) -> i32 {
 fn check_framing() -> io::Result<()> {
     let mut frame = Vec::new();
     write_stcp_frame(&mut frame, b"BP", 2)?;
+    #[cfg(test)]
+    codec_fault::after_encode(&mut frame);
     if frame != b"\0\0\0\x02BP" || read_stcp_frame(&mut frame.as_slice(), 2)? != b"BP" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -81,5 +87,42 @@ mod recovery_checks {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+}
+
+#[cfg(test)]
+mod codec_fault {
+    use super::*;
+
+    thread_local! {
+        static ENCODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static DECODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Perturb the wire image only after the real encoder completed.
+    pub(super) fn after_encode(frame: &mut [u8]) {
+        if ENCODE.replace(false) {
+            frame[4] ^= 1;
+        }
+    }
+
+    /// Model incorrect decoder output for one valid self-test input.
+    pub(super) fn read_stcp_frame(reader: &mut impl io::Read, limit: usize) -> io::Result<Vec<u8>> {
+        let mut data = bpsec_bplib_rust::read_stcp_frame(reader, limit)?;
+        if DECODE.replace(false) {
+            data[0] ^= 1;
+        }
+        Ok(data)
+    }
+
+    /// [T633] A failed codec self-check must reject library initialization on either fault.
+    #[test]
+    fn reject_bad_codec_outputs() {
+        ENCODE.set(true);
+        assert_eq!(RustStcp_LibInit(0), -1);
+        assert!(!ENCODE.get());
+        DECODE.set(true);
+        assert_eq!(RustStcp_LibInit(0), -1);
+        assert!(!DECODE.get());
     }
 }

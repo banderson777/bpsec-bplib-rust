@@ -42,6 +42,21 @@ fn endpoint_policy_binds_both_nodes() {
     }
 }
 
+/// [T628] Reject a zero application node on either side, independently of self-routing.
+#[test]
+fn endpoint_policy_requires_nonzero_nodes() {
+    for pair in [(0, 2), (1, 0), (2, 2)] {
+        assert_eq!(
+            EndpointPair::nodes(pair.0, pair.1).unwrap_err(),
+            "expected distinct nonzero application nodes"
+        );
+    }
+    assert_eq!(
+        EndpointPair::nodes(1, 2).unwrap().endpoints(),
+        (Ipn(1, 1), Ipn(2, 1))
+    );
+}
+
 /// A keyless worker must retain both endpoint constraints throughout its lifetime.
 #[test]
 fn transit_pair_is_pinned_before_admission() {

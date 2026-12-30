@@ -4,12 +4,38 @@
 use super::{block_crc16, Bundle, Crc, DecodeProfile, ParsedBundle, X25};
 use cudarc::{
     driver::{
-        sys, CudaContext, CudaFunction, CudaSlice, CudaStream, DriverError, LaunchConfig,
-        PushKernelArg,
+        CudaContext, CudaFunction, CudaSlice, CudaStream, DriverError, LaunchConfig, PushKernelArg,
     },
     nvrtc::Ptx,
 };
 use std::{io, sync::Arc};
+
+#[cfg(not(test))]
+use cudarc::driver::sys;
+
+// Override only the test thread's availability and submission results.
+#[cfg(test)]
+mod sys {
+    use cudarc::driver::{sys as driver, DriverError};
+    thread_local! {
+        pub(super) static MISSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Pass the trusted library search through unless this test models a missing driver.
+    pub(super) unsafe fn is_culib_present() -> bool {
+        // SAFETY: the caller requires a trusted system driver search path.
+        !MISSING.replace(false) && unsafe { driver::is_culib_present() }
+    }
+
+    /// Model a device allocation failure before starting work on the gathered tiles.
+    pub(super) fn check_allocation() -> Result<(), DriverError> {
+        if FAIL.replace(false) {
+            return Err(DriverError(driver::CUresult::CUDA_ERROR_OUT_OF_MEMORY));
+        }
+        Ok(())
+    }
+}
 
 const TILE: usize = 64;
 const MIN_BYTES: usize = 256 * 1024;
@@ -274,6 +300,8 @@ impl Device {
 
     /// Gather complete tiles only, keeping each frame's tail separate.
     fn prepare_checks(&mut self, parsed: &[ParsedBundle<'_>]) -> Result<(), DriverError> {
+        #[cfg(test)]
+        sys::check_allocation()?;
         self.tiles.clear();
         for item in parsed {
             let (header, _) = item.x25.expect("validated X-25 profile");
@@ -449,6 +477,34 @@ mod tests {
         assert_eq!(codec.used_cuda(), available);
         assert_eq!(codec.decode_batch(&encoded).unwrap(), bundles);
         assert_eq!(codec.used_cuda(), available);
+    }
+
+    /// Missing drivers must leave a usable CPU codec. When a device is present,
+    /// simulate allocation failure and recheck the complete group on the CPU.
+    #[test]
+    fn device_failure_keeps_crc_validation() {
+        sys::MISSING.set(true);
+        assert!(matches!(X25Batch::cuda(0), Err(e) if e.kind() == io::ErrorKind::NotFound));
+        let mut codec = X25Batch::automatic();
+        let payload = vec![0x45; MIN_RX_BYTES];
+        let mut wires = [
+            sample(&payload, 1).encode_with_block_crcs(),
+            sample(&payload, 2).encode_with_block_crcs(),
+        ];
+        assert_eq!(codec.decode_batch(&wires).unwrap().len(), 2);
+        let active = codec.device.is_some();
+        if active {
+            assert!(codec.used_cuda());
+            sys::FAIL.set(true);
+        }
+        wires[1][MIN_RX_BYTES / 2] ^= 1;
+        assert_eq!(codec.decode_batch(&wires), Err("invalid payload CRC-16"));
+        assert!(!sys::FAIL.get());
+        assert!(!codec.used_cuda());
+        assert!(codec.device.is_none());
+        wires[1][MIN_RX_BYTES / 2] ^= 1;
+        assert_eq!(codec.decode_batch(&wires).unwrap().len(), 2);
+        assert!(!codec.used_cuda());
     }
 
     // Check that receive rejects corruption before returning any bundle.
