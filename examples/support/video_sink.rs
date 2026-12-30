@@ -325,3 +325,105 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    fn temp() -> std::path::PathBuf {
+        let mut token = [0; 8];
+        bpsec_crypto::random(&mut token).unwrap();
+        let dir = std::env::temp_dir().join(format!("bp-evidence-{:x}", u64::from_be_bytes(token)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+    fn record(end: bool, fields: [u32; 4], data: &[u8]) -> Vec<u8> {
+        let mut wire = if end { b"BPE1" } else { b"BPD1" }.to_vec();
+        wire.extend([9; 16]);
+        for field in fields.into_iter().chain([data.len() as u32]) {
+            wire.extend(field.to_be_bytes());
+        }
+        wire.extend(data);
+        wire
+    }
+    #[test]
+    fn check_part_and_terminator_fields() {
+        let dir = temp();
+        let path = dir.join("out");
+        let mut sink = VideoSink::open([9; 16], &path).unwrap();
+        let valid = record(false, [0, 0, 1, 1], b"a");
+        for mut bad in [valid[..39].to_vec(), valid.clone()] {
+            if bad.len() >= 40 {
+                bad[4] = 7;
+            }
+            assert!(sink.accept(&bad).is_err());
+        }
+        let mut short = valid.clone();
+        short.pop();
+        assert!(sink.accept(&short).is_err());
+        for f in [
+            [MAX_SEGMENTS, 0, 1, 0],
+            [0, 0, 0, 1],
+            [0, 0, MAX_PARTS + 1, 1],
+            [0, 1, 1, 1],
+            [0, 0, 1, MAX_SEGMENTS + 1],
+            [1, 0, 1, 1],
+        ] {
+            assert!(sink.accept(&record(false, f, b"a")).is_err());
+        }
+        assert!(sink.accept(&record(false, [0, 0, 1, 1], b"")).is_err());
+        for f in [[0, 0, 0, 0], [0, 0, 0, 1], [1, 1, 0, 1], [1, 0, 1, 1]] {
+            assert!(sink.accept(&record(true, f, b"")).is_err());
+        }
+        assert!(sink.accept(&record(true, [1, 0, 0, 1], b"x")).is_err());
+        assert!(!sink.accept(&valid).unwrap());
+        assert!(!path.exists());
+        assert!(sink.accept(&record(false, [0, 0, 2, 1], b"a")).is_err());
+        assert!(sink.accept(&record(true, [2, 0, 0, 2], b"")).is_err());
+        assert!(sink.accept(&record(true, [1, 0, 0, 1], b"")).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"a");
+        drop(sink);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn unknown_total_is_rechecked_on_restart() {
+        let dir = temp();
+        let path = dir.join("out");
+        let mut sink = VideoSink::open([9; 16], &path).unwrap();
+        assert!(!sink.accept(&record(false, [1, 0, 1, 0], b"B")).unwrap());
+        assert!(sink.accept(&record(true, [1, 0, 0, 1], b"")).is_err());
+        drop(sink);
+        let mut sink = VideoSink::open([9; 16], &path).unwrap();
+        assert!(!sink.accept(&record(true, [2, 0, 0, 2], b"")).unwrap());
+        assert!(sink.accept(&record(false, [0, 0, 1, 0], b"A")).unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), b"AB");
+        drop(sink);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn independent_video_admission_budgets() {
+        let dir = temp();
+        let path = dir.join("out");
+        let mut sink = VideoSink::open([9; 16], &path).unwrap();
+        // Seed counters directly so coverage does not require a 64 MiB fixture.
+        for (records, bytes) in [(MAX_RECORDS, 0), (0, MAX_BYTES)] {
+            sink.records = records;
+            sink.bytes = bytes;
+            assert!(sink.record_part(0, 0, 1, 0, b"x").is_err());
+            assert_eq!((sink.records, sink.bytes), (records, bytes));
+        }
+        sink.records = MAX_RECORDS - 1;
+        sink.bytes = MAX_BYTES - 1;
+        sink.record_part(0, 0, 1, 0, b"x").unwrap();
+        assert_eq!((sink.records, sink.bytes), (MAX_RECORDS, MAX_BYTES));
+        drop(sink);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

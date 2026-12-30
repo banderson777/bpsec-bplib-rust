@@ -403,3 +403,144 @@ fn native_exchange_validates_each_reply_field() {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    fn temp() -> std::path::PathBuf {
+        let mut token = [0; 8];
+        bpsec_crypto::random(&mut token).unwrap();
+        let dir = std::env::temp_dir().join(format!("bp-evidence-{:x}", u64::from_be_bytes(token)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+    use bpsec_bplib_rust::{
+        connection::DeadlineStream,
+        experimental_combined,
+        tcpcl::{handshake, send_bundle, SessionInit},
+    };
+    use std::{
+        fs, thread,
+        time::{Instant, SystemTime, UNIX_EPOCH},
+    };
+    #[test]
+    fn destination_commit_and_contact_policy() {
+        for mode in [
+            "wrong-peer",
+            "destination",
+            "expired",
+            "unknown-age",
+            "source",
+            "plain",
+            "video",
+        ] {
+            let dir = temp();
+            let path = dir.join("result");
+            let addr = TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            let worker = thread::spawn(move || {
+                let until = Instant::now() + Duration::from_secs(5);
+                let mut socket = loop {
+                    match TcpStream::connect(addr) {
+                        Ok(s) => break s,
+                        Err(e)
+                            if e.kind() == io::ErrorKind::ConnectionRefused
+                                && Instant::now() < until =>
+                        {
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                };
+                let mut io = DeadlineStream::new(&mut socket, Duration::from_secs(10)).unwrap();
+                let local = SessionInit {
+                    node_id: if mode == "wrong-peer" {
+                        "ipn:41.0"
+                    } else {
+                        "ipn:40.0"
+                    }
+                    .into(),
+                    keepalive_seconds: 0,
+                    transfer_mru: 17000,
+                    segment_mru: 4096,
+                };
+                let peer = handshake(&mut io, true, &local).unwrap();
+                if mode == "wrong-peer" {
+                    return;
+                }
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64
+                    - 946684800000;
+                for i in 0..if mode == "video" { 2 } else { 1 } {
+                    let mut data = b"moon".to_vec();
+                    if mode == "video" {
+                        let (tag, fields, body) = if i == 0 {
+                            (b"BPD1", [0u32, 0, 1, 1, 4], b"moon".as_slice())
+                        } else {
+                            (b"BPE1", [1, 0, 0, 1, 0], b"".as_slice())
+                        };
+                        data = tag.to_vec();
+                        data.extend([8; 16]);
+                        for n in fields {
+                            data.extend(n.to_be_bytes());
+                        }
+                        data.extend(body);
+                    }
+                    let bundle = Bundle {
+                        source: Ipn(if mode == "source" { 0 } else { 10 }, 1),
+                        destination: Ipn(if mode == "destination" { 51 } else { 50 }, 1),
+                        report_to: Some(Ipn(10, 0)),
+                        creation_time_ms: match mode {
+                            "expired" => 1,
+                            "unknown-age" => 0,
+                            _ => now,
+                        },
+                        sequence: i,
+                        lifetime_ms: 60000,
+                        payload: &data,
+                    };
+                    let mut wire = bundle.encode_with_crc32c();
+                    if mode == "video" {
+                        let mac = bpsec_crypto::SoftwareCryptoProvider::rfc9173_a1();
+                        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                        wire = experimental_combined::seal(&wire, &mac, &key, Ipn(10, 0)).unwrap();
+                    }
+                    assert_eq!(
+                        send_bundle(&mut io, &peer, i + 1, 4096, &wire).is_ok(),
+                        matches!(mode, "plain" | "video"),
+                        "{mode}"
+                    );
+                }
+            });
+            let mac = bpsec_crypto::SoftwareCryptoProvider::rfc9173_a1();
+            let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+            let result = receive_delivery(
+                addr.port(),
+                &path,
+                (mode == "video").then_some((&mac, &key)),
+                (mode == "video").then_some([8; 16]),
+            );
+            worker.join().unwrap();
+            if matches!(mode, "plain" | "video") {
+                result.unwrap();
+                assert_eq!(fs::read(&path).unwrap(), b"moon");
+            } else {
+                assert!(result.is_err());
+                assert!(!path.exists());
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}

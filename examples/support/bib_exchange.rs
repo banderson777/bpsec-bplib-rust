@@ -151,3 +151,135 @@ fn verify_response(
         Ok(_) => Err("unexpected BIB destination response".into()),
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    #[test]
+    fn rejection_requires_clean_peer_close() {
+        if std::env::var_os("BP_CLOSE_TEST").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "bib_exchange::mission_checks::rejection_requires_clean_peer_close",
+                ])
+                .env("BP_CLOSE_TEST", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed")
+            );
+            return;
+        }
+        for expected in [false, true] {
+            assert_eq!(
+                verify_response(Ok(PAYLOAD.to_vec()), expected).is_ok(),
+                !expected
+            );
+            assert!(verify_response(Ok(b"different".to_vec()), expected).is_err());
+            assert_eq!(
+                verify_response(Err(io::ErrorKind::UnexpectedEof.into()), expected).is_ok(),
+                expected
+            );
+            assert!(verify_response(Err(io::ErrorKind::TimedOut.into()), expected).is_err());
+        }
+    }
+    #[test]
+    fn enforce_signed_exchange_configuration() {
+        use std::process::Command;
+        let Ok(case) = std::env::var("BP_BIB_CASE") else {
+            let root = temp();
+            std::fs::write(root.join("mac"), [4; 64]).unwrap();
+            std::fs::write(root.join("bcb"), [6; 32]).unwrap();
+            for case in [
+                "ipv6", "remote", "missing", "disabled", "combined", "strict",
+            ] {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    "bib_exchange::mission_checks::enforce_signed_exchange_configuration",
+                ])
+                .current_dir(&root)
+                .env("BP_BIB_CASE", case)
+                .env("RUST_BPSEC_BIB_KEY_FILE", "mac")
+                .env_remove("RUST_BPSEC_BCB_KEY_FILE")
+                .env_remove("RUST_BPSEC_EXPERIMENTAL_COMBINED");
+                if matches!(case, "disabled" | "combined" | "missing") {
+                    cmd.env(
+                        "RUST_BPSEC_EXPERIMENTAL_COMBINED",
+                        if case == "disabled" { "0" } else { "1" },
+                    );
+                }
+                if matches!(case, "disabled" | "combined") {
+                    cmd.env("RUST_BPSEC_BCB_KEY_FILE", "bcb");
+                }
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let peer = match case {
+                    "remote" => "192.0.2.1:9".to_owned(),
+                    "ipv6" => "[::1]:9".to_owned(),
+                    _ => listener.local_addr().unwrap().to_string(),
+                };
+                cmd.env("RUST_BPSEC_BIB_PEER", peer);
+                let mut child = cmd.stdout(std::process::Stdio::null()).spawn().unwrap();
+                if matches!(case, "strict" | "combined") {
+                    listener.set_nonblocking(true).unwrap();
+                    let deadline = Instant::now() + TIMEOUT;
+                    let socket = loop {
+                        if let Ok((s, _)) = listener.accept() {
+                            break s;
+                        }
+                        assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+                        std::thread::sleep(Duration::from_millis(5));
+                    };
+                    let mut contact = StcpConnection::new(socket, 1024, TIMEOUT).unwrap();
+                    let wire = contact.receive().unwrap();
+                    let mac =
+                        SoftwareCryptoProvider::load(root.join("mac"), Usage::Integrity).unwrap();
+                    let plain = if case == "strict" {
+                        verify_payload_bib_with_scope(&wire, &mac, SOURCE, IntegrityScope::FULL)
+                            .unwrap()
+                    } else {
+                        let key =
+                            SoftwareCryptoProvider::load(root.join("bcb"), Usage::Confidentiality)
+                                .unwrap();
+                        experimental_combined::open(&wire, &mac, &key, SOURCE).unwrap()
+                    };
+                    let bundle = Bundle::decode(&plain).unwrap();
+                    assert_eq!(bundle.destination, DESTINATION);
+                    contact.send(bundle.payload).unwrap();
+                }
+                assert!(child.wait().unwrap().success(), "{case}");
+            }
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        };
+        let result = run("source");
+        if matches!(case.as_str(), "combined" | "strict") {
+            result.unwrap();
+        } else {
+            let message = result.unwrap_err().to_string();
+            assert!(
+                message.contains(if matches!(case.as_str(), "remote" | "ipv6") {
+                    "loopback"
+                } else {
+                    "opt-in"
+                })
+            );
+        }
+    }
+    fn temp() -> std::path::PathBuf {
+        let mut token = [0; 8];
+        bpsec_crypto::random(&mut token).unwrap();
+        let dir = std::env::temp_dir().join(format!("bp-evidence-{:x}", u64::from_be_bytes(token)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+}

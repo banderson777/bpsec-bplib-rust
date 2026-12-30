@@ -288,3 +288,32 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    #[test]
+    fn bounded_rescan_includes_future_edges() {
+        crate::assurance::cases(
+            "events::mission_checks::bounded_rescan_includes_future_edges",
+            &[("edge", "")],
+            |_| {
+                let db = Store::open(":memory:".as_ref()).unwrap();
+                let now = dtn_now_ms().unwrap();
+                super::super::CONTACT_WINDOWS.lock().unwrap()[0] = super::super::ContactWindow {
+                    start: now - 1,
+                    end: now + 10,
+                };
+                assert!(dispatch_delay(&db, now) <= Duration::from_millis(10));
+            },
+        );
+    }
+}

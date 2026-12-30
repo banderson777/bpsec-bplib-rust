@@ -359,3 +359,201 @@ fn wait_for_release(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    fn temp() -> std::path::PathBuf {
+        let mut token = [0; 8];
+        bpsec_crypto::random(&mut token).unwrap();
+        let dir = std::env::temp_dir().join(format!("bp-evidence-{:x}", u64::from_be_bytes(token)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+    use bpsec_bplib_rust::{
+        bpsec::custody_transfer,
+        custody::{encode_acceptance, CustodyTransfer},
+    };
+    use std::{net::TcpListener, process::Command, thread};
+    #[test]
+    fn replay_markers_require_matching_subject() {
+        let root = temp();
+        let marker = root.join("marker");
+        let file = root.join("artifact");
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        let plain = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 0,
+            lifetime_ms: 60000,
+            payload: b"science",
+        }
+        .encode_with_block_crcs();
+        let wire = staged_bundle(&file, &key, None, &plain).unwrap();
+        assert_eq!(staged_bundle(&file, &key, None, &plain).unwrap(), wire);
+        assert!(staged_bundle(&file, &key, None, b"other").is_err());
+        let verify = |data: &[u8]| check_acceptance(&marker, &file, b"CCS2 id", "id", &key, data);
+        assert_eq!(verify(&plain).unwrap(), None);
+        fs::write(&marker, b"CCS2 id").unwrap();
+        assert!(verify(&plain).is_err());
+        let digest = bpsec_crypto::sha256(&wire);
+        fs::write(&marker, [b"CCS1 id".as_slice(), &digest].concat()).unwrap();
+        assert_eq!(verify(&plain).unwrap(), Some(false));
+        assert!(verify(b"other").is_err());
+        fs::write(&marker, [b"CCS2 id".as_slice(), &digest].concat()).unwrap();
+        assert_eq!(verify(&plain).unwrap(), Some(true));
+        fs::write(&file, b"other").unwrap();
+        assert!(verify(&plain).is_err());
+        reclaim(&file).unwrap();
+        reclaim(&file).unwrap();
+        assert_eq!(verify(&plain).unwrap(), Some(true));
+        fs::create_dir(&file).unwrap();
+        assert!(reclaim(&file).is_err());
+        assert!(verify(&plain).is_err());
+        assert!(staged_bundle(&file, &key, None, &plain).is_err());
+        assert!(publish(&file, b"x").is_err());
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        assert!(verify(&plain).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn source_restarts_preserve_custody() {
+        let Ok(mode) = std::env::var("BP_SOURCE_CHECK") else {
+            for mode in [
+                "plain", "observe", "reclaim", "identity", "sequence", "scope", "optin",
+                "disabled", "conflict",
+            ] {
+                let root = temp();
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .current_dir(&root)
+                    .args([
+                        "--exact",
+                        "five_node::mission_checks::source_restarts_preserve_custody",
+                        "--nocapture",
+                    ])
+                    .env("BP_SOURCE_CHECK", mode);
+                for name in [
+                    "RECLAIM_CUSTODY",
+                    "OBSERVE_CUSTODY",
+                    "BIB_KEY_FILE",
+                    "EXPERIMENTAL_COMBINED",
+                    "SOURCE_GATE",
+                ] {
+                    command.env_remove(format!("RUST_BPSEC_{name}"));
+                }
+                match mode {
+                    "reclaim" => {
+                        command.env("RUST_BPSEC_RECLAIM_CUSTODY", "1");
+                    }
+                    "observe" | "sequence" | "scope" => {
+                        command.env("RUST_BPSEC_OBSERVE_CUSTODY", "1");
+                    }
+                    "optin" => {
+                        command.env("RUST_BPSEC_EXPERIMENTAL_COMBINED", "1");
+                    }
+                    "disabled" | "conflict" => {
+                        command
+                            .env("RUST_BPSEC_BIB_KEY_FILE", "mac")
+                            .env(
+                                "RUST_BPSEC_EXPERIMENTAL_COMBINED",
+                                if mode == "disabled" { "0" } else { "1" },
+                            )
+                            .env("RUST_BPSEC_OBSERVE_CUSTODY", "1");
+                    }
+                    _ => {}
+                }
+                let output = command.output().unwrap();
+                fs::remove_dir_all(root).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        let input = Path::new("./input");
+        let key = Path::new("video.key");
+        fs::create_dir(input).unwrap();
+        fs::write(key, [7; 32]).unwrap();
+        fs::write("mac", [8; 64]).unwrap();
+        fs::write("input/skip.txt", b"metadata").unwrap();
+        assert!(send_run(input, key, 0).is_err());
+        fs::write("input/a.adu", b"first").unwrap();
+        fs::write("input/b.adu", b"second").unwrap();
+        if matches!(mode.as_str(), "optin" | "disabled" | "conflict") {
+            assert!(send_run(input, key, 0).is_err());
+            return;
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let purpose = mode.clone();
+        let other = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let local = SessionInit {
+                node_id: if purpose == "identity" {
+                    "ipn:21.0"
+                } else {
+                    "ipn:20.0"
+                }
+                .into(),
+                keepalive_seconds: 0,
+                segment_mru: 4096,
+                transfer_mru: 17000,
+            };
+            let mut io = DeadlineStream::new(&mut socket, Duration::from_secs(12)).unwrap();
+            let peer = handshake(&mut io, false, &local).unwrap();
+            if purpose == "identity" {
+                return;
+            }
+            for i in 0..2 {
+                let (_, wire) = receive_bundle(&mut io, &local, 17000).unwrap();
+                let ct = custody_transfer(&wire).unwrap();
+                if purpose == "plain" {
+                    assert!(ct.is_none());
+                    continue;
+                }
+                let mut ct: CustodyTransfer = ct.unwrap();
+                assert_eq!(ct.sequence_number, i);
+                if purpose == "sequence" {
+                    ct.sequence_number += 1;
+                }
+                if purpose == "scope" {
+                    ct.sequence_id += 1;
+                }
+                let signal = encode_acceptance(Ipn(20, 0), ct, 1, i).unwrap();
+                send_bundle(&mut io, &peer, i + 1, 4096, &signal).unwrap();
+                if matches!(purpose.as_str(), "scope" | "sequence") {
+                    break;
+                }
+            }
+        });
+        let result = send_run(input, key, port);
+        if matches!(mode.as_str(), "identity" | "sequence" | "scope") {
+            assert!(result.is_err());
+            assert!(!Path::new("protected-outbox/00000000.accepted").exists());
+        } else {
+            result.unwrap();
+            if mode != "plain" {
+                send_run(input, key, 0).unwrap();
+                assert_eq!(
+                    Path::new("protected-outbox/00000000.cbor").exists(),
+                    mode == "observe"
+                );
+            }
+        }
+        other.join().unwrap();
+    }
+}

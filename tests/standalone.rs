@@ -241,3 +241,142 @@ fn exercise_route_hold(lab: &Lab, frame: &[u8]) {
     assert!(!fs::read_to_string(log).unwrap().contains("forward 99:"));
     assert_eq!(lab.pending("src/store.db"), [frame]);
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    #[cfg(all(unix, feature = "pq"))]
+    #[test]
+    fn key_package_replay_and_pinning() {
+        use bpsec_crypto::bpk1::{receive, restore, start};
+        use std::os::unix::fs::PermissionsExt;
+        if env::var_os("BP_CACHE_CHILD").is_none() {
+            let root = Lab::new("package");
+            fs::set_permissions(&root.0, fs::Permissions::from_mode(0o700)).unwrap();
+            let output = Command::new(env::current_exe().unwrap())
+                .current_dir(&root.0)
+                .args([
+                    "--exact",
+                    "mission_checks::key_package_replay_and_pinning",
+                    "--nocapture",
+                ])
+                .env("BP_CACHE_CHILD", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let session = [4; 16];
+        assert!(restore(&session).unwrap().is_none());
+        fs::create_dir("pq.source").unwrap();
+        assert!(restore(&session).is_err());
+        fs::remove_dir("pq.source").unwrap();
+        fs::write("pq.source", b"short").unwrap();
+        assert!(restore(&session).is_err());
+        fs::remove_file("pq.source").unwrap();
+        // Provider-independent checks above also run on systems without ML-KEM.
+        // AlmaLinux evidence additionally requires actual packet and cache paths.
+        let available = Command::new("openssl")
+            .args(["list", "-kem-algorithms"])
+            .output()
+            .unwrap();
+        if !String::from_utf8_lossy(&available.stdout).contains("ML-KEM-768") {
+            eprintln!("ML-KEM unavailable, metadata checks only");
+            return;
+        }
+        for (name, algorithm) in [("sign", "ML-DSA-65"), ("kem", "ML-KEM-768")] {
+            let key = format!("{name}.pem");
+            assert!(Command::new("openssl")
+                .args(["genpkey", "-algorithm", algorithm, "-out", &key])
+                .status()
+                .unwrap()
+                .success());
+            assert!(Command::new("openssl")
+                .args([
+                    "pkey",
+                    "-in",
+                    &key,
+                    "-pubout",
+                    "-out",
+                    &format!("{name}.pub")
+                ])
+                .status()
+                .unwrap()
+                .success());
+        }
+        let source = start(&session, 42).unwrap();
+        let packet = source.packet;
+        receive(&session, &packet).unwrap();
+        assert_eq!(restore(&session).unwrap().unwrap().timestamp, 42);
+        assert!(receive(&[5; 16], &packet).is_err());
+        assert!(receive(&session, &packet[..packet.len() - 1]).is_err());
+        let mut other = packet.clone();
+        *other.last_mut().unwrap() ^= 1;
+        assert!(receive(&session, &other).is_err());
+        assert!(restore(&[5; 16]).is_err());
+        fs::set_permissions("pq.source", fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(restore(&session).is_err());
+        fs::set_permissions("pq.source", fs::Permissions::from_mode(0o600)).unwrap();
+        // Only temporary fixtures in this private directory. Keep the published
+        // transcript intact while checking failure of the local cache signature.
+        let mut cache = fs::read("pq.source").unwrap();
+        for pos in [packet.len() - 1, cache.len() - 1] {
+            cache[pos] ^= 1;
+            fs::write("pq.source", &cache).unwrap();
+            assert!(restore(&session).is_err());
+            cache[pos] ^= 1;
+        }
+        fs::write("pq.source", &cache).unwrap();
+        for (dst, src) in [
+            ("sign.pub", "kem.pub"),
+            ("kem.pem", "sign.pem"),
+            ("sign.pem", "kem.pem"),
+            ("kem.pub", "sign.pub"),
+        ] {
+            fs::rename(dst, "original").unwrap();
+            fs::copy(src, dst).unwrap();
+            if matches!(dst, "sign.pub" | "kem.pem") {
+                assert!(receive(&session, &packet).is_err());
+            } else {
+                assert!(restore(&session).is_err());
+                assert!(start(&session, 43).is_err());
+            }
+            fs::rename("original", dst).unwrap();
+        }
+        assert_eq!(restore(&session).unwrap().unwrap().packet, packet);
+    }
+    #[test]
+    fn invalid_dispatch_options_fail_before_listening() {
+        let dir = Lab::new("dispatch-options");
+        let bind = loopback();
+        for args in [
+            vec!["run", "db", &bind, "sink", "policy", "extra"],
+            vec!["other", "db", &bind, "sink"],
+        ] {
+            dir.cli(CUSTODY, &args, false);
+        }
+        #[cfg(feature = "pause")]
+        {
+            let output = dir
+                .command(CUSTODY, &["run", "db", &bind, "sink"])
+                .env("BPNODE_STCP_PIPELINE", "1")
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("pipeline is unavailable"));
+        }
+        assert!(!dir.0.join("db").exists());
+    }
+}

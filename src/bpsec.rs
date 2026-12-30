@@ -2199,3 +2199,88 @@ mod flight_checks {
         assert!(protect(&key, &plain).is_err());
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        }
+    }
+    #[test]
+    fn plain_dispatch_authority_and_age() {
+        for (src, dest) in [(10, 50), (0, 50), (10, 0)] {
+            let b = Bundle {
+                source: Ipn(src, 1),
+                destination: Ipn(dest, 1),
+                ..sample()
+            };
+            let wire = b.encode_with_block_crcs();
+            assert_eq!(
+                prepare_plain_forwarding(&wire, dest, 0, 2).is_ok(),
+                src != 0 && dest != 0
+            );
+        }
+        let report = sample().encode_with_expiration_reporting();
+        assert!(prepare_plain_forwarding(&report, 50, 0, 2).is_err());
+        let plain = sample().encode_with_block_crcs();
+        let end = 1 + parse(&plain).unwrap().primary.len();
+        let mut trailing = plain[..end].to_vec();
+        append_crc_block(&mut trailing, 7, 2, 0, Crc::X25, &[1, 0]);
+        trailing.extend_from_slice(&plain[end..]);
+        assert_eq!(
+            prepare_plain_forwarding(&trailing, 50, 1, 2),
+            Err("trailing forwarding block data")
+        );
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        let mac = bpsec_crypto::SoftwareCryptoProvider::rfc9173_a1();
+        let sealed = crate::experimental_combined::seal(
+            &sample().encode_with_crc32c(),
+            &mac,
+            &key,
+            Ipn(10, 0),
+        )
+        .unwrap();
+        assert!(transit_age(&sealed).unwrap().is_none());
+    }
+    #[test]
+    fn forwarding_rejects_duplicate_age_defensively() {
+        let plain = Bundle {
+            creation_time_ms: 0,
+            ..sample()
+        }
+        .encode_with_block_crcs();
+        let end = 1 + parse(&plain).unwrap().primary.len();
+        let mut wire = plain[..end].to_vec();
+        append_crc_block(&mut wire, 7, 2, 0, Crc::X25, &[1]);
+        wire.extend_from_slice(&plain[end..]);
+        assert_eq!(delivery_age(&wire).unwrap().value, 1);
+        // The public parser already rejects repeated age blocks. Exercise
+        // the downstream invariant independently using a parsed local layout.
+        let duplicate = || {
+            let mut layout = parse_blocks(&wire, Mode::Plain, None).unwrap();
+            layout.extensions.push(layout.extensions[0]);
+            layout
+        };
+        assert!(mutable_age(&wire, duplicate()).is_err());
+        assert_eq!(
+            rewrite_forwarding_layout(&wire, duplicate(), 0, Some(1)),
+            Err("duplicate mutable forwarding block")
+        );
+    }
+}

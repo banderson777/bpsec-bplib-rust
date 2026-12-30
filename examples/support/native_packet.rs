@@ -438,3 +438,59 @@ mod flight_checks {
         );
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    use crate::assurance::cases;
+    #[test]
+    fn ltp_induct_modes_release_on_shutdown() {
+        cases(
+            "native_packet::mission_checks::ltp_induct_modes_release_on_shutdown",
+            &[
+                ("raw", "LTP_PEER_IP=127.0.0.1"),
+                ("epp", "LTP_PEER_IP=127.0.0.1"),
+            ],
+            |case| {
+                let local = "127.0.0.1:0".parse().unwrap();
+                RustBpNode_SetContacts(0);
+                let ingress =
+                    receiver(local, Some(1), case == "epp", Duration::from_millis(1)).unwrap();
+                drop(ingress);
+                RustBpNode_SetContacts(1);
+                let restarted =
+                    receiver(local, Some(1), case == "epp", Duration::from_millis(1)).unwrap();
+                drop(restarted);
+            },
+        );
+    }
+    #[test]
+    fn explicit_pacing_limits_only_datagram_turns() {
+        if std::env::var_os("BP_PACE_TEST").is_some() {
+            assert_eq!(turn_budget(false).unwrap(), 1);
+            assert_eq!(turn_budget(true).unwrap(), 12);
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "native_packet::mission_checks::explicit_pacing_limits_only_datagram_turns",
+            ])
+            .env("BP_PACE_TEST", "1")
+            .env("BPNODE_WORKER_SLEEP_MS", "1")
+            .env("RUST_BPNODE_RX_BUDGET", "12")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed")
+        );
+    }
+}

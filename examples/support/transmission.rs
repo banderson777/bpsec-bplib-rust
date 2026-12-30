@@ -864,3 +864,149 @@ mod flight_checks {
         );
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    use crate::assurance::cases;
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"sample",
+        }
+    }
+    #[test]
+    fn writer_pressure_and_reverse_replies() {
+        cases(
+            "transmission::mission_checks::writer_pressure_and_reverse_replies",
+            &[("pressure", "")],
+            |_| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let mut tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let probe = tcp.try_clone().unwrap();
+                let (mut peer, _) = listener.accept().unwrap();
+                let timeout = Duration::from_secs(10);
+                let end = Instant::now() + timeout;
+                let exchange = Mutex::new(end);
+                let rolling = RollingWindow::parse(Some(4), Some(5000), Default::default())
+                    .unwrap()
+                    .unwrap();
+                let store = Store::open(":memory:".as_ref()).unwrap();
+                let init = |node_id: &str| SessionInit {
+                    node_id: node_id.into(),
+                    segment_mru: 4096,
+                    transfer_mru: 4096,
+                    keepalive_seconds: 0,
+                };
+                let mut c = Contact {
+                    store: &store,
+                    session: Session::Plain(DeadlineStream::new(&mut tcp, timeout).unwrap()),
+                    local: init("ipn:10.0"),
+                    peer: init("ipn:20.0"),
+                    duplex: DuplexInbox::default(),
+                    id: 0,
+                    contact: 1,
+                    key: None,
+                    end,
+                    timeout,
+                    exchange: &exchange,
+                    probe: Some(&probe),
+                    rolling: Some(&rolling),
+                    burst: 4,
+                    report_node: None,
+                    source_batch: None,
+                    relay_node: Some(50),
+                    alternate: None,
+                    feedback: Feedback::default(),
+                    offered: vec![],
+                    claims: vec![],
+                    writer_retries: 0,
+                };
+                let now = now_ms().unwrap();
+                let mut bundle = sample();
+                bundle.creation_time_ms = now;
+                let frame = incoming_frame(&bundle.encode_with_custody(1, 2, Ipn(10, 0)));
+                RustBpNode_SetContacts(1);
+
+                let transfer = custody_transfer(&frame[16..]).unwrap().unwrap();
+                let image = EgressImage {
+                    subject: std::borrow::Cow::Borrowed(&frame[16..]),
+                    apply_bcb: false,
+                    custody: Some(transfer),
+                    transit: Some(50),
+                };
+
+                let wrong = EgressImage {
+                    custody: Some(bpsec_bplib_rust::custody::CustodyTransfer {
+                        admin: Ipn(77, 0),
+                        ..transfer
+                    }),
+                    ..image
+                };
+                assert!(c.arm(&frame, &wrong, now, None).is_err());
+                assert!(matches!(c.busy(&frame, false).unwrap(), Step::Drain));
+                assert!(matches!(c.busy(&frame, true).unwrap(), Step::Drain));
+                let offer = CustodyOffer {
+                    started: Instant::now(),
+                    claim: None,
+                    id: frame[..16].try_into().unwrap(),
+                    digest: bpsec_crypto::sha256(&frame),
+                    transfer,
+                    destination: bundle.destination,
+                    acknowledged: false,
+                    accepted: false,
+                };
+                c.feedback.outstanding.push(offer);
+                assert!(matches!(c.busy(&frame, true).unwrap(), Step::Drain));
+                store.accept(&frame).unwrap();
+                c.feedback.refused = true;
+                assert!(matches!(c.busy(&frame, true).unwrap(), Step::Drain));
+                c.feedback.refused = false;
+                c.feedback.replies.push_back(vec![1]);
+                assert!(matches!(c.busy(&frame, true).unwrap(), Step::Drain));
+                c.feedback.replies.clear();
+                for expected in 1..=2 {
+                    assert!(matches!(c.busy(&frame, true).unwrap(), Step::Retry));
+                    assert_eq!(c.writer_retries, expected);
+                }
+                assert!(matches!(c.busy(&frame, true).unwrap(), Step::Drain));
+                c.writer_retries = 0;
+                c.end = Instant::now();
+                assert!(matches!(c.busy(&frame, true).unwrap(), Step::Drain));
+                assert!(c.refill(None, false, false).is_err());
+                c.feedback.outstanding.clear();
+                assert!(c.refill(None, false, false).unwrap().is_none());
+                c.end = end;
+                let local = init("ipn:20.0");
+                let reader = std::thread::spawn(move || {
+                    let mut io = DeadlineStream::new(&mut peer, timeout).unwrap();
+                    for expected in [b"reply".as_slice(), b"second"] {
+                        let (_, wire) =
+                            bpsec_bplib_rust::tcpcl::receive_bundle(&mut io, &local, 4096).unwrap();
+                        assert_eq!(wire, expected);
+                    }
+                });
+                c.feedback.replies.push_back(b"reply".to_vec());
+                c.drain().unwrap();
+                c.feedback.replies.push_back(b"second".to_vec());
+                assert!(c.refill(None, false, false).unwrap().is_none());
+                assert_eq!(c.id, 2);
+                assert!(!c.feedback.pending());
+                reader.join().unwrap();
+            },
+        );
+    }
+}

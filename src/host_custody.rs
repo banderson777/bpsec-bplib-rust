@@ -3236,3 +3236,62 @@ mod flight_checks {
         }
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    fn temp() -> std::path::PathBuf {
+        let mut token = [0; 8];
+        bpsec_crypto::random(&mut token).unwrap();
+        let dir = std::env::temp_dir().join(format!("bp-evidence-{:x}", u64::from_be_bytes(token)));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+    #[test]
+    fn writer_conflict_rolls_back_and_recovers() {
+        let root = temp();
+        let db = root.join("relay");
+        let owner = Store::open(&db).unwrap();
+        let waiting = Store::open(&db).unwrap();
+        let locked = owner.begin_arm(Duration::ZERO).unwrap();
+        assert!(
+            matches!(waiting.begin_arm(Duration::ZERO),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+        );
+        locked.rollback().unwrap();
+        let tx = waiting.begin_arm(Duration::from_millis(5)).unwrap();
+        assert!(waiting.begin_arm(Duration::ZERO).is_err());
+        tx.commit().unwrap();
+        owner.begin_arm(WRITE_TIMEOUT).unwrap().commit().unwrap();
+        drop(owner);
+        drop(waiting);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn window_pressure_preserves_pending_frames() {
+        let root = temp();
+        let path = root.join("db");
+        assert_eq!(Store::storage_usage(&path).unwrap(), (0, 0, 0));
+        let db = Store::open(&path).unwrap();
+        let peer = "127.0.0.1:0".parse().unwrap();
+        let wait = Duration::from_secs(1);
+        for n in 1..=16u8 {
+            db.accept(&[n; 17]).unwrap();
+            if n == 1 || n == 16 {
+                assert!(db.forward_plain_window(peer, wait).is_err());
+                assert!(db.forward_ready_window(peer, wait).is_err());
+                assert_eq!(db.pending_sequences(0, 32).unwrap().len(), usize::from(n));
+            }
+        }
+        drop(db);
+        assert_eq!(Store::storage_usage(&path).unwrap().2, 16);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

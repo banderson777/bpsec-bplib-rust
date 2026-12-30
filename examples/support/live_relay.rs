@@ -1298,3 +1298,69 @@ fn load_pause_policy() -> Result<Option<bpsec_bplib_rust::pause::Policy>, Box<dy
     }
     Ok(pause_policy)
 }
+
+#[cfg(all(
+    test,
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod mission_checks {
+    use super::*;
+    #[test]
+    fn reporting_allowlists_are_explicit() {
+        assert!(authorized_report_nodes("").unwrap().is_empty());
+        assert_eq!(authorized_report_nodes("10,20").unwrap().len(), 2);
+        assert!(authorized_report_sources(" ").unwrap().is_empty());
+        assert_eq!(
+            authorized_report_sources("ipn:10.1, ipn:10.2")
+                .unwrap()
+                .len(),
+            2
+        );
+        for input in ["ipn:0.1", "ipn:10.1,ipn:10.1", "10.1", "ipn:10"] {
+            assert!(authorized_report_sources(input).is_err());
+        }
+    }
+    fn init(id: &str) -> SessionInit {
+        SessionInit {
+            node_id: id.into(),
+            keepalive_seconds: 0,
+            segment_mru: 4096,
+            transfer_mru: 17000,
+        }
+    }
+    #[test]
+    fn validate_contact_before_reopening() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let local = init("ipn:30.0");
+        assert!(accept_upstream(&listener, &local, Duration::ZERO).is_err());
+        for node in ["ipn:21.0", "ipn:20.0"] {
+            let addr = listener.local_addr().unwrap();
+            let worker = std::thread::spawn(move || {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                handshake(
+                    &mut DeadlineStream::new(&mut stream, Duration::from_secs(6)).unwrap(),
+                    true,
+                    &init(node),
+                )
+                .unwrap()
+            });
+            assert_eq!(
+                accept_upstream(&listener, &local, Duration::from_secs(6)).is_ok(),
+                node == "ipn:20.0"
+            );
+            assert_eq!(worker.join().unwrap().node_id, local.node_id);
+        }
+    }
+    #[test]
+    fn invalid_finite_contact_parameters() {
+        for (base, count) in [(1023, 1), (65531, 1), (31000, 0)] {
+            assert!(run(Path::new("."), base, count).is_err());
+        }
+    }
+}
