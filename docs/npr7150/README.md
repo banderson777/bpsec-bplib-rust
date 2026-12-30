@@ -3,7 +3,9 @@
 
 **Review status on 30 December 2026 — engineering evidence only.** The package covers Rust commit [b2a471b](https://github.com/banderson777/bpsec-bplib-rust/tree/b2a471b651183aaf6f3f38c880efe10a1c36fea9) on AlmaLinux 10.3. It makes no determination of software class, safety criticality, tailoring, acceptance, flight readiness or NASA approval. A process requirement cannot be closed solely by a passing implementation test.
 
-**Latest result.** AlmaLinux demonstrated **12 of the 103 previously open conditions** outside the four priority components, retaining every earlier primary pair. The primary build increased from 93.78% to **2,183/2,315 (94.30%)**. Of the 132 remaining conditions, 91 are outside the priority files and 41 are inside. Separate builds demonstrated 38 of those 91. All 612 active tests passed twice and in both instrumented builds. All five driver-only checks passed separately.
+**Newer measurement.** See the [91-condition review](../qualification-91/README.md) for c7ba258. The tables below remain pinned to the earlier revision.
+
+**Result at b2a471b.** AlmaLinux demonstrated **12 of the 103 previously open conditions** outside the four priority components, retaining every earlier primary pair. The primary build increased from 93.78% to **2,183/2,315 (94.30%)**. Of the 132 remaining conditions, 91 are outside the priority files and 41 are inside. Separate builds demonstrated 38 of those 91. All 612 active tests passed twice and in both instrumented builds. All five driver-only checks passed separately.
 
 Start with [the 100-row mapping](matrix.csv). Filter the class columns only after assigning the system and subsystem under review. Follow the space-separated record keys into the [evidence index](records.csv). Inspect [selected trace links](traces.csv) and [test results](tests.csv) by package, target and test name. Records that start with `source/` refer to paths inside the tested source archive. Preserve the frozen evidence. Put project decisions, justifications and signed approval references into a controlled working copy of the mapping.
 

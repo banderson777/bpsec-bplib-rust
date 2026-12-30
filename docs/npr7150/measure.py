@@ -43,6 +43,7 @@ def scope(file):
 
 def lcov(path, root, files):
     counts = {}
+    paths = set()
     current = None
     for line in path.read_text().splitlines():
         if line.startswith('SF:'):
@@ -52,12 +53,17 @@ def lcov(path, root, files):
             if current not in files:
                 current = None
             if current:
-                check(current not in counts, current)
-                counts[current] = {}
+                # The standalone provider test uses crypto/../bpsec-kem.
+                # Merge hits per physical line, rejecting repeated raw records.
+                check(line not in paths, line)
+                paths.add(line)
+                record = set()
+                counts.setdefault(current, {})
         elif current and line.startswith('DA:'):
             n, hits = map(int,line[3:].split(',')[:2])
-            check(n > 0 and hits >= 0 and n not in counts[current], line)
-            counts[current][n] = hits
+            check(n > 0 and hits >= 0 and n not in record, line)
+            record.add(n)
+            counts[current][n] = max(hits, counts[current].get(n, 0))
     return counts
 
 
@@ -73,8 +79,15 @@ def measure():
     source = Path.cwd()
     files = sources()
     raw = json.loads((cov/'summary.json').read_text())['data'][0]['files']
-    totals = {str(p.relative_to(source)): f['summary'] for f in raw
-              if (p := Path(f['filename']).resolve()).is_relative_to(source)}
+    # Function and region fields are raw per-compilation results.
+    totals = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
+    for item in raw:
+        path = Path(item['filename']).resolve()
+        if path.is_relative_to(source):
+            file = str(path.relative_to(source))
+            for key in ('lines', 'functions', 'regions'):
+                for field in ('count', 'covered'):
+                    totals[file][key][field] += item['summary'][key][field]
     hits = lcov(cov/'lines.info',source,set(files))
     for file in ('src/ltp.rs','crypto/src/lib.rs','src/bin/lunar_node.rs','src/bin/custody_node.rs'):
         check(file in hits and any(hits[file].values()), 'missing coverage for '+file)

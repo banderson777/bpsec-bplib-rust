@@ -1,0 +1,10 @@
+rustc 1.96.0 (ac68faa20 2026-05-25)
+Ubuntu clang version 14.0.0-1ubuntu1.1
+name, driver_version
+NVIDIA GeForce RTX 3070 Ti, 621.14
+0dedd4a758a16cdaa16d32290184da3427ceb97100871c69ee251ef2b78f20dc  Cargo.lock
+3701410ba8395411e141d4d4f6d7ac97ddfcf1b75fb79d25c99995b05077dc07  sites.csv
+test qualification::gpu_configuration_boundaries ... ok
+test qualification::gpu_group_rejects_unmatched_inputs ... ok
+test qualification::gpu_open_stops_before_admission_on_invalid_group ... ok
+37549d0669437a74855991c9a42ffc3c33c25fae34b86eea269e035bbb02027f  events

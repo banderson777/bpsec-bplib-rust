@@ -22,38 +22,23 @@ third-party components retain their own authorship, licenses and notices.
 | Choose an application, install prerequisites, build and run | [Node setup](docs/node-roles.md) |
 | Configure source, space relay, ground relay, cloud or destination | [Rust roles](docs/node-roles.md) · [C roles](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/node-roles.md) |
 | Check a protocol requirement or look up a test | [RFC and CCSDS matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/matrix.md) · [Cases and results](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) |
-| Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/npr7150/README.md) |
+| Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/qualification-91/README.md) |
 | Review code and test documentation | [Comment audit](docs/assurance/comments.md) |
 
-[Review NPR 7150.2D evidence, line coverage, decision witnesses, complexity and the test trace map](docs/npr7150/README.md).
-On a provisioned AlmaLinux host, run `bash docs/npr7150/qualify.sh /var/tmp/rust-next`
-from a fresh checkout to produce new measurements in a separate directory.
-The [fault tests](docs/npr7150/README.md#automated-interruption-and-storage-tests)
-exercise LTP contact interruptions, lost data and reports, and SQLite rollback
-and recovery. The qualification driver also runs each case three times in isolation.
-The [complexity comparison](docs/npr7150/comparison.csv) records the prior
-findings and current scores by file. The [MC/DC ledger](docs/npr7150/mcdc.csv)
-links each selected condition to two measured inputs and opposite outcomes.
-The [decision summary](docs/npr7150/decision_summary.csv) shows independent
-effects and unresolved conditions by source file. The [site ledger](docs/npr7150/decisions.csv)
-records evaluated paths, including skipped operands. The [trace index](docs/npr7150/traces.csv)
-links each test to its result, source and proposed engineering objective.
-[The 103-condition review](docs/npr7150/README.md#flight-paths-outside-the-four-priority-files)
-demonstrated 12 more conditions outside the first four components. The primary
-AlmaLinux run reached 2,183/2,315 (94.30%). The [separate builds](docs/npr7150/supplement.csv)
-add evidence for 38 other conditions without changing that percentage. See the
-[condition review and next checks](docs/npr7150/review.csv),
-[per-file changes](docs/npr7150/outside_files.csv),
-[expressions and outcomes](docs/npr7150/outside.csv) and the
-[procedures for each side of a pair](docs/npr7150/outside_paths.csv).
-The [39 earlier conditions](docs/npr7150/priority.csv) retain a separate history.
-[Individual replays](docs/npr7150/isolated.csv) include all 11 new test identities, ten
-single and grouped custody release comparisons, ten lunar recovery trials and repeated worker shutdowns.
-The [feasibility review](docs/npr7150/README.md#feasibility-review) separates fixed build options, repeated inputs and unresolved operational paths.
-The [fault-injection tests](docs/npr7150/boundary.csv) cover expiry and ingress rollback in a disposable test harness.
-The [STCP-only measurements](docs/npr7150/reduced.csv) have their own evidence ledger.
-The [WSL build](docs/npr7150/cuda_host.txt) ran one shared configuration test, two GPU-only tests
-and [five endpoint scenarios](docs/npr7150/cuda.csv).
+### Rust qualification
+
+The [91-condition review](docs/qualification-91/README.md) demonstrated 15 new
+pairs on unchanged expressions. The AlmaLinux primary build reached **2,205 of
+2,324 candidate conditions (94.88%)**. All 620 active tests and the five
+external checks passed. The [remaining work](docs/qualification-91/review.csv)
+and [full delta](docs/qualification-91/delta.csv) distinguish the original list,
+new expressions and separate configurations.
+
+* [Reproduce the measurements](docs/qualification-91/README.md#reproduce-and-inspect)
+* [Test traces](docs/qualification-91/traces.csv) and [reverse links](docs/qualification-91/reverse.csv)
+* [Line coverage](docs/qualification-91/coverage.csv), [complexity](docs/qualification-91/complexity.csv) and [decision witnesses](docs/qualification-91/decisions.csv)
+* [NPR 7150.2D mapping and previous evidence](docs/npr7150/README.md)
+
 The [AlmaLinux C and Rust regression](https://github.com/banderson777/bpsec-bplib-integration/blob/cdf7fbc/docs/alma-four-peer-regression.md) covers HDTN and ION, protected custody, mutual TLS and SPP.
 The Class A/B views are engineering review aids. Mission approval remains open.
 

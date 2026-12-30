@@ -1,0 +1,92 @@
+file,previous_line,previous_site,line,site,operand,paths,pair,primary,isolated_pairs,other_builds,category,remaining_check
+bpsec-kem/src/lib.rs,45,1,52,1,1,0-=0 10=0 11=1,0-/11,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,45,1,52,1,2,0-=0 10=0 11=1,10/11,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,54,2,61,2,1,0--=1 100=0 101=1 11-=1,0--/100,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,54,2,61,2,2,0--=1 100=0 101=1 11-=1,100/11-,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,54,2,61,2,3,0--=1 100=0 101=1 11-=1,100/101,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,71,4,78,4,1,0-=0 10=0 11=1,0-/11,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,71,4,78,4,2,0-=0 10=0 11=1,10/11,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,74,5,81,5,1,0-=1 10=0 11=1,0-/10,gained,T620,,Provider contract,
+bpsec-kem/src/lib.rs,74,5,81,5,2,0-=1 10=0 11=1,10/11,gained,T620,,Provider contract,
+crypto/src/bpk1.rs,41,6,41,6,1,0=0,,open,,,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+crypto/src/bpk1.rs,67,8,70,8,1,0=0 1=1,0/1,gained,T621,,Provider contract,
+crypto/src/bpk1.rs,118,10,124,10,1,0=0 1=1,0/1,gained,T621,,Provider contract,
+crypto/src/software.rs,98,36,104,36,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,183,37,193,37,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,183,37,193,37,2,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,212,38,223,38,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,212,38,223,38,2,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,239,39,251,39,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,258,40,271,40,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,389,41,410,41,1,0=0,,open,,,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+examples/cfs_stcp_app.rs,47,274,47,273,1,,,open,,,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+examples/cfs_stcp_app.rs,157,284,157,283,1,0000=0 0001=1 001-=1 01--=1,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+examples/cfs_stcp_app.rs,271,290,271,289,1,,,open,,,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/cfs_stcp_smoke.rs,25,300,25,299,1,00=0,,open,,,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/cfs_stcp_smoke.rs,25,300,25,299,2,00=0,,open,,,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/egress.rs,100,585,106,584,1,1=1,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+examples/support/egress.rs,349,605,365,604,1,10=0 11=1,,open,,,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+examples/support/egress.rs,523,625,551,624,1,0=1 1=0,0/1,gained,,,Worker lifecycle,
+examples/support/egress.rs,594,637,622,636,1,0=0 1=1,0/1,gained,T623,,Worker lifecycle,
+examples/support/five_node.rs,160,663,160,662,1,0=0,,open,,,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/live_relay.rs,118,694,118,699,1,,,open,,,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+examples/support/native_routes.rs,124,759,127,764,1,00=0 01=1,,open,,,Earlier validation,Check Ipn::administrative_uri rejecting node zero before route validation.
+examples/support/relay.rs,131,791,131,796,1,0=0,,open,,,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/relay.rs,167,792,167,797,3,000=0 01-=1 1--=1,,open,,,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/relay.rs,194,793,194,798,2,00=0 1-=1,,open,,,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/transmission.rs,332,998,360,1001,2,0-=0 10=0 11=1,10/11,gained,,,Routing,
+examples/support/video_sink.rs,242,1064,247,1067,1,,,open,,,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
+examples/support/video_sink.rs,258,1065,263,1068,1,,,open,,,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
+src/bib.rs,64,1119,64,1122,1,00=0 01=1,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bib.rs,199,1130,199,1133,4,0----=0 10---=0 11000=1 11001=0 111--=1,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bib.rs,413,1160,413,1163,1,0=0 1=1,0/1,gained,T622,,Earlier validation,
+src/bin/custody_node.rs,18,1162,18,1165,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,20,1163,20,1166,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,50,1166,50,1169,1,1=1,,open,,,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+src/bin/custody_node.rs,79,1168,81,1171,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,84,1169,86,1172,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,84,1169,86,1172,2,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,87,1170,89,1173,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,95,1171,98,1174,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,154,1176,157,1179,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,158,1177,161,1180,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,183,1180,186,1183,1,0=0,,open,,,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+src/bin/lunar_node.rs,81,1188,85,1191,1,,,open,,plain,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/lunar_node.rs,192,1195,196,1198,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bin/lunar_node.rs,192,1195,196,1198,2,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bin/lunar_node.rs,224,1196,228,1199,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bpsec.rs,230,1205,229,1209,3,00-=0 010=1 1--=1,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,537,1232,563,1237,2,0-=1 10=0,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,629,1235,655,1240,5,000--=1 0010-=1 00110=0 01---=1 1----=1,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,670,1238,697,1243,2,00=0 1-=1,,open,,,Earlier validation,T588 stops at parse_blocks in plain mode. Review custody exclusion before delivery_age.
+src/bpsec.rs,742,1244,769,1249,2,0-=1 10=0,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,1129,1283,1161,1288,1,0=0,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,1176,1289,1208,1294,1,0=0,,open,,,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bundle.rs,648,1324,653,1331,2,0-=0 11=1,,open,,,Platform,Repeat scalar and hardware CRC checks on a host without SSE4.2 and keep separate ledgers.
+src/bundle/batch.rs,72,1343,73,1350,1,,,open,,,Device behavior,"Review device discovery, input guards and result counts. Test backend errors in a dedicated build."
+src/bundle/batch.rs,106,1344,107,1351,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,130,1346,131,1353,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,136,1347,137,1354,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,136,1347,137,1354,2,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,146,1348,147,1355,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,146,1348,147,1355,2,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,152,1349,153,1356,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,155,1350,156,1357,1,,,open,,,Device behavior,"Review device discovery, input guards and result counts. Test backend errors in a dedicated build."
+src/bundle/batch.rs,182,1352,183,1359,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,182,1352,183,1359,2,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,182,1352,183,1359,3,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,184,1353,185,1360,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,238,1354,242,1361,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,288,1356,292,1363,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,210,1361,217,1368,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,210,1361,217,1368,2,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,210,1361,217,1368,3,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,210,1361,217,1368,4,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,212,1362,219,1369,1,,,open,,accelerator,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,288,1363,295,1370,1,,,open,,,Device behavior,"Review device discovery, input guards and result counts. Test backend errors in a dedicated build."
+src/connection.rs,73,1377,73,1384,3,000=0 01-=1 1--=1,,open,,,Memory bound,Compare the configured maximum with the 32-bit frame length before considering a large allocation.
+src/custody.rs,332,1402,332,1409,1,1=0,,open,,,Earlier validation,T589 rejects trailing age bytes during administrative extension validation. Review decoder ordering.
+src/host_custody.rs,142,1472,144,1479,1,10=0 11=1,,open,,,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+src/host_custody/delivery.rs,66,1605,68,1612,1,1=1,,open,,,Storage,Reproduce directory creation races and publication errors on a disposable filesystem. Verify retained data.
+src/relay_store.rs,72,1862,74,1869,1,,,open,,,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
+src/relay_store.rs,82,1863,84,1870,1,,,open,,,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
