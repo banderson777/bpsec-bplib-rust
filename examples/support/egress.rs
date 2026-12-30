@@ -967,3 +967,60 @@ mod dispatch_checks {
         );
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn handoff_scans_multiple_pages_and_stops_on_storage_failure() {
+        crate::assurance::cases(
+            "egress::recovery_checks::handoff_scans_multiple_pages_and_stops_on_storage_failure",
+            &[
+                ("paged", "ROUTING_TABLE=routes"),
+                ("failed", ""),
+                (
+                    "invalid",
+                    "LTP_ROLE=relay LTP_HANDOFF_MS=999999999999999 PEER=127.0.0.1:1",
+                ),
+            ],
+            |mode| {
+                if mode == "invalid" {
+                    assert!(!start());
+                    return;
+                }
+                let mut workers = Workers::default();
+                let store = Store::open(OUTBOX.as_ref()).unwrap();
+                if mode == "failed" {
+                    std::fs::write(INBOX, b"invalid database contents for recovery").unwrap();
+                } else {
+                    std::fs::write("routes", "ipn:20.0 127.0.0.1:39001 send 50").unwrap();
+                    assert_eq!(RustBpNode_LoadRoutes(), 1);
+                    for i in 1..=40u8 {
+                        store.accept(&[i; 17]).unwrap();
+                    }
+                }
+                assert!(start_handoff(&mut workers, Duration::from_millis(2), None));
+                for _ in 0..6 {
+                    events::HANDOFF.notify();
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+                drop(workers);
+                if mode == "failed" {
+                    assert!(store.oldest().unwrap().is_none());
+                } else {
+                    assert_eq!(store.pending_sequences(0, 50).unwrap().len(), 40);
+                }
+            },
+        );
+    }
+}

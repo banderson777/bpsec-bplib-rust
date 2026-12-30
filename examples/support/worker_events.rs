@@ -317,3 +317,58 @@ mod mission_checks {
         );
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    use std::{
+        net::{TcpListener, TcpStream},
+        os::unix::net::UnixStream,
+        thread,
+    };
+    extern "C" fn interrupt(_: libc::c_int) {}
+    #[test]
+    fn interrupted_wait_rechecks_shutdown_and_datagram_timers() {
+        crate::assurance::cases("events::recovery_checks::interrupted_wait_rechecks_shutdown_and_datagram_timers",&[("signal","")],|_|{
+// Install a no-op signal handler only in the disposable child process.
+// SAFETY: SIGUSR1 accepts a C handler taking one int. The target thread
+// stays alive until every scoped helper has joined.
+let target=unsafe{
+assert_ne!(libc::signal(libc::SIGUSR1,interrupt as *const () as libc::sighandler_t),libc::SIG_ERR);
+libc::pthread_self()
+};
+let notify=||{
+// SAFETY: target is this live test thread, never a process group.
+assert_eq!(unsafe{libc::pthread_kill(target,libc::SIGUSR1)},0);
+};
+let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+let (tx,rx)=UnixStream::pair().unwrap();
+thread::scope(|s|{
+s.spawn(||{for _ in 0..5{thread::sleep(Duration::from_millis(15));notify();}
+std::io::Write::write_all(&mut &tx,b"x").unwrap();});
+assert!(!readable(&listener,&rx));
+});
+let (_hold,rx)=UnixStream::pair().unwrap();
+let _client=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+assert!(readable(&listener,&rx));
+let reserve=||match std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap(){std::net::SocketAddr::V4(v)=>v,_=>unreachable!()};
+let channel=bpsec_bplib_rust::epp::Channel::open(reserve(),reserve()).unwrap();
+thread::scope(|s|{
+s.spawn(||{for _ in 0..5{thread::sleep(Duration::from_millis(15));notify();}});
+let start=Instant::now();
+assert!(!channel.wait_readable(Duration::from_secs(4)).unwrap());
+assert!(start.elapsed()<Duration::from_secs(3));
+});
+});
+    }
+}

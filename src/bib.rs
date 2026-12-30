@@ -962,3 +962,43 @@ mod flight_checks {
         assert!(verify_payload_bib_with_scope(&bad, &mac, source, IntegrityScope::FULL).is_err());
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn archived_admin_target_still_requires_its_crc_and_mac() {
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        let src = Ipn(10, 0);
+        let b = Bundle {
+            source: src,
+            destination: Ipn(50, 0),
+            report_to: None,
+            creation_time_ms: 300,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"signal",
+        };
+        let wire = b.encode_admin();
+        let mut signed =
+            add_payload_bib_with_scope(&wire, &key, src, IntegrityScope::FULL).unwrap();
+        let verify = |w: &[u8]| verify_payload_bib_with_scope(w, &key, src, IntegrityScope::FULL);
+        assert_eq!(verify(&signed).unwrap(), wire);
+        signed.truncate(signed.len() - b.payload.len() - 7);
+        signed.extend(split_signable_primary(&wire).unwrap().1);
+        assert_eq!(verify(&signed).unwrap(), wire);
+        let pos = signed.len() - 2;
+        signed[pos] ^= 1;
+        assert!(verify(&signed).is_err());
+    }
+}

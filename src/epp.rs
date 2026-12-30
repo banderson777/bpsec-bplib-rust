@@ -619,3 +619,36 @@ mod dispatch_checks {
         assert!(receiver.wait_readable(wait).is_err());
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn failed_receive_is_distinct_from_idle() {
+        let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let placeholder = UdpSocket::bind("127.0.0.1:0").unwrap();
+        a.connect(placeholder.local_addr().unwrap()).unwrap();
+        a.set_nonblocking(true).unwrap();
+        let rx = Channel::direct(a);
+        let mut buf = [0; MAX_BUNDLE + 9];
+        assert!(rx.next(&mut buf).unwrap().is_none());
+        // A closed loopback destination returns ICMP port unreachable to the connected sender.
+        drop(placeholder);
+        rx.0.send(b"x").unwrap();
+        assert!(rx.wait_readable(std::time::Duration::from_secs(2)).is_err());
+        assert_eq!(
+            rx.next(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::ConnectionRefused
+        );
+    }
+}

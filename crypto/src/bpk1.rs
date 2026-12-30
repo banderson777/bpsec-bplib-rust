@@ -232,3 +232,66 @@ fn verify_source_signatures(sign: &PKey<openssl::pkey::Private>, state: &[u8]) -
         && Verifier::new_without_digest(sign)?
             .verify_oneshot(&state[CACHE_BODY..], &cache_message(&state[..CACHE_BODY]))?)
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(test, target_os = "linux", feature = "pq"))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn reject_unrelated_keys_and_partial_material() {
+        for length in [0, 95, 97] {
+            assert!(bind(&vec![0; length]).is_err());
+        }
+        assert!(bind(&[0; 96]).is_ok());
+        // Exercise the provider boundary directly with a key of an unrelated type.
+        let ec =
+            openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(openssl::ec::EcKey::generate(&ec).unwrap()).unwrap();
+        let public = PKey::public_key_from_der(&key.public_key_to_der().unwrap()).unwrap();
+        let mut out = [0x5a; 1088];
+        assert_eq!(
+            bpsec_kem::encapsulate(&public, &mut out)
+                .unwrap_err()
+                .to_string(),
+            "wrong KEM type"
+        );
+        assert_eq!(out, [0x5a; 1088]);
+        assert_eq!(
+            bpsec_kem::decapsulate(&key, &out).unwrap_err().to_string(),
+            "wrong KEM type"
+        );
+    }
+    #[test]
+    fn distinguish_missing_cache_from_unreadable_cache() {
+        use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+        if std::env::var_os("BPK1_IO_CHILD").is_none() {
+            let dir = std::env::temp_dir().join(format!("bpk-io-{}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(&dir)
+                .env("BPK1_IO_CHILD", "1")
+                .arg("distinguish_missing_cache_from_unreadable_cache")
+                .output()
+                .unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{out:?}"
+            );
+            return;
+        }
+        assert!(restore(&[1; 16]).unwrap().is_none());
+        symlink("pq.source", "pq.source").unwrap();
+        assert!(restore(&[1; 16]).is_err());
+        let group =
+            openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(openssl::ec::EcKey::generate(&group).unwrap()).unwrap();
+        fs::write("sign.pem", key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+        fs::set_permissions("sign.pem", fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write("kem.pub", key.public_key_to_pem().unwrap()).unwrap();
+        assert_eq!(
+            check_source(&[0; 16], &[0; 1]).unwrap_err().to_string(),
+            "stale or invalid BPK1 source package"
+        );
+    }
+}

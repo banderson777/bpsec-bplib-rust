@@ -640,3 +640,100 @@ mod dispatch_checks {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn legacy_acceptance_cannot_reclaim_staged_ciphertext() {
+        use std::os::unix::fs::DirBuilderExt;
+        if std::env::var_os("SOURCE_CCS1_CHILD").is_none() {
+            let dir = std::env::temp_dir().join(format!("source-legacy-{}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("legacy_acceptance_cannot_reclaim_staged_ciphertext")
+                .env("SOURCE_CCS1_CHILD", "1")
+                .env("RUST_BPSEC_RECLAIM_CUSTODY", "1")
+                .env_remove("RUST_BPSEC_BIB_KEY_FILE")
+                .env_remove("RUST_BPSEC_EXPERIMENTAL_COMBINED")
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{out:?}"
+            );
+            return;
+        }
+        let key = Path::new("key");
+        fs::write(key, [7; 32]).unwrap();
+        let handle =
+            bpsec_crypto::SoftwareCryptoProvider::load(key, bpsec_crypto::Usage::Confidentiality)
+                .unwrap();
+        let input = Path::new("./input");
+        fs::create_dir(input).unwrap();
+        fs::write("input/0.adu", b"science").unwrap();
+        fs::create_dir("protected-outbox").unwrap();
+        fs::write("protected-outbox/creation-ms", "100").unwrap();
+        let plain = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 100,
+            sequence: 0,
+            lifetime_ms: 3_600_000,
+            payload: b"science",
+        }
+        .encode_with_custody(100, 0, Ipn(10, 0));
+        let file = Path::new("protected-outbox/00000000.cbor");
+        let wire = staged_bundle(file, &handle, None, &plain).unwrap();
+        let mut marker = b"CCS1 ipn:20.0 ipn:10.0 100 0\n".to_vec();
+        marker.extend(bpsec_crypto::sha256(&wire));
+        fs::write("protected-outbox/00000000.accepted", marker).unwrap();
+        send_run(input, key, 0).unwrap();
+        assert_eq!(fs::read(file).unwrap(), wire);
+        assert_eq!(
+            connect_relay(0, Duration::ZERO).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    #[test]
+    fn missing_release_and_refused_startup_obey_independent_deadlines() {
+        let guard =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        guard
+            .bind(&std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())
+            .unwrap();
+        let port = guard.local_addr().unwrap().as_socket().unwrap().port();
+        let start = Instant::now();
+        let gate = std::env::temp_dir().join(format!("absent-gate-{}", std::process::id()));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(
+                    connect_relay(port, Duration::from_secs(2))
+                        .err()
+                        .unwrap()
+                        .kind(),
+                    io::ErrorKind::ConnectionRefused
+                );
+                assert!(start.elapsed() >= Duration::from_secs(12));
+            });
+            assert_eq!(
+                wait_for_release(&gate).unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+            assert!(start.elapsed() >= Duration::from_secs(15));
+        });
+    }
+}

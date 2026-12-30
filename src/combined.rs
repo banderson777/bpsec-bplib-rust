@@ -719,3 +719,46 @@ mod dispatch_checks {
         }
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    use crate::bundle::Bundle;
+    #[test]
+    fn legacy_crc_target_and_combined_wire_ceiling() {
+        let (key, enc) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        let src = Ipn(10, 0);
+        let b = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: None,
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"science",
+        };
+        let wire = b.encode_with_block_crcs();
+        let signed = add_payload_bib_with_scope(&wire, &key, src, IntegrityScope::FULL).unwrap();
+        let (primary, data, mac) = split_signed(&signed).unwrap();
+        let mut legacy =
+            signed[..mac.as_ptr() as usize - signed.as_ptr() as usize + mac.len()].to_vec();
+        legacy.extend(split_primary(&wire).unwrap().1);
+        assert_eq!(split_signed(&legacy).unwrap(), (primary, data, mac));
+        let seal_data = |n| enc.encrypt(b"fixture", &vec![0; n]).unwrap();
+        assert!(assemble(primary, src, seal_data(32), seal_data(64)).is_ok());
+        assert_eq!(
+            assemble(primary, src, seal_data(LIMIT), seal_data(64)),
+            Err("combined BPSec bundle exceeds lab limit")
+        );
+    }
+}

@@ -1379,7 +1379,7 @@ mod mission_checks {
 mod dispatch_checks {
     use super::*;
     use std::{fs, process::Command, thread};
-    fn peer(node: u64) -> SessionInit {
+    pub(super) fn peer(node: u64) -> SessionInit {
         SessionInit {
             node_id: format!("ipn:{node}.0"),
             keepalive_seconds: 0,
@@ -1387,7 +1387,7 @@ mod dispatch_checks {
             transfer_mru: 17000,
         }
     }
-    fn fixture(node: u64, seq: u64) -> Vec<u8> {
+    pub(super) fn fixture(node: u64, seq: u64) -> Vec<u8> {
         let b = Bundle {
             source: Ipn(10, 1),
             destination: Ipn(50, 1),
@@ -1400,7 +1400,7 @@ mod dispatch_checks {
         let k = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
         bpsec_bplib_rust::bpsec::protect(&k, &b.encode_with_custody(9, seq, Ipn(node, 0))).unwrap()
     }
-    fn contact(socket: &mut TcpStream, active: bool, node: u64) -> SessionInit {
+    pub(super) fn contact(socket: &mut TcpStream, active: bool, node: u64) -> SessionInit {
         handshake(
             &mut DeadlineStream::new(socket, Duration::from_secs(4)).unwrap(),
             active,
@@ -1629,5 +1629,399 @@ mod dispatch_checks {
                 worker.join().unwrap();
             });
         }
+    }
+}
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::dispatch_checks::{contact, fixture, peer};
+    use super::*;
+    use std::{fs, io::Write, thread};
+    fn listener() -> TcpListener {
+        TcpListener::bind("127.0.0.1:0").unwrap()
+    }
+    #[test]
+    fn empty_accept_and_bad_listener_are_distinct() {
+        let server = listener();
+        server.set_nonblocking(true).unwrap();
+        let result = |l: &TcpListener| {
+            accept_upstream(l, &peer(30), Duration::from_millis(15))
+                .err()
+                .unwrap()
+                .downcast::<io::Error>()
+                .unwrap()
+                .kind()
+        };
+        assert_eq!(result(&server), io::ErrorKind::WouldBlock);
+        let bound =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        let inactive = TcpListener::from(bound);
+        assert_eq!(result(&inactive), io::ErrorKind::InvalidInput);
+    }
+    fn rx(socket: &mut TcpStream, node: u64) -> Vec<u8> {
+        receive_bundle(
+            &mut DeadlineStream::new(socket, Duration::from_secs(4)).unwrap(),
+            &peer(node),
+            17000,
+        )
+        .unwrap()
+        .1
+    }
+    fn tx(socket: &mut TcpStream, id: u64, wire: &[u8]) {
+        send_bundle(
+            &mut DeadlineStream::new(socket, Duration::from_secs(4)).unwrap(),
+            &peer(30),
+            id,
+            4096,
+            wire,
+        )
+        .unwrap();
+    }
+    fn exercise(mode: &str) {
+        let root = Path::new("store");
+        let store = RelayStore::open(root).unwrap();
+        let a = listener();
+        let b = listener();
+        let src = a.local_addr().unwrap();
+        let dst = b.local_addr().unwrap();
+        b.set_nonblocking(true).unwrap();
+        let accept = || {
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                match b.accept() {
+                    Ok((mut tcp, _)) => {
+                        tcp.set_nonblocking(false).unwrap();
+                        contact(&mut tcp, false, 40);
+                        return tcp;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < end => {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("missing downstream connection: {e}"),
+                }
+            }
+        };
+        let connect = || {
+            let mut tcp = TcpStream::connect(src).unwrap();
+            contact(&mut tcp, true, 20);
+            tcp
+        };
+        thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                run_contacts(
+                    Some(&store),
+                    &a,
+                    (dst, 40),
+                    if mode == "replay" { 2 } else { 1 },
+                    ContactPolicy {
+                        gate: None,
+                        report_policy: None,
+                        routes: &ReportRoutes::default(),
+                        data_routes: None,
+                    },
+                )
+                .map_err(|e| e.to_string())
+            });
+            let mut down = accept();
+            let mut up = connect();
+            if mode == "invalid-input" {
+                up.write_all(&[0xff; 16]).unwrap();
+                assert!(task
+                    .join()
+                    .unwrap()
+                    .unwrap_err()
+                    .contains("upstream bundle reception failed"));
+                assert!(store.pending().unwrap().is_empty());
+                return;
+            }
+            if mode == "lost-limit" {
+                for _ in 0..3 {
+                    drop(up);
+                    up = connect();
+                }
+            }
+            let data = fixture(20, 1);
+            tx(&mut up, 1, &data);
+            if mode.starts_with("lost") || mode == "bad-reply" {
+                if mode == "bad-reply" {
+                    up.write_all(&[0xff; 16]).unwrap();
+                } else {
+                    drop(up);
+                }
+                if mode == "lost-reopen" {
+                    up = connect();
+                } else {
+                    assert!(task
+                        .join()
+                        .unwrap()
+                        .unwrap_err()
+                        .contains("upstream custody acknowledgment"));
+                    assert_eq!(store.pending().unwrap().len(), 1);
+                    return;
+                }
+            }
+            let acceptance = rx(&mut up, 20);
+            assert!(!decode_ccs_bundle(&acceptance, NODE, Ipn(20, 0))
+                .unwrap()
+                .is_empty());
+            let sent = rx(&mut down, 40);
+            let mut ct = bpsec_bplib_rust::bpsec::custody_transfer(&sent)
+                .unwrap()
+                .unwrap();
+            if mode == "redial" {
+                drop(down);
+                down = accept();
+                assert_eq!(rx(&mut down, 40), sent);
+                drop(down);
+                assert!(task.join().unwrap().is_err());
+                assert_eq!(store.pending().unwrap().len(), 1);
+                return;
+            }
+            if mode == "bad-down" {
+                down.write_all(&[0xff; 16]).unwrap();
+                assert!(task.join().unwrap().is_err());
+                assert_eq!(store.pending().unwrap().len(), 1);
+                return;
+            }
+            if mode == "mismatch" {
+                ct.sequence_number += 1;
+            }
+            tx(
+                &mut down,
+                1,
+                &encode_acceptance(Ipn(40, 0), ct, 1, 1).unwrap(),
+            );
+            if mode == "mismatch" {
+                assert!(task.join().unwrap().unwrap_err().contains("did not accept"));
+                assert_eq!(store.pending().unwrap().len(), 1);
+                return;
+            }
+            if mode == "replay" {
+                thread::sleep(Duration::from_millis(1050));
+                tx(&mut up, 2, &data);
+                let duplicate = rx(&mut up, 20);
+                assert_eq!(
+                    decode_ccs_bundle(&duplicate, NODE, Ipn(20, 0)).unwrap(),
+                    decode_ccs_bundle(&acceptance, NODE, Ipn(20, 0)).unwrap()
+                );
+                tx(&mut up, 3, &[0]);
+            }
+            task.join().unwrap().unwrap();
+            assert_eq!(store.accepted_sequences().unwrap(), vec![0]);
+            assert!(store.pending().unwrap().is_empty());
+            down.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            assert_eq!(std::io::Read::read(&mut down, &mut [0]).unwrap(), 0);
+        });
+    }
+    #[test]
+    fn custody_replay_and_invalid_control_keep_the_correct_queue() {
+        if let Ok(mode) = std::env::var("RELAY_ACK_CHECK") {
+            exercise(&mode);
+            return;
+        }
+        for mode in [
+            "lost-closed",
+            "lost-limit",
+            "lost-reopen",
+            "bad-reply",
+            "invalid-input",
+            "mismatch",
+            "redial",
+            "bad-down",
+            "replay",
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("ack-recovery-{}-{mode}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.current_dir(&dir)
+                .arg("custody_replay_and_invalid_control_keep_the_correct_queue")
+                .env("RELAY_ACK_CHECK", mode)
+                .env(
+                    "RUST_BPSEC_RELAY_RECONNECT",
+                    if mode == "lost-closed" { "0" } else { "1" },
+                )
+                .env_remove("RUST_BPSEC_RELAY_PAUSE_CONFIG");
+            if mode == "replay" {
+                fs::write(dir.join("policy"),"enabled=true\nlocal_node=30\nupstream_node=20\ndownstream_node=40\nstorage_bytes=1000000\ningress_bytes_per_second=1000000\nstorage_percent=75\ningress_percent=90\npause_seconds=1\nmax_pause_seconds=10").unwrap();
+                cmd.env("RUST_BPSEC_RELAY_PAUSE_CONFIG", "policy");
+            }
+            let out = cmd.output().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{mode}: {} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    #[test]
+    fn expired_reports_retire_without_network_delivery() {
+        let dir = std::env::temp_dir().join(format!("old-report-{}", std::process::id()));
+        let store = RelayStore::open(&dir).unwrap();
+        let record = store
+            .accept(
+                &fixture(20, 1),
+                CustodyTransfer {
+                    sequence_id: 30,
+                    sequence_number: 0,
+                    admin: NODE,
+                },
+            )
+            .unwrap();
+        let stale = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 7)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 1,
+            payload: b"science",
+        };
+        let wire = stale.encode_with_deletion_request(record.upstream, true);
+        let report = requested_deletion_report(
+            &wire,
+            NODE,
+            3,
+            1,
+            &DeletionReportPolicy {
+                sources: authorized_report_sources("ipn:10.1").unwrap(),
+                report_to_nodes: authorized_report_nodes("10").unwrap(),
+            },
+            DeletionReason::LifetimeExpired,
+        )
+        .unwrap()
+        .unwrap();
+        store.expire_with_report(&record, Some(&report)).unwrap();
+        assert_eq!(store.pending_expiration_reports().unwrap().len(), 1);
+        let l = listener();
+        let mut a = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut b = l.accept().unwrap().0;
+        dispatch_expiration_reports(
+            &store,
+            (&mut a, &peer(20)),
+            (&mut b, &peer(40)),
+            &ReportRoutes::default(),
+        )
+        .unwrap();
+        drop(store);
+        assert!(RelayStore::open(&dir)
+            .unwrap()
+            .pending_expiration_reports()
+            .unwrap()
+            .is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn failed_next_hop_preserves_the_upstream_copy() {
+        let root = std::env::temp_dir().join(format!("reverse-hop-{}", std::process::id()));
+        let store = RelayStore::open(&root).unwrap();
+        let record = store
+            .accept(
+                &fixture(20, 3),
+                CustodyTransfer {
+                    sequence_id: 30,
+                    sequence_number: 0,
+                    admin: NODE,
+                },
+            )
+            .unwrap();
+        let path = root.join("policy");
+        fs::write(&path, "50=20").unwrap();
+        let l = listener();
+        let mut s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut down = DownstreamContact {
+            address: l.local_addr().unwrap(),
+            socket: l.accept().unwrap().0,
+            peer: peer(40),
+        };
+        s.shutdown(std::net::Shutdown::Both).unwrap();
+        assert!(forward(
+            &store,
+            &record,
+            (&mut s, &peer(20)),
+            &mut down,
+            &peer(30),
+            None,
+            Some(&path)
+        )
+        .is_err());
+        drop(store);
+        assert_eq!(
+            RelayStore::open(&root).unwrap().pending().unwrap()[0].wire,
+            record.wire
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn contact_deadlines_bound_startup_without_consuming_custody() {
+        // Reserve a non-listening address throughout both retry loops. A late
+        // service cannot accidentally turn the expected refusal into success.
+        let guard =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        guard
+            .bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())
+            .unwrap();
+        let unavailable = guard.local_addr().unwrap().as_socket().unwrap();
+        let start = Instant::now();
+        let dir = std::env::temp_dir().join(format!("refusal-{}", std::process::id()));
+        let store = RelayStore::open(&dir).unwrap();
+        let record = store
+            .accept(
+                &fixture(20, 1),
+                CustodyTransfer {
+                    sequence_id: 30,
+                    sequence_number: 0,
+                    admin: NODE,
+                },
+            )
+            .unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let err = DownstreamContact::connect(unavailable, &peer(30))
+                    .err()
+                    .unwrap();
+                assert_eq!(
+                    err.downcast_ref::<io::Error>().unwrap().kind(),
+                    io::ErrorKind::ConnectionRefused
+                );
+                assert!(start.elapsed() >= WAIT);
+            });
+            let err = run_contacts(
+                Some(&store),
+                &listener(),
+                (unavailable, 40),
+                1,
+                ContactPolicy {
+                    gate: None,
+                    report_policy: None,
+                    routes: &ReportRoutes::default(),
+                    data_routes: None,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::ConnectionRefused
+            );
+            assert!(start.elapsed() >= WAIT);
+        });
+        drop(store);
+        assert_eq!(
+            RelayStore::open(&dir).unwrap().pending().unwrap()[0].wire,
+            record.wire
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

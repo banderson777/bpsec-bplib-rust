@@ -104,3 +104,65 @@ impl<S: Session> CryptoProvider for Token<S> {
         self.0.verify_sha512_hmac(id, input, mac)
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(test, target_os = "linux", feature = "pq"))]
+mod recovery_checks {
+    use super::*;
+    struct OneDirection;
+    impl Session for OneDirection {
+        fn attributes(&self, id: u64) -> Result<Attributes> {
+            let auth = id < 2;
+            Ok(Attributes {
+                usage: if auth {
+                    Usage::Integrity
+                } else {
+                    Usage::Confidentiality
+                },
+                bytes: if auth { 64 } else { 32 },
+                sensitive: true,
+                extractable: false,
+                sign: id == 0,
+                verify: id == 1,
+                encrypt: id == 2,
+                decrypt: id == 3,
+            })
+        }
+        fn generate_iv(&self) -> Result<[u8; 12]> {
+            Ok([1; 12])
+        }
+        fn encrypt_gcm(&self, id: u64, _: &[u8; 12], _: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
+            assert_eq!(id, 2);
+            Ok(vec![0; plain.len() + 16])
+        }
+        fn decrypt_gcm(&self, id: u64, _: &[u8; 12], _: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+            assert_eq!(id, 3);
+            assert_eq!(sealed.len(), 17);
+            Ok(vec![2])
+        }
+        fn sign_sha512_hmac(&self, id: u64, _: &[u8]) -> Result<[u8; 64]> {
+            assert_eq!(id, 0);
+            Ok([3; 64])
+        }
+        fn verify_sha512_hmac(&self, id: u64, _: &[u8], mac: &[u8; 64]) -> Result<()> {
+            assert_eq!(id, 1);
+            assert_eq!(mac, &[3; 64]);
+            Ok(())
+        }
+    }
+    #[test]
+    fn token_operations_require_the_specific_permission() {
+        // This mock checks dispatch and permissions only. It does not implement cryptography.
+        let token = Pkcs11CryptoProvider::new(OneDirection);
+        for id in 0..2 {
+            let k = token.bind(id, Usage::Integrity).unwrap();
+            assert_eq!(k.mac(b"cmd").is_ok(), id == 0);
+            assert_eq!(k.verify(b"cmd", &[3; 64]).is_ok(), id == 1);
+        }
+        for id in 2..4 {
+            let k = token.bind(id, Usage::Confidentiality).unwrap();
+            assert_eq!(k.encrypt(b"h", b"x").is_ok(), id == 2);
+            assert_eq!(k.decrypt(b"h", &[0; 12], &[0], &[0; 16]).is_ok(), id == 3);
+        }
+    }
+}

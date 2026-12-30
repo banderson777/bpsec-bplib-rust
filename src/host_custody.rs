@@ -3436,3 +3436,57 @@ mod dispatch_checks {
         }
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn sqlite_abort_is_not_a_capacity_retry() {
+        let src = Store::open(":memory:".as_ref()).unwrap();
+        let dst = Store::open(":memory:".as_ref()).unwrap();
+        for id in 1..=2 {
+            src.accept(&[id; 20]).unwrap();
+            src.stage_transit_handoff(&[id; 20]).unwrap();
+        }
+        dst.0.execute_batch("CREATE TRIGGER deny BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT,'maintenance'); END").unwrap();
+        let flush = || src.handoff_pass(&dst, true, || Ok(()), || Ok(()));
+        assert!(flush().is_err());
+        assert!(dst.oldest().unwrap().is_none());
+        dst.0.execute_batch("DROP TRIGGER deny").unwrap();
+        assert_eq!(flush().unwrap().0, 2);
+        assert_eq!(dst.pending_sequences(0, 3).unwrap().len(), 2);
+    }
+    #[test]
+    fn accept_failure_prevents_window_commit() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+        let dst = Store::open(":memory:".as_ref()).unwrap();
+        let incoming = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(incoming.local_addr().unwrap()).unwrap();
+        peer.write_all(&17u32.to_be_bytes()).unwrap();
+        peer.write_all(&[9; 17]).unwrap();
+        let invalid = TcpListener::from(
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap(),
+        );
+        let err = dst
+            .receive_plain_window(
+                &invalid,
+                incoming.accept().unwrap().0,
+                Duration::from_secs(1),
+                || panic!("invalid listener cannot commit"),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(dst.oldest().unwrap().is_none());
+    }
+}

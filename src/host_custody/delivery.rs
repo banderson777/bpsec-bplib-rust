@@ -157,3 +157,38 @@ mod flight_checks {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn publication_rejects_inconsistent_length_and_failed_lookup() {
+        // procfs supplies a regular file with a zero stat size but nonempty data.
+        assert_eq!(
+            verify(Path::new("/proc/self/status"), b"")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let dir = std::env::temp_dir().join(format!("publish-retry-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        publish_one(&dir, 1, b"one").unwrap();
+        let file = dir.join("record-1.adu");
+        assert_eq!(
+            publish_one(&file, 2, b"two").unwrap_err().kind(),
+            io::ErrorKind::NotADirectory
+        );
+        assert_eq!(fs::read(file).unwrap(), b"one");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

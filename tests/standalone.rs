@@ -462,3 +462,47 @@ fn poll_empty_lunar_store(lab: &Lab) {
     drop(worker);
     assert!(lab.pending("src/store.db").is_empty());
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn lunar_ingress_window_rolls_over_before_a_new_contact() {
+        use std::io::Read;
+        use std::net::{Shutdown, TcpStream};
+        let lab = Lab::new("lunar-reset");
+        let addr = loopback();
+        let path = lab.0.join("sink");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("pause.conf"),"enabled=true\nlocal_node=10\nupstream_node=1\ndownstream_node=1\nstorage_bytes=10000000\ningress_bytes_per_second=10000000\nstorage_percent=90\ningress_percent=90\npause_seconds=1\nmax_pause_seconds=2\n").unwrap();
+        fs::write(path.join("links"), format!("in 1 {addr}\n")).unwrap();
+        let worker = lab.service(LUNAR, &["run", "sink", "0"]);
+        for i in 0..2 {
+            if i == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(1050));
+            }
+            wait_until(|| {
+                let Ok(mut s) = TcpStream::connect(&addr) else {
+                    return false;
+                };
+                s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                s.shutdown(Shutdown::Write).unwrap();
+                assert_eq!(s.read(&mut [0]).unwrap(), 0);
+                true
+            });
+        }
+        drop(worker);
+        assert!(lab.pending("sink/store.db").is_empty());
+    }
+}

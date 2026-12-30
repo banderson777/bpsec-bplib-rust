@@ -40,3 +40,44 @@ fn check_framing() -> io::Result<()> {
 fn cfe_library_probe_reports_success() {
     assert_eq!(RustStcp_LibInit(0), 0);
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn loader_reports_output_failure() {
+        if std::env::var_os("STCP_FULL_DEVICE").is_some() {
+            use std::os::fd::{AsFd, AsRawFd};
+            let saved = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
+            let full = std::fs::File::options()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            // SAFETY: Only this isolated child test uses stdout. Both files live until restoration.
+            let replace = |fd| assert_eq!(unsafe { libc::dup2(fd, libc::STDOUT_FILENO) }, 1);
+            replace(full.as_raw_fd());
+            let rc = RustStcp_LibInit(0);
+            replace(saved.as_raw_fd());
+            assert_eq!(rc, -1);
+            return;
+        }
+        assert_eq!(RustStcp_LibInit(0), 0);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("loader_reports_output_failure")
+            .env("STCP_FULL_DEVICE", "1")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}

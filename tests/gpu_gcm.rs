@@ -98,3 +98,75 @@ fn grouped_combined_preserves_order_and_rejects_tampering() {
     assert!(open_cuda_batch(&damaged, &bib, &gpu, src).is_err());
     assert_eq!(Software::cuda_gcm_launches(&gpu).unwrap(), 4);
 }
+
+// Supplemental accelerator qualification.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a trusted CUDA device"]
+fn accelerator_batch_limits_preserve_scalar_results() {
+    use bpsec_bplib_rust::{bundle::batch::X25Batch, experimental_combined::seal_cuda_batch};
+    use bpsec_crypto::CudaCiphertext;
+    let (bib, cpu) = Software::relay_vectors();
+    let gpu = Software::enable_cuda_gcm(Software::relay_vectors().1, 0).unwrap();
+    assert!(Software::cuda_gcm_targets(&cpu).is_err());
+    let src = Ipn(10, 0);
+    let data = vec![0; 10 * 1024 * 1024 + 1];
+    let small = b"x".as_slice();
+    for inputs in [
+        vec![small; 17],
+        vec![data.as_slice()],
+        vec![&data[..9 * 1024 * 1024]; 4],
+    ] {
+        assert_eq!(
+            seal_cuda_batch(&inputs, &bib, &gpu, src).unwrap_err(),
+            "invalid combined CUDA group"
+        );
+    }
+    for n in [0, 33] {
+        assert_eq!(
+            Software::seal_cuda_batch(&gpu, &vec![(small, small); n]).err(),
+            Some("invalid GCM target count")
+        );
+        let invalid: Vec<_> = (0..n)
+            .map(|_| CudaCiphertext {
+                aad: small,
+                iv: &[0; 12],
+                data: small,
+                tag: &[0; 16],
+            })
+            .collect();
+        assert_eq!(
+            Software::open_cuda_batch(&gpu, &invalid).err(),
+            Some("invalid GCM target count")
+        );
+    }
+    assert_eq!(Software::cuda_gcm_targets(&gpu).unwrap(), 0);
+    let packets = |n: usize, size: usize| {
+        (0..n)
+            .map(|i| Bundle {
+                source: src,
+                destination: Ipn(50, 1),
+                report_to: Some(src),
+                creation_time_ms: 10,
+                sequence: i as u64,
+                lifetime_ms: 60000,
+                payload: &data[..size],
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut codec = X25Batch::automatic();
+    assert!(codec.decode_batch(&[]).unwrap().is_empty());
+    assert!(codec.decode_batch(&vec![vec![]; 65537]).is_err());
+    for (n, size) in [(65537, 4), (8192, 32), (2, 512), (4, 9 * 1024 * 1024)] {
+        let entries = packets(n, size);
+        let wires = codec.encode(&entries);
+        assert!(!codec.used_cuda());
+        assert_eq!(codec.decode_batch(&wires).unwrap(), entries);
+        assert!(!codec.used_cuda());
+    }
+    let entries = packets(2, 1024 * 1024);
+    let wires = codec.encode(&entries);
+    assert!(codec.used_cuda());
+    assert_eq!(codec.decode_batch(&wires).unwrap(), entries);
+    assert!(codec.used_cuda());
+}

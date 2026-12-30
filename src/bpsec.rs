@@ -2378,3 +2378,63 @@ mod dispatch_checks {
         }
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn reject_forwarding_growth_and_unexpected_ion_identity() {
+        let b = Bundle {
+            source: Ipn(11, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 1,
+            lifetime_ms: 60000,
+            payload: b"science",
+        };
+        let (key, _) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        for flags in [REPORT_STATUS_TIME, 0] {
+            let mut wire = vec![0x9f];
+            b.append_primary(&mut wire, Crc::X25, flags);
+            wire.extend([0x85, 6, 2, 16, 0, 0x45, 0x82, 2, 0x82, 10, 0]);
+            wire.extend([0x85, 0x18, 193, 3, 1, 0, 0x45, 0x84, 0, 1, 0, 0]);
+            wire.extend([0x85, 7, 4, 1, 0, 0x41, 2]);
+            append_crc_block(&mut wire, 11, 5, 0, Crc::None, &[1]);
+            wire.extend([0x85, 1, 1, 1, 0, 0x41, 1, 0xff]);
+            assert_eq!(
+                open_ion_bib(&key, &wire),
+                Err(if flags == 0 {
+                    "unsupported ION payload layout"
+                } else {
+                    "unexpected BIB application endpoints"
+                })
+            );
+        }
+        let mut wire = vec![0x9f];
+        b.append_primary(&mut wire, Crc::X25, 0);
+        append_crc_block(&mut wire, 7, 2, 0, Crc::None, &[23]);
+        let size = LIMIT - wire.len() - 11;
+        wire.extend([0x85, 1, 1, 0, 0, 0x5a]);
+        wire.extend((size as u32).to_be_bytes());
+        wire.resize(LIMIT - 1, 0);
+        wire.push(0xff);
+        assert_eq!(wire.len(), LIMIT);
+        assert_eq!(bundle_age_ms(&wire), Ok(Some(23)));
+        assert!(update_forwarding_blocks(&wire, 0).is_ok());
+        assert_eq!(
+            update_forwarding_blocks(&wire, 1),
+            Err("forwarded bundle exceeds lab limit")
+        );
+    }
+}

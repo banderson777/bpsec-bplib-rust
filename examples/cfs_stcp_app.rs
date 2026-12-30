@@ -569,3 +569,31 @@ mod dispatch_checks {
         verify_response(&mut s).unwrap();
     }
 }
+
+// Supplemental recovery qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod recovery_checks {
+    use super::*;
+    #[test]
+    fn failed_link_leaves_no_staging_file() {
+        let dir = std::env::temp_dir().join(format!("sink-limits-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let out = dir.join("x".repeat(256));
+        let err = publish_plain(&out, b"science").unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENAMETOOLONG));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let good = dir.join("ok");
+        publish_plain(&good, b"science").unwrap();
+        assert_eq!(std::fs::read(good).unwrap(), b"science");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
