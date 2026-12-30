@@ -27,10 +27,11 @@ def cases(traces):
         item = items[key]
         prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
         selected.append((key, prefix + item['target'], item['name']))
-    # The subsequent 78-condition review also replays the loader control,
+    # Later reviews also replay the loader control,
     # four-byte frame boundary and all new CPU procedures from its own traces.
     if 'T625' in items:
-        for key in ['T366', 'T390', *(f'T{i}' for i in range(625,634))]:
+        last = 637 if 'T637' in items else 633
+        for key in ['T366', 'T390', *(f'T{i}' for i in range(625,last+1))]:
             item = items[key]
             prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
             selected.append((key, prefix + item['target'], item['name']))

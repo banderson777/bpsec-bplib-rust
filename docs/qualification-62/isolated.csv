@@ -1,0 +1,243 @@
+trace,target,procedure,events,candidate_sites,independent_conditions,site_operands
+T394,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,52,21,1,254.1
+T450,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+T461,src/lib.rs,ltp::qualification::cancellation_receives_timeout_and_hard_error,12,9,3,1628.1 1671.1 1675.1
+T462,examples/cfs_bpnode_app.rs,qualification::bounded_duplex_and_return_path,782,201,26,197.1 199.1 202.1 203.1 203.2 206.1 210.1 218.1 1279.1 1300.2 1301.1 1311.1 1319.1 1322.1 1324.1 1326.1 1327.1 1328.1 1333.1 1336.2 1387.1 1973.1 1975.1 1978.1 1979.1 2004.1
+T463,examples/cfs_bpnode_app.rs,qualification::graph_retry_after_reservation_release,147,123,20,164.1 169.1 171.1 564.1 567.1 572.1 762.1 1274.1 1300.2 1319.1 1322.1 1326.1 1327.1 1328.1 1542.1 1838.1 1839.1 1840.1 1841.1 1849.1
+T464,examples/cfs_bpnode_app.rs,qualification::plain_packet_ingress_lifecycle,40,40,0,
+T465,examples/cfs_bpnode_app.rs,qualification::reject_excessive_exchange_limits,8,4,1,239.2
+T466,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_induct_and_explicit_sender_pacing,60,51,2,1623.1 1624.1
+T467,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::eight_record_signed_chain,5120,578,131,57.2 92.1 145.1 177.1 191.1 260.1 600.1 601.1 602.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 859.1 868.1 874.1 875.1 885.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 902.1 907.1 908.1 909.1 921.1 922.1 924.1 927.1 928.1 929.1 931.1 932.1 940.1 941.2 943.1 943.2 944.1 945.1 952.2 953.2 954.3 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1491.1 1492.1 1498.1 1512.1 1513.1 1525.1 1533.1 1542.1 1563.1 1584.1 1584.2 1586.1 1587.1 1593.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1791.1 1799.1 1801.1 1806.1 1807.1 1816.1 1817.1 1820.1 1823.1 1843.1 1843.2
+T468,src/lib.rs,bib::flight_checks::signing_prerequisites_and_size,58,43,15,1122.1 1122.2 1123.1 1125.1 1155.1 1156.1 1162.1 1267.1 1316.1 1318.1 1320.1 1326.1 1327.1 1328.1 1331.1
+T469,src/lib.rs,bib::flight_checks::strict_bib_parameters_and_age_binding,97,82,14,1124.1 1126.1 1132.1 1135.1 1139.1 1139.2 1141.1 1147.1 1150.1 1162.1 1267.1 1326.1 1327.1 1336.2
+T470,src/lib.rs,bpsec::flight_checks::deletion_authority_and_time_selection,60,47,12,1157.1 1240.2 1240.3 1241.1 1274.1 1279.1 1282.1 1311.1 1326.1 1327.1 1328.1 1965.1
+T471,src/lib.rs,bpsec::flight_checks::ion_metadata_is_consumed_exactly,12,6,6,1268.1 1268.3 1269.1 1270.1 1270.2 1270.3
+T472,src/lib.rs,bpsec::flight_checks::prior_ciphertext_requires_exact_custody_subject,101,87,13,1204.1 1204.2 1204.3 1238.1 1274.1 1279.1 1282.1 1282.2 1311.1 1326.1 1327.1 1333.1 1336.2
+T473,src/lib.rs,bpsec::flight_checks::retry_age_normalization_and_lifetime,80,64,15,1234.1 1235.1 1237.1 1244.1 1246.1 1246.2 1247.1 1249.1 1274.1 1279.1 1282.1 1282.2 1293.1 1311.1 1326.1
+T474,src/lib.rs,bpsec::flight_checks::security_overhead_counts_toward_wire_limit,37,33,4,1326.1 1327.1 1328.1 1331.1
+T475,src/lib.rs,bpsec::flight_checks::security_result_and_asb_policy,19,12,6,1219.1 1221.1 1222.1 1223.1 1225.1 1226.1
+T476,src/lib.rs,bundle::flight_checks::administrative_authority_components,12,5,7,1302.1 1303.1 1303.2 1304.1 1305.1 1306.1 1306.2
+T477,src/lib.rs,bundle::flight_checks::checked_payload_and_hop_boundaries,37,26,11,1315.1 1316.1 1318.1 1320.1 1326.1 1327.1 1346.1 1346.2 1348.1 1348.2 1349.1
+T478,src/lib.rs,custody::flight_checks::aggregate_envelope_and_singleton_limits,74,60,14,1326.1 1327.1 1328.1 1414.2 1415.1 1416.1 1418.1 1419.1 1420.1 1421.2 1446.1 1446.3 1446.4 1446.5
+T479,src/lib.rs,custody::flight_checks::scope_and_range_constraints,48,33,14,1393.1 1395.2 1397.1 1429.1 1430.1 1431.1 1431.2 1432.1 1433.1 1434.1 1435.1 1436.1 1437.1 1445.1
+T480,src/lib.rs,epp::flight_checks::datagram_accounting_and_failed_io,19,14,5,1450.1 1451.1 1453.1 1455.1 1468.1
+T481,src/lib.rs,experimental_combined::flight_checks::combined_layout_requires_distinct_numbers_and_exact_termination,75,67,8,1162.1 1326.1 1327.1 1371.1 1373.2 1375.1 1376.1 1377.1
+T482,src/lib.rs,experimental_combined::flight_checks::exact_mutable_extensions,12,9,3,1379.1 1379.2 1382.1
+T483,src/lib.rs,flight_ingress::flight_checks::no_queue_entry_for_oversize_or_expired_adu,19,16,3,1326.1 1473.1 1473.2
+T484,src/lib.rs,host_custody::delivery::flight_checks::no_replacement_on_directory_collision,9,6,3,1606.1 1606.2 1611.1
+T485,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+T486,src/lib.rs,host_custody::flight_checks::handoff_requires_current_non_custodial_frame,55,46,9,1315.1 1324.1 1326.1 1327.1 1336.2 1347.1 1558.1 1558.2 1559.1
+T487,src/lib.rs,host_custody::flight_checks::protected_group_is_indivisible,26,15,11,1494.1 1498.1 1502.1 1502.2 1503.1 1503.2 1503.3 1503.4 1602.1 1603.1 1605.2
+T488,src/lib.rs,ltp::priority::flight_checks::work_conserving_all_ready_masks,10,5,3,1835.1 1836.1 1837.1
+T489,src/lib.rs,relay_store::flight_checks::journal_identity_and_file_boundaries,113,89,21,1279.1 1301.1 1311.1 1322.1 1326.1 1327.1 1328.1 1336.2 1342.1 1871.1 1871.2 1873.1 1878.1 1879.1 1889.1 1907.1 1908.1 1914.1 1915.2 1916.1 1919.1
+T490,src/lib.rs,relay_store::flight_checks::legacy_expiration_compaction_and_identity,107,91,13,1279.1 1311.1 1326.1 1327.1 1336.2 1342.1 1888.1 1897.1 1897.2 1903.1 1904.1 1905.1 1917.2
+T491,src/lib.rs,relay_store::flight_checks::terminal_states_survive_restart,113,102,10,1279.1 1311.1 1326.1 1327.1 1336.2 1342.1 1883.1 1885.1 1907.1 1908.1
+T492,src/lib.rs,relay_store::flight_checks::zero_sequence_requires_destination_acceptance,95,85,9,1279.1 1311.1 1326.1 1327.1 1336.2 1342.1 1395.2 1397.2 1882.1
+T493,src/lib.rs,report_archive::flight_checks::duplicate_publication_requires_regular_file,40,35,5,1326.1 1327.1 1921.1 1924.1 1928.2
+T494,src/lib.rs,report_archive::flight_checks::report_envelope_and_type_are_mandatory,40,32,8,1300.2 1301.1 1315.1 1319.1 1326.1 1327.1 1930.1 1931.1
+T495,src/lib.rs,report_body::flight_checks::compact_report_ranges_and_fragment_fields,26,16,10,1944.1 1945.1 1946.1 1947.1 1948.1 1952.1 1953.1 1954.1 1955.1 1956.1
+T496,src/lib.rs,report_body::flight_checks::reserved_events_and_opaque_values,14,8,6,1941.1 1942.1 1942.2 1943.1 1943.2 1951.1
+T497,src/lib.rs,security_profile::flight_checks::independently_bind_both_application_eids,46,41,5,1162.1 1326.1 1327.1 1959.1 1959.2
+T498,src/lib.rs,stcp::flight_checks::reject_empty_and_resume_interrupted_header,5,3,2,1970.1 1971.1
+T499,src/lib.rs,tcpcl::flight_checks::declared_extension_boundaries,10,6,4,1983.1 1984.2 1985.1 1985.2
+T500,src/lib.rs,tcpcl::flight_checks::duplex_limit_and_ordered_recovery,32,28,3,1996.1 1996.2 2005.2
+T501,src/lib.rs,tcpcl::flight_checks::negotiation_and_control_replies,12,8,3,1988.1 1990.1 1998.1
+T502,src/lib.rs,tcpcl::flight_checks::transfer_reassembly_commit_barrier,48,26,22,1982.1 2009.1 2010.1 2011.1 2017.1 2018.1 2019.1 2020.1 2021.1 2022.1 2023.1 2023.2 2024.1 2025.1 2026.1 2026.2 2026.3 2027.1 2028.1 2029.1 2029.2 2029.3
+T503,src/lib.rs,tcpcl_tls::flight_checks::bind_only_ia5_dtn_other_name,14,7,7,2030.1 2031.1 2031.2 2031.3 2032.1 2032.2 2032.3
+T504,examples/cfs_bpnode_app.rs,egress::flight_checks::redial_and_paged_expiry,51,41,7,71.1 77.1 177.1 584.1 597.1 599.1 1322.1
+T505,examples/cfs_bpnode_app.rs,egress::flight_checks::reject_ambiguous_outbound_profiles,142,35,28,128.1 191.1 192.3 575.1 575.2 575.3 575.4 576.1 578.2 579.1 579.2 579.3 579.4 580.1 581.1 581.2 582.1 582.2 582.4 582.5 585.1 585.2 585.3 586.1 587.1 646.1 646.3 646.4
+T506,examples/cfs_bpnode_app.rs,egress::flight_checks::stcp_egress_reopens_after_expiration,87,61,13,61.1 92.1 177.1 640.1 642.1 643.1 645.1 1071.1 1326.1 1327.1 1328.1 1477.1 1971.1
+T507,examples/cfs_bpnode_app.rs,native_packet::flight_checks::direct_epp_contact_drains_and_recovers,215,138,19,61.1 92.1 177.1 588.1 606.1 748.1 749.1 750.1 751.1 753.1 755.3 756.1 1072.1 1073.1 1073.2 1326.1 1327.1 1328.1 1465.1
+T508,examples/cfs_bpnode_app.rs,native_packet::flight_checks::packet_limits_and_transport_selection,11,4,1,746.1
+T509,examples/cfs_bpnode_app.rs,native_routes::contact_graph::flight_checks::reject_stale_labels_and_invalid_departures,27,16,11,558.1 559.1 560.1 561.1 563.1 564.1 567.1 572.1 573.1 573.2 573.3
+T510,examples/cfs_bpnode_app.rs,native_routes::flight_checks::enforce_route_identity_and_windows,30,20,9,758.2 760.1 760.2 762.1 765.2 770.1 771.2 772.4 773.1
+T511,examples/cfs_bpnode_app.rs,native_routes::flight_checks::reload_preserves_provisioned_contacts,52,24,7,762.1 780.1 783.1 787.1 787.2 788.1 789.1
+T512,examples/cfs_bpnode_app.rs,spp_contacts::flight_checks::spp_binding_profile,171,18,18,955.1 956.1 957.1 957.2 957.3 959.1 960.1 962.1 962.2 962.3 963.1 964.1 965.1 966.1 968.1 969.1 970.3 970.4
+T513,examples/cfs_bpnode_app.rs,transmission::flight_checks::rolling_contact_claims_and_feedback,224,122,28,92.1 976.2 988.1 988.2 989.1 991.1 991.2 992.1 1011.2 1013.2 1016.1 1018.1 1018.2 1019.2 1020.1 1024.1 1029.2 1279.1 1300.2 1315.1 1319.1 1322.1 1324.1 1326.1 1327.1 1328.1 1336.2 1347.1
+T514,src/lib.rs,bpsec::mission_checks::forwarding_rejects_duplicate_age_defensively,41,34,5,1246.3 1253.1 1274.1 1326.1 1327.1
+T515,src/lib.rs,bpsec::mission_checks::plain_dispatch_authority_and_age,105,94,9,1162.1 1238.2 1238.3 1239.1 1274.1 1279.1 1326.1 1327.1 1328.1
+T516,src/lib.rs,host_custody::mission_checks::window_pressure_preserves_pending_frames,26,19,7,1482.1 1548.1 1550.1 1550.2 1552.1 1553.1 1557.1
+T517,src/lib.rs,host_custody::mission_checks::writer_conflict_rolls_back_and_recovers,12,8,4,1508.1 1509.1 1510.1 1511.2
+T518,tests/standalone.rs,mission_checks::invalid_dispatch_options_fail_before_listening,64,25,6,1168.1 1168.2 1175.1 1176.1 1186.1 1186.2
+T519,tests/standalone.rs,mission_checks::key_package_replay_and_pinning,33,17,16,7.1 7.2 9.1 9.2 9.3 9.4 9.5 11.2 11.3 11.4 11.5 14.1 14.2 15.1 17.1 17.2
+T520,examples/cfs_bpnode_app.rs,events::mission_checks::bounded_rescan_includes_future_edges,6,5,1,1076.1
+T521,examples/cfs_bpnode_app.rs,native_packet::mission_checks::explicit_pacing_limits_only_datagram_turns,5,3,2,745.1 747.1
+T522,examples/cfs_bpnode_app.rs,native_packet::mission_checks::ltp_induct_modes_release_on_shutdown,66,27,5,92.1 754.1 755.3 1623.1 1624.1
+T523,examples/cfs_bpnode_app.rs,transmission::mission_checks::writer_pressure_and_reverse_replies,129,104,21,92.1 973.1 973.2 976.1 976.2 984.1 993.1 994.1 995.1 997.1 997.2 997.3 997.4 1007.1 1023.1 1024.1 1031.1 1032.1 1326.1 1327.1 1328.1
+T524,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,226,98,11,547.1 547.2 548.1 549.1 549.2 1162.1 1326.1 1327.1 1328.1 1347.1 1971.1
+T525,examples/host_bib.rs,bib_exchange::mission_checks::enforce_signed_exchange_configuration,226,98,11,547.1 547.2 548.1 549.1 549.2 1162.1 1326.1 1327.1 1328.1 1347.1 1971.1
+T526,examples/cfs_stcp_app.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,6,2,4,554.1 554.2 555.1 555.2
+T527,examples/host_bib.rs,bib_exchange::mission_checks::rejection_requires_clean_peer_close,6,2,4,554.1 554.2 555.1 555.2
+T528,examples/cfs_stcp_app.rs,five_node::mission_checks::replay_markers_require_matching_subject,88,71,16,670.1 671.1 673.1 674.1 675.1 675.2 676.1 679.1 680.1 681.1 683.1 1279.1 1311.1 1326.1 1327.1 1333.1
+T529,examples/cfs_stcp_app.rs,five_node::mission_checks::source_restarts_preserve_custody,1748,173,39,647.1 647.2 648.1 649.1 650.1 652.1 653.1 653.2 654.1 654.2 655.1 656.1 658.1 659.1 660.1 661.1 662.1 663.1 664.1 664.2 664.3 665.1 666.1 669.1 1162.1 1279.1 1301.1 1311.1 1321.1 1322.1 1323.1 1326.1 1327.1 1328.1 1329.1 1973.1 1975.1 1978.1 1979.1
+T530,examples/cfs_stcp_app.rs,live_relay::mission_checks::invalid_finite_contact_parameters,2,1,0,
+T531,examples/cfs_stcp_app.rs,live_relay::mission_checks::reporting_allowlists_are_explicit,8,4,4,695.1 697.1 698.1 698.2
+T532,examples/cfs_stcp_app.rs,live_relay::mission_checks::validate_contact_before_reopening,40,14,6,729.2 730.1 1973.1 1975.1 1978.1 1979.1
+T533,examples/cfs_stcp_app.rs,mission_checks::destination_commit_and_contact_policy,365,147,19,278.1 279.1 280.1 282.1 284.1 285.2 285.3 285.4 1046.1 1054.1 1162.1 1326.1 1327.1 1328.1 1347.1 1973.1 1975.1 1978.1 1979.1
+T534,examples/cfs_stcp_app.rs,video_sink::mission_checks::check_part_and_terminator_fields,44,20,24,1046.1 1047.1 1049.1 1050.1 1054.1 1056.1 1056.2 1057.1 1057.2 1057.3 1057.4 1058.1 1059.1 1060.1 1069.1 1069.2 1069.3 1069.4 1069.5 1070.1 1070.2 1070.3 1070.4 1070.5
+T535,examples/cfs_stcp_app.rs,video_sink::mission_checks::independent_video_admission_budgets,6,4,2,1053.1 1053.2
+T536,examples/cfs_stcp_app.rs,video_sink::mission_checks::unknown_total_is_rechecked_on_restart,27,20,6,1046.1 1054.1 1054.2 1061.1 1062.1 1063.1
+T537,src/lib.rs,host_custody::dispatch_checks::sequence_zero_and_nested_arms_fail_closed,13,10,3,1508.1 1509.1 1510.1
+T538,src/lib.rs,host_custody::dispatch_checks::full_handoff_preserves_oversized_tail,20,17,3,1584.1 1587.1 1593.1
+T539,src/lib.rs,host_custody::dispatch_checks::receive_window_commits_only_the_bounded_prefix,19,17,2,1595.1 1971.1
+T540,src/lib.rs,host_custody::dispatch_checks::exhausted_memory_budget_commits_one_frame,27,26,1,1971.1
+T541,src/lib.rs,epp::dispatch_checks::bounded_space_packets_and_socket_failure,12,9,3,1463.1 1464.1 1471.1
+T542,src/lib.rs,experimental_combined::dispatch_checks::short_macs_and_combined_header_identity,97,84,13,24.1 25.1 26.1 27.1 1162.1 1315.1 1324.1 1326.1 1327.1 1347.1 1373.1 1373.2 1374.1
+T543,src/lib.rs,relay_store::dispatch_checks::missing_report_is_distinct_from_failed_read,2,1,1,1896.1
+T544,src/lib.rs,report_archive::dispatch_checks::keyed_report_requires_an_administrative_source,28,15,4,1326.1 1327.1 1933.1 1934.1
+T545,src/lib.rs,report_archive::dispatch_checks::failed_compression_is_not_a_published_report,2,1,1,1940.1
+T546,src/lib.rs,bundle::dispatch_checks::extension_boundaries_and_unsigned_primary,50,41,9,1156.1 1162.1 1316.1 1318.1 1320.1 1326.1 1327.1 1347.1 1348.1
+T547,examples/cfs_bpnode_app.rs,spp_contacts::dispatch_checks::table_size_rejects_trailing_input,4,3,1,971.1
+T548,examples/cfs_stcp_app.rs,dispatch_checks::require_expected_ack_after_frame,10,8,2,289.1 291.1
+T549,examples/cfs_stcp_peer.rs,dispatch_checks::peer_checks_length_and_exact_fixture,8,3,2,295.1 296.1
+T550,examples/cfs_stcp_app.rs,bib_exchange::dispatch_checks::signed_exchange_checks_both_endpoints,259,74,8,551.1 551.2 1162.1 1326.1 1327.1 1347.1 1385.1 1971.1
+T551,examples/host_bib.rs,bib_exchange::dispatch_checks::signed_exchange_checks_both_endpoints,259,74,8,551.1 551.2 1162.1 1326.1 1327.1 1347.1 1385.1 1971.1
+T552,examples/cfs_stcp_app.rs,live_relay::dispatch_checks::bounded_reconnect_and_durable_history,655,129,21,701.1 702.1 703.1 706.1 708.1 709.1 710.1 710.2 712.1 713.1 713.2 1279.1 1311.1 1326.1 1327.1 1907.1 1908.1 1973.1 1975.1 1978.1 1979.1
+T553,examples/cfs_stcp_app.rs,live_relay::dispatch_checks::require_local_and_upstream_pause_identity,27,9,3,738.1 739.1 739.2
+T554,examples/cfs_stcp_app.rs,live_relay::dispatch_checks::verify_redial_peer_before_forwarding,38,13,5,705.1 1973.1 1975.1 1978.1 1979.1
+T555,examples/cfs_bpnode_app.rs,egress::dispatch_checks::preserve_work_over_graph_shutdown,432,190,32,60.1 65.1 161.2 162.1 177.1 189.2 564.1 604.2 605.1 606.1 620.1 622.1 623.1 625.1 632.1 635.1 637.1 762.1 775.1 830.1 1071.1 1072.1 1073.1 1073.2 1300.2 1319.1 1322.1 1326.1 1328.1 1477.1 1478.1 1479.2
+T556,examples/cfs_bpnode_app.rs,egress::dispatch_checks::closed_stcp_queue_survives_an_unavailable_peer,58,50,6,640.1 1072.1 1073.1 1326.1 1327.1 1328.1
+T557,examples/cfs_stcp_app.rs,video_sink::dispatch_checks::file_identity_and_missing_session_parent,4,2,2,1066.1 1066.2
+T558,examples/cfs_stcp_app.rs,five_node::dispatch_checks::staged_combined_replay_checks_original_adu,96,88,8,678.1 680.1 684.1 1162.1 1324.1 1326.1 1327.1 1347.1
+T559,examples/cfs_stcp_app.rs,relay::dispatch_checks::reverse_report_and_forwarding_contract,1079,170,41,790.1 792.1 793.1 795.1 796.1 796.2 796.3 797.1 798.1 799.1 800.1 801.1 802.1 802.2 1162.1 1301.1 1315.1 1318.1 1321.1 1322.1 1323.1 1324.1 1326.1 1327.1 1328.1 1329.1 1336.2 1347.1 1965.1 1973.1 1975.1 1978.1 1979.1 2001.1 2002.1 2003.1 2011.1 2015.1 2021.1 2027.1 2028.1
+T560,examples/tcpcl_relay.rs,relay::dispatch_checks::reverse_report_and_forwarding_contract,1079,170,41,790.1 792.1 793.1 795.1 796.1 796.2 796.3 797.1 798.1 799.1 800.1 801.1 802.1 802.2 1162.1 1301.1 1315.1 1318.1 1321.1 1322.1 1323.1 1324.1 1326.1 1327.1 1328.1 1329.1 1336.2 1347.1 1965.1 1973.1 1975.1 1978.1 1979.1 2001.1 2002.1 2003.1 2011.1 2015.1 2021.1 2027.1 2028.1
+T561,src/lib.rs,bpsec::dispatch_checks::custody_growth_stops_at_wire_limit,51,44,6,1229.1 1279.1 1311.1 1326.1 1327.1 1328.1
+T562,src/lib.rs,bpsec::dispatch_checks::administrative_age_and_extension_boundaries,59,43,15,1236.1 1248.1 1266.1 1274.1 1279.1 1282.1 1282.2 1290.2 1291.2 1292.1 1293.1 1311.1 1312.1 1326.1 1327.1
+T563,examples/cfs_bpnode_app.rs,native_routes::dispatch_checks::canonical_admin_id_uses_normalized_node,18,15,3,758.1 758.2 1306.1
+T564,examples/cfs_bpnode_app.rs,native_packet::dispatch_checks::withdraw_ltp_contact_before_shutdown,123,55,10,92.1 743.1 744.1 1326.1 1327.1 1328.1 1623.1 1624.1 1628.1 1667.1
+T565,src/lib.rs,host_custody::recovery_checks::sqlite_abort_is_not_a_capacity_retry,18,17,0,
+T566,src/lib.rs,host_custody::recovery_checks::accept_failure_prevents_window_commit,13,13,0,
+T567,src/lib.rs,host_custody::delivery::recovery_checks::publication_rejects_inconsistent_length_and_failed_lookup,5,4,1,1611.1
+T568,examples/cfs_bpnode_app.rs,events::recovery_checks::interrupted_wait_rechecks_shutdown_and_datagram_timers,8,6,2,1078.1 1079.1
+T569,src/lib.rs,epp::recovery_checks::failed_receive_is_distinct_from_idle,5,4,1,1469.1
+T570,examples/cfs_bpnode_app.rs,egress::recovery_checks::handoff_scans_multiple_pages_and_stops_on_storage_failure,94,62,12,71.1 77.1 596.1 597.1 606.1 607.1 608.2 615.1 1072.1 1073.1 1073.2 1322.1
+T571,tests/standalone.rs,recovery_checks::lunar_ingress_window_rolls_over_before_a_new_contact,22,17,1,1192.1
+T572,crypto/src/lib.rs,bpk1::recovery_checks::reject_unrelated_keys_and_partial_material,4,3,1,12.1
+T573,crypto/src/lib.rs,bpk1::recovery_checks::distinguish_missing_cache_from_unreadable_cache,3,2,1,13.1
+T574,crypto/src/lib.rs,pkcs11::recovery_checks::token_operations_require_the_specific_permission,17,11,4,31.1 32.1 33.1 34.1
+T575,src/lib.rs,bib::recovery_checks::archived_admin_target_still_requires_its_crc_and_mac,74,68,6,1140.2 1162.1 1267.1 1308.1 1326.1 1327.1
+T576,src/lib.rs,experimental_combined::recovery_checks::legacy_crc_target_and_combined_wire_ceiling,54,48,6,1162.1 1326.1 1327.1 1328.1 1364.1 1366.1
+T577,src/lib.rs,bpsec::recovery_checks::reject_forwarding_growth_and_unexpected_ion_identity,67,55,10,1265.1 1274.1 1283.1 1284.1 1285.1 1292.1 1295.2 1311.1 1326.1 1327.1
+T578,examples/cfs_stcp_smoke.rs,recovery_checks::loader_reports_output_failure,14,6,2,298.1 1971.1
+T579,examples/cfs_stcp_app.rs,recovery_checks::failed_link_leaves_no_staging_file,1,1,0,
+T580,examples/cfs_stcp_app.rs,five_node::recovery_checks::legacy_acceptance_cannot_reclaim_staged_ciphertext,94,87,6,1279.1 1311.1 1326.1 1327.1 1333.1 1336.2
+T581,examples/cfs_stcp_app.rs,five_node::recovery_checks::missing_release_and_refused_startup_obey_independent_deadlines,5,3,2,668.2 685.1
+T582,examples/cfs_stcp_app.rs,live_relay::recovery_checks::empty_accept_and_bad_listener_are_distinct,3,1,2,729.1 729.2
+T583,examples/cfs_stcp_app.rs,live_relay::recovery_checks::custody_replay_and_invalid_control_keep_the_correct_queue,2224,208,27,709.1 712.1 713.3 717.1 719.1 719.2 719.3 721.1 724.1 733.1 733.3 734.1 1279.1 1301.1 1311.1 1326.1 1327.1 1328.1 1395.3 1882.1 1907.1 1908.1 1910.1 1973.1 1975.1 1978.1 1979.1
+T584,examples/cfs_stcp_app.rs,live_relay::recovery_checks::expired_reports_retire_without_network_delivery,104,90,12,1157.1 1279.1 1301.1 1311.1 1326.1 1327.1 1328.1 1329.1 1888.1 1906.2 1918.1 1965.1
+T585,examples/cfs_stcp_app.rs,live_relay::recovery_checks::failed_next_hop_preserves_the_upstream_copy,82,76,5,1279.1 1311.1 1326.1 1327.1 1907.1
+T586,examples/cfs_stcp_app.rs,live_relay::recovery_checks::contact_deadlines_bound_startup_without_consuming_custody,70,63,6,704.2 707.2 1279.1 1311.1 1326.1 1327.1
+T587,src/lib.rs,bundle::resilience_checks::extension_boundary_and_reserved_types,12,8,4,1336.1 1336.2 1338.1 1338.2
+T588,src/lib.rs,bpsec::resilience_checks::local_age_rejects_residual_custody_metadata,52,40,11,1243.2 1247.1 1274.1 1279.1 1282.1 1282.2 1292.1 1293.1 1315.1 1326.1 1327.1
+T589,src/lib.rs,custody::resilience_checks::clockless_signal_age_accepts_unchecksummed_block_only_with_exact_data,72,67,5,1326.1 1327.1 1335.1 1336.2 1409.1
+T590,src/lib.rs,report_archive::resilience_checks::racing_archive_creation_and_publication_failure,63,35,5,1326.1 1327.1 1921.1 1923.1 1923.2
+T591,examples/cfs_bpnode_app.rs,transmission::resilience_checks::interrupted_offers_and_first_write_checks,685,152,33,92.1 94.1 98.1 99.1 134.1 148.1 150.1 973.2 975.2 975.4 976.1 993.1 999.1 999.2 1001.1 1027.2 1247.1 1274.1 1279.1 1282.1 1282.2 1292.1 1293.1 1300.2 1319.1 1322.1 1324.1 1326.1 1327.1 1328.1 1336.2 1340.1 1342.1
+T592,examples/cfs_bpnode_app.rs,egress::resilience_checks::capacity_release_resumes_the_same_frame,182,89,18,177.1 606.1 608.1 640.1 1071.1 1326.1 1327.1 1328.1 1331.1 1477.1 1838.1 1839.1 1840.1 1841.1 1844.1 1847.1 1849.1 1971.1
+T593,examples/cfs_bpnode_app.rs,egress::resilience_checks::rolling_graph_delivers_and_releases_the_admitted_frame,369,234,23,169.1 177.1 564.1 583.1 606.1 623.1 637.1 762.1 775.1 1071.1 1072.1 1073.1 1073.2 1300.2 1319.1 1322.1 1326.1 1328.1 1477.1 1973.1 1975.1 1978.1 1979.1
+T594,examples/cfs_bpnode_app.rs,egress::resilience_checks::explicitly_paced_ltp_relay_stops_cleanly,11,11,0,
+T595,examples/cfs_bpnode_app.rs,native_packet::resilience_checks::stop_during_ltp_checkpoint_retains_source,91,79,6,743.1 1326.1 1328.1 1623.1 1624.1 1628.1
+T596,examples/cfs_bpnode_app.rs,native_packet::resilience_checks::paced_and_automatic_induct_recover_after_bad_datagram,133,63,10,175.1 177.1 747.2 755.1 755.2 756.1 1326.1 1327.1 1328.1 1465.1
+T597,examples/cfs_bpnode_app.rs,events::resilience_checks::listener_hangup_and_poll_resource_failure,11,9,2,1078.1 1461.1
+T598,examples/cfs_stcp_app.rs,five_node::resilience_checks::source_stops_when_protected_outbox_cannot_be_created,5,5,0,
+T599,examples/cfs_stcp_app.rs,live_relay::resilience_checks::invalid_downstream_scope_is_not_retried,3,3,0,
+T600,examples/cfs_stcp_app.rs,live_relay::resilience_checks::missing_route_and_closed_gate_preserve_pending_custody,167,91,12,728.1 737.1 1279.1 1311.1 1326.1 1327.1 1907.1 1908.1 1973.1 1975.1 1978.1 1979.1
+T601,examples/cfs_stcp_app.rs,bib_exchange::resilience_checks::bib_destination_expires_without_a_source,2,1,1,553.2
+T602,examples/host_bib.rs,bib_exchange::resilience_checks::bib_destination_expires_without_a_source,2,1,1,553.2
+T603,examples/cfs_stcp_app.rs,relay::resilience_checks::relay_requires_an_outbound_contact,3,2,1,791.2
+T604,examples/tcpcl_relay.rs,relay::resilience_checks::relay_requires_an_outbound_contact,3,2,1,791.2
+T605,examples/cfs_stcp_peer.rs,resilience_checks::stcp_peer_expires_without_a_source,2,1,1,297.2
+T606,examples/cfs_bpnode_app.rs,transmission::contact_checks::pending_plaintext_precedes_socket_wait,132,44,8,1326.1 1327.1 1328.1 1973.1 1975.1 1978.1 1979.1 2034.1
+T607,examples/cfs_bpnode_app.rs,egress::contact_checks::thread_limit_rejects_partial_start,22,22,0,
+T608,examples/cfs_bpnode_app.rs,egress::contact_checks::pressure_retry_and_graph_redial_preserve_source,413,190,35,65.1 161.2 162.1 177.1 178.1 564.1 603.1 606.1 620.1 622.1 625.1 631.1 632.1 634.1 635.1 637.1 762.1 775.1 1071.1 1072.1 1073.1 1073.2 1300.2 1319.1 1322.1 1326.1 1328.1 1477.1 1838.1 1839.1 1840.1 1841.1 1844.1 1847.1 1849.1
+T609,examples/cfs_bpnode_app.rs,native_packet::contact_checks::induct_recovers_from_peer_socket_error,80,63,10,177.1 755.2 755.4 756.1 1326.1 1327.1 1328.1 1463.1 1464.1 1469.1
+T610,examples/cfs_stcp_app.rs,bib_exchange::contact_checks::closed_bib_listener_is_terminal,2,1,1,553.1
+T611,examples/host_bib.rs,bib_exchange::contact_checks::closed_bib_listener_is_terminal,2,1,1,553.1
+T612,examples/cfs_stcp_app.rs,relay::contact_checks::closed_relay_listener_is_terminal,3,2,1,791.1
+T613,examples/tcpcl_relay.rs,relay::contact_checks::closed_relay_listener_is_terminal,3,2,1,791.1
+T614,examples/cfs_stcp_peer.rs,contact_checks::closed_stcp_listener_is_terminal,2,1,1,297.1
+T615,src/bin/lunar_node.rs,contact_checks::closed_scheduled_listener_is_terminal,13,12,1,1194.1
+T616,src/bin/custody_node.rs,contact_checks::interrupted_custody_listener_retries_until_shutdown,8,7,1,1183.1
+T366,examples/cfs_stcp_smoke.rs,cfe_library_probe_reports_success,7,6,1,1971.1
+T390,src/lib.rs,connection::local_frame_limits_preserve_connection,16,9,7,1383.1 1383.2 1384.1 1384.2 1384.3 1386.1 1971.1
+T625,src/lib.rs,bpsec::flight_checks::report_policy_rejects_zero_origin,40,34,5,1240.5 1326.1 1327.1 1328.1 1965.1
+T626,src/lib.rs,bpsec::flight_checks::combined_custody_requires_both_layers,113,103,9,1162.1 1209.1 1209.3 1273.1 1279.1 1315.1 1326.1 1327.1 1378.1
+T627,src/lib.rs,bpsec::recovery_checks::ion_primary_representation_is_pinned,40,34,5,1288.1 1311.1 1317.1 1326.1 1327.1
+T628,tests/endpoint_policy.rs,endpoint_policy_requires_nonzero_nodes,4,1,3,1201.1 1201.2 1201.3
+T629,src/lib.rs,bib::flight_checks::require_previous_node_number_two,25,22,3,1133.4 1326.1 1327.1
+T630,src/lib.rs,host_custody::delivery::recovery_checks::retry_publication_after_parent_replacement,8,7,1,1612.1
+T631,crypto/src/lib.rs,bpk1::contract::reject_short_key_derivation,2,1,1,6.1
+T632,crypto/src/lib.rs,software::platform::contract::reject_short_mac_before_use,4,3,1,41.1
+T633,examples/cfs_stcp_smoke.rs,codec_fault::reject_bad_codec_outputs,8,6,1,1971.1
+T634,src/lib.rs,bpsec::dispatch_checks::duplicate_age_is_not_a_retry,46,38,6,1237.2 1249.2 1274.1 1312.1 1326.1 1327.1
+T635,src/lib.rs,bpsec::dispatch_checks::custody_slot_preserves_first_assignment,36,32,3,1294.1 1326.1 1327.1
+T636,examples/cfs_stcp_app.rs,mission_checks::delivery_requires_checked_primary,17,15,2,285.1 1318.1
+T637,src/lib.rs,bundle::crc_tests::crc32c_scalar_fallback_at_threshold,3,1,2,1331.1 1331.2
+GROUP-2,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-3,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-4,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-5,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-6,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-7,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-8,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-9,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+GROUP-10,src/lib.rs,host_custody::flight_checks::custody_batch_bounds_and_transaction_ownership,51,40,10,1498.1 1499.1 1512.1 1513.1 1524.1 1525.1 1532.1 1534.2 1534.3 1562.1
+DB09,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-2,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-3,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-4,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-5,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-6,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-7,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-8,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-9,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+SINGLE-10,src/lib.rs,host_custody::tests::single_dispatch_release_checks_peer_digest_and_matching_ccs,35,30,5,1523.1 1530.1 1535.1 1537.1 1562.1
+T384,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::signed_ltp_chain,4361,566,114,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 868.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 927.1 929.1 931.1 932.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1491.1 1492.1 1498.1 1512.1 1513.1 1542.1 1563.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T384-2,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::signed_ltp_chain,4360,566,114,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 868.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 927.1 929.1 931.1 932.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1491.1 1492.1 1498.1 1512.1 1513.1 1542.1 1563.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T384-3,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::signed_ltp_chain,4360,566,114,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 868.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 927.1 929.1 931.1 932.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1491.1 1492.1 1498.1 1512.1 1513.1 1542.1 1563.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T384-4,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::signed_ltp_chain,4400,566,115,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 868.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 927.1 929.1 931.1 932.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1071.1 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1491.1 1492.1 1498.1 1512.1 1513.1 1542.1 1563.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T384-5,examples/cfs_bpnode_app.rs,secure_epp::tests::assurance::signed_ltp_chain,4362,566,115,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 868.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 927.1 928.1 929.1 931.1 932.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1491.1 1492.1 1498.1 1512.1 1513.1 1542.1 1563.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T411,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::single_session_chain,4130,560,113,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 931.1 932.1 935.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1071.1 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1492.1 1498.1 1512.1 1513.1 1522.1 1533.1 1542.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T411-2,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::single_session_chain,4090,560,113,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 931.1 932.1 935.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1492.1 1498.1 1512.1 1513.1 1522.1 1533.1 1542.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1799.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T411-3,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::single_session_chain,4137,556,111,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 931.1 932.1 935.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1071.1 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1492.1 1498.1 1512.1 1513.1 1542.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T411-4,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::single_session_chain,4142,560,112,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 931.1 932.1 935.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1492.1 1498.1 1512.1 1513.1 1522.1 1533.1 1542.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+T411-5,examples/cfs_bpnode_app.rs,secure_epp::tests::recovery::single_session_chain,4144,560,112,57.2 145.1 177.1 191.1 260.1 600.1 601.1 604.2 605.1 606.1 608.1 608.2 610.1 611.1 612.1 812.1 813.1 816.1 816.2 816.3 818.1 819.1 820.1 823.1 824.1 825.1 827.1 830.1 833.1 837.2 842.1 843.1 844.1 854.1 875.1 887.1 888.1 889.1 892.1 895.1 896.2 899.1 900.1 907.1 908.1 909.1 921.1 922.1 924.1 931.1 932.1 935.1 940.1 941.2 943.1 943.2 945.1 952.2 953.2 1072.1 1073.1 1073.2 1082.1 1162.1 1267.1 1279.1 1301.1 1311.1 1322.1 1324.1 1326.1 1327.1 1328.1 1329.1 1331.1 1333.1 1336.2 1339.1 1395.3 1477.1 1492.1 1498.1 1512.1 1513.1 1522.1 1533.1 1542.1 1586.1 1587.1 1623.1 1624.1 1627.1 1628.1 1630.1 1636.1 1637.1 1667.1 1714.1 1716.1 1717.2 1751.1 1764.1 1784.1 1785.1 1801.1 1806.1 1807.1 1816.1 1820.1 1823.1 1843.1 1843.2
+REPLY-2,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-3,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-4,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-5,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-6,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-7,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-8,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-9,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+REPLY-10,examples/cfs_bpnode_app.rs,secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected,68,39,3,935.1 1623.1 1624.1
+T617,tests/endpoint_policy.rs,endpoint_policy_binds_both_nodes,78,65,11,1202.1 1206.1 1211.1 1279.1 1311.1 1321.1 1323.1 1326.1 1327.1 1328.1 1333.1
+T618,tests/endpoint_policy.rs,transit_pair_is_pinned_before_admission,64,56,7,1202.1 1216.1 1217.1 1279.1 1311.1 1326.1 1327.1
+T619,examples/cfs_bpnode_app.rs,configured_pairs::endpoint_identity_is_local_policy,16,4,3,60.1 118.1 1201.3
+T620,bpsec-kem/src/lib.rs,qualification::provider_contract_and_recovery,15,6,9,1.1 1.2 2.1 2.2 2.3 4.1 4.2 5.1 5.2
+T621,crypto/src/lib.rs,bpk1::contract::reject_short_signatures_before_publication,10,8,2,8.1 10.1
+T622,src/lib.rs,bib::flight_checks::bind_primary_to_decoded_subject,22,18,4,1162.1 1163.1 1326.1 1327.1
+T623,examples/cfs_bpnode_app.rs,egress::graph_boundary::interrupted_dispatch_preserves_ownership,210,161,14,177.1 564.1 606.1 623.1 636.1 637.1 762.1 775.1 1071.1 1300.2 1319.1 1322.1 1326.1 1328.1
+T624,examples/cfs_bpnode_app.rs,egress::graph_boundary::expired_dispatch_sends_no_transfer,338,203,24,92.1 161.3 162.1 177.1 564.1 606.1 623.1 637.1 762.1 775.1 1071.1 1072.1 1073.1 1073.2 1300.2 1319.1 1322.1 1326.1 1328.1 1477.1 1973.1 1975.1 1978.1 1979.1
+STOP-2,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+STOP-3,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+STOP-4,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,52,21,1,254.1
+STOP-5,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+STOP-6,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+STOP-7,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+STOP-8,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+STOP-9,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+STOP-10,examples/cfs_bpnode_app.rs,recovery::ingress_shutdown_and_rebind,48,21,3,177.1 249.1 254.1
+WINDOW-1,full_endpoint,sixteen queued transfers and EOF,256,158,25,301.1 309.1 318.1 320.1 327.1 327.2 329.1 352.1 354.1 398.1 1162.1 1326.1 1327.1 1328.1 1329.1 1549.1 1551.1 1553.2 1555.1 1556.1 1557.1 1563.1 1843.1 1843.2 1971.1
+WINDOW-2,full_endpoint,sixteen queued transfers and EOF,256,158,25,301.1 309.1 318.1 320.1 327.1 327.2 329.1 352.1 354.1 398.1 1162.1 1326.1 1327.1 1328.1 1329.1 1549.1 1551.1 1553.2 1555.1 1556.1 1557.1 1563.1 1843.1 1843.2 1971.1
+WINDOW-3,full_endpoint,sixteen queued transfers and EOF,256,158,25,301.1 309.1 318.1 320.1 327.1 327.2 329.1 352.1 354.1 398.1 1162.1 1326.1 1327.1 1328.1 1329.1 1549.1 1551.1 1553.2 1555.1 1556.1 1557.1 1563.1 1843.1 1843.2 1971.1
+ENDPOINT,full_endpoint,serial + pipeline + pq-restart + ack-reset,1851,222,73,301.1 302.6 303.1 306.1 307.1 307.2 308.1 308.2 309.1 313.1 315.1 317.1 318.1 319.1 320.1 321.1 322.1 323.1 327.1 327.2 327.3 329.1 332.1 332.2 333.1 334.1 335.1 335.2 335.3 339.1 340.1 341.1 342.3 345.1 351.1 367.1 371.1 372.2 375.1 379.1 381.1 382.1 384.1 386.1 388.1 391.1 391.2 398.1 399.1 407.1 407.2 408.1 408.2 1162.1 1315.1 1324.1 1326.1 1327.1 1328.1 1329.1 1347.1 1385.1 1486.1 1546.1 1547.1 1549.1 1551.1 1553.2 1555.1 1556.1 1843.1 1843.2 1971.1
+BP11,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,200,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-2,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,199,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-3,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,199,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-4,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,200,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-5,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,199,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-6,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,200,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-7,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,200,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-8,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,199,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-9,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,200,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1
+LUNAR-10,tests/standalone.rs,lunar_cli_delivers_over_contact_and_checks_crc,200,58,11,1190.2 1195.1 1195.2 1196.1 1200.1 1309.1 1326.1 1328.1 1329.1 1385.1 1971.1

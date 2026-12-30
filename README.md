@@ -22,21 +22,22 @@ third-party components retain their own authorship, licenses and notices.
 | Choose an application, install prerequisites, build and run | [Node setup](docs/node-roles.md) |
 | Configure source, space relay, ground relay, cloud or destination | [Rust roles](docs/node-roles.md) · [C roles](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/node-roles.md) |
 | Check a protocol requirement or look up a test | [RFC and CCSDS matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/matrix.md) · [Cases and results](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) |
-| Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/qualification-78/README.md) |
+| Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/qualification-62/README.md) |
 | Review code and test documentation | [Comment audit](docs/assurance/comments.md) |
 
 ### Rust qualification
 
-The [78-condition review](docs/qualification-78/README.md) demonstrated 16 more
-independent effects and retained all prior pairs. The primary AlmaLinux build
-reached **2,221 of 2,324 candidate conditions (95.57%)**. All 629 active tests
-and five driver-only checks passed. The [review](docs/qualification-78/review.csv)
-and [full delta](docs/qualification-78/delta.csv) distinguish primary gaps from
-separate feature builds.
+The [62-condition review](docs/qualification-62/README.md) added 12 independent
+effects and retained all 2,221 previous pairs. The primary AlmaLinux build
+reached **2,233 of 2,324 candidate conditions (96.08%)**. All 633 active tests
+and five driver-only checks passed. Of the 50 remaining conditions outside the
+four priority files, 47 have evidence in other builds. Three are fixed feature
+choices. See the [review](docs/qualification-62/review.csv) and
+[full delta](docs/qualification-62/delta.csv) for individual results.
 
-* [Reproduce the measurements](docs/qualification-78/README.md#reproduce-and-inspect)
-* [Test traces](docs/qualification-78/traces.csv) and [reverse links](docs/qualification-78/reverse.csv)
-* [Line coverage](docs/qualification-78/coverage.csv), [complexity](docs/qualification-78/complexity.csv) and [decision witnesses](docs/qualification-78/decisions.csv)
+* [Reproduce the measurements](docs/qualification-62/README.md#reproduce-and-inspect)
+* [Test traces](docs/qualification-62/traces.csv) and [reverse links](docs/qualification-62/reverse.csv)
+* [Line coverage](docs/qualification-62/coverage.csv), [complexity](docs/qualification-62/complexity.csv) and [decision witnesses](docs/qualification-62/decisions.csv)
 * [NPR 7150.2D mapping and previous evidence](docs/npr7150/README.md)
 
 The [AlmaLinux C and Rust regression](https://github.com/banderson777/bpsec-bplib-integration/blob/cdf7fbc/docs/alma-four-peer-regression.md) covers HDTN and ION, protected custody, mutual TLS and SPP.

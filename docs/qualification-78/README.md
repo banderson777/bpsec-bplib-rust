@@ -3,6 +3,8 @@
 
 30 December 2026 · [Tested Rust source 325c94a](https://github.com/banderson777/bpsec-bplib-rust/tree/325c94a042448868e70ad074e776d29215d855b6) · [Prior evidence c7ba258](../qualification-91/README.md)
 
+The [next review](../qualification-62/README.md) follows the remaining 62 conditions.
+
 **16 of the 78 open conditions gained independent-effect pairs on AlmaLinux.** The primary build retained all 2,205 earlier pairs. Of the remaining 62 conditions outside the four priority files, 43 have separate evidence in another build. Nineteen have no pair in any measured configuration.
 
 | Primary scope | Previous | This run | Open |
