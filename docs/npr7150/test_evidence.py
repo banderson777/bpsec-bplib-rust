@@ -21,6 +21,47 @@ class EvidenceTests(unittest.TestCase):
         with redirect_stdout(StringIO()):
             verify.verify(SimpleNamespace(appendix_c=None, software_class='A', output=None))
 
+    def test_interrupted_diagnostic_does_not_hide_outcome(self):
+        from collect import read_tests
+        start = '     Running tests/standalone.rs (/target/rust-123)\n'
+        end = '\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n'
+        outcome = 'test recovery_checks::lunar ... ok'
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'test.log'
+            for prefix in ('', 'receive 1: '):
+                path.write_text(start + prefix + outcome + end)
+                self.assertEqual(read_tests(path), {
+                    ('rust', 'tests/standalone.rs', 'recovery_checks::lunar', 'ok'): 1})
+                self.assertEqual(path.read_text(), start + prefix + outcome + end)
+            for bad in ['unknown: '+outcome, 'receive 1: test lunar ... FAILED',
+                        'receive 1: test lunar ...', 'receive 1: '+outcome+' incomplete',
+                        outcome+'\n'+outcome]:
+                path.write_text(start + bad + end)
+                with self.assertRaises(ValueError):
+                    read_tests(path)
+
+    def test_workspace_library_replays_use_the_correct_target(self):
+        cases = {key: target for key, target, _ in isolate.cases(verify.rows('traces.csv'))}
+        self.assertEqual(cases['T565'], 'src/lib.rs')
+        for key in ('T572', 'T573', 'T574'):
+            self.assertEqual(cases[key], 'crypto/src/lib.rs')
+
+    def test_review_cannot_import_unrelated_pairs(self):
+        import feature_witnesses
+        sample = verify.rows('supplement.csv')[0]
+        for records in [[dict(sample, operand='999')], [sample, sample]]:
+            with self.assertRaisesRegex(ValueError, 'unmatched supplemental'):
+                feature_witnesses.review(verify.rows('outside.csv'), records)
+
+    def test_recovery_replay_requires_all_permissions_and_reconnect_paths(self):
+        cases = verify.rows('isolated.csv')
+        verify.check_recovery_replays(cases)
+        for key, pair in [('T574', '33.1'), ('T583', '714.2'), ('T586', '702.2')]:
+            changed = [dict(r, site_operands=r['site_operands'].replace(pair, ''))
+                       if r['trace'] == key else r for r in cases]
+            with self.assertRaisesRegex(ValueError, key):
+                verify.check_recovery_replays(changed)
+
     def test_missing_dispatch_replay(self):
         checks = verify.rows('isolated.csv')
         verify.check_dispatch_replays(checks)

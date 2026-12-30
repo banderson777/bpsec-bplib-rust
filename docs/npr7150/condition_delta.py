@@ -66,7 +66,7 @@ def priority(delta, isolated, cuda, previous, reduced=(), injected=()):
 def outside(delta, isolated, cuda, reduced, sites, sources):
     """Follow all previously missing CPU pairs outside the four reviewed files."""
     gaps = [r for r in delta if not r['previous_pair'] and r['file'] not in PRIORITY]
-    if len(gaps) != 246 or len({r['file'] for r in gaps}) != 33:
+    if len(gaps) != 177 or len({r['file'] for r in gaps}) != 31:
         raise ValueError('changed outside inventory')
     evidence = csv.DictReader(io.StringIO(attribute(gaps, isolated, cuda, reduced, [])))
     out = io.StringIO()

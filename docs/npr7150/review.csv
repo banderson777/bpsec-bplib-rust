@@ -1,0 +1,178 @@
+file,line,site,operand,primary,review,next_check
+bpsec-kem/src/lib.rs,35,0,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+bpsec-kem/src/lib.rs,45,1,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,45,1,2,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,54,2,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,54,2,2,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,54,2,3,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,62,3,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+bpsec-kem/src/lib.rs,71,4,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,71,4,2,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,74,5,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+bpsec-kem/src/lib.rs,74,5,2,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+crypto/src/bpk1.rs,41,6,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+crypto/src/bpk1.rs,67,8,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+crypto/src/bpk1.rs,118,10,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+crypto/src/bpk1.rs,129,11,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+crypto/src/bpk1.rs,148,12,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+crypto/src/bpk1.rs,171,13,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+crypto/src/pkcs11.rs,63,31,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+crypto/src/pkcs11.rs,87,32,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+crypto/src/pkcs11.rs,95,33,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+crypto/src/pkcs11.rs,101,34,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+crypto/src/software.rs,98,36,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,183,37,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,183,37,2,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,212,38,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,212,38,2,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,239,39,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,258,40,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+crypto/src/software.rs,389,41,1,open,Provider contract,Check provider errors and output lengths with a qualified test double. Keep production key validation.
+examples/cfs_stcp_app.rs,47,274,1,open,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+examples/cfs_stcp_app.rs,157,284,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+examples/cfs_stcp_app.rs,206,287,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/cfs_stcp_app.rs,271,290,1,open,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/cfs_stcp_peer.rs,46,298,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/cfs_stcp_peer.rs,46,298,2,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/cfs_stcp_smoke.rs,14,299,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/cfs_stcp_smoke.rs,25,300,1,open,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/cfs_stcp_smoke.rs,25,300,2,open,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/bib_exchange.rs,124,554,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/bib_exchange.rs,124,554,2,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/egress.rs,100,585,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+examples/support/egress.rs,210,592,1,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/egress.rs,349,605,1,open,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+examples/support/egress.rs,350,606,2,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/egress.rs,372,608,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/egress.rs,407,615,1,open,Backpressure,Coordinate a held reservation and its release during active dispatch. Verify no premature release.
+examples/support/egress.rs,506,622,1,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/egress.rs,523,625,1,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/egress.rs,567,632,1,open,Backpressure,Coordinate a held reservation and its release during active dispatch. Verify no premature release.
+examples/support/egress.rs,572,634,1,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/egress.rs,580,635,1,open,Backpressure,Coordinate a held reservation and its release during active dispatch. Verify no premature release.
+examples/support/egress.rs,594,637,1,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/egress.rs,651,646,2,open,Backpressure,Coordinate a held reservation and its release during active dispatch. Verify no premature release.
+examples/support/five_node.rs,61,652,1,open,Storage,Reproduce directory creation races and publication errors on a disposable filesystem. Verify retained data.
+examples/support/five_node.rs,122,659,2,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/five_node.rs,160,663,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/five_node.rs,213,669,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/five_node.rs,213,669,2,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/five_node.rs,352,686,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,118,694,1,open,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+examples/support/live_relay.rs,206,699,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/live_relay.rs,206,699,2,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,284,702,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/live_relay.rs,284,702,2,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,424,708,3,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,486,712,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,509,714,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,509,714,2,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,509,714,3,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,540,716,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,579,719,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,626,723,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/live_relay.rs,668,724,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,699,726,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,795,728,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,795,728,2,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,795,728,3,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,818,729,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/live_relay.rs,873,732,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/native_packet.rs,260,747,1,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/native_packet.rs,317,750,1,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/native_packet.rs,317,750,2,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/native_packet.rs,317,750,4,open,Worker lifecycle,Control startup failure or stop timing. Require joined workers and pending data on reopen.
+examples/support/native_routes.rs,124,759,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+examples/support/relay.rs,34,786,1,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/relay.rs,34,786,2,open,Contact recovery,Test remaining listener errors and expired waits. Check pending custody and bounded exit after each.
+examples/support/relay.rs,131,791,1,open,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/relay.rs,167,792,3,open,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/relay.rs,194,793,2,open,Fixture invariant,Compare the fixed fixture and derived values. Assess whether a different outcome requires a faulty dependency.
+examples/support/transmission.rs,249,993,1,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+examples/support/transmission.rs,249,993,2,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+examples/support/transmission.rs,298,996,1,open,Backpressure,Coordinate a held reservation and its release during active dispatch. Verify no premature release.
+examples/support/transmission.rs,298,996,2,open,Backpressure,Coordinate a held reservation and its release during active dispatch. Verify no premature release.
+examples/support/transmission.rs,332,998,1,open,Routing,Check changing contacts and age-sensitive offers against the selected route and window.
+examples/support/transmission.rs,332,998,2,open,Routing,Check changing contacts and age-sensitive offers against the selected route and window.
+examples/support/transmission.rs,362,999,3,open,Routing,Check changing contacts and age-sensitive offers against the selected route and window.
+examples/support/transmission.rs,497,1022,1,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+examples/support/transmission.rs,506,1024,2,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+examples/support/transmission.rs,672,1038,2,open,Routing,Check changing contacts and age-sensitive offers against the selected route and window.
+examples/support/video_sink.rs,242,1064,1,open,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
+examples/support/video_sink.rs,258,1065,1,open,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
+examples/support/worker_events.rs,116,1075,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+examples/support/worker_events.rs,117,1076,2,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+examples/support/worker_events.rs,120,1077,1,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+src/bib.rs,64,1119,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bib.rs,199,1130,4,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bib.rs,237,1137,2,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/bib.rs,413,1160,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bin/custody_node.rs,18,1162,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,20,1163,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,50,1166,1,open,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+src/bin/custody_node.rs,79,1168,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,84,1169,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,84,1169,2,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,87,1170,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,95,1171,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,154,1176,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,158,1177,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/custody_node.rs,183,1180,1,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+src/bin/lunar_node.rs,81,1188,1,open,AlmaLinux STCP,Confirm applicability of the build without PAUSE to the mission.
+src/bin/lunar_node.rs,106,1189,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/bin/lunar_node.rs,126,1191,1,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+src/bin/lunar_node.rs,192,1195,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bin/lunar_node.rs,192,1195,2,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bin/lunar_node.rs,224,1196,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bpsec.rs,230,1205,3,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,537,1232,2,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,629,1235,5,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,670,1238,2,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,742,1244,2,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,859,1260,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/bpsec.rs,972,1266,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/bpsec.rs,1109,1280,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/bpsec.rs,1129,1283,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bpsec.rs,1176,1289,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bundle.rs,648,1324,2,open,Platform,Repeat scalar and hardware CRC checks on a host without SSE4.2 and keep separate ledgers.
+src/bundle.rs,730,1329,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bundle.rs,739,1331,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/bundle/batch.rs,72,1343,1,open,Device behavior,"Review device discovery, input guards and result counts. Test backend errors in a dedicated build."
+src/bundle/batch.rs,106,1344,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,130,1346,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,136,1347,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,136,1347,2,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,146,1348,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,146,1348,2,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,152,1349,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,155,1350,1,open,Device behavior,"Review device discovery, input guards and result counts. Test backend errors in a dedicated build."
+src/bundle/batch.rs,182,1352,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,182,1352,2,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,182,1352,3,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,184,1353,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,238,1354,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/bundle/batch.rs,288,1356,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,59,1357,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/combined.rs,85,1359,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/combined.rs,210,1361,1,open,Device behavior,"Review device discovery, input guards and result counts. Test backend errors in a dedicated build."
+src/combined.rs,210,1361,2,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,210,1361,3,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,210,1361,4,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,212,1362,1,open,WSL accelerator,Confirm applicability of the GPU build to the mission.
+src/combined.rs,288,1363,1,open,Device behavior,"Review device discovery, input guards and result counts. Test backend errors in a dedicated build."
+src/connection.rs,73,1377,3,open,Memory bound,Compare the configured maximum with the 32-bit frame length before considering a large allocation.
+src/custody.rs,328,1401,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/custody.rs,332,1402,1,open,Earlier validation,Trace earlier validation and canonicalization. Require a reachable input or an independently reviewed invariant.
+src/epp.rs,221,1454,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/epp.rs,223,1455,1,open,Socket readiness,Exercise buffered replies and OS errors separately. Distinguish retry from shutdown and hard failure.
+src/epp.rs,286,1462,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/host_custody.rs,142,1472,1,open,Feature selection,Review the selected Cargo features. A compile-time Boolean cannot change within one executable.
+src/host_custody.rs,2152,1582,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/host_custody.rs,2257,1589,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/host_custody/delivery.rs,27,1601,1,gained,Primary,Retain the primary pair and inspect procedure attribution.
+src/host_custody/delivery.rs,66,1605,1,open,Storage,Reproduce directory creation races and publication errors on a disposable filesystem. Verify retained data.
+src/relay_store.rs,72,1862,1,open,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
+src/relay_store.rs,82,1863,1,open,Platform,Exercise file identity and durable replacement on Windows. Linux cannot execute these branches.
+src/report_archive.rs,51,1916,1,open,Storage,Reproduce directory creation races and publication errors on a disposable filesystem. Verify retained data.
+src/report_archive.rs,51,1916,2,open,Storage,Reproduce directory creation races and publication errors on a disposable filesystem. Verify retained data.
+src/report_archive.rs,118,1921,1,open,Storage,Reproduce directory creation races and publication errors on a disposable filesystem. Verify retained data.

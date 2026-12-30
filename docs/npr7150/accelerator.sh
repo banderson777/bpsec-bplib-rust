@@ -22,10 +22,16 @@ for i in {1..4097};do files+=(input);done
 if "$bin" inject-x25-batch src 1 1 2 "${files[@]}" >many.log 2>&1; then exit 1; fi
 grep -q 'expected 1 to 4096 files' many.log
 test ! -e src/store.db
+# An ADU can fit while the encoded frame plus its ID exceeds MAX_FRAME.
+truncate -s $((16 * 1024 * 1024 - 16)) input
+if "$bin" inject-x25-batch src 1 1 2 input >limit.log 2>&1; then exit 1; fi
+grep -q 'encoded frame exceeds host limit' limit.log
+test ! -e src/store.db
 truncate -s 1048576 input
 "$bin" inject-x25-batch src 1 1 2 input input >two.log
 grep -q 'stored 2 bundles using CUDA CRC-16' two.log
 grep '^test .* ok$' "$out/crc-tests.log" "$out/device-interop.log" -h > "$out/accelerator.txt"
+echo 'oversize encoded frame rejected before storage' >>"$out/accelerator.txt"
 cat two.log >>"$out/accelerator.txt"
 (cd "$out"; sha256sum sites.csv accelerator.log >>accelerator.txt; gzip -nc accelerator.log >accelerator.gz)
 cat "$out/accelerator.txt"

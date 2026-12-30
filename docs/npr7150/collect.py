@@ -24,6 +24,11 @@ def write(name, columns, rows):
 def read_tests(file):
     data = file.read_text()
     check('FAILED' not in data and 'error:' not in data, file)
+    # A supervised lunar service may be stopped between the prefix and
+    # body of its final diagnostic. Keep the raw log and its hash intact.
+    # Only detach the known prefix from a complete Cargo outcome line.
+    data = re.sub(r'^receive [0-9]+: (?=test [\w:]+ \.\.\. (?:ok|ignored)$)',
+                  'receive (interrupted)\n', data, flags=re.M)
     groups = re.split(r'^ +Running (?:unittests )?(\S+) \(([^\n]+)\)$', data, flags=re.M)
     tests = collections.Counter()
     for target, exe, body in zip(groups[1::3], groups[2::3], groups[3::3], strict=True):

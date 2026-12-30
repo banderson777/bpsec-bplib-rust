@@ -35,7 +35,7 @@ complexity/Cargo.toml complexity/Cargo.lock complexity/src/main.rs complexity.cs
 instrumentation.csv llvm.txt reverse.csv reverse.py allocations.csv findings.csv qualify.sh extra.sh extra.sha256 repeat_cli.sh cli-repeats.sha256 faults.py faults.csv comparison.py comparison.csv endpoint.py endpoint.csv apps.sh probe.sh decisions.py decisions.csv
 condition_delta.py condition_delta.csv priority.csv outside.csv outside_files.csv outside_paths.csv pilot.gz pilot.sha256 pilot_reference.gz
 plain_dispatch.py plain.csv plain.gz plain.txt accelerator.sh accelerator.csv accelerator.gz accelerator.txt
-feature_witnesses.py supplement.csv variant.py feasibility.py boundary.py boundary.rs boundary.csv boundary.gz reduced.csv reduced.gz window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
+feature_witnesses.py supplement.csv review.csv variant.py feasibility.py boundary.py boundary.rs boundary.csv boundary.gz reduced.csv reduced.gz window.py gpu.py gpu.sh cuda.gz cuda_host.txt cuda.txt cuda.csv cuda_decisions.csv isolate.py isolated.csv isolated.gz decision.sha256 observations.gz rollup.py decision_summary.csv complexity/src/decisions.rs complexity/src/runtime.in""".split()
 
 
 def require(valid, detail):
@@ -97,6 +97,22 @@ def check_dispatch_replays(replays):
         require(set(pairs.split()) <= observed.get(label, set()), 'dispatch replay '+label)
 
 
+def check_recovery_replays(replays):
+    # Require pairs achieved in one procedure here. Cross-test cases are
+    # checked by reconstruction of the suite and its selected path ledger.
+    expected = {
+        'T568': '1075.1', 'T569': '1462.1', 'T570': '608.1', 'T571': '1189.1',
+        'T572': '12.1', 'T573': '13.1', 'T574': '31.1 32.1 33.1 34.1',
+        'T575': '1137.2', 'T576': '1357.1 1359.1', 'T577': '1260.1 1280.1',
+        'T578': '299.1', 'T581': '669.2 686.1', 'T582': '724.1 724.2',
+        'T583': '708.3 712.1 714.1 714.2 714.3 716.1 719.1 728.1 728.3 729.1',
+        'T586': '699.2 702.2',
+    }
+    observed = {r['trace']: set(r['site_operands'].split()) for r in replays}
+    for label, pairs in expected.items():
+        require(set(pairs.split()) <= observed.get(label, set()), 'recovery replay '+label)
+
+
 def verify(args):
     bundle = {name: (ROOT/name).read_bytes() for name in FILES}
     base = json.loads(bundle['baseline.json'])
@@ -150,7 +166,7 @@ def verify(args):
                 and int(r['executions_run1']) > 0, key)
         if r['result'] == 'ok':
             observed.add(key)
-    require(len(tests) == 565 and len(observed) == 560 and
+    require(len(tests) == 587 and len(observed) == 582 and
             sum(r['result']=='ignored' for r in tests) == 5, 'test inventory')
     for run in rows('runs.csv')[:2]:
         require(int(run['passed_events']) ==
@@ -164,7 +180,7 @@ def verify(args):
     inventory = {test_key(t):t['result'] for t in tests}
     require(len(traces)==len({r['id'] for r in traces})==len(tests)
             and {test_key(r):r['result'] for r in traces}==inventory
-            and len(prior_tests)==537 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
+            and len(prior_tests)==565 and all(inventory.get(test_key(t))==t['result'] for t in prior_tests),
             'full trace inventory and outcome consistency')
     for r in traces:
         require(r['behavior'].strip() and r['implementation'] in files and set(r['SWE_links'].split()) <= ids and
@@ -192,7 +208,7 @@ def verify(args):
             {t[2] for t in observed}, 'missing decision or standalone test')
     require(not rows('clippy.csv'), 'unresolved Clippy diagnostics')
     require([(r['log'], r['passed_events'], r['ignored_events']) for r in rows('runs.csv')] ==
-            [('test1.log','565','5'),('test2.log','565','5'),('doc.log','3','0'),
+            [('test1.log','587','5'),('test2.log','587','5'),('doc.log','3','0'),
              ('minimal.log','42','0')], 'unexpected run totals')
     require(len({test_key(t) for t in tests}) == len(tests), 'duplicate test identity')
     allocations = rows('allocations.csv')
@@ -280,9 +296,9 @@ def verify(args):
             list(csv.DictReader(io.StringIO(delta)))==rows('condition_delta.csv'),
             'condition movement')
     moved = rows('condition_delta.csv')
-    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==287,
+    require(len(moved)==2315 and sum(not r['previous_pair'] for r in moved)==218,
             'candidate baseline')
-    require(sum(r['change']=='gained' for r in moved)==69 and not any(r['change']=='lost' for r in moved),
+    require(sum(r['change']=='gained' for r in moved)==44 and not any(r['change']=='lost' for r in moved),
             'primary comparison to the published baseline')
     require(sites[1517]['status']==sites[1527]['status']=='complete', 'staged custody group coverage')
     events = csv.reader(io.StringIO(gzip.decompress(bundle['isolated.gz']).decode('ascii')))
@@ -336,11 +352,12 @@ def verify(args):
     for name, text in supplements.items():
         require(text.encode()==bundle[name], 'separate build evidence '+name)
     check_dispatch_replays(rows('isolated.csv'))
+    check_recovery_replays(rows('isolated.csv'))
     selected = {r['trace'] for r in rows('isolated.csv')}
     previous_keys = {test_key(p) for p in prior_tests}
     added = [t for t in traces if test_key(t) not in previous_keys]
-    require(len(added)==28 and all(t['result']=='ok' and t['id'] in selected and
-            'dispatch_checks::' in t['name'] for t in added), 'new flight test isolation')
+    require(len(added)==22 and all(t['result']=='ok' and t['id'] in selected and
+            'recovery_checks::' in t['name'] for t in added), 'new flight test isolation')
     check_mission_replays(rows('isolated.csv'))
     attribution = condition_delta.replay_paths(sites, rows('outside.csv'), csv.reader(io.StringIO(data)),
                                                {t['id'] for t in added})

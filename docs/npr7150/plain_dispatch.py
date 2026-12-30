@@ -58,6 +58,29 @@ def main(out):
         require(proc.returncode == 1 and error in proc.stderr and
                 not list(work.glob('*.db')), (name, proc.stderr))
         summary.append(name + ' rejected before storage')
+    # With no policy file the same build can serve an empty contact plan.
+    lunar = work/'lunar'
+    lunar.mkdir()
+    (lunar/'links').touch()
+    child = subprocess.Popen([binary.with_name('lunar_node'), 'run', '.', '0'],
+                             cwd=lunar, env=env)
+    try:
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            require(child.poll() is None, 'unexpected lunar exit')
+            if (lunar/'store.db').exists():
+                try:
+                    if not pending(lunar/'store.db'):
+                        break
+                except sqlite3.OperationalError:
+                    pass
+            time.sleep(.05)
+        else:
+            raise TimeoutError('no lunar store')
+    finally:
+        stop(child)
+    require(not pending(lunar/'store.db'), 'unexpected lunar work')
+    summary.append('empty lunar plan opened without PAUSE')
     for mode, options in [('batch', {}), ('window', window), ('pipeline', pipe | window)]:
         root = work/mode
         root.mkdir()

@@ -16,9 +16,15 @@ ROOT = Path(__file__).resolve().parent
 
 
 def cases(traces):
-    ids = [f'T{i}' for i in [394,450,*range(461,565)]]
+    ids = [f'T{i}' for i in [394,450,*range(461,587)]]
     items = {r['id']:r for r in traces}
-    selected = [(key,items[key]['target'],items[key]['name']) for key in ids]
+    # Cargo reports both library targets as src/lib.rs. Resolve the
+    # workspace member before looking up the instrumented executable.
+    selected = []
+    for key in ids:
+        item = items[key]
+        prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
+        selected.append((key, prefix + item['target'], item['name']))
     stop, = [row for row in selected if row[2] == 'recovery::ingress_shutdown_and_rebind']
     # Explicit older-offer and empty-peer transitions must be reproducible.
     selected.extend((f'GROUP-{i}', items['T485']['target'], items['T485']['name'])
@@ -125,7 +131,10 @@ def run(out, folder='isolated'):
                 paths[str(path)] = obj['executable']
         return paths
 
-    targets = build('test','--no-run','--test','standalone','--lib','--example','full_endpoint','--example','cfs_bpnode_app','--example','cfs_stcp_app','--example','host_bib','--example','cfs_stcp_peer','--example','tcpcl_relay')
+    examples = ['full_endpoint', 'cfs_bpnode_app', 'cfs_stcp_app', 'host_bib',
+                'cfs_stcp_peer', 'tcpcl_relay', 'cfs_stcp_smoke']
+    targets = build('test', '--no-run', '--workspace', '--test', 'standalone', '--lib',
+                    *(arg for name in examples for arg in ('--example', name)))
     app = build('build','--example','full_endpoint')['examples/full_endpoint.rs']
     with (ROOT/'traces.csv').open() as f:
         traces = list(csv.DictReader(f))

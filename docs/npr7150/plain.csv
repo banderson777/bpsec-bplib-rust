@@ -11,7 +11,7 @@ id,file,line,column,start,end,kind,shape,scope,expression_sha256,conditions,demo
 1172,src/bin/custody_node.rs,104,39,3521,3535,if,x,candidate,3c9ae05b3b9c3b513519a351c59d3389b279c1484d2c386e316d0c4153ef285f,1,1,complete,0=0 1=1,1:0/1
 1176,src/bin/custody_node.rs,154,37,5329,5337,if,x,candidate,23bf0d244a4cb62c85fc3aa0e8ebf8eb7eb970522a51326adf1ac015fc738c7c,1,1,complete,0=0 1=1,1:0/1
 1177,src/bin/custody_node.rs,158,32,5566,5575,if,x,candidate,cc962289af2873dd6dad32931554372a7d2d2de5bd5859c8265eb58b5197a88e,1,1,complete,0=0 1=1,1:0/1
-1188,src/bin/lunar_node.rs,81,8,2529,2565,if,x,candidate,4139d825021912f762cc56e0670ffa4fa31eaad334a372a383dbc6568b4efd3c,1,0,one-sided,1=1,
+1188,src/bin/lunar_node.rs,81,8,2529,2565,if,x,candidate,4139d825021912f762cc56e0670ffa4fa31eaad334a372a383dbc6568b4efd3c,1,1,complete,0=0 1=1,1:0/1
 1376,src/connection.rs,22,12,695,728,if,|xx,candidate,2681f9a51c15ce55ecddec90c8c699548ffa7b21a0eebbdc75eb966cf735087a,2,0,one-sided,00=0,
 1377,src/connection.rs,73,12,2754,2842,if,||xxx,candidate,250a01748f5fbad18307cc9f82b29cd860c366e1010328097bc7807bb8669e2e,3,0,one-sided,000=0,
 1378,src/connection.rs,96,12,3616,3631,if,x,candidate,32c4f8372559059e63292446c2011811f141d4182e56d7bbbc9c6c9ee439d3df,1,1,complete,0=0 1=1,1:0/1
