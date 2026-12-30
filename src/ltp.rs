@@ -3719,4 +3719,39 @@ mod qualification {
             );
         }
     }
+
+
+    #[test]
+    fn cancellation_receives_timeout_and_hard_error() {
+        // Default checkpoint_ms is zero until resolution. With a zero wait the
+        // refusal can reach the next send instead of the receive guard.
+        let options = Options::default().resolve().unwrap();
+        for refused in [false, true] {
+            let peer = UdpSocket::bind(local()).unwrap();
+            let socket = UdpSocket::bind(local()).unwrap();
+            socket.connect(peer.local_addr().unwrap()).unwrap();
+            let remote = (!refused).then_some(peer);
+            let mut turns = 0;
+            let result = cancel_sender(&socket, Link::Raw, [1, 2], 1, &options, &mut || {
+                turns += 1;
+                if turns > 2 {
+                    Availability::Stop
+                } else {
+                    Availability::Open
+                }
+            });
+            if refused {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+                assert_eq!(turns, 2);
+            } else {
+                result.unwrap();
+                assert_eq!(turns, 3);
+                let peer = remote.unwrap();
+                peer.set_nonblocking(true).unwrap();
+                let mut packet = [0; HEADER];
+                let n = peer.recv(&mut packet).unwrap();
+                assert_eq!(packet[..n], header(CS, &[1, 2, 1]));
+            }
+        }
+    }
 }

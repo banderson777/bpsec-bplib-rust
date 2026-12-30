@@ -8083,4 +8083,281 @@ mod qualification {
             },
         );
     }
+
+
+    #[test]
+    fn bounded_duplex_and_return_path() {
+        use bpsec_bplib_rust::tcpcl::{handshake, send_bundle, SessionInit};
+        use std::io::Write;
+        const ROUTES: &str = "ACCEPT_TRANSIT_CUSTODY=1 ROUTING_TABLE=routes";
+        cases(
+            "qualification::bounded_duplex_and_return_path",
+            &[
+                ("data", ROUTES),
+                ("signal", ROUTES),
+                ("downstream", ROUTES),
+                ("late", ROUTES),
+                ("full", "ACCEPT_LOCAL_CUSTODY=1 TRANSIT_DUPLEX_CCS=1"),
+            ],
+            |case| {
+                let full = case == "full";
+                let signal = matches!(case, "signal" | "downstream");
+                let expected = if case == "downstream" {
+                    "ipn:11.0"
+                } else {
+                    "ipn:10.0"
+                };
+                if !full {
+                    fs::write("routes", "ipn:10.0 127.0.0.1:39010 send 10").unwrap();
+                    assert_eq!(RustBpNode_LoadRoutes(), 1);
+                    let (up, down) = ingress_roles("ipn:50.0", expected, "ipn:10.0").unwrap();
+                    assert!(down.is_some() && up == (case != "downstream"));
+                }
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let stream = listener.accept().unwrap().0;
+                peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                peer.set_write_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                thread::scope(|scope| {
+                    let worker = scope.spawn(move || {
+                        let store = db();
+                        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                        let limits = passive_limits(
+                            if full { 10 } else { 1 },
+                            Duration::from_millis(750),
+                            None,
+                            Some(5000),
+                        )
+                        .unwrap();
+                        let mut admitted = 0;
+                        let result = receive_tcpcl_with_limit(
+                            &store,
+                            stream,
+                            "ipn:50.0",
+                            expected,
+                            full.then_some(&key),
+                            None,
+                            4096,
+                            limits,
+                            |_, ok| {
+                                assert!(ok);
+                                admitted += 1;
+                                if case == "late" {
+                                    thread::sleep(Duration::from_millis(800));
+                                }
+                            },
+                        );
+                        (
+                            result,
+                            admitted,
+                            store.pending_sequences(0, 12).unwrap().len(),
+                        )
+                    });
+                    let remote = handshake(
+                        &mut peer,
+                        true,
+                        &SessionInit {
+                            keepalive_seconds: 0,
+                            segment_mru: 4096,
+                            transfer_mru: 4096,
+                            node_id: "ipn:10.0".into(),
+                        },
+                    )
+                    .unwrap();
+                    if full {
+                        // Leave reply one unacknowledged. Eight more can queue.
+                        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                        for i in 1..=10u64 {
+                            let b = Bundle {
+                                sequence: i,
+                                ..sample()
+                            };
+                            let raw = b.encode_with_custody_crc32c(CustodyTransfer {
+                                sequence_number: i,
+                                ..transfer()
+                            });
+                            let wire = bpsec_bplib_rust::bpsec::protect(&key, &raw).unwrap();
+                            let mut packet = vec![1, 3];
+                            packet.extend(i.to_be_bytes());
+                            packet.extend([0u8; 4]);
+                            packet.extend((wire.len() as u64).to_be_bytes());
+                            packet.extend(wire);
+                            peer.write_all(&packet).unwrap();
+                        }
+                        let (result, accepted, pending) = worker.join().unwrap();
+                        assert_eq!(result.unwrap_err().to_string(), "TCPCL reply queue full");
+                        assert_eq!((accepted, pending), (9, 9));
+                    } else {
+                        let wire = if signal {
+                            custody_reply(
+                                Ipn(10, 0),
+                                CustodyTransfer {
+                                    admin: Ipn(50, 0),
+                                    ..transfer()
+                                },
+                                Ipn(50, 1),
+                                dtn_now_ms().unwrap(),
+                                1,
+                                true,
+                            )
+                            .unwrap()
+                        } else {
+                            sample().encode_with_crc32c()
+                        };
+                        let sent = send_bundle(&mut peer, &remote, 1, 4096, &wire);
+                        let (result, accepted, pending) = worker.join().unwrap();
+                        assert_eq!((accepted, pending), (1, usize::from(!signal)));
+                        if case == "late" {
+                            assert!(sent.is_err());
+                            assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+                        } else {
+                            sent.unwrap();
+                            assert_eq!(result.unwrap(), wire.len());
+                        }
+                    }
+                });
+            },
+        );
+    }
+    #[test]
+    fn plain_packet_ingress_lifecycle() {
+        let local = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let fields = format!(
+            "EPP=1 LISTEN={} PEER={}",
+            local.local_addr().unwrap(),
+            peer.local_addr().unwrap()
+        );
+        drop(local);
+        cases(
+            "qualification::plain_packet_ingress_lifecycle",
+            &[("epp", &fields)],
+            |_| {
+                assert!(RustBpNode_StartIngress());
+                RustBpNode_StopIngress();
+            },
+        );
+    }
+
+    #[test]
+    fn graph_retry_after_reservation_release() {
+        cases(
+            "qualification::graph_retry_after_reservation_release",
+            &[("release", "MEMORY_BYTES=65536")],
+            |_| {
+                let store = db();
+                let now = dtn_now_ms().unwrap();
+                let end = now + 120000;
+                let graph=native_routes::Routes::parse(&format!("cgr 40\nipn:70.0 127.0.0.1:4000 transit 50\nlink 70 50 {now} {end} 100000 1\nlink 40 70 {now} {end} 100000 1")).unwrap();
+                let frame = incoming_frame(&sample().encode_with_crc32c());
+                store.accept(&frame).unwrap();
+                RustBpNode_SetContacts(1);
+                let (sender, rx) = mpsc::sync_channel(1);
+                let slots = [DispatchSlot {
+                    sender,
+                    ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                }];
+                let budget = Budget::node().unwrap();
+                let bulk = budget.reserve(14336).unwrap();
+                let control = budget.reserve(2048).unwrap();
+                let scan = || {
+                    assert_eq!(
+                        dispatch_graph(&store, &graph, now, None, &slots, 1).unwrap(),
+                        1
+                    )
+                };
+                scan();
+                assert!(rx.try_recv().is_err());
+                let waiter = thread::spawn(move || {
+                    let start = Instant::now();
+                    while budget.usage().waiting == 0 {
+                        assert!(start.elapsed() < Duration::from_secs(3));
+                        thread::yield_now();
+                    }
+                    drop(control);
+                });
+                for _ in 0..50 {
+                    if budget.usage().current != 65536 {
+                        break;
+                    }
+                    scan();
+                }
+                waiter.join().unwrap();
+                drop(bulk);
+                assert!(rx.try_recv().is_err());
+                scan();
+                assert_eq!(rx.try_recv().unwrap().len(), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn reject_excessive_exchange_limits() {
+        cases(
+            "qualification::reject_excessive_exchange_limits",
+            &[
+                (
+                    "max",
+                    "TCPCL_SESSION_BUNDLES=32 TCPCL_TIMEOUT_MS=4294967295",
+                ),
+                ("count", "TCPCL_SESSION_BUNDLES=33"),
+                ("timeout", "TCPCL_TIMEOUT_MS=4294967296"),
+            ],
+            |case| assert_eq!(ingress_settings_valid(), case == "max"),
+        );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "stcp",
+    feature = "handoff-batching",
+    not(any(feature = "ltp", feature = "tcpcl"))
+))]
+mod reduced {
+    use super::*;
+    #[test]
+    fn stcp_only_policy_and_handoff() {
+        let Some(case) = std::env::var_os("DTN_REDUCED_CASE") else {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            for (k, _) in std::env::vars_os() {
+                if k.to_string_lossy().starts_with("RUST_BPNODE_") {
+                    cmd.env_remove(k);
+                }
+            }
+            let output = cmd
+                .args(["--exact", "reduced::stcp_only_policy_and_handoff"])
+                .env("DTN_REDUCED_CASE", "base")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+                "{output:?}"
+            );
+            return;
+        };
+        match case.to_str().unwrap() {
+            "base" => {
+                assert!(ingress_settings_valid());
+                assert!(ingress_plan(false, None, Duration::ZERO).is_some());
+                assert!(packet_allowed(false, None));
+                assert!(!packet_allowed(false, Some(2)));
+                let input = Store::open(":memory:".as_ref()).unwrap();
+                let output = Store::open(":memory:".as_ref()).unwrap();
+                assert!(!flush_native_handoffs(&input, &output).unwrap());
+                for frame in &[[1; 40], [2; 40]] {
+                    input.accept(frame).unwrap();
+                    input.stage_transit_handoff(frame).unwrap();
+                }
+                assert!(flush_native_handoffs(&input, &output).unwrap());
+                assert!(!flush_native_handoffs(&input, &output).unwrap());
+                assert_eq!(output.pending_sequences(0, 3).unwrap().len(), 2);
+            }
+            "tls" | "count" | "timeout" => assert!(!ingress_settings_valid()),
+            "identity" => assert!(ingress_plan(false, None, Duration::ZERO).is_none()),
+            _ => unreachable!(),
+        }
+    }
 }

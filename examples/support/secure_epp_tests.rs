@@ -43,6 +43,9 @@ fn payload(index: u8) -> Vec<u8> {
 /// A private test invocation hosts one node. Use the normal cFE admission
 /// API, including its durable sequence allocator and encrypted size check.
 fn node() {
+    node_records(3);
+}
+fn node_records(records: u8) {
     let p = Plan::read().unwrap();
     assert!(RustBpNode_PacketRoute(p.local.0, p.dest.0));
     assert!(!RustBpNode_PacketRoute(999, p.dest.0));
@@ -55,8 +58,14 @@ fn node() {
     if p.role == Role::Source && !Path::new("fed").exists() {
         let send = |data: &[u8]| unsafe { RustBpNode_Admit(data.as_ptr(), data.len(), 10, 50) };
         assert!(!send(&vec![1; MAX_BUNDLE]));
-        for i in 1..=3 {
+        if records == 8 {
+            RustBpNode_SetContacts(0);
+        }
+        for i in 1..=records {
             assert!(send(&payload(i)))
+        }
+        if records == 8 {
+            RustBpNode_SetContacts(u32::MAX);
         }
         fs::write("fed", []).unwrap();
     }
@@ -118,7 +127,10 @@ impl Nodes {
                 thread::sleep(Duration::from_millis(10));
             }
             let log = fs::read_to_string(dir.join("worker.log")).unwrap();
-            assert!(log.contains("test result: ok. 1 passed; 0 failed;"), "{log}");
+            assert!(
+                log.contains("test result: ok. 1 passed; 0 failed;"),
+                "{log}"
+            );
             fs::remove_file(dir.join("stop")).unwrap();
             fs::remove_file(dir.join("ready")).unwrap();
         }
@@ -1079,16 +1091,16 @@ mod assurance {
     }
     #[test]
     fn signed_ltp_chain() {
-        chain("secure_epp::tests::assurance::signed_ltp_chain", true);
+        chain("secure_epp::tests::assurance::signed_ltp_chain", true, 3);
     }
-    pub(super) fn chain(name: &str, window: bool) {
+    pub(super) fn chain(name: &str, window: bool, records: u8) {
         if env::var_os("QUAL_LTP_NODE").is_some() {
-            node();
+            node_records(records);
             return;
         }
         for encapsulated in [false, true] {
             let root = env::temp_dir().join(format!(
-                "ltp-qual-{}-{encapsulated}-{window}",
+                "ltp-qual-{records}-{}-{encapsulated}-{window}",
                 std::process::id()
             ));
             fs::create_dir(&root).unwrap();
@@ -1147,7 +1159,10 @@ mod assurance {
                     cmd.env("RUST_BPNODE_LTP_BCB_KEY_FILE", root.join("payload"));
                 }
                 if window && i == 0 {
-                    cmd.env("RUST_BPNODE_LTP_TX_WINDOW", "2");
+                    cmd.env(
+                        "RUST_BPNODE_LTP_TX_WINDOW",
+                        if records == 8 { "7" } else { "2" },
+                    );
                 }
                 if i != 0 {
                     cmd.env(
@@ -1185,7 +1200,7 @@ mod assurance {
                     .iter_mut()
                     .all(|(_, c)| c.try_wait().unwrap().is_none()));
                 assert!(!root.join("destination/duplicate").exists());
-                if (1..=3).all(|i| {
+                if (1..=records).all(|i| {
                     fs::read(root.join(format!("destination/received-{i}"))).ok()
                         == Some(payload(i))
                 }) && roles.iter().all(|role| {
@@ -1377,9 +1392,14 @@ mod recovery {
                 let peer = p.downstream.unwrap();
                 let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
                 let accept = |sequence_number| {
-                    let ct = CustodyTransfer { admin: p.local, sequence_id: 1, sequence_number };
+                    let ct = CustodyTransfer {
+                        admin: p.local,
+                        sequence_id: 1,
+                        sequence_number,
+                    };
                     let ack = custody_reply(peer, ct, p.dest, now, sequence_number, true).unwrap();
-                    let signed = add_payload_bib_with_scope(&ack, &mac, peer, IntegrityScope::FULL).unwrap();
+                    let signed =
+                        add_payload_bib_with_scope(&ack, &mac, peer, IntegrityScope::FULL).unwrap();
                     signal(&db, &p, &mac, &signed, now).unwrap();
                 };
                 accept(1);
@@ -1459,7 +1479,11 @@ mod recovery {
     }
     #[test]
     fn single_session_chain() {
-        super::assurance::chain("secure_epp::tests::recovery::single_session_chain", false);
+        super::assurance::chain(
+            "secure_epp::tests::recovery::single_session_chain",
+            false,
+            3,
+        );
     }
 }
 
@@ -1649,8 +1673,10 @@ mod qualification {
     fn source_group_limits_require_reliable_transport() {
         cases(
             "secure_epp::tests::qualification::source_group_limits_require_reliable_transport",
-            &[("direct", "EPP_ROLE=source SQL_RELEASE_GROUP=2"),
-              ("ltp", "LTP_ROLE=source SQL_RELEASE_GROUP=2")],
+            &[
+                ("direct", "EPP_ROLE=source SQL_RELEASE_GROUP=2"),
+                ("ltp", "LTP_ROLE=source SQL_RELEASE_GROUP=2"),
+            ],
             |case| {
                 let limits = source_limits(Role::Source);
                 assert_eq!(limits.is_ok(), case == "ltp");
@@ -2037,6 +2063,53 @@ mod qualification {
                     assert!(store.is_pending(&b).unwrap());
                 }
             },
+        );
+    }
+
+    #[test]
+    fn idle_induct_and_explicit_sender_pacing() {
+        let fields = fixture("source") + " LTP_BCB_KEY_FILE=payload";
+        cases(
+            "secure_epp::tests::qualification::idle_induct_and_explicit_sender_pacing",
+            &[("idle", &fields), ("paced", &fields)],
+            |case| {
+                if case == "idle" {
+                    let mut workers = Workers::default();
+                    start_induct(
+                        &mut workers,
+                        Plan::read().unwrap(),
+                        Duration::from_millis(1),
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                    drop(workers);
+                    return;
+                }
+                if env::var_os("BPNODE_WORKER_SLEEP_MS").is_none() {
+                    let result=Command::new(env::current_exe().unwrap()).args(["--exact","secure_epp::tests::qualification::idle_induct_and_explicit_sender_pacing"]).env("BPNODE_WORKER_SLEEP_MS","1").output().unwrap();
+                    assert!(
+                        result.status.success()
+                            && String::from_utf8_lossy(&result.stdout)
+                                .contains("1 passed; 0 failed"),
+                        "{result:?}"
+                    );
+                    return;
+                }
+                fs::write("payload", [4; 32]).unwrap();
+                let mut workers = Workers::default();
+                let store = Store::open(Path::new("paced.db")).unwrap();
+                sender(&mut workers, store, Duration::from_millis(1)).unwrap();
+                assert!(workers.admission.is_some() && workers.dispatches.is_none());
+            },
+        );
+    }
+    #[test]
+    fn eight_record_signed_chain() {
+        super::assurance::chain(
+            "secure_epp::tests::qualification::eight_record_signed_chain",
+            true,
+            8,
         );
     }
 }

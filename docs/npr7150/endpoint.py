@@ -53,7 +53,49 @@ def frame(link):
     return header + read(size)
 
 
-def lose_first_ack(proxy, target, wait, sink, count):
+def check_replay(executable, env, sink, count, data, pq):
+    """Replay the authentic image to a fresh sink with the same ephemeral keys."""
+    with TemporaryDirectory(dir=sink.parent) as tmp:
+        path = Path(tmp)
+        for name in (('sign.pub','kem.pem','session') if pq else ('video.key',)):
+            os.link(sink/name,path/name)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            target = sock.getsockname()
+        settings = env.copy()
+        if not pq:
+            # Keep the first admission synchronous, with a mismatched EOF index.
+            settings.update(BPNODE_STCP_WINDOW='16', BPNODE_STCP_PIPELINE='1',
+                            BPNODE_TEST_RESET_FIRST_ACK='1')
+        args = [executable,'sink','127.0.0.1:'+str(target[1]),str(count if pq else count+1)]
+        with subprocess.Popen(args,cwd=path,env=settings) as child:
+            try:
+                end = time.monotonic()+10
+                while not (path/'ready').exists():
+                    if child.poll() is not None or time.monotonic() >= end:
+                        raise RuntimeError('replay sink unavailable')
+                    time.sleep(0.01)
+                installed = None
+                for _ in range(2):
+                    with socket.create_connection(target,timeout=5) as link:
+                        link.sendall(data)
+                        if pq:
+                            if frame(link) != struct.pack('>I',20)+b'ACK1'+data[4:20]:
+                                raise ValueError('missing package ACK')
+                            package = (path/'pq.package').read_bytes()
+                            if not package or (installed is not None and installed != package):
+                                raise ValueError('package replay changed session')
+                            installed = package
+                        elif (link.recv(1) or any((path/'receipts').iterdir())
+                              or any((path/'output').iterdir()) or (path/'reset-ready').exists()):
+                            raise ValueError('admitted wrong EOF index')
+                if child.poll() is not None:
+                    raise RuntimeError('replay sink exited')
+            finally:
+                child.terminate()
+
+
+def lose_first_ack(executable, env, proxy, target, wait, sink, count):
     # The source sends serially. Reset both legs after durable publication,
     # then forward only real sink replies, checking the exact retry image.
     proxy.settimeout(15)
@@ -64,6 +106,8 @@ def lose_first_ack(proxy, target, wait, sink, count):
             data = frame(upstream)
             if attempt == 1 and data != original:
                 raise ValueError('retry changed the sealed frame')
+            if attempt == 0:
+                check_replay(executable, env, sink, count, data, False)
             link.sendall(data)
             if attempt == 0:
                 wait(sink/'reset-ready')
@@ -101,6 +145,7 @@ def check_package_conflict(executable, env, source, sink, target, count):
                     control = frame(upstream)
                     if control[12:20] != bytes([255])*8 or installed in control:
                         raise ValueError('expected a distinct BPK1 control record')
+                    check_replay(executable, env, sink, count, control, True)
                     with socket.create_connection(target,timeout=10) as link:
                         link.sendall(control)
                         if link.recv(1):
@@ -147,7 +192,7 @@ def transfer(executable, env, source, sink, count, reset=False):
                                        ('127.0.0.1',int(address.split(':')[1])),count)
         (source/'input/release').touch()
         if reset:
-            lose_first_ack(proxy, ('127.0.0.1', int(address.split(':')[1])), wait, sink, count)
+            lose_first_ack(executable, env, proxy, ('127.0.0.1', int(address.split(':')[1])), wait, sink, count)
         yield wait
     finally:
         if proxy is not None:

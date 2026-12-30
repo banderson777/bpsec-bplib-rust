@@ -175,6 +175,7 @@ fn lunar_cli_delivers_over_contact_and_checks_crc() {
     fs::write(lab.0.join("src/links"), format!("out 10 {addr} 3 0\n")).unwrap();
     let bad = lab.cli(LUNAR, &["run", "src", "0"], false);
     assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid contact window"));
+    exercise_route_hold(&lab, &frame);
     fs::write(lab.0.join("src/links"), format!("out 10 {addr} 200 0\n")).unwrap();
     fs::write(lab.0.join("sink/links"), format!("in 1 {addr}\n")).unwrap();
     let sink = lab.service(LUNAR, &["run", "sink", "0"]);
@@ -208,4 +209,35 @@ fn invalid_node_configuration_fails_before_service() {
     let out = lab.cli(LUNAR, &["extract", "short", "output"], false);
     assert!(String::from_utf8_lossy(&out.stderr).contains("short frame"));
     assert!(!lab.0.join("output").exists());
+}
+
+fn exercise_route_hold(lab: &Lab, frame: &[u8]) {
+    // Phase 1 stays closed for this epoch. Port zero cannot accept TCP.
+    fs::write(
+        lab.0.join("src/links"),
+        "out 99 127.0.0.1:0 18446744073709551614 1\nout 10 127.0.0.1:0\n",
+    )
+    .unwrap();
+    let log = lab.0.join("attempts");
+    let mut cmd = lab.command(LUNAR, &["run", "src", "0"]);
+    let profile = env::var_os("DTN_CONTINUOUS_PROFILE")
+        .unwrap_or_else(|| lab.0.join("hold-%p.profraw").into_os_string());
+    let mut unavailable = Worker(
+        cmd.env("LLVM_PROFILE_FILE", profile)
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    wait_until(|| {
+        assert!(unavailable.0.try_wait().unwrap().is_none());
+        fs::read(&log)
+            .unwrap()
+            .windows(b"forward 10:".len())
+            .filter(|w| *w == b"forward 10:")
+            .count()
+            >= 2
+    });
+    drop(unavailable);
+    assert!(!fs::read_to_string(log).unwrap().contains("forward 99:"));
+    assert_eq!(lab.pending("src/store.db"), [frame]);
 }
