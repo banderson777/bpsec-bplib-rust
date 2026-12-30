@@ -494,3 +494,75 @@ mod mission_checks {
         );
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn withdraw_ltp_contact_before_shutdown() {
+        crate::assurance::cases(
+            "native_packet::dispatch_checks::withdraw_ltp_contact_before_shutdown",
+            &[("raw", ""), ("encap", "")],
+            |case| {
+                let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                let std::net::SocketAddr::V4(peer) = sock.local_addr().unwrap() else {
+                    unreachable!()
+                };
+                sock.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut out = Outbound::Reliable(
+                    ltp::Outduct::new(peer, 10, case == "encap", ltp_options().unwrap()).unwrap(),
+                );
+                let (tx, rx) = mpsc::channel();
+                let mut stopping = false;
+                RustBpNode_SetContacts(0);
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        std::thread::sleep(Duration::from_millis(35));
+                        RustBpNode_SetContacts(1);
+                        let mut buf = [0; 4096];
+                        assert!(sock.recv(&mut buf).unwrap() > 0);
+                        tx.send(()).unwrap();
+                    });
+                    assert!(out.submit(b"queued", &rx, &mut stopping).is_err());
+                });
+                assert!(stopping);
+                let db = Store::open("withdraw".as_ref()).unwrap();
+                let frame = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"waiting",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&db, &frame).unwrap();
+                let mut workers = Workers::default();
+                sender(
+                    &mut workers,
+                    db,
+                    peer,
+                    Some(10),
+                    case == "encap",
+                    None,
+                    Duration::ZERO,
+                )
+                .unwrap();
+                assert!(sock.recv(&mut [0; 4096]).unwrap() > 0);
+                drop(workers);
+                let db = Store::open("withdraw".as_ref()).unwrap();
+                assert_eq!(db.pending_sequences(0, 2).unwrap().len(), 1);
+            },
+        );
+    }
+}

@@ -574,3 +574,48 @@ mod flight_checks {
         assert!(rx.poll(&mut buf, |_| panic!()).is_err());
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn bounded_space_packets_and_socket_failure() {
+        use std::{net::Shutdown, time::Duration};
+        let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+        a.connect(b.local_addr().unwrap()).unwrap();
+        b.connect(a.local_addr().unwrap()).unwrap();
+        b.set_nonblocking(true).unwrap();
+        let ch = crate::spp::Channel::new(123, 0).unwrap();
+        let receiver = Channel(b, Some(ch));
+        let wait = Duration::from_secs(2);
+        let mut buf = [0; MAX_BUNDLE + 9];
+        assert!(receiver.next(&mut buf).unwrap().is_none());
+        for n in [MAX_BUNDLE + 1, MAX_BUNDLE] {
+            let mut bytes = ch.header(0, n).unwrap().to_vec();
+            bytes.resize(n + 6, 5);
+            a.send(&bytes).unwrap();
+            assert!(receiver.wait_readable(wait).unwrap());
+            let packet = receiver.next(&mut buf);
+            if n > MAX_BUNDLE {
+                assert_eq!(packet.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            } else {
+                assert_eq!(packet.unwrap().unwrap(), &bytes[6..]);
+            }
+        }
+        socket2::SockRef::from(&receiver.0)
+            .shutdown(Shutdown::Both)
+            .unwrap();
+        assert!(receiver.wait_readable(wait).is_err());
+    }
+}

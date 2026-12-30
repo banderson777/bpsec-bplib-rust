@@ -826,3 +826,144 @@ _=>assert!(!start()),
         );
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    use crate::assurance::cases;
+    #[test]
+    fn preserve_work_over_graph_shutdown() {
+        cases(
+            "egress::dispatch_checks::preserve_work_over_graph_shutdown",
+            &[
+                (
+                    "graph",
+                    "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:10.0 TCPCL_CUSTODY_WINDOW=4",
+                ),
+                ("static", "ROUTING_TABLE=routes TCPCL_LOCAL_EID=ipn:10.0"),
+                ("handoff", "LTP_ROLE=relay"),
+                ("blocked", "LTP_HANDOFF_MS=2 PEER=127.0.0.1:1"),
+                ("packet", "EPP=1 LTP_PEER_ID=20"),
+                ("invalid", "TCPCL_REDIAL_MS=0"),
+            ],
+            |case| {
+                let mut workers = Workers::default();
+                if case == "packet" {
+                    assert!(start());
+                    return;
+                }
+                if case == "invalid" {
+                    assert!(redial(true).is_none());
+                    return;
+                }
+                if case == "blocked" {
+                    assert!(!start());
+                    return;
+                }
+                if case == "handoff" {
+                    assert!(start_handoff(&mut workers, Duration::from_millis(1), None));
+                    events::SEND.notify();
+                    drop(workers);
+                    return;
+                }
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let peer = listener.local_addr().unwrap();
+                let routes = format!(
+                    "{}ipn:20.0 {peer} send 20",
+                    if case == "graph" {
+                        "cgr 10\nlink 10 20 0 9999999999999 1000000 1\n"
+                    } else {
+                        ""
+                    }
+                );
+                std::fs::write("routes", routes).unwrap();
+                native_routes::load().unwrap();
+                let store = Store::open(OUTBOX.as_ref()).unwrap();
+                let msg = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(20, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"work",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &msg).unwrap();
+                let saved = store.oldest().unwrap().unwrap();
+                RustBpNode_SetContacts(1);
+                let plan = Plan::load(
+                    peer,
+                    Duration::from_millis(2),
+                    false,
+                    None,
+                    native_routes::active(),
+                )
+                .unwrap();
+                assert!(plan.start(&mut workers));
+                events::SEND.notify();
+                let deadline = Instant::now() + Duration::from_secs(4);
+                let contact = loop {
+                    if let Ok((socket, _)) = listener.accept() {
+                        break socket;
+                    }
+                    assert!(Instant::now() < deadline, "no {case} connection");
+                    thread::sleep(Duration::from_millis(5));
+                };
+                RustBpNode_SetContacts(0);
+                drop(contact);
+                drop(workers);
+                assert_eq!(store.oldest().unwrap().unwrap(), saved);
+            },
+        );
+    }
+    #[test]
+    fn closed_stcp_queue_survives_an_unavailable_peer() {
+        cases(
+            "egress::dispatch_checks::closed_stcp_queue_survives_an_unavailable_peer",
+            &[("closed", "")],
+            |_| {
+                let store = Store::open(OUTBOX.as_ref()).unwrap();
+                let view = Store::open(OUTBOX.as_ref()).unwrap();
+                RustBpNode_SetContacts(0);
+                let b = Bundle {
+                    source: Ipn(10, 1),
+                    destination: Ipn(50, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: dtn_now_ms().unwrap(),
+                    sequence: 1,
+                    lifetime_ms: 60000,
+                    payload: b"held",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &b).unwrap();
+                let mut workers = Workers::default();
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                assert!(start_stream(
+                    &mut workers,
+                    store,
+                    listener.local_addr().unwrap(),
+                    Duration::from_millis(1),
+                    None
+                ));
+                for _ in 0..5 {
+                    events::SEND.notify();
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(listener.accept().is_err());
+                drop(workers);
+                assert_eq!(view.pending_sequences(0, 8).unwrap().len(), 1);
+            },
+        );
+    }
+}

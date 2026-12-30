@@ -427,3 +427,38 @@ mod mission_checks {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn file_identity_and_missing_session_parent() {
+        let root = std::env::temp_dir().join(format!("video-identity-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("video");
+        let other = root.join("other");
+        assert!(
+            matches!(VideoSink::open([0;16],&root.join("missing/out")),Err(e) if e.kind()==io::ErrorKind::NotFound)
+        );
+        std::fs::write(&path, b"camera").unwrap();
+        std::fs::write(&other, b"camera").unwrap();
+        assert!(!same_file(&path, &other).unwrap());
+        assert!(same_file(&path, &path).unwrap());
+        if root.metadata().unwrap().dev()
+            != Path::new("/proc/self/status").metadata().unwrap().dev()
+        {
+            assert!(!same_file(&path, Path::new("/proc/self/status")).unwrap());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

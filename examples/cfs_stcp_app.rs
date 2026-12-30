@@ -544,3 +544,28 @@ mod mission_checks {
         }
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn require_expected_ack_after_frame() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut peer = l.accept().unwrap().0;
+        let mut s = StcpConnection::new(client, 3, Duration::from_secs(2)).unwrap();
+        peer.write_all(b"\0\0\0\x03NAK\0\0\0\x03ACK").unwrap();
+        assert!(verify_response(&mut s).is_err());
+        verify_response(&mut s).unwrap();
+    }
+}

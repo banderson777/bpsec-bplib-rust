@@ -805,6 +805,9 @@ mod flight_checks {
                     native_routes::load().unwrap();
                     let plan = native_routes::active().unwrap();
                     assert!(c.eligible(&frame, Some(&plan), now));
+                    c.contact = 2;
+                    assert!(!c.claim(&frame, now, frame.len() - 16).unwrap());
+                    c.contact = 1;
                     assert!(!c.claim(&frame, now, frame.len() - 16).unwrap());
                     store.accept(&frame).unwrap();
                     RustBpNode_SetContacts(0);
@@ -815,6 +818,7 @@ mod flight_checks {
                     c.claims.clear();
                     c.contact = 2;
                     assert!(!c.eligible(&frame, Some(&plan), now));
+                    assert!(matches!(c.transmit(&frame).unwrap(), Step::Drain));
                     return;
                 }
                 assert!(c.eligible(&frame, None, now));
@@ -970,6 +974,7 @@ mod mission_checks {
                     accepted: false,
                 };
                 c.feedback.outstanding.push(offer);
+                assert!(!c.eligible(&frame, None, now));
                 assert!(matches!(c.busy(&frame, true).unwrap(), Step::Drain));
                 store.accept(&frame).unwrap();
                 c.feedback.refused = true;
@@ -1006,6 +1011,13 @@ mod mission_checks {
                 assert_eq!(c.id, 2);
                 assert!(!c.feedback.pending());
                 reader.join().unwrap();
+                RustBpNode_SetContacts(0);
+                for custodial in [true, false] {
+                    assert!(matches!(
+                        c.transfer(&frame, &frame[16..], custodial, false).unwrap(),
+                        Step::Drain
+                    ));
+                }
             },
         );
     }

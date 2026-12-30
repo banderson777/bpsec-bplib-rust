@@ -650,3 +650,24 @@ mod flight_checks {
         );
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn canonical_admin_id_uses_normalized_node() {
+        let text = |name: &str| format!("{name} 127.0.0.1:39002 send 50");
+        assert!(Routes::parse(&text("ipn:0.20.0")).is_err());
+        assert!(Routes::parse(&text("ipn:20.0")).is_ok());
+    }
+}

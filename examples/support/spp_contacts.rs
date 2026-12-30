@@ -238,3 +238,30 @@ mod flight_checks {
         );
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn table_size_rejects_trailing_input() {
+        let file = std::env::temp_dir().join(format!("spp-table-{}", std::process::id()));
+        let mut f = std::fs::File::create_new(&file).unwrap();
+        use std::io::Write;
+        f.write_all(&[b' '; 4096]).unwrap();
+        let valid = read_table(file.clone().into_os_string()).is_ok();
+        assert_eq!(valid, parse(&" ".repeat(4096)).is_ok());
+        f.write_all(b" ").unwrap();
+        assert!(read_table(file.clone().into_os_string()).is_err());
+        std::fs::remove_file(file).unwrap();
+    }
+}

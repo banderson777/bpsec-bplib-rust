@@ -502,3 +502,73 @@ mod flight_checks {
         fs::remove_dir_all(&root).unwrap();
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn keyed_report_requires_an_administrative_source() {
+        use std::process::Command;
+        if let Ok(dir) = std::env::var("ARCHIVE_CHECK_CHILD") {
+            let b = Bundle {
+                source: Ipn(10, 0),
+                destination: Ipn(50, 0),
+                report_to: Some(Ipn(0, 0)),
+                creation_time_ms: 1,
+                sequence: 2,
+                lifetime_ms: 1000,
+                payload: b"report",
+            };
+            let error = verify_report(&b.encode_with_block_crcs(), b.destination).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                if dir.is_empty() {
+                    "report key directory must not be empty"
+                } else {
+                    "expected administrative report"
+                }
+            );
+            if !dir.is_empty() {
+                assert_eq!(
+                    verify_report(&b.encode_admin(), b.destination)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
+            return;
+        }
+        for dir in ["", "missing-report-keyring"] {
+            let run=Command::new(std::env::current_exe().unwrap()).args(["--exact","report_archive::dispatch_checks::keyed_report_requires_an_administrative_source"]).env("ARCHIVE_CHECK_CHILD",dir).env("RUST_BPSEC_REPORT_KEYS",dir).output().unwrap();
+            assert!(
+                run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+                "{run:?}"
+            );
+        }
+    }
+    #[test]
+    fn failed_compression_is_not_a_published_report() {
+        let path = std::env::temp_dir().join(format!("zip-write-{}", std::process::id()));
+        let file = File::create_new(&path).unwrap();
+        compress_report(&file, b"record").unwrap();
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        assert_eq!(
+            compress_report(&full, b"record").unwrap_err().to_string(),
+            "gzip compression failed"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}

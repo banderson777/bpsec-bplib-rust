@@ -654,3 +654,68 @@ mod flight_checks {
         );
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    use crate::bundle::Bundle;
+    #[test]
+    fn short_macs_and_combined_header_identity() {
+        let (key, encryption) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        for variant in [
+            crate::bib::ShaVariant::Sha256,
+            crate::bib::ShaVariant::Sha384,
+        ] {
+            let tag = key.sign_variant(variant, b"command").unwrap();
+            key.verify_variant(variant, b"command", &tag).unwrap();
+            assert!(key.verify_variant(variant, b"command", &tag[1..]).is_err());
+            assert!(key.verify_variant(variant, b"other", &tag).is_err());
+        }
+        let source = Ipn(10, 0);
+        let b = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: None,
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 60000,
+            payload: b"command",
+        };
+        for wire in [b.encode_with_primary_crc(), b.encode_with_block_crcs()] {
+            let sealed = seal(&wire, &key, &encryption, source).unwrap();
+            let (_, rest, _) = split_primary(&sealed).unwrap();
+            let params = read_security(&mut &rest[..], source).unwrap();
+            for (pos, value) in [(2, 1), (3, 1)] {
+                let mut invalid = rest.to_vec();
+                invalid[pos] = value;
+                assert!(matches!(
+                    read_security(&mut invalid.as_slice(), source),
+                    Err("unsupported combined BIB header")
+                ));
+            }
+            let offset = |iv: &[u8]| iv.as_ptr() as usize - rest.as_ptr() as usize;
+            let mut same = rest.to_vec();
+            let at = offset(params.bib_parameters.0);
+            same[at..at + params.payload_parameters.0.len()]
+                .copy_from_slice(params.payload_parameters.0);
+            assert!(matches!(
+                read_security(&mut same.as_slice(), source),
+                Err("combined BCB operations reuse an IV")
+            ));
+            assert_eq!(
+                Bundle::decode(&open(&sealed, &key, &encryption, source).unwrap()).unwrap(),
+                b
+            );
+        }
+    }
+}

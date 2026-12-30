@@ -1364,3 +1364,270 @@ mod mission_checks {
         }
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    use std::{fs, process::Command, thread};
+    fn peer(node: u64) -> SessionInit {
+        SessionInit {
+            node_id: format!("ipn:{node}.0"),
+            keepalive_seconds: 0,
+            segment_mru: 4096,
+            transfer_mru: 17000,
+        }
+    }
+    fn fixture(node: u64, seq: u64) -> Vec<u8> {
+        let b = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: seq,
+            lifetime_ms: u64::MAX,
+            payload: b"relay",
+        };
+        let k = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        bpsec_bplib_rust::bpsec::protect(&k, &b.encode_with_custody(9, seq, Ipn(node, 0))).unwrap()
+    }
+    fn contact(socket: &mut TcpStream, active: bool, node: u64) -> SessionInit {
+        handshake(
+            &mut DeadlineStream::new(socket, Duration::from_secs(4)).unwrap(),
+            active,
+            &peer(node),
+        )
+        .unwrap()
+    }
+    fn scenario(mode: &str) {
+        let root = Path::new("store");
+        if mode.starts_with("config") {
+            let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = reserved.local_addr().unwrap().port() - 3;
+            let error = run(root, base, 1).unwrap_err();
+            if mode == "config-mismatch" {
+                assert!(error.to_string().contains("plain mode"));
+            } else {
+                assert_eq!(
+                    error.downcast_ref::<io::Error>().unwrap().kind(),
+                    io::ErrorKind::AddrInUse
+                );
+            }
+            assert_eq!(root.exists(), mode == "config-store");
+            return;
+        }
+        let store = RelayStore::open(root).unwrap();
+        if mode == "gap" || mode == "excess" {
+            for seq in if mode == "gap" { vec![1] } else { vec![0, 1] } {
+                store
+                    .accept(
+                        &fixture(20, seq),
+                        CustodyTransfer {
+                            sequence_id: 30,
+                            sequence_number: seq,
+                            admin: NODE,
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        let rx = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tx = TcpListener::bind("127.0.0.1:0").unwrap();
+        let input = rx.local_addr().unwrap();
+        let output = tx.local_addr().unwrap();
+        let policy = ReportRoutes::default();
+        thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                run_contacts(
+                    (mode != "plain").then_some(&store),
+                    &rx,
+                    (output, 40),
+                    1,
+                    ContactPolicy {
+                        gate: None,
+                        report_policy: None,
+                        routes: &policy,
+                        data_routes: None,
+                    },
+                )
+                .map_err(|e| e.to_string())
+            });
+            let mut sock = tx.accept().unwrap().0;
+            let _remote = contact(&mut sock, false, if mode == "plain" { 41 } else { 40 });
+            if mode == "plain" {
+                assert!(task
+                    .join()
+                    .unwrap()
+                    .unwrap_err()
+                    .contains("unexpected downstream"));
+                return;
+            }
+            let connect = || {
+                let mut s = TcpStream::connect(input).unwrap();
+                let dest = contact(&mut s, true, 20);
+                (s, dest)
+            };
+            let (mut link, mut dest) = connect();
+            if mode == "gap" || mode == "excess" {
+                assert!(task
+                    .join()
+                    .unwrap()
+                    .unwrap_err()
+                    .contains("inconsistent downstream sequence history"));
+                assert_eq!(
+                    store.pending().unwrap().len(),
+                    if mode == "gap" { 1 } else { 2 }
+                );
+                return;
+            }
+            if mode == "retry" || mode == "limit" {
+                for _ in 0..3 {
+                    drop(link);
+                    (link, dest) = connect();
+                }
+            }
+            if mode == "limit" || mode == "closed" {
+                drop(link);
+                assert!(task
+                    .join()
+                    .unwrap()
+                    .unwrap_err()
+                    .contains("upstream bundle reception failed"));
+                assert!(store.pending().unwrap().is_empty());
+                return;
+            }
+            let wire = if mode == "wrong" {
+                fixture(21, 1)
+            } else {
+                vec![0]
+            };
+            send_bundle(
+                &mut DeadlineStream::new(&mut link, WAIT).unwrap(),
+                &dest,
+                1,
+                4096,
+                &wire,
+            )
+            .unwrap();
+            let result = task.join().unwrap();
+            if mode == "wrong" {
+                assert!(result
+                    .unwrap_err()
+                    .contains("unexpected upstream custodian"));
+            } else {
+                result.unwrap();
+                assert!(store.pending().unwrap().is_empty());
+            }
+        });
+    }
+    #[test]
+    fn bounded_reconnect_and_durable_history() {
+        if let Ok(mode) = std::env::var("CONTACT_CHECK_CHILD") {
+            scenario(&mode);
+            return;
+        }
+        for mode in [
+            "config-store",
+            "config-plain",
+            "config-mismatch",
+            "plain",
+            "excess",
+            "gap",
+            "wrong",
+            "closed",
+            "retry",
+            "limit",
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("relay-turn-{}-{mode}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            for (k, _) in std::env::vars_os() {
+                if k.to_string_lossy().starts_with("RUST_BPSEC_") {
+                    cmd.env_remove(k);
+                }
+            }
+            let result = cmd
+                .current_dir(&dir)
+                .args(["bounded_reconnect_and_durable_history", "--nocapture"])
+                .env("CONTACT_CHECK_CHILD", mode)
+                .env(
+                    "RUST_BPSEC_PLAIN_FORWARDING",
+                    if mode == "config-plain" { "1" } else { "0" },
+                )
+                .env(
+                    "RUST_BPSEC_PLAIN_NEXT_NODE",
+                    if mode == "config-store" { "40" } else { "50" },
+                )
+                .env(
+                    "RUST_BPSEC_DELETION_REPORTS",
+                    if mode == "config-store" { "0" } else { "1" },
+                )
+                .env(
+                    "RUST_BPSEC_RELAY_RECONNECT",
+                    if mode == "closed" { "0" } else { "1" },
+                )
+                .output()
+                .unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{mode}: {result:?}"
+            );
+        }
+    }
+    #[cfg(feature = "pause")]
+    #[test]
+    fn require_local_and_upstream_pause_identity() {
+        if let Ok(mode) = std::env::var("PAUSE_CHECK_CHILD") {
+            assert_eq!(load_pause_policy().is_ok(), mode == "ok");
+            return;
+        }
+        for (name, local, upstream) in [("ok", 30, 20), ("local", 31, 20), ("peer", 30, 21)] {
+            let path =
+                std::env::temp_dir().join(format!("relay-check-{}-{name}", std::process::id()));
+            let mut f = fs::File::create_new(&path).unwrap();
+            writeln!(f,"enabled=true\nlocal_node={local}\nupstream_node={upstream}\ndownstream_node=40\nstorage_bytes=10000\ningress_bytes_per_second=10000\nstorage_percent=75\ningress_percent=90\npause_seconds=1\nmax_pause_seconds=10").unwrap();
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args(["require_local_and_upstream_pause_identity"])
+                .env("PAUSE_CHECK_CHILD", name)
+                .env("RUST_BPSEC_RELAY_PAUSE_CONFIG", &path)
+                .output()
+                .unwrap();
+            fs::remove_file(path).unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+        }
+    }
+    #[test]
+    fn verify_redial_peer_before_forwarding() {
+        for node in [40, 41] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = server.local_addr().unwrap();
+            thread::scope(|s| {
+                let worker = s.spawn(|| {
+                    let mut socket = server.accept().unwrap().0;
+                    contact(&mut socket, false, node);
+                });
+                assert_eq!(
+                    DownstreamContact::connect(addr, &peer(30)).is_ok(),
+                    node == 40
+                );
+                worker.join().unwrap();
+            });
+        }
+    }
+}

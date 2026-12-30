@@ -249,3 +249,181 @@ pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
     verify_deletion()?;
     Ok(())
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    fn identity(id: u64) -> SessionInit {
+        SessionInit {
+            node_id: format!("ipn:{id}.0"),
+            segment_mru: 32,
+            transfer_mru: 17000,
+            keepalive_seconds: 0,
+        }
+    }
+    fn trial(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
+        // Reserve consecutive loopback endpoints for the existing two-contact probe.
+        let (listener, base) = (0..64)
+            .find_map(|_| {
+                let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+                let p = l.local_addr().ok()?.port();
+                if !(1026..=65532).contains(&p) {
+                    return None;
+                }
+                TcpListener::bind((Ipv4Addr::LOCALHOST, p + 1)).ok()?;
+                Some((l, p - 2))
+            })
+            .expect("available local pair");
+        listener.set_nonblocking(true)?;
+        std::thread::scope(|scope| {
+            let relay = scope.spawn(move || {
+                let deadline = Instant::now() + TIMEOUT;
+                let mut tx = loop {
+                    std::thread::sleep(Duration::from_millis(25));
+                    if let Ok(sock) = TcpStream::connect((Ipv4Addr::LOCALHOST, base + 3)) {
+                        break sock;
+                    }
+                    assert!(Instant::now() < deadline);
+                };
+                let mut out = DeadlineStream::new(&mut tx, TIMEOUT).unwrap();
+                let sink = handshake(
+                    &mut out,
+                    true,
+                    &identity(if mode == "out" { 21 } else { 20 }),
+                )
+                .unwrap();
+                if mode == "out" {
+                    return;
+                }
+                let mut rx = loop {
+                    if let Ok((sock, _)) = listener.accept() {
+                        break sock;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(2));
+                };
+                let mut input = DeadlineStream::new(&mut rx, TIMEOUT).unwrap();
+                let relay = identity(if mode == "in" { 21 } else { 20 });
+                let src = handshake(&mut input, false, &relay).unwrap();
+                if mode == "in" {
+                    return;
+                }
+                let read = |r: &mut DeadlineStream<'_>| receive_bundle(r, &relay, 17000).unwrap().1;
+                if mode.starts_with("protected") {
+                    let mut data = read(&mut input);
+                    if mode == "protected-change" {
+                        *data.last_mut().unwrap() ^= 1;
+                    }
+                    send_bundle(&mut out, &sink, 1, 32, &data).unwrap();
+                    return;
+                }
+                let fragment = read(&mut input);
+                assert!(Bundle::decode(&fragment).is_err());
+                let mut flagged = read(&mut input);
+                if mode == "flags" || mode == "payload" {
+                    let (b, _) = Bundle::decode_legacy_data_with_flags(&flagged).unwrap();
+                    flagged = if mode == "flags" {
+                        b.encode_legacy_data(0).unwrap()
+                    } else {
+                        Bundle {
+                            payload: b"changed",
+                            ..b
+                        }
+                        .encode_legacy_data(0x74064)
+                        .unwrap()
+                    };
+                }
+                send_bundle(&mut out, &sink, 1, 32, &flagged).unwrap();
+                if mode == "flags" || mode == "payload" {
+                    return;
+                }
+                let mut plain = read(&mut input);
+                if mode == "crc" {
+                    plain = Bundle::decode(&plain).unwrap().encode_with_block_crcs();
+                }
+                send_bundle(&mut out, &sink, 2, 32, &plain).unwrap();
+                if mode == "crc" {
+                    return;
+                }
+                let mut report = read(&mut out);
+                let hop = [0x85, 10, 3, 0, 0, 0x43, 0x82, 10, 0];
+                let start = report.windows(hop.len()).position(|b| b == hop).unwrap();
+                if mode != "hop" {
+                    report[start + 8] = 1;
+                }
+                if mode == "report" {
+                    report = encode_lifetime_expired(
+                        Ipn(30, 0),
+                        DeletionSubject {
+                            source: Ipn(10, 0),
+                            report_to: Ipn(10, 0),
+                            creation_time_ms: 1,
+                            sequence: 1,
+                        },
+                        2,
+                        2,
+                        60000,
+                        None,
+                    )
+                    .unwrap();
+                }
+                send_bundle(&mut input, &src, 1, 32, &report).unwrap();
+            });
+            let result = verify(base);
+            relay.join().unwrap();
+            result
+        })
+    }
+    #[test]
+    fn reverse_report_and_forwarding_contract() {
+        if let Ok(mode) = std::env::var("VERIFY_RELAY_CHILD") {
+            let r = trial(&mode);
+            if mode == "protected" {
+                r.unwrap();
+            } else {
+                assert!(r.unwrap_err().to_string().contains("changed"));
+            }
+            return;
+        }
+        assert!(verify(0).is_err());
+        for (mode, error) in [
+            ("out", "outbound relay identity"),
+            ("in", "inbound relay identity"),
+            ("payload", "payload mismatch"),
+            ("flags", "payload mismatch"),
+            ("crc", "CRC-free application"),
+            ("hop", "Hop Count"),
+            ("report", "report envelope"),
+        ] {
+            let e = trial(mode).unwrap_err().to_string();
+            assert!(e.contains(error), "{mode}: {e}");
+        }
+        trial("valid").unwrap();
+        for mode in ["protected", "protected-change"] {
+            let dir = std::env::temp_dir().join(format!("fixture-{}-{mode}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("reverse_report_and_forwarding_contract")
+                .env("RUST_TCPCL_COMBINED_FIXTURE_DIR", &dir)
+                .env("VERIFY_RELAY_CHILD", mode)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+        }
+    }
+}

@@ -3295,3 +3295,144 @@ mod mission_checks {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    fn memory() -> Store {
+        Store::open(":memory:".as_ref()).unwrap()
+    }
+
+    #[test]
+    fn sequence_zero_and_nested_arms_fail_closed() {
+        let db = memory();
+        assert_eq!(db.reserve_bundle_sequence().unwrap(), 1);
+        db.0.execute("UPDATE local_bundle_sequence SET value=-1", [])
+            .unwrap();
+        assert!(db
+            .accept_sequenced_group(2, |_, _| panic!("no frame may be exposed"))
+            .is_err());
+        assert_eq!(
+            db.0.query_row("SELECT value FROM local_bundle_sequence", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            -1
+        );
+        assert!(db.oldest().unwrap().is_none());
+        let outer = db.begin_arm(WRITE_TIMEOUT).unwrap();
+        assert!(matches!(db.begin_arm(WRITE_TIMEOUT),Err(e) if e.kind()==io::ErrorKind::Other));
+        outer.rollback().unwrap();
+        db.begin_arm(Duration::ZERO).unwrap().commit().unwrap();
+    }
+    #[test]
+    fn full_handoff_preserves_oversized_tail() {
+        let input = memory();
+        let output = memory();
+        let head = [1u8; 32];
+        let tail = vec![2u8; 256 * 1024];
+        for f in [head.as_slice(), tail.as_slice()] {
+            input.accept(f).unwrap();
+            input.stage_transit_handoff(f).unwrap();
+        }
+        let pages: i64 = output
+            .0
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        output
+            .0
+            .pragma_update(None, "max_page_count", pages + 2)
+            .unwrap();
+        let turn = || input.handoff_pass(&output, true, || Ok(()), || Ok(()));
+        assert_eq!(turn().unwrap(), (1, true));
+        assert!(turn().is_err());
+        assert_eq!(output.oldest().unwrap().unwrap(), head);
+        output
+            .0
+            .pragma_update(None, "max_page_count", pages + 512)
+            .unwrap();
+        assert_eq!(turn().unwrap().0, 1);
+        assert_eq!(turn().unwrap(), (0, false));
+        assert_eq!(output.pending_sequences(0, 8).unwrap().len(), 2);
+    }
+    #[test]
+    fn receive_window_commits_only_the_bounded_prefix() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        for (sent, limit) in [(1, 1), (17, 16)] {
+            let db = memory();
+            let listen = TcpListener::bind("127.0.0.1:0").unwrap();
+            let wait = Duration::from_secs(4);
+            let mut clients = Vec::new();
+            for n in 0..sent {
+                let mut c = TcpStream::connect(listen.local_addr().unwrap()).unwrap();
+                c.set_read_timeout(Some(wait)).unwrap();
+                c.write_all(&17u32.to_be_bytes()).unwrap();
+                c.write_all(&[n as u8; 17]).unwrap();
+                clients.push(c);
+            }
+            db.receive_plain_window(&listen, listen.accept().unwrap().0, wait, || {
+                assert_eq!(db.pending_sequences(0, 32).unwrap().len(), limit);
+            })
+            .unwrap();
+            for (i, c) in clients.iter_mut().take(limit).enumerate() {
+                let mut reply = [0; 24];
+                c.read_exact(&mut reply).unwrap();
+                assert_eq!(&reply[4..8], ACK);
+                assert_eq!(&reply[8..], &[i as u8; 16]);
+            }
+            if sent > limit {
+                db.receive_plain_window(&listen, listen.accept().unwrap().0, wait, || {})
+                    .unwrap();
+                assert_eq!(db.pending_sequences(0, 32).unwrap().len(), sent);
+            }
+        }
+    }
+    #[test]
+    fn exhausted_memory_budget_commits_one_frame() {
+        use std::{io::Write, net::TcpListener, process::Command};
+        if std::env::var_os("BP_WINDOW_CHILD").is_none() {
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "host_custody::dispatch_checks::exhausted_memory_budget_commits_one_frame",
+                ])
+                .env("RUST_BPNODE_MEMORY_BYTES", "1048576")
+                .env("BP_WINDOW_CHILD", "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        }
+        let db = memory();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut sockets = Vec::new();
+        for i in 1..=2 {
+            let mut s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            s.write_all(&17u32.to_be_bytes()).unwrap();
+            s.write_all(&[i; 17]).unwrap();
+            sockets.push(s);
+        }
+        for n in 1..=2 {
+            db.receive_plain_window(&l, l.accept().unwrap().0, Duration::from_secs(3), || {
+                assert_eq!(db.pending_sequences(0, 4).unwrap().len(), n);
+            })
+            .unwrap();
+        }
+    }
+}

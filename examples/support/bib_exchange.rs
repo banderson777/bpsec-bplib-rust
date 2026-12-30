@@ -283,3 +283,84 @@ mod mission_checks {
         dir
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn signed_exchange_checks_both_endpoints() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+        let key = SoftwareCryptoProvider::relay_vectors().0;
+        if let Ok(mode) = std::env::var("SIGNED_CHECK_CHILD") {
+            let r = receive(&key, None);
+            if mode == "ok" {
+                r.unwrap();
+            } else {
+                assert_eq!(
+                    r.unwrap_err().to_string(),
+                    "unexpected verified BIB bundle endpoints"
+                );
+            }
+            return;
+        }
+        for mode in ["ok", "source", "destination"] {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["signed_exchange_checks_both_endpoints", "--nocapture"])
+                .env("SIGNED_CHECK_CHILD", mode)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdout = BufReader::new(child.stdout.take().unwrap());
+            let addr = std::io::Read::by_ref(&mut stdout)
+                .lines()
+                .map(Result::unwrap)
+                .find_map(|s| {
+                    s.strip_prefix("BIB destination listening on ")
+                        .map(str::to_string)
+                })
+                .unwrap();
+            let mut socket =
+                StcpConnection::new(TcpStream::connect(addr).unwrap(), 1024, TIMEOUT).unwrap();
+            let b = Bundle {
+                source: if mode == "source" { Ipn(11, 0) } else { SOURCE },
+                destination: if mode == "destination" {
+                    Ipn(51, 1)
+                } else {
+                    DESTINATION
+                },
+                report_to: Some(SOURCE),
+                creation_time_ms: 1,
+                sequence: 0,
+                lifetime_ms: 60000,
+                payload: PAYLOAD,
+            };
+            let wire = bpsec_bplib_rust::bib::add_payload_bib_with_scope(
+                &b.encode_with_crc32c(),
+                &key,
+                SOURCE,
+                IntegrityScope::FULL,
+            )
+            .unwrap();
+            socket.send(&wire).unwrap();
+            if mode == "ok" {
+                assert_eq!(socket.receive().unwrap(), PAYLOAD);
+            } else {
+                assert!(socket.receive().is_err());
+            }
+            assert!(child.wait().unwrap().success());
+        }
+    }
+}

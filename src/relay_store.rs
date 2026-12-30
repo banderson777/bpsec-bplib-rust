@@ -772,3 +772,36 @@ mod flight_checks {
         assert!(store.acknowledge(&rec, &[acceptance(0)]).unwrap());
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn missing_report_is_distinct_from_failed_read() {
+        let mut token = [0u8; 8];
+        bpsec_crypto::random(&mut token).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("relay-expired-{}", u64::from_be_bytes(token)));
+        let store = RelayStore::open(&root).unwrap();
+        let upstream = CustodyTransfer {
+            sequence_id: 1,
+            sequence_number: 2,
+            admin: crate::bundle::Ipn(20, 0),
+        };
+        assert!(store.expiration_report(upstream).unwrap().is_none());
+        fs::create_dir(root.join(record_name(upstream)).with_extension("expired")).unwrap();
+        assert!(store.expiration_report(upstream).is_err());
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

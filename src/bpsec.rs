@@ -2284,3 +2284,97 @@ mod mission_checks {
         );
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    fn sample() -> Bundle<'static> {
+        Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 60000,
+            payload: b"data",
+        }
+    }
+    #[test]
+    fn custody_growth_stops_at_wire_limit() {
+        let transfer = CustodyTransfer {
+            sequence_id: 1,
+            sequence_number: 1,
+            admin: Ipn(10, 0),
+        };
+        let (_, key) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        let protected = protect(&key, &sample().encode_with_custody(1, 1, transfer.admin)).unwrap();
+        // Resize the opaque payload of a structural forwarding fixture. The
+        // relay has no key and must reject excessive growth before publication.
+        let layout = parse_relay(&protected).unwrap();
+        let start = layout.payload.as_ptr() as usize - protected.as_ptr() as usize;
+        let mut wire = protected[..start - 1].to_vec();
+        let length = LIMIT - wire.len() - 6;
+        wire.push(0x5a);
+        wire.extend_from_slice(&(length as u32).to_be_bytes());
+        wire.resize(LIMIT - 1, 0);
+        wire.push(0xff);
+        let changed = CustodyTransfer {
+            sequence_number: u64::MAX,
+            ..transfer
+        };
+        assert_eq!(
+            replace_custody(&wire, changed),
+            Err("rewritten bundle exceeds lab limit")
+        );
+        assert_eq!(replace_custody(&wire, transfer).unwrap().1, wire);
+    }
+    #[test]
+    fn administrative_age_and_extension_boundaries() {
+        let b = sample();
+        let plain = b.encode_with_block_crcs();
+        let start = parse(&plain).unwrap().primary.len() + 1;
+        for crc in [Crc::X25, Crc::None] {
+            let mut wire = plain[..start].to_vec();
+            append_crc_block(&mut wire, 7, 2, 0, crc, &[3]);
+            wire.extend_from_slice(&plain[start..]);
+            assert_eq!(bundle_age_ms(&wire), Ok(Some(3)));
+            assert_eq!(normalize_retry_age(&wire).unwrap().unwrap().1, 3);
+        }
+        let mut clockless = Bundle {
+            creation_time_ms: 0,
+            ..sample()
+        }
+        .encode_with_custody(1, 2, Ipn(10, 0));
+        assert_eq!(
+            delivery_age(&clockless).err(),
+            Some("security or custody block requires the protected profile")
+        );
+        let second = CustodyTransfer {
+            sequence_id: 1,
+            sequence_number: 3,
+            admin: Ipn(10, 0),
+        }
+        .encode(4, 0, Crc::X25);
+        let end = parse_relay(&clockless).unwrap().primary.len() + 1;
+        clockless.splice(end..end, second);
+        assert!(parse_relay(&clockless).is_err());
+        for (kind, flags, mode) in [(11, 0, Mode::IonBib), (12, 1, Mode::OpenBcb)] {
+            let mut wire = plain[..start].to_vec();
+            for n in [2, 3] {
+                append_crc_block(&mut wire, kind, n, flags, Crc::None, &[1]);
+            }
+            wire.extend_from_slice(&plain[start..]);
+            assert!(parse_blocks(&wire, mode, None).is_err());
+        }
+    }
+}

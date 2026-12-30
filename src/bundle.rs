@@ -1053,3 +1053,50 @@ mod flight_checks {
         }
     }
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn extension_boundaries_and_unsigned_primary() {
+        let b = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: None,
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 60000,
+            payload: b"data",
+        };
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+        for crc in [Crc::None, Crc::X25] {
+            let wire = b.encode_profile(crc, Crc::X25, &[], 0);
+            let signed = crate::bib::add_payload_bib_with_scope(
+                &wire,
+                &key,
+                Ipn(10, 0),
+                crate::bib::IntegrityScope::FULL,
+            );
+            assert_eq!(signed.is_ok(), crc != Crc::None);
+        }
+        for ext in [
+            vec![0x85, 0, 2, 0, 0, 0x40],
+            vec![0x85, 7, 1, 0, 0, 0x41, 1],
+            vec![0x84],
+            vec![],
+        ] {
+            let wire = b.encode_profile(Crc::X25, Crc::X25, &ext, 0);
+            assert_eq!(Bundle::decode(&wire).is_ok(), ext.is_empty());
+        }
+    }
+}

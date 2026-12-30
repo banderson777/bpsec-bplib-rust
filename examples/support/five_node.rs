@@ -431,8 +431,18 @@ mod mission_checks {
     fn source_restarts_preserve_custody() {
         let Ok(mode) = std::env::var("BP_SOURCE_CHECK") else {
             for mode in [
-                "plain", "observe", "reclaim", "identity", "sequence", "scope", "optin",
-                "disabled", "conflict",
+                "plain",
+                "observe",
+                "reclaim",
+                "identity",
+                "sequence",
+                "scope",
+                "optin",
+                "disabled",
+                "conflict",
+                "refuse",
+                "disconnect",
+                "combined",
             ] {
                 let root = temp();
                 let mut command = Command::new(std::env::current_exe().unwrap());
@@ -457,8 +467,13 @@ mod mission_checks {
                     "reclaim" => {
                         command.env("RUST_BPSEC_RECLAIM_CUSTODY", "1");
                     }
-                    "observe" | "sequence" | "scope" => {
+                    "observe" | "sequence" | "scope" | "refuse" | "disconnect" => {
                         command.env("RUST_BPSEC_OBSERVE_CUSTODY", "1");
+                    }
+                    "combined" => {
+                        command
+                            .env("RUST_BPSEC_BIB_KEY_FILE", "mac")
+                            .env("RUST_BPSEC_EXPERIMENTAL_COMBINED", "1");
                     }
                     "optin" => {
                         command.env("RUST_BPSEC_EXPERIMENTAL_COMBINED", "1");
@@ -520,6 +535,9 @@ mod mission_checks {
             }
             for i in 0..2 {
                 let (_, wire) = receive_bundle(&mut io, &local, 17000).unwrap();
+                if purpose == "combined" {
+                    continue;
+                }
                 let ct = custody_transfer(&wire).unwrap();
                 if purpose == "plain" {
                     assert!(ct.is_none());
@@ -533,20 +551,31 @@ mod mission_checks {
                 if purpose == "scope" {
                     ct.sequence_id += 1;
                 }
-                let signal = encode_acceptance(Ipn(20, 0), ct, 1, i).unwrap();
+                if purpose == "disconnect" {
+                    return;
+                }
+                let signal = if purpose == "refuse" {
+                    bpsec_bplib_rust::custody::encode_refusal(Ipn(20, 0), ct, 1, i)
+                } else {
+                    encode_acceptance(Ipn(20, 0), ct, 1, i)
+                }
+                .unwrap();
                 send_bundle(&mut io, &peer, i + 1, 4096, &signal).unwrap();
-                if matches!(purpose.as_str(), "scope" | "sequence") {
+                if matches!(purpose.as_str(), "scope" | "sequence" | "refuse") {
                     break;
                 }
             }
         });
         let result = send_run(input, key, port);
-        if matches!(mode.as_str(), "identity" | "sequence" | "scope") {
+        if matches!(
+            mode.as_str(),
+            "identity" | "sequence" | "scope" | "refuse" | "disconnect"
+        ) {
             assert!(result.is_err());
             assert!(!Path::new("protected-outbox/00000000.accepted").exists());
         } else {
             result.unwrap();
-            if mode != "plain" {
+            if mode != "plain" && mode != "combined" {
                 send_run(input, key, 0).unwrap();
                 assert_eq!(
                     Path::new("protected-outbox/00000000.cbor").exists(),
@@ -555,5 +584,59 @@ mod mission_checks {
             }
         }
         other.join().unwrap();
+    }
+}
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn staged_combined_replay_checks_original_adu() {
+        let root = std::env::temp_dir().join(format!("staged-adu-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let gate = root.join("gate");
+        let (integrity, key) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        let b = Bundle {
+            source: Ipn(10, 1),
+            destination: Ipn(50, 1),
+            report_to: Some(Ipn(10, 0)),
+            creation_time_ms: 1,
+            sequence: 2,
+            lifetime_ms: 10000,
+            payload: b"observation",
+        };
+        let path = root.join("stage");
+        let wire = b.encode_with_block_crcs();
+        let staged = staged_bundle(&path, &key, Some(&integrity), &wire).unwrap();
+        assert_eq!(
+            staged_bundle(&path, &key, Some(&integrity), &wire).unwrap(),
+            staged
+        );
+        let changed = Bundle { sequence: 3, ..b };
+        assert!(staged_bundle(
+            &path,
+            &key,
+            Some(&integrity),
+            &changed.encode_with_block_crcs()
+        )
+        .is_err());
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(60));
+                fs::write(&gate, []).unwrap();
+            });
+            wait_for_release(&gate).unwrap();
+        });
+        fs::remove_dir_all(root).unwrap();
     }
 }

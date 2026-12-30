@@ -55,3 +55,75 @@ fn accept_peer() -> io::Result<std::net::TcpStream> {
     peer.set_write_timeout(Some(Duration::from_secs(2)))?;
     Ok(peer)
 }
+
+// Supplemental dispatch qualification.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+mod dispatch_checks {
+    use super::*;
+    #[test]
+    fn peer_checks_length_and_exact_fixture() {
+        use std::{
+            io::{BufRead, BufReader},
+            net::TcpStream,
+            process::{Command, Stdio},
+        };
+        if let Ok(mode) = std::env::var("PEER_CHECK_CHILD") {
+            let r = main();
+            match mode.as_str() {
+                "ok" => r.unwrap(),
+                "short" => assert_eq!(r.unwrap_err().to_string(), "unexpected frame length"),
+                _ => assert_eq!(r.unwrap_err().to_string(), "unexpected bundle bytes"),
+            };
+            return;
+        }
+        for mode in ["ok", "short", "changed"] {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["peer_checks_length_and_exact_fixture", "--nocapture"])
+                .env("PEER_CHECK_CHILD", mode)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdout = BufReader::new(child.stdout.take().unwrap());
+            let addr = stdout
+                .by_ref()
+                .lines()
+                .map(Result::unwrap)
+                .find_map(|s| s.parse::<std::net::SocketAddr>().ok())
+                .unwrap();
+            let mut socket = TcpStream::connect(addr).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut fixture = include_bytes!("../tests/fixtures/bpv7-block-crc16.cbor").to_vec();
+            if mode == "short" {
+                fixture.clear()
+            } else if mode == "changed" {
+                fixture[0] ^= 1;
+            }
+            socket
+                .write_all(&(fixture.len() as u32).to_be_bytes())
+                .unwrap();
+            socket.write_all(&fixture).unwrap();
+            let mut reply = Vec::new();
+            socket.read_to_end(&mut reply).unwrap();
+            if mode == "ok" {
+                assert_eq!(
+                    &reply[4..],
+                    include_bytes!("../tests/fixtures/bpv7-reply-crc16.cbor")
+                );
+            } else {
+                assert!(reply.is_empty());
+            }
+            assert!(child.wait().unwrap().success());
+        }
+    }
+}
