@@ -79,6 +79,39 @@ def lose_first_ack(proxy, target, wait, sink, count):
             upstream.sendall(reply)
 
 
+def check_package_conflict(executable, env, source, sink, target, count):
+    """A second valid package cannot displace the installed session on restart."""
+    installed = (sink/'pq.package').read_bytes()
+    with TemporaryDirectory(dir=source.parent) as tmp, socket.socket() as server:
+        fresh = Path(tmp)
+        # One isolated test owner and the same ephemeral provisioning.
+        # Start without any previous source package or store.
+        for name in ('sign.pem','kem.pub','session'):
+            os.link(source/name, fresh/name)
+        (fresh/'input').mkdir()
+        (fresh/'input/release').touch()
+        server.bind(('127.0.0.1', 0))
+        server.listen()
+        server.settimeout(15)
+        address = '127.0.0.1:'+str(server.getsockname()[1])
+        with subprocess.Popen([executable,'source',address,str(count)],cwd=fresh,env=env) as child:
+            try:
+                with server.accept()[0] as upstream:
+                    upstream.settimeout(10)
+                    control = frame(upstream)
+                    if control[12:20] != bytes([255])*8 or installed in control:
+                        raise ValueError('expected a distinct BPK1 control record')
+                    with socket.create_connection(target,timeout=10) as link:
+                        link.sendall(control)
+                        if link.recv(1):
+                            raise ValueError('conflicting session package acknowledged')
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+    if (sink/'pq.package').read_bytes() != installed:
+        raise ValueError('conflicting session package installed')
+
+
 @contextmanager
 def transfer(executable, env, source, sink, count, reset=False):
     with socket.socket() as sock:
@@ -109,6 +142,9 @@ def transfer(executable, env, source, sink, count, reset=False):
             children.append(subprocess.Popen([executable,node.name,peer,str(count)],
                                               cwd=node,env=settings))
             wait(node/'ready')
+            if node == sink and (sink/'pq.package').is_file():
+                check_package_conflict(executable,env,source,sink,
+                                       ('127.0.0.1',int(address.split(':')[1])),count)
         (source/'input/release').touch()
         if reset:
             lose_first_ack(proxy, ('127.0.0.1', int(address.split(':')[1])), wait, sink, count)

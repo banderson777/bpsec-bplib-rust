@@ -3413,6 +3413,83 @@ mod recovery {
         .join()
         .unwrap();
     }
+
+    #[test]
+    fn rejects_changed_checkpoint_extent_and_block_size() {
+        let (peer, io) = pair();
+        let mut block = Block::new(peer.local_addr().unwrap(), 2);
+        let segment = |bytes: &'static [u8], cp| RedData {
+            kind: RED,
+            extent: 0..bytes.len(),
+            bytes,
+            cp,
+            trigger: 0,
+        };
+        assert!(block
+            .accept_segment(&segment(b"ab", 7), &io.socket)
+            .unwrap());
+        block.reply = block.checkpoint(segment(b"ab", 7), 1, Link::Raw).unwrap();
+        let mut shorter = segment(b"a", 7);
+        shorter.kind = REPAIR;
+        assert!(!block.accept_segment(&shorter, &io.socket).unwrap());
+        assert!(!block
+            .accept_segment(&segment(b"ab", 8), &io.socket)
+            .unwrap());
+        assert_eq!(block.bytes, b"ab");
+        let mut partial = Block::new(peer.local_addr().unwrap(), 3);
+        assert!(partial.insert(0, b"ab"));
+        partial.size = 4;
+        assert!(!partial.allows_extent(&segment(b"abc", 1)));
+        assert!(partial.allows_extent(&segment(b"abcd", 1)));
+        let mut early = segment(b"a", 1);
+        assert!(!partial.allows_extent(&early));
+        early.kind = DATA;
+        assert!(partial.allows_extent(&early));
+    }
+    #[test]
+    fn incomplete_window_claim_cannot_retire_session() {
+        let (peer, io) = pair();
+        let mut p = Pending::window(1).unwrap().pop().unwrap();
+        let report = header(REPORT, &[1, p.id, 1, p.checkpoint, 6, 0, 1, 3, 3]);
+        p.report(&io, &report, 6).unwrap();
+        assert!(!p.complete);
+        peer.set_nonblocking(true).unwrap();
+        assert_eq!(
+            peer.recv(&mut [0; CONTROL]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+    #[test]
+    fn nonzero_serial_smallest_field() {
+        // Mask off all but one bit so zero must be redrawn before use.
+        for _ in 0..64 {
+            assert_eq!(initial(1).unwrap(), 1);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sender_propagates_refusal_during_report_and_cancel() {
+        for cancel in [false, true] {
+            let (peer, io) = pair();
+            drop(peer);
+            let error = if cancel {
+                cancel_sender(
+                    &io.socket,
+                    Link::Raw,
+                    [1, 2],
+                    1,
+                    &Options::default(),
+                    &mut || Availability::Open,
+                )
+                .unwrap_err()
+            } else {
+                io.socket.send(b"probe").unwrap();
+                io.receive(Duration::from_secs(2), &mut [0; CONTROL + 1])
+                    .unwrap_err()
+            };
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+        }
+    }
 }
 
 // Test-only, thread-local one-shot boundary. All other test workers use the OS.

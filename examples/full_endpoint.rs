@@ -2009,4 +2009,113 @@ mod qualification {
         let opened = cfg.open(&listener, link, vec![0; 17], &(key, bib), false);
         assert!(opened.unwrap().is_none());
     }
+
+    #[test]
+    fn gpu_configuration_boundaries() {
+        use std::process::Command;
+        const CASE: &str = "DTN_DEVICE_CASE";
+        if let Ok(case) = std::env::var(CASE) {
+            let on = case != "disabled";
+            assert_eq!(
+                transport_settings(false).is_ok(),
+                cfg!(feature = "gpu-gcm") && case != "bad-flag"
+            );
+            assert!(transport_settings(true).is_err());
+            assert_eq!(
+                device_settings(on).is_ok(),
+                matches!(case.as_str(), "enabled" | "bad-flag")
+            );
+            assert_eq!(record_sizes(false, on).is_ok(), on);
+            return;
+        }
+        for (case, flag, batch, streams) in [
+            ("enabled", "1", "1", "2"),
+            ("disabled", "1", "1", "2"),
+            ("bad-flag", "0", "1", "2"),
+            ("bad-batch", "1", "0", "2"),
+            ("bad-streams", "1", "1", "3"),
+            ("unbatched", "1", "", "2"),
+        ] {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "qualification::gpu_configuration_boundaries",
+                "--nocapture",
+            ])
+            .env(CASE, case);
+            for (k, _) in std::env::vars_os() {
+                if k.to_string_lossy().starts_with("BPNODE_") {
+                    cmd.env_remove(k);
+                }
+            }
+            if !batch.is_empty() {
+                cmd.env("BPNODE_GCM_BATCH", batch);
+            }
+            let output = cmd
+                .env("BPNODE_CUDA_GCM", flag)
+                .env("BPNODE_GCM_STREAMS", streams)
+                .env("BPNODE_GCM_BATCH_SIZE", "8")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+                "{case} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    #[test]
+    fn reset_probe_timeout_is_not_a_reset() {
+        if std::env::var_os("DTN_RESET_TIMEOUT_CHILD").is_some() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let err =
+                verify_reset(listener.accept().unwrap().0, Duration::from_millis(10)).unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ));
+            return;
+        }
+        let dir = directory("reset");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "qualification::reset_probe_timeout_is_not_a_reset",
+            ])
+            .env("DTN_RESET_TIMEOUT_CHILD", "1")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && dir.join("reset-ready").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn window_accept_error_propagates() {
+        // A shut-down Linux listener returns a hard error instead of an empty window.
+        use std::os::fd::AsRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // SAFETY: the live listener owns the descriptor through shutdown.
+        assert_eq!(
+            unsafe { ::libc::shutdown(listener.as_raw_fd(), ::libc::SHUT_RD) },
+            0
+        );
+        let (link, _peer) = pair();
+        let cfg = ReceiveConfig {
+            frame_limit: 4096,
+            timeout: Duration::from_secs(1),
+            batched: false,
+            batch_size: 16,
+            sec: Ipn(10, 0),
+        };
+        let (bib, key) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        assert_eq!(
+            cfg.open(&listener, link, vec![0; 17], &(key, bib), true)
+                .err()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
 }

@@ -15,7 +15,7 @@ flags=(--offline --locked --release --features epp,ltp,spp,pq,gpu-gcm --example 
     cargo build "${flags[@]}"
     cargo test "${flags[@]}" qualification::gpu_ -- --test-threads=1 >"$out/device-tests.log" 2>&1
 )
-grep -q '^test result: ok. 2 passed; 0 failed;' "$out/device-tests.log"
+grep -q '^test result: ok. 3 passed; 0 failed;' "$out/device-tests.log"
 {
     rustc -V
     "${CUDA_CLANG:-clang++}" --version | head -1

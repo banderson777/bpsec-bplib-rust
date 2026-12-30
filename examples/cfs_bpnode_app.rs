@@ -7802,4 +7802,285 @@ mod qualification {
             },
         );
     }
+
+    #[test]
+    fn transit_release_rollback_and_retry() {
+        cases(
+            "qualification::transit_release_rollback_and_retry",
+            &[("relay", "RELAY_NODE=50")],
+            |_| {
+                let path = Path::new(INBOX);
+                let store = Store::open(path).unwrap();
+                let frame = incoming_frame(&sample().encode_with_crc32c());
+                store.accept(&frame).unwrap();
+                let dbconn = rusqlite::Connection::open(path).unwrap();
+                dbconn.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON report_handoff BEGIN SELECT RAISE(ABORT,'test'); END").unwrap();
+                assert_eq!(deliver_one(&store, 20, publish), -1);
+                assert!(store.is_pending(&frame).unwrap());
+                drop(store);
+                dbconn.execute_batch("DROP TRIGGER refuse").unwrap();
+                let store = Store::open(path).unwrap();
+                let out = db();
+                assert_eq!(deliver_one(&store, 20, publish), 0);
+                assert!(!store.is_pending(&frame).unwrap());
+                assert!(store.try_flush_report_handoff(&out).unwrap());
+                assert!(!store.try_flush_report_handoff(&out).unwrap());
+                assert_eq!(out.oldest().unwrap().unwrap(), frame);
+            },
+        );
+    }
+    #[test]
+    fn zero_sequence_is_scoped_by_destination() {
+        let store = db();
+        let out = db();
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        let ct = CustodyTransfer {
+            sequence_id: 0,
+            ..transfer()
+        };
+        let mut b = sample();
+        for i in [1, 2] {
+            let pair = bpsec_bplib_rust::bpsec::LunarPair::new(i).unwrap();
+            (b.source, b.destination) = pair.endpoints();
+            let wire = bpsec_bplib_rust::bpsec::protect_for_pair(
+                &key,
+                &b.encode_with_custody_crc32c(ct),
+                pair,
+            )
+            .unwrap();
+            for _ in 0..2 {
+                let reply = stage_transit_custody(
+                    &store,
+                    &wire,
+                    Ipn(20, 0),
+                    ct.admin,
+                    b.creation_time_ms,
+                    true,
+                    None,
+                )
+                .unwrap();
+                assert!(reply.is_some());
+            }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        while store.try_flush_report_handoff(&out).unwrap() {
+            let frame = out.oldest().unwrap().unwrap();
+            ids.insert(frame[..16].to_vec());
+            out.release_local(&frame).unwrap();
+        }
+        assert_eq!(ids.len(), 2);
+    }
+    #[test]
+    fn transit_return_path_and_plain_forwarding() {
+        cases(
+            "qualification::transit_return_path_and_plain_forwarding",
+            &[
+                ("absent", "ACCEPT_TRANSIT_CUSTODY=1"),
+                ("available", "ACCEPT_TRANSIT_CUSTODY=1 ROUTING_TABLE=routes"),
+            ],
+            |case| {
+                let store = db();
+                let b = sample();
+                let mut reply = None;
+                let wire = b.encode_with_crc32c();
+                admit_transit(&store, &wire, 50, "ipn:20.0", "ipn:10.0", &mut reply).unwrap();
+                assert!(reply.is_none());
+                let frame = store.oldest().unwrap().unwrap();
+                let image = egress_image(&store, &frame, dtn_now_ms().unwrap(), Some(50)).unwrap();
+                assert!(image.apply_bcb && image.transit == Some(50));
+                let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                let secured = bpsec_bplib_rust::bpsec::protect(
+                    &key,
+                    &b.encode_with_custody_crc32c(transfer()),
+                )
+                .unwrap();
+                if case == "available" {
+                    fs::write("routes", "ipn:10.0 127.0.0.1:39010 send 10").unwrap();
+                    assert_eq!(RustBpNode_LoadRoutes(), 1);
+                }
+                let result =
+                    admit_transit(&store, &secured, 50, "ipn:20.0", "ipn:10.0", &mut reply);
+                assert_eq!(result.is_ok(), case == "available", "{result:?}");
+                assert!(reply.is_none());
+            },
+        );
+    }
+    #[test]
+    fn preflight_limits_and_closed_contact() {
+        cases(
+            "qualification::preflight_limits_and_closed_contact",
+            &[
+                ("session", "TCPCL_SESSION_BUNDLES=33"),
+                ("timeout", "TCPCL_TIMEOUT_MS=4294967296"),
+                ("closed", ""),
+            ],
+            |case| {
+                assert_eq!(ingress_settings_valid(), case == "closed");
+                if case != "closed" {
+                    return;
+                }
+                RustBpNode_SetContacts(0);
+                let store = db();
+                for expired in [true, false] {
+                    let mut b = sample();
+                    if expired {
+                        b.creation_time_ms -= 100000;
+                    }
+                    let frame = incoming_frame(&b.encode_with_crc32c());
+                    store.accept(&frame).unwrap();
+                    let result = forward_tcpcl_route(
+                        &store,
+                        Some(&frame),
+                        "127.0.0.1:0".parse().unwrap(),
+                        "ipn:10.0",
+                        "ipn:50.0",
+                        None,
+                        None,
+                        1,
+                        &mut ContactRedial::default(),
+                        1,
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                    assert!(!result);
+                    assert_eq!(store.is_pending(&frame).unwrap(), !expired);
+                }
+            },
+        );
+    }
+    #[test]
+    fn zero_length_write_preserves_contact_gate() {
+        use std::io::Write;
+        let mut stream = std::io::Cursor::new(Vec::new());
+        let mut writer = ContactWriter {
+            stream: &mut stream,
+            may_start: Some(&|| true),
+        };
+        assert_eq!(writer.write(&[]).unwrap(), 0);
+        assert!(writer.may_start.is_some());
+        writer.write_all(b"data").unwrap();
+        assert!(writer.may_start.is_none());
+    }
+    #[test]
+    fn clockless_ccs_requires_an_age() {
+        // The checked vector from custody::tests::reads_bundle_age_from_a_clockless_custody_signal.
+        // Removing the complete age block preserves both primary and payload CRCs.
+        let mut wire = vec![
+            159, 137, 7, 2, 1, 130, 2, 130, 24, 40, 0, 130, 2, 130, 24, 50, 0, 130, 2, 130, 0, 0,
+            130, 0, 3, 25, 234, 96, 66, 220, 103, 134, 7, 2, 0, 1, 66, 24, 25, 66, 197, 137, 134,
+            1, 1, 0, 1, 74, 130, 13, 161, 1, 129, 131, 7, 1, 129, 1, 66, 104, 137, 255,
+        ];
+        let check = |bytes: &[u8]| current_custody_signals(bytes, Ipn(50, 0), Ipn(40, 0), 100);
+        assert_eq!(check(&wire).unwrap().len(), 1);
+        wire.drain(31..42);
+        assert!(Bundle::decode_legacy_admin(&wire).is_ok());
+        assert!(check(&wire).is_err());
+    }
+    #[test]
+    fn graph_sizing_and_contact_recheck() {
+        cases(
+            "qualification::graph_sizing_and_contact_recheck",
+            &[("graph", "REPORT_ARCHIVE_NODE=40")],
+            |_| {
+                assert!(inbound_archive(false).is_err());
+                let _archive = inbound_archive(true);
+                let store = db();
+                let now = dtn_now_ms().unwrap();
+                let end = now + 120000;
+                let graph=native_routes::Routes::parse(&format!("cgr 40\nipn:70.0 127.0.0.1:4000 transit 50\nlink 70 50 {now} {end} 100000 1\nlink 40 70 {now} {end} 100000 1")).unwrap();
+                let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                let signed = bpsec_bplib_rust::bpsec::protect(
+                    &key,
+                    &sample().encode_with_custody_crc32c(transfer()),
+                )
+                .unwrap();
+                let frame = incoming_frame(&signed);
+                store.accept(&frame).unwrap();
+                RustBpNode_SetContacts(1);
+                assert_eq!(
+                    planned_contact(&graph, &store, &frame, now, Some(&key)),
+                    Some(0)
+                );
+                let (sender, rx) = mpsc::sync_channel(1);
+                let slots = [DispatchSlot {
+                    sender,
+                    ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                }];
+                RustBpNode_SetContacts(0);
+                assert_eq!(
+                    dispatch_graph(&store, &graph, now, Some(&key), &slots, 1).unwrap(),
+                    0
+                );
+                assert!(rx.try_recv().is_err());
+                RustBpNode_SetContacts(1);
+                assert_eq!(
+                    dispatch_graph(&store, &graph, now, Some(&key), &slots, 1).unwrap(),
+                    1
+                );
+                assert_eq!(rx.try_recv().unwrap().len(), 1);
+            },
+        );
+    }
+    #[test]
+    fn duplex_peer_reset_propagates() {
+        use std::os::fd::AsRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let peer = listener.accept().unwrap().0;
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: the socket remains open and the supplied length matches the live linger value.
+        assert_eq!(
+            unsafe {
+                libc::setsockopt(
+                    peer.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_LINGER,
+                    std::ptr::from_ref(&linger).cast(),
+                    std::mem::size_of_val(&linger) as _,
+                )
+            },
+            0
+        );
+        drop(peer);
+        assert_eq!(
+            wait_duplex(&client, Duration::from_secs(1))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::ConnectionReset
+        );
+    }
+    #[test]
+    fn local_delivery_requires_a_custodian_admin_endpoint() {
+        cases(
+            "qualification::local_delivery_requires_a_custodian_admin_endpoint",
+            &[("admin", "ACCEPT_LOCAL_CUSTODY=1 TRANSIT_DUPLEX_CCS=1")],
+            |_| {
+                let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                for admin in [Ipn(10, 1), Ipn(0, 0)] {
+                    let store = db();
+                    let wire = sample().encode_with_custody_crc32c(CustodyTransfer {
+                        admin,
+                        ..transfer()
+                    });
+                    let protected = bpsec_bplib_rust::bpsec::protect(&key, &wire).unwrap();
+                    let mut reply = None;
+                    assert!(admit_tcpcl_wire(
+                        &store,
+                        &protected,
+                        Some(&key),
+                        None,
+                        "ipn:50.0",
+                        "ipn:10.0",
+                        &mut reply
+                    )
+                    .is_err());
+                    assert!(reply.is_none() && store.oldest().unwrap().is_none());
+                }
+            },
+        );
+    }
 }

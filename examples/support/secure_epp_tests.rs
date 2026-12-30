@@ -1659,4 +1659,384 @@ mod qualification {
             },
         );
     }
+
+    #[test]
+    fn idle_response_worker_stops_with_queue_connected() {
+        let fields = fixture("destination") + " MEMORY_BYTES=8388608";
+        cases(
+            "secure_epp::tests::qualification::idle_response_worker_stops_with_queue_connected",
+            &[("idle", &fields)],
+            |_| {
+                let _peer = peer();
+                let p = Plan::read().unwrap();
+                for _ in 0..2 {
+                    let mut workers = Workers::default();
+                    let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+                    let (induct, reply) = data_induct(&p, &mut workers, mac).unwrap();
+                    let usage = || Budget::node().unwrap().usage().current;
+                    let baseline = usage();
+                    assert!(baseline > 0);
+                    // An invalid internal record releases its queue lease without submitting a session.
+                    // Wait for that release before stopping. Keep the sender alive across the join.
+                    reply.send(vec![0; 128]).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while usage() != baseline {
+                        assert!(Instant::now() < deadline);
+                        thread::yield_now();
+                    }
+                    let (stop, join) = workers.threads.pop().unwrap();
+                    stop.send(()).unwrap();
+                    while !join.is_finished() {
+                        assert!(Instant::now() < deadline);
+                        thread::yield_now();
+                    }
+                    join.join().unwrap();
+                    assert!(reply.send(vec![0; 128]).is_err());
+                    drop(induct);
+                    assert_eq!(usage(), 0);
+                }
+            },
+        );
+    }
+    #[test]
+    fn null_group_and_payload_leave_no_admission() {
+        let fields = fixture("source");
+        cases(
+            "secure_epp::tests::qualification::null_group_and_payload_leave_no_admission",
+            &[("null", &fields)],
+            |_| {
+                let data = [1u8];
+                let group = [
+                    SourceAdu {
+                        data: data.as_ptr(),
+                        len: 1,
+                    },
+                    SourceAdu {
+                        data: std::ptr::null(),
+                        len: 0,
+                    },
+                ];
+                // SAFETY: the explicit null guards reject absent inputs before any slice is made.
+                // The non-null descriptor and payload remain live for the entire call.
+                unsafe {
+                    assert!(!RustBpNode_AdmitGroup(std::ptr::null(), 0, 10, 50));
+                    assert!(!RustBpNode_AdmitGroup(group.as_ptr(), group.len(), 10, 50));
+                }
+                assert!(!Path::new("rust-bpnode.db").exists());
+            },
+        );
+    }
+    fn data_frame(p: &Plan, now: u64, number: u64, bytes: &[u8]) -> Vec<u8> {
+        let b = Bundle {
+            source: p.source,
+            destination: p.dest,
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: now,
+            lifetime_ms: 60000,
+            sequence: number,
+            payload: bytes,
+        };
+        incoming_frame(&b.encode_with_custody_crc32c(CustodyTransfer {
+            admin: p.local,
+            sequence_id: 1,
+            sequence_number: number,
+        }))
+    }
+    #[test]
+    fn burst_deadline_and_closed_contact_keep_custody() {
+        let fields = fixture("source");
+        cases(
+            "secure_epp::tests::qualification::burst_deadline_and_closed_contact_keep_custody",
+            &[("closed", &fields), ("due", &fields), ("large", &fields)],
+            |case| {
+                let p = Plan::read().unwrap();
+                let now = dtn_now_ms().unwrap();
+                let store = Store::open(Path::new(":memory:")).unwrap();
+                store.enable_ltp_staging().unwrap();
+                let payload = vec![
+                    1u8;
+                    if case == "large" {
+                        MAX_BUNDLE - 100
+                    } else {
+                        10
+                    }
+                ];
+                let a = data_frame(&p, now, 1, &payload);
+                let b = data_frame(&p, now, 2, &payload);
+                store.accept(&a).unwrap();
+                store.accept(&b).unwrap();
+                let dispatched = Dispatches::default();
+                let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+                let burst = SourceBurst {
+                    plan: &p,
+                    store: &store,
+                    dispatched: &dispatched,
+                    secret: &key,
+                    retry: if case == "due" { 50 } else { 1000 },
+                };
+                if case == "closed" {
+                    RustBpNode_SetContacts(0);
+                }
+                let count = burst
+                    .send(now, 2, None, |_, entry| {
+                        assert_eq!(case, "due");
+                        assert_eq!(entry.0, a[..16]);
+                        dispatched.0.lock().unwrap().push(entry);
+                        let start = Instant::now();
+                        while dtn_now_ms().unwrap() < entry.2 {
+                            assert!(start.elapsed() < Duration::from_secs(3));
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(None)
+                    })
+                    .unwrap();
+                assert!(count <= usize::from(case == "due"));
+                if case == "large" {
+                    assert!(offer(&store, |_| panic!(), &p, Some(&key), now, 1000, None).is_err());
+                }
+                assert!(store.is_pending(&a).unwrap() && store.is_pending(&b).unwrap());
+                assert!(dispatched.0.lock().unwrap().is_empty());
+            },
+        );
+    }
+    #[test]
+    fn signed_signal_never_uses_another_roles_slot() {
+        let fields = fixture("source");
+        cases(
+            "secure_epp::tests::qualification::signed_signal_never_uses_another_roles_slot",
+            &[("roles", &fields)],
+            |_| {
+                let mut p = Plan::read().unwrap();
+                let store = Store::open(Path::new(":memory:")).unwrap();
+                let now = dtn_now_ms().unwrap();
+                let frame = data_frame(&p, now, 1, b"flight");
+                store.accept(&frame).unwrap();
+                let peer = p.downstream.unwrap();
+                let mac = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().0;
+                let ack = custody_reply(
+                    peer,
+                    CustodyTransfer {
+                        admin: p.local,
+                        sequence_id: 1,
+                        sequence_number: 1,
+                    },
+                    p.dest,
+                    now,
+                    1,
+                    true,
+                )
+                .unwrap();
+                let signed =
+                    add_payload_bib_with_scope(&ack, &mac, peer, IntegrityScope::FULL).unwrap();
+                for role in [Role::Source, Role::Relay] {
+                    p.role = role;
+                    let mut w = Workers::default();
+                    if role == Role::Relay {
+                        w.dispatches = Some(Default::default());
+                    } else {
+                        w.relay_release = Some(Default::default());
+                    }
+                    *EGRESS.lock().unwrap() = Some(w);
+                    signal(&store, &p, &mac, &signed, now).unwrap();
+                    assert!(store.is_pending(&frame).unwrap());
+                    drop(EGRESS.lock().unwrap().take());
+                }
+            },
+        );
+    }
+    #[test]
+    fn managed_induct_contacts_and_restart() {
+        let sockets: Vec<_> = (0..4)
+            .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let addr: Vec<_> = sockets.iter().map(|s| s.local_addr().unwrap()).collect();
+        let base=format!("LISTEN={} PEER={} EPP_ROLE=relay EPP_RELAY_NODE=20 EPP_UPSTREAM_LISTEN={} EPP_UPSTREAM_PEER={} EPP_UPSTREAM_BIB_KEY_FILE=up EPP_DOWNSTREAM_BIB_KEY_FILE=down",addr[0],addr[1],addr[2],addr[3]);
+        drop(sockets);
+        let relay = format!("{base} SPP_CONTACTS=table");
+        let destination=format!("LISTEN={} PEER={} EPP_ROLE=destination EPP_UPSTREAM_BIB_KEY_FILE=up EPP_BCB_KEY_FILE=secret SPP_CONTACTS=table",addr[0],addr[1]);
+        let ltp=base.replace("EPP_","LTP_")+" LTP_ENGINE_ID=100 LTP_PEER_ID=101 LTP_UPSTREAM_PEER_ID=99 LTP_PEER_IP=127.0.0.1 LTP_HANDOFF_MS=0";
+        cases(
+            "secure_epp::tests::qualification::managed_induct_contacts_and_restart",
+            &[
+                ("missing", &base),
+                ("relay", &relay),
+                ("destination", &destination),
+                ("ltp", &ltp),
+            ],
+            |case| {
+                if case == "missing" {
+                    assert!(validate().is_err());
+                    return;
+                }
+                fs::write("up", [1; 64]).unwrap();
+                fs::write("down", [2; 64]).unwrap();
+                fs::write("secret", [3; 32]).unwrap();
+                let local = address("RUST_BPNODE_LISTEN").unwrap();
+                let peer = address("RUST_BPNODE_PEER").unwrap();
+                if case == "ltp" {
+                    let state = receiver(Duration::from_millis(1)).unwrap();
+                    assert_eq!(state._workers.threads.len(), 2);
+                    return;
+                }
+                let relay = case == "relay";
+                let table = if relay {
+                    format!(
+                        "0 {local} {peer} 100 0\n1 {} {} 101 0 ion",
+                        address("RUST_BPNODE_EPP_UPSTREAM_LISTEN").unwrap(),
+                        address("RUST_BPNODE_EPP_UPSTREAM_PEER").unwrap()
+                    )
+                } else {
+                    format!("0 {local} {peer} 100 0 ion")
+                };
+                fs::write("table", table).unwrap();
+                assert_eq!(RustBpNode_LoadRoutes(), if relay { 3 } else { 1 });
+                assert!(packet_mode().unwrap());
+                let p = Plan::read().unwrap();
+                let ct = CustodyTransfer {
+                    admin: p.upstream.unwrap(),
+                    sequence_id: 1,
+                    sequence_number: 3,
+                };
+                let ack =
+                    custody_reply(p.local, ct, p.dest, dtn_now_ms().unwrap(), 3, true).unwrap();
+                assert_eq!(
+                    Bundle::decode_legacy_admin(&ack).unwrap().destination,
+                    ct.admin
+                );
+                let link = bpsec_bplib_rust::epp::Channel::open_spp(
+                    peer,
+                    local,
+                    bpsec_bplib_rust::spp::Channel::new(100, 0).unwrap(),
+                )
+                .unwrap();
+                for mask in [0, 1, 3] {
+                    RustBpNode_SetContacts(mask);
+                    assert!(RustBpNode_StartIngress());
+                    link.send(b"bad").unwrap();
+                    if mask == 0 {
+                        thread::sleep(Duration::from_millis(40));
+                        assert_eq!(RustBpNode_TakeRejectedIngressTotals().count, 0);
+                        RustBpNode_SetContacts(3);
+                    }
+                    let end = Instant::now() + Duration::from_secs(3);
+                    while RustBpNode_TakeRejectedIngressTotals().count == 0 {
+                        assert!(Instant::now() < end);
+                        thread::yield_now();
+                    }
+                    RustBpNode_StopIngress();
+                    assert!(INGRESS.lock().unwrap().is_none());
+                }
+            },
+        );
+    }
+    #[test]
+    fn writer_queue_revalidates_before_arm() {
+        let fields = fixture("source");
+        cases(
+            "secure_epp::tests::qualification::writer_queue_revalidates_before_arm",
+            &[
+                ("closed", &fields),
+                ("retired", &fields),
+                ("staged", &fields),
+                ("staged-closed", &fields),
+            ],
+            |case| {
+                let path = Path::new("pending.db");
+                let store = Store::open(path).unwrap();
+                store.enable_ltp_staging().unwrap();
+                let reader = Store::open(path).unwrap();
+                reader.enable_ltp_staging().unwrap();
+                let plan = Plan::read().unwrap();
+                let now = dtn_now_ms().unwrap();
+                let a = data_frame(&plan, now, 1, b"first");
+                let b = data_frame(&plan, now, 2, b"second");
+                store.accept(&a).unwrap();
+                store.accept(&b).unwrap();
+                let turn = OUTBOX_WRITES.enter(Duration::from_secs(1)).unwrap();
+                thread::scope(|scope| {
+                    let handle = scope.spawn(move || {
+                        let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+                        if case.starts_with("staged") {
+                            let dispatch = Dispatches::default();
+                            let burst = SourceBurst {
+                                plan: &plan,
+                                store: &reader,
+                                dispatched: &dispatch,
+                                secret: &key,
+                                retry: 1000,
+                            };
+                            assert_eq!(burst.send(now, 2, None, |_, _| panic!()).unwrap(), 0);
+                        } else {
+                            assert!(!offer(
+                                &reader,
+                                |_| panic!(),
+                                &plan,
+                                Some(&key),
+                                now,
+                                1000,
+                                None
+                            )
+                            .unwrap());
+                        }
+                    });
+                    let end = Instant::now() + Duration::from_secs(2);
+                    while OUTBOX_WRITES.depth() != 2 {
+                        assert!(Instant::now() < end && !handle.is_finished());
+                        thread::yield_now();
+                    }
+                    if case.ends_with("closed") {
+                        RustBpNode_SetContacts(0);
+                    } else {
+                        store.release_local(&a).unwrap();
+                    }
+                    drop(turn);
+                    handle.join().unwrap();
+                });
+                assert_eq!(store.is_pending(&a).unwrap(), case.ends_with("closed"));
+                assert!(store.is_pending(&b).unwrap());
+                assert!(store.protected_retry(&b).unwrap().is_none());
+            },
+        );
+    }
+    #[test]
+    fn sender_shutdown_during_dispatch() {
+        let base = fixture("source") + " LTP_BCB_KEY_FILE=payload";
+        let serial = base.clone() + " CUSTODY_RETRY_MS=500";
+        let paced = base.clone() + " LTP_TX_WINDOW=2 LTP_TX_BPS=4000";
+        cases(
+            "secure_epp::tests::qualification::sender_shutdown_during_dispatch",
+            &[("serial", &serial), ("group", &base), ("paced", &paced)],
+            |case| {
+                let remote = peer();
+                fs::write("payload", [4u8; 32]).unwrap();
+                let p = Plan::read().unwrap();
+                let path = Path::new("offers.db");
+                let store = Store::open(path).unwrap();
+                let now = dtn_now_ms().unwrap();
+                let a = data_frame(&p, now, 1, b"first");
+                let b = data_frame(&p, now, 2, b"second");
+                store.accept(&a).unwrap();
+                if case != "serial" {
+                    store.accept(&b).unwrap();
+                }
+                let mut workers = Workers::default();
+                sender(&mut workers, store, Duration::ZERO).unwrap();
+                events::SEND.notify();
+                let mut data = [0; 2048];
+                let n = remote.recv(&mut data).unwrap();
+                assert!(n > 16);
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    drop(workers);
+                    tx.send(()).unwrap();
+                });
+                rx.recv_timeout(Duration::from_secs(4)).unwrap();
+                let store = Store::open(path).unwrap();
+                assert!(store.is_pending(&a).unwrap());
+                if case != "serial" {
+                    assert!(store.is_pending(&b).unwrap());
+                }
+            },
+        );
+    }
 }
