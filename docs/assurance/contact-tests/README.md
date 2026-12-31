@@ -42,6 +42,10 @@ The [previous 66-condition assessment](../primary-gaps/dispositions.csv) still a
 
 ### Evidence boundaries
 
+**Follow-up on b3497f6** — [Runtime output selection and a separate published snapshot](../probe-output/README.md)
+resolved the recorder issue described below. The 531 excluded records remain part
+of the historical evidence for `b512ee6`.
+
 [The serial collector](serial_results.py) handles split status lines from native subprocesses. It reconciles names, explicit success markers, ignored cases, completed child summaries and the final unfiltered total with both ordinary logs. A child start alone earns no extra execution. The [challenge driver](challenge.py) uses only ordinary executables. It requires the exact test name, a successful exit and one passing result per invocation.
 
 The primary probe passed on its first run. An initial diagnostic **after** primary collection reused instrumented executables. Their event destination is compiled into the binary with `env!`. Changing the environment at runtime did not redirect them. The diagnostic stopped when its separate event files were absent. It appended 531 records to the original 76,402. We preserved the combined file and recovered the first 674,694 bytes by matching the [pre-existing SHA-256](run/decision.sha256). Only those original bytes contribute to coverage. The [verifier](verify_contacts.py) also reconstructs and hashes the combined stream from [measured events](run/observations.gz) and [excluded diagnostics](excluded.gz). The completed 52-case challenge used ordinary binaries and preserved the original hash.

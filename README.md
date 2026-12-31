@@ -27,6 +27,12 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[AlmaLinux MC/DC log isolation on b3497f6](docs/assurance/probe-output/README.md)
+verified that reusing instrumented binaries leaves a completed coverage
+log unchanged. All 1,057 diagnostic observations went to separate files.
+The primary score stayed at **2,265 of 2,324 (97.46%)**. Set
+`DECISION_FILE` to a fresh absolute path before running a diagnostic.
+
 [AlmaLinux listener qualification on b512ee6](docs/assurance/contact-tests/README.md)
 covers TCPCL port ownership and single-threaded STCP and signed-bundle
 tests. Two default runs and one serial run each passed 655 executions.

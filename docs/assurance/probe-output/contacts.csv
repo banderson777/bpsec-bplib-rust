@@ -1,0 +1,21 @@
+test,site,file,line,paths
+T549,295,examples/cfs_stcp_peer.rs,20,0=0 1=1
+T549,296,examples/cfs_stcp_peer.rs,28,0=0 1=1
+T550,551,examples/support/bib_exchange.rs,79,00=0 01=1 1-=1
+T551,551,examples/support/bib_exchange.rs,79,00=0 01=1 1-=1
+T559,793,examples/support/relay.rs,67,0=0 1=1
+T559,794,examples/support/relay.rs,93,0=0 1=1
+T560,793,examples/support/relay.rs,67,0=0 1=1
+T560,794,examples/support/relay.rs,93,0=0 1=1
+T601,553,examples/support/bib_exchange.rs,133,10=0 11=1
+T602,553,examples/support/bib_exchange.rs,133,10=0 11=1
+T603,792,examples/support/relay.rs,48,10=0 11=1
+T604,792,examples/support/relay.rs,48,10=0 11=1
+T605,297,examples/cfs_stcp_peer.rs,51,10=0 11=1
+T610,553,examples/support/bib_exchange.rs,133,0-=0 11=1
+T611,553,examples/support/bib_exchange.rs,133,0-=0 11=1
+T612,792,examples/support/relay.rs,48,0-=0 11=1
+T613,792,examples/support/relay.rs,48,0-=0 11=1
+T614,297,examples/cfs_stcp_peer.rs,51,0-=0 11=1
+T653,791,examples/support/relay.rs,27,0=1 1=0
+T654,791,examples/support/relay.rs,27,0=1 1=0

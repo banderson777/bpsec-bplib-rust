@@ -11,6 +11,11 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[Probe output isolation and requalification](probe-output/README.md) covers the
+recorder change in `b3497f6`. The [snapshot comparison](probe-output/run/snapshot.csv)
+and [per-run hashes](probe-output/run/redirection.csv) distinguish primary evidence
+from later diagnostics. The [audit](probe-output/audit.csv) retains all prior effects.
+
 [Listener regression evidence on b512ee6](contact-tests/README.md) reconciles
 two default runs and one single-threaded run. See [per-test paths](contact-tests/contacts.csv)
 and the [decision audit](contact-tests/audit.csv). All previously paired operands were retained.
