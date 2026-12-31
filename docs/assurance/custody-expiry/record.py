@@ -20,8 +20,7 @@ def collect(out):
     """Bind each fresh store and clock scenario to its own complete event stream."""
     work = out / 'custody'
     work.mkdir()
-    # The probe uses env! at compile time. Build once with a dedicated sink
-    # so none of these events enter the pooled or per-procedure observations.
+    # Give every execution the dedicated event file, including filtered child environments.
     raw = work / 'events'
     raw.touch(exist_ok=False)
     build = subprocess.run(
@@ -47,6 +46,7 @@ def collect(out):
                 with tempfile.TemporaryDirectory(dir=work) as folder:
                     env = {k: v for k, v in os.environ.items()
                            if not k.startswith(('BPNODE_', 'RUST_BPNODE_', 'DTN_QUALIFY_'))}
+                    env['DECISION_FILE'] = str(raw)
                     if test == 'T647':
                         env['DTN_QUALIFY_SCENARIO'] = label
                         if label.startswith('direct'):

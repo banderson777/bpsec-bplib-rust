@@ -52,7 +52,7 @@ def run(src, out):
                 work.mkdir()
                 fields={'RUST_BPNODE_'+k:v for k,v in settings.items()}
                 test=subprocess.run([exe,'--exact','qualification_feature_boundary'],
-                                    cwd=work,env=dict(fields,DTN_BUILD_TEST=name),
+                                    cwd=work,env=dict(fields,DTN_BUILD_TEST=name,DECISION_FILE=str(raw)),
                                     capture_output=True,text=True,timeout=15)
                 (dest/(name+'.log')).write_text(test.stdout+test.stderr)
                 print(key,name,test.returncode,flush=True)

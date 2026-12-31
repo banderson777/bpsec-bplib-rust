@@ -43,27 +43,27 @@ for mode in stcp tcpcl; do
         cd "$work"
         # No inherited routing, contact or queue settings.
         if [[ $mode == stcp ]]; then
-            env -i "./$mode"
+            env -i DECISION_FILE="$DECISION_FILE" "./$mode"
             # Unsupported protected settings must fail before creating the queue.
-            if env -i RUST_BPNODE_PEER=127.0.0.1:1 RUST_BPNODE_LTP_ROLE=relay timeout 15 ./egress; then
+            if env -i DECISION_FILE="$DECISION_FILE" RUST_BPNODE_PEER=127.0.0.1:1 RUST_BPNODE_LTP_ROLE=relay timeout 15 ./egress; then
                 exit 1
             else
                 test "$?" = 1
             fi
             test ! -e rust-bpnode.db
-            env -i RUST_BPNODE_PEER=127.0.0.1:1 timeout 15 ./egress
+            env -i DECISION_FILE="$DECISION_FILE" RUST_BPNODE_PEER=127.0.0.1:1 timeout 15 ./egress
             test -s rust-bpnode.db
-            if env -i "$CARGO_TARGET_DIR/debug/custody_node" 2>usage.err; then exit 1; fi
+            if env -i DECISION_FILE="$DECISION_FILE" "$CARGO_TARGET_DIR/debug/custody_node" 2>usage.err; then exit 1; fi
             grep -q 'usage: custody_node' usage.err
             if grep -q PAUSE_CONFIG usage.err; then exit 1; fi
-            if env -i RUST_BPSEC_RELAY_STORE=unused "./$mode" 2>disabled.err; then exit 1; fi
+            if env -i DECISION_FILE="$DECISION_FILE" RUST_BPSEC_RELAY_STORE=unused "./$mode" 2>disabled.err; then exit 1; fi
             grep -Fq 'requested lab task requires the tcpcl feature' disabled.err
         else
             # Invalid count prevents opening a real contact on either path.
             params=(RUST_BPSEC_RELAY_STORE=unused RUST_BPSEC_PORT_BASE=32000 RUST_BPSEC_RELAY_COUNT=0)
-            if env -i "${params[@]}" "./$mode" 2>base.err; then exit 1; fi
+            if env -i DECISION_FILE="$DECISION_FILE" "${params[@]}" "./$mode" 2>base.err; then exit 1; fi
             grep -Fq 'invalid relay test configuration' base.err
-            if env -i "${params[@]}" RUST_BPSEC_RELAY_PAUSE_CONFIG=disabled "./$mode" 2>pause.err; then exit 1; fi
+            if env -i DECISION_FILE="$DECISION_FILE" "${params[@]}" RUST_BPSEC_RELAY_PAUSE_CONFIG=disabled "./$mode" 2>pause.err; then exit 1; fi
             grep -Fq 'RUST_BPSEC_RELAY_PAUSE_CONFIG requires' pause.err
         fi
         test ! -e unused

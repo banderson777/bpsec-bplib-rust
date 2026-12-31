@@ -1,16 +1,40 @@
 
 #[doc(hidden)]
 mod __decision_log {
-    // One append per distinct observation per thread. Never record operand values beyond Boolean truth.
+    use std::{
+        cell::RefCell,
+        collections::HashSet,
+        fs::OpenOptions,
+        io::Write,
+        path::{Path, PathBuf},
+        sync::OnceLock,
+    };
+
+    /// Select one destination per process at first use. Child working directories may differ.
+    fn destination() -> &'static Path {
+        static PATH: OnceLock<PathBuf> = OnceLock::new();
+        PATH.get_or_init(|| {
+            let path = std::env::var_os("DECISION_FILE")
+                .map(PathBuf::from)
+                .expect("instrumented process requires DECISION_FILE at runtime");
+            assert!(path.is_absolute(), "DECISION_FILE must be an absolute path");
+            path
+        })
+    }
+
+    /// Append each distinct Boolean observation once per thread, never operand data.
     pub fn save(id: usize, bits: u64, result: bool) {
-        use std::{cell::RefCell,collections::HashSet,fs::OpenOptions,io::Write};
-        thread_local!{
-            static SEEN:RefCell<HashSet<(usize,u64,bool)>>=RefCell::new(HashSet::new());
+        thread_local! {
+            static SEEN: RefCell<HashSet<(usize, u64, bool)>> = RefCell::new(HashSet::new());
         }
-        if SEEN.with(|s|s.borrow_mut().insert((id,bits,result))) {
-            let mut file=OpenOptions::new().create(true).append(true)
-                .open(env!("DECISION_FILE")).unwrap();
-            file.write_all(format!("{id},{bits},{}\n",result as u8).as_bytes()).unwrap();
+        if SEEN.with(|s| s.borrow_mut().insert((id, bits, result))) {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(destination())
+                .expect("cannot open DECISION_FILE");
+            file.write_all(format!("{id},{bits},{}\n", result as u8).as_bytes())
+                .expect("cannot append to DECISION_FILE");
         }
     }
 }

@@ -26,15 +26,15 @@ for mode in stcp tcpcl; do
         cd "$work"
         # No inherited routing, contact or queue settings.
         if [[ $mode == stcp ]]; then
-            env -i "./$mode"
-            if env -i RUST_BPSEC_RELAY_STORE=unused "./$mode" 2>disabled.err; then exit 1; fi
+            env -i DECISION_FILE="$DECISION_FILE" "./$mode"
+            if env -i DECISION_FILE="$DECISION_FILE" RUST_BPSEC_RELAY_STORE=unused "./$mode" 2>disabled.err; then exit 1; fi
             grep -Fq 'requested lab task requires the tcpcl feature' disabled.err
         else
             # Invalid count prevents opening a real contact on either path.
             params=(RUST_BPSEC_RELAY_STORE=unused RUST_BPSEC_PORT_BASE=32000 RUST_BPSEC_RELAY_COUNT=0)
-            if env -i "${params[@]}" "./$mode" 2>base.err; then exit 1; fi
+            if env -i DECISION_FILE="$DECISION_FILE" "${params[@]}" "./$mode" 2>base.err; then exit 1; fi
             grep -Fq 'invalid relay test configuration' base.err
-            if env -i "${params[@]}" RUST_BPSEC_RELAY_PAUSE_CONFIG=disabled "./$mode" 2>pause.err; then exit 1; fi
+            if env -i DECISION_FILE="$DECISION_FILE" "${params[@]}" RUST_BPSEC_RELAY_PAUSE_CONFIG=disabled "./$mode" 2>pause.err; then exit 1; fi
             grep -Fq 'RUST_BPSEC_RELAY_PAUSE_CONFIG requires' pause.err
         fi
         test ! -e unused

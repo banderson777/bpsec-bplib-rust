@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def controls(out):
-    """Append only fresh test runs to the dedicated binary's compile-time event file."""
+    """Append only fresh test runs to the dedicated custody event file."""
     work = out / 'custody'
     with (work / 'trials.csv').open() as stream:
         trials = list(csv.DictReader(stream))
@@ -25,6 +25,7 @@ def controls(out):
         names = {r['id']: r['name'] for r in csv.DictReader(stream)}
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(('BPNODE_', 'RUST_BPNODE_', 'DTN_QUALIFY_'))}
+    env['DECISION_FILE'] = str(work / 'events')
     data = io.StringIO()
     writer = csv.writer(data, lineterminator='\n')
     with (work / 'events').open() as stream:

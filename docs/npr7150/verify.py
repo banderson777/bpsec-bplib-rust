@@ -141,6 +141,11 @@ def check_contact_replays(replays):
 
 def verify(args):
     bundle = {name: (ROOT/name).read_bytes() for name in FILES}
+    # A historical evidence export must package the exact tools that measured it.
+    # A standalone export already has those bytes under their original names.
+    if (ROOT/'historical').is_dir():
+        for name in ('probe.sh', 'complexity/src/runtime.in'):
+            bundle[name] = (ROOT/'historical'/(name+'.txt')).read_bytes()
     base = json.loads(bundle['baseline.json'])
     tar = ROOT / 'source.tar'
     if tar.is_file():

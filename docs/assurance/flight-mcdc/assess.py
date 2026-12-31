@@ -35,7 +35,11 @@ def inputs():
                       m.name in ['Cargo.toml','Cargo.lock','examples/Makefile.cfs'])}
     for path in ('complexity/src/main.rs','complexity/src/decisions.rs','complexity/src/runtime.in',
                  'complexity/Cargo.lock','decisions.py','probe.sh','mcdc.py'):
-        require((BASE.parent/'npr7150'/path).read_bytes()==sources['docs/npr7150/'+path],path)
+        # Compare the two superseded tools against their exact frozen versions.
+        location = BASE.parent/'npr7150'
+        frozen = path in ('probe.sh', 'complexity/src/runtime.in')
+        tool = location/'historical'/(path+'.txt') if frozen else location/path
+        require(tool.read_bytes()==sources['docs/npr7150/'+path],path)
     return raw,sources
 
 

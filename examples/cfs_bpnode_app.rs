@@ -7055,6 +7055,8 @@ fn missing_cla_rejects_both_workers() {
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.current_dir(&dir)
         .env_clear()
+        // Keep the test probe's destination without inheriting contact settings.
+        .envs(std::env::var_os("DECISION_FILE").map(|path| ("DECISION_FILE", path)))
         .args(["--exact", "missing_cla_rejects_both_workers"])
         .env("BPNODE_MISSING_CLA_CHILD", "1")
         .env("RUST_BPNODE_LISTEN", "127.0.0.1:0")
