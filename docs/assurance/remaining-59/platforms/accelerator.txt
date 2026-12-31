@@ -1,0 +1,15 @@
+test bundle::batch::tests::batch_wire_matches_scalar_in_input_order ... ok
+test bundle::batch::tests::device_failure_keeps_crc_validation ... ok
+test bundle::batch::tests::receive_fallback_preserves_cpu_checks_and_resets_backend_flag ... ok
+test bundle::batch::tests::receive_rejects_corruption_before_returning_any_bundle ... ok
+test bundle::batch::tests::receive_single_and_group_match_scalar_across_every_tile_tail ... ok
+test bundle::batch::tests::singleton_encode_skips_gather_after_batch_and_matches_scalar ... ok
+test bundle::batch::tests::tile_remainders_match_serial_for_every_tail ... ok
+test accelerator_batch_limits_preserve_scalar_results ... ok
+test combined_c_and_python_fixtures_and_cpu_roundtrip ... ok
+test grouped_combined_preserves_order_and_rejects_tampering ... ok
+test experimental_combined::device_contract::incomplete_device_group_is_rejected ... ok
+oversize encoded frame rejected before storage
+stored 2 bundles using CUDA CRC-16
+bebb7ee50e27db5f6bb8bac1ecac5d8fc07bc77dff2198694465aa78a79aada2  sites.csv
+a374b6f5338659bd82aae0dc5a5f4dc649ffa980bdf3aa1787a4c7017092d119  accelerator.log

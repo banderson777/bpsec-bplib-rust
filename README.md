@@ -27,6 +27,15 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[Review of the 59 primary MC/DC gaps](docs/assurance/remaining-59/README.md)
+on `075aa05` shows **2,267 of 2,324 conditions (97.55%)**. Two cFS BPNode
+startup checks now have direct primary evidence. The other 57 are
+infeasible in this CPU configuration. See the [condition register](docs/assurance/remaining-59/dispositions.csv)
+and [target review actions](docs/assurance/remaining-59/flight.csv).
+The full AlmaLinux qualification and all five external cases passed.
+
+#### Earlier qualification runs
+
 [AlmaLinux MC/DC log isolation on b3497f6](docs/assurance/probe-output/README.md)
 verified that reusing instrumented binaries leaves a completed coverage
 log unchanged. All 1,057 diagnostic observations went to separate files.

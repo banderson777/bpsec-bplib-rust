@@ -11,6 +11,13 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[Current CPU review on 075aa05](remaining-59/README.md) demonstrates two
+additional shared-limit effects in cFS BPNode. The primary result is
+**2,267 of 2,324 (97.55%)**. For the 59 conditions reviewed, use the
+[updated dispositions](remaining-59/dispositions.csv), [per-selection summary](remaining-59/by-build.csv)
+and [target actions](remaining-59/flight.csv). The remaining 57 are
+configuration-specific. Independent acceptance is pending.
+
 [Probe output isolation and requalification](probe-output/README.md) covers the
 recorder change in `b3497f6`. The [snapshot comparison](probe-output/run/snapshot.csv)
 and [per-run hashes](probe-output/run/redirection.csv) distinguish primary evidence

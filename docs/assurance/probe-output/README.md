@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # MC/DC log isolation and AlmaLinux requalification
 
+**Follow-up** — The [59-condition review on 075aa05](../remaining-59/README.md)
+adds two primary effects and repeats the isolation checks. This page records the earlier run.
+
 31 December 2026 · [Measured revision b3497f6](https://github.com/banderson777/bpsec-bplib-rust/tree/b3497f6198cf26a76f9a7f98e0aab861314212be) · [Recorder and launcher changes](https://github.com/banderson777/bpsec-bplib-rust/compare/5d08dd0...b3497f6) · [Qualification matrix](traces.csv)
 
 **Zero diagnostic records entered the primary coverage log.** We reused the actual instrumented executables for two concurrent sets of the seven tests involved in the [previous incident](../contact-tests/README.md#evidence-boundaries). All 14 processes wrote their own files. The [1,057 diagnostic events](run/redirection.csv) are available for replay separately from the [76,685 scored events](run/observations.gz).
