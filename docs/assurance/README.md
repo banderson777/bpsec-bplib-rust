@@ -11,12 +11,19 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[TCPCL admission on f573d0a](tcpcl-admission/README.md) covers the
+[matched storage challenge](tcpcl-admission/deadline.csv), same-session
+retry and [996 native starts](tcpcl-admission/boots.csv). The first
+[MC/DC acquisition](tcpcl-admission/audit.csv) demonstrated 2,266 of
+2,324 candidate conditions. The repeat demonstrated 2,267. The observed
+difference was egress handoff pacing, decision 602.1.
+
 [AlmaLinux requalification on e9a0a4e](startup-recovery/README.md) covers
 the WAL startup race, direct EPP writer coordination and custody expiry
 tests. All [996 native startup cases](startup-recovery/boots.csv) matched
 expectations. Both [independent MC/DC acquisitions](startup-recovery/audit.csv)
 demonstrated 2,267 of 2,324 conditions. The [TCPCL early close](startup-recovery/README.md#tcpcl-timing)
-remains open. Engineering evidence does not confer Class A/B approval.
+was reproduced and corrected in the subsequent campaign. Engineering evidence does not confer Class A/B approval.
 
 [Native module assessment on c0ff28a](flight-57/README.md) checks the 57
 remaining conditions across [186 switch selections](flight-57/register.csv)

@@ -54,6 +54,16 @@ The table omits the common `RUST_BPNODE_` prefix. All addresses below are loopba
 
 Use paths to owner-only binary key files. Install a 32-byte AES key only at the endpoints and a distinct 64-byte integrity key at each hop for custody responses. No secret is learned from the wire. A keyless relay checks addressing and framing and preserves ciphertext. It relies on trusted upstream admission. It cannot prove payload authenticity. For additional LTP relays, configure immediate neighbors with `LTP_UPSTREAM_NODE` and `LTP_DOWNSTREAM_NODE`, with matching peer IDs and links. See the [role validator](../examples/support/secure_epp.rs).
 
+### TCPCL custody signals during storage contention
+
+There is no extra switch to enable. A receiver that cannot release a recorded
+offer because another SQLite writer is active returns a TCPCL resource refusal
+(`XFER_REFUSE`, reason `0x02`). It retains the pending record. A peer can retry
+with a new transfer ID while the contact is usable. Never treat refusal as
+proof of delivery. Frequent refusals warrant checking queue size, concurrent
+writers and storage sync latency. See the [measured behavior and test
+procedure](assurance/tcpcl-admission/README.md).
+
 ## Select a deployment
 
 | Role | Configuration decisions |

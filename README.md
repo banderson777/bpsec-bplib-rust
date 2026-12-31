@@ -27,12 +27,14 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
-[AlmaLinux startup and custody results](docs/assurance/startup-recovery/README.md)
-on `e9a0a4e` cover all 996 cFE starts, 100 additional LTP boots, protected
-EPP and bounded custody writes. Both workspace acquisitions demonstrated
-2,267 of 2,324 conditions. Review the [TCPCL timing finding](docs/assurance/startup-recovery/README.md#tcpcl-timing)
-and [native build dispositions](docs/assurance/flight-57/README.md) before
-considering Class A or B acceptance.
+[TCPCL storage contention and AlmaLinux qualification](docs/assurance/tcpcl-admission/README.md)
+on `f573d0a` resolves the [earlier TCPCL timing finding](docs/assurance/startup-recovery/README.md#tcpcl-timing).
+A busy custody release preserves the offer and refuses the transfer without
+renewing the exchange timer. All 996 native startup checks matched their
+expected outcomes. The two [MC/DC runs](docs/assurance/tcpcl-admission/audit.csv)
+demonstrated 2,266 and 2,267 of 2,324 conditions. See the [native build
+dispositions](docs/assurance/flight-57/README.md) before considering
+Class A or B acceptance.
 
 [Review of the 59 primary MC/DC gaps](docs/assurance/remaining-59/README.md)
 on `075aa05` shows **2,267 of 2,324 conditions (97.55%)**. Two cFS BPNode

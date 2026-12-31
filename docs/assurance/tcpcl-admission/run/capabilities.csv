@@ -1,0 +1,13 @@
+build,pause_help,role,override,created,reopened,integrity
+reduced,0,,,4096,4096,ok
+reduced,0,relay,,4096,4096,ok
+reduced,0,source,,4096,4096,ok
+reduced,0,destination,,4096,4096,ok
+reduced,0,unknown,,4096,4096,ok
+reduced,0,relay,2048,2048,2048,ok
+primary,1,,,4096,4096,ok
+primary,1,relay,,1024,1024,ok
+primary,1,source,,1024,1024,ok
+primary,1,destination,,1024,1024,ok
+primary,1,unknown,,4096,4096,ok
+primary,1,relay,2048,2048,2048,ok
