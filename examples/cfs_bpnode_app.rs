@@ -1218,10 +1218,16 @@ fn admit_reverse_transfer(
     )
 }
 
+// Startup checks passive overrides against the same legal defaults used when
+// active settings are absent. Actual contacts inherit the configured values.
+const DEFAULT_SESSION_BUNDLES: usize = 1;
+const DEFAULT_TCPCL_TIMEOUT_MS: u32 = 1000;
+
 /// Set the total TCPCL contact budget independently of bundle lifetime. Slow
 /// links carrying full-size CCSDS bundles can use a longer mission-specific budget.
 fn tcpcl_timeout() -> std::io::Result<Duration> {
-    let delay = configured_node("RUST_BPNODE_TCPCL_TIMEOUT_MS")?.unwrap_or(1000);
+    let delay =
+        configured_node("RUST_BPNODE_TCPCL_TIMEOUT_MS")?.unwrap_or(DEFAULT_TCPCL_TIMEOUT_MS.into());
     let ms = u32::try_from(delay).map_err(std::io::Error::other)?;
     Ok(Duration::from_millis(ms.into()))
 }
@@ -1310,7 +1316,7 @@ fn custody_retry_ms() -> std::io::Result<u64> {
 /// historical exchange with peers that close after every transfer.
 fn tcpcl_session_bundles() -> std::io::Result<usize> {
     match configured_node("RUST_BPNODE_TCPCL_SESSION_BUNDLES")? {
-        None => Ok(1),
+        None => Ok(DEFAULT_SESSION_BUNDLES),
         Some(n @ 1..=32) => Ok(n as usize),
         _ => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1388,9 +1394,18 @@ struct PassiveContact<'a> {
 /// Preserve the historical shared limits unless the operator explicitly opts in.
 #[cfg(feature = "tcpcl")]
 fn ingress_limits() -> std::io::Result<PassiveContact<'static>> {
+    configured_passive_limits(tcpcl_session_bundles()?, tcpcl_timeout()?)
+}
+
+/// Resolve any explicit passive limits, retaining the caller's exchange deadline.
+#[cfg(feature = "tcpcl")]
+fn configured_passive_limits(
+    count: usize,
+    timeout: Duration,
+) -> std::io::Result<PassiveContact<'static>> {
     passive_limits(
-        tcpcl_session_bundles()?,
-        tcpcl_timeout()?,
+        count,
+        timeout,
         configured_node("RUST_BPNODE_TCPCL_INGRESS_BUNDLES")?,
         configured_node("RUST_BPNODE_TCPCL_INGRESS_TIMEOUT_MS")?,
     )
@@ -3067,8 +3082,18 @@ fn ingress_settings_valid() -> bool {
     {
         return false;
     }
+    // Validate only passive overrides here. Shared bounds are checked once below
+    // on every build, even when both overrides would hide an invalid shared value.
+    // Never publish this preflight result as the actual contact configuration.
     #[cfg(feature = "tcpcl")]
-    if tcpcl_tls_context().is_err() || ingress_limits().is_err() || fair_tcpcl_inbox().is_err() {
+    if tcpcl_tls_context().is_err()
+        || configured_passive_limits(
+            DEFAULT_SESSION_BUNDLES,
+            Duration::from_millis(DEFAULT_TCPCL_TIMEOUT_MS.into()),
+        )
+        .is_err()
+        || fair_tcpcl_inbox().is_err()
+    {
         return false;
     }
     if tcpcl_session_bundles().is_err()
@@ -8457,6 +8482,83 @@ mod qualification {
                 assert!(rx.try_recv().is_err());
                 scan();
                 assert_eq!(rx.try_recv().unwrap().len(), 1);
+            },
+        );
+    }
+
+    /// [T655] Vary exactly one shared setting per clean process, with both passive
+    /// limits pinned. Invalid shared settings must still stop the public entry point.
+    #[test]
+    fn reject_each_shared_ingress_error() {
+        cases(
+            "qualification::reject_each_shared_ingress_error",
+            &[
+                ("valid", "TCPCL_INGRESS_BUNDLES=16 TCPCL_INGRESS_TIMEOUT_MS=2000"),
+                ("count", "TCPCL_INGRESS_BUNDLES=16 TCPCL_INGRESS_TIMEOUT_MS=2000 TCPCL_SESSION_BUNDLES=33"),
+                ("ccs", "TCPCL_INGRESS_BUNDLES=16 TCPCL_INGRESS_TIMEOUT_MS=2000 CCS_FORMAT=invalid"),
+                ("timeout", "TCPCL_INGRESS_BUNDLES=16 TCPCL_INGRESS_TIMEOUT_MS=2000 TCPCL_TIMEOUT_MS=4294967296"),
+                ("endpoint", "TCPCL_INGRESS_BUNDLES=16 TCPCL_INGRESS_TIMEOUT_MS=2000 SOURCE_NODE=1"),
+            ],
+            |case| {
+                let errors = [
+                    tcpcl_session_bundles().is_err(), legacy_ccs().is_err(),
+                    tcpcl_timeout().is_err(), endpoint_pair().is_err(),
+                ];
+                assert_eq!(errors, ["count", "ccs", "timeout", "endpoint"].map(|name| name == case));
+                assert_eq!(RustBpNode_StartIngress(), case == "valid");
+                assert!(INGRESS.lock().unwrap().is_none());
+            },
+        );
+    }
+
+    /// [T656] Check actual inheritance and the independent active and passive bounds.
+    #[test]
+    fn validate_passive_overrides_and_inheritance() {
+        cases(
+            "qualification::validate_passive_overrides_and_inheritance",
+            &[
+                ("defaults", ""),
+                ("inherited", "TCPCL_SESSION_BUNDLES=7 TCPCL_TIMEOUT_MS=321"),
+                ("override", "TCPCL_SESSION_BUNDLES=7 TCPCL_TIMEOUT_MS=321 TCPCL_INGRESS_BUNDLES=4096 TCPCL_INGRESS_TIMEOUT_MS=4294967295"),
+                ("count", "TCPCL_INGRESS_BUNDLES=4097"),
+                ("time", "TCPCL_INGRESS_TIMEOUT_MS=4294967296"),
+                ("zero", "TCPCL_INGRESS_BUNDLES=0"),
+                ("bad", "TCPCL_INGRESS_TIMEOUT_MS=invalid"),
+                ("active-zero", "TCPCL_SESSION_BUNDLES=0"),
+                ("active-bad", "TCPCL_TIMEOUT_MS=invalid"),
+            ],
+            |case| {
+                let expected = match case {
+                    "defaults" => Some((1, 1000, 1000)),
+                    "inherited" => Some((7, 321, 321)),
+                    "override" => Some((4096, 321, u128::from(u32::MAX))),
+                    _ => None,
+                };
+                assert_eq!(RustBpNode_StartIngress(), expected.is_some());
+                assert_eq!(ingress_limits().ok().map(|p| (p.count, p.exchange.as_millis(), p.lifetime.as_millis())), expected);
+                assert!(INGRESS.lock().unwrap().is_none());
+            },
+        );
+    }
+
+    /// [T657] Drive both stream choices in the dual-transport binary. A partial
+    /// identity must fail before transport selection, never fall back to STCP.
+    #[test]
+    fn check_dual_transport_selection() {
+        cases(
+            "qualification::check_dual_transport_selection",
+            &[
+                ("stcp", ""),
+                ("tcpcl", "TCPCL_LOCAL_EID=ipn:20.0 TCPCL_PEER_EID=ipn:10.0"),
+                ("partial", "TCPCL_LOCAL_EID=ipn:20.0"),
+            ],
+            |case| {
+                let plan = ingress_plan(false, None, Duration::ZERO);
+                if case == "partial" {
+                    assert!(plan.is_none());
+                } else {
+                    assert_eq!(plan.unwrap().tcpcl.is_some(), case == "tcpcl");
+                }
             },
         );
     }

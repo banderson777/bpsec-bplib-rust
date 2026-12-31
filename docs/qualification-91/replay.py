@@ -40,6 +40,8 @@ def cases(traces):
             procedures.extend(['T649', 'T650', 'T651', 'T652'])
         if 'T654' in items:
             procedures.extend(['T653', 'T654'])
+        if 'T657' in items:
+            procedures.extend(['T655', 'T656', 'T657'])
         for key in procedures:
             item = items[key]
             prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
@@ -85,6 +87,8 @@ def summarize(sites, traces, events):
             reply_line = '1668'
         if any(r['id']=='T652' for r in traces):
             stop_line = '3233'
+        if any(r['id']=='T657' for r in traces):
+            stop_line = '3258'
         lunar, admission, group = 1196, 1525, 1535
     else:
         stop_line, response, reply_line, window, window_line = '3182', 935, '1620', 352, '725'
