@@ -2084,6 +2084,146 @@ mod qualification {
             },
         );
     }
+    /// Install a protected clockless relay frame with a deterministic receipt time.
+    fn insert_receipt(path: &str, frame: &[u8], at: u64) -> Store {
+        let store = Store::open(Path::new(path)).unwrap();
+        store.accept(frame).unwrap();
+        let sql = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(
+            sql.execute("UPDATE receipt_times SET dtn_ms=?", [at])
+                .unwrap(),
+            1
+        );
+        assert_eq!(store.receipt_time_ms(frame).unwrap(), Some(at));
+        store
+    }
+
+    /// Create an authenticated payload with a hop-mutable Bundle Age of 13 ms.
+    fn clockless_frame(plan: &Plan) -> Vec<u8> {
+        let bundle = Bundle {
+            source: plan.source,
+            destination: plan.dest,
+            report_to: Some(Ipn(0, 0)),
+            creation_time_ms: 0,
+            sequence: 2,
+            lifetime_ms: 1000,
+            payload: b"clockless",
+        };
+        let mut wire = bundle.encode_with_custody_crc32c(CustodyTransfer {
+            admin: plan.local,
+            sequence_id: 1,
+            sequence_number: 1,
+        });
+        let pos = wire.windows(3).position(|w| w == [0x86, 13, 2]).unwrap();
+        wire.splice(pos..pos, [0x85, 7, 3, 0, 0, 0x41, 13]);
+        let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+        incoming_frame(&bpsec::protect(&key, &wire).unwrap())
+    }
+
+    /// [T647] Queue the offer behind a handoff. No sleeps or wall-clock rounding
+    /// decide whether an earlier durable baseline makes the frame expire.
+    #[test]
+    fn recheck_age_at_writer_turn() {
+        let relay = "LTP_ROLE=relay LTP_RELAY_NODE=20";
+        let direct = "EPP_ROLE=relay EPP_RELAY_NODE=20 EPP=1";
+        cases(
+            "secure_epp::tests::qualification::recheck_age_at_writer_turn",
+            &[
+                ("same", relay),
+                ("later", relay),
+                ("stable", relay),
+                ("limit", relay),
+                ("over", relay),
+                ("younger", relay),
+                ("no-clock", relay),
+                ("direct", direct),
+                ("direct-limit", direct),
+            ],
+            |case| {
+                let plan = Plan::read().unwrap();
+                let frame = clockless_frame(&plan);
+                let out = insert_receipt("out.db", &frame, 70000);
+                let baseline = match case {
+                    "stable" | "no-clock" => 70000,
+                    "limit" | "direct-limit" => 69013,
+                    "over" => 69012,
+                    "younger" => 69500,
+                    _ => 68000,
+                };
+                let at = if case == "later" { 70001 } else { 70000 };
+                let inbox = insert_receipt("in.db", &frame, baseline);
+                inbox.stage_transit_handoff(&frame).unwrap();
+                let reader = Store::open(Path::new("out.db")).unwrap();
+                let turn = OUTBOX_WRITES.enter(Duration::from_secs(1)).unwrap();
+                let (result, images) = thread::scope(|scope| {
+                    let task = scope.spawn(move || {
+                        let mut images = Vec::new();
+                        let result = offer_with_clock(
+                            &reader,
+                            |wire| {
+                                assert_eq!(OUTBOX_WRITES.depth(), 0);
+                                images.push(wire.to_vec());
+                                Ok(())
+                            },
+                            &plan,
+                            None,
+                            (70000, 1000),
+                            None,
+                            || (case != "no-clock").then_some(at),
+                        );
+                        (result, images)
+                    });
+                    let limit = Instant::now() + Duration::from_secs(2);
+                    while OUTBOX_WRITES.depth() != 2 {
+                        assert!(!task.is_finished() && Instant::now() < limit);
+                        thread::yield_now();
+                    }
+                    // We already own the outbox turn, just as relay_handoff does.
+                    assert!(inbox.try_flush_report_handoff(&out).unwrap());
+                    drop(turn);
+                    task.join().unwrap()
+                });
+                assert_eq!(out.receipt_time_ms(&frame).unwrap(), Some(baseline));
+                let age = 13 + at - baseline;
+                let expected = matches!(case, "stable" | "limit" | "direct-limit" | "younger");
+                if case == "no-clock" {
+                    assert!(result.is_err());
+                } else {
+                    assert_eq!(result.unwrap(), expected);
+                }
+                assert_eq!(images.len(), usize::from(expected));
+                if let Some(image) = images.first() {
+                    assert_eq!(bpsec::bundle_age_ms(image).unwrap(), Some(age));
+                    let key = bpsec_crypto::SoftwareCryptoProvider::relay_vectors().1;
+                    let opened = bpsec::unprotect(&key, image).unwrap();
+                    assert_eq!(
+                        Bundle::decode_legacy_lab(&opened).unwrap().payload,
+                        b"clockless"
+                    );
+                }
+                drop(out);
+                let reopened = Store::open(Path::new("out.db")).unwrap();
+                assert_eq!(
+                    reopened.is_pending(&frame).unwrap(),
+                    expected || case == "no-clock"
+                );
+                let sql = rusqlite::Connection::open("out.db").unwrap();
+                for table in ["custody_retry", "custody_offer_peers"] {
+                    let count = sql
+                        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                            r.get::<_, usize>(0)
+                        })
+                        .unwrap();
+                    assert_eq!(count, usize::from(expected));
+                }
+                if expected {
+                    assert!(reopened.first_eligible(at + 999).unwrap().is_none());
+                    assert!(reopened.first_eligible(at + 1000).unwrap().is_some());
+                }
+            },
+        );
+    }
+
     // [T456] Stop serial and grouped and paced source workers after data dispatch without losing custody.
     #[test]
     fn sender_shutdown_during_dispatch() {

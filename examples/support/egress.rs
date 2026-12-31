@@ -363,28 +363,45 @@ fn static_delay(
     })
 }
 
-/// Only a compiled LTP transport with the relay role uses automatic handoff.
-fn ltp_relay_enabled(compiled: bool, role: Option<&str>) -> bool {
+/// Require a compiled packet transport and the explicit relay role.
+fn packet_relay_enabled(compiled: bool, role: Option<&str>) -> bool {
     compiled && role == Some("relay")
 }
 
 /// [T638] A stale relay setting cannot activate LTP on an STCP-only node.
 #[test]
 fn relay_handoff_requires_transport_and_role() {
-    assert!(ltp_relay_enabled(true, Some("relay")));
-    assert!(!ltp_relay_enabled(false, Some("relay")));
+    assert!(packet_relay_enabled(true, Some("relay")));
+    assert!(!packet_relay_enabled(false, Some("relay")));
     for role in [None, Some("source"), Some("destination"), Some("Relay")] {
-        assert!(!ltp_relay_enabled(true, role));
+        assert!(!packet_relay_enabled(true, role));
     }
+}
+
+/// Serialize protected relay handoffs with the outduct that consumes them.
+/// The profile validator rejects simultaneous direct EPP and LTP roles.
+#[cfg(any(feature = "ltp", feature = "epp"))]
+fn coordinate_packet_handoff(ltp: bool, direct: bool) -> bool {
+    ltp || direct
 }
 
 // Start a single inbox-to-outbox owner for committed relay work.
 fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u64>) -> bool {
     let outbox = std::path::Path::new(OUTBOX);
     // A single handoff owner copies committed inbox work to the outbox.
-    let ltp_relay = ltp_relay_enabled(
+    let ltp_relay = packet_relay_enabled(
         cfg!(feature = "ltp"),
         std::env::var("RUST_BPNODE_LTP_ROLE").ok().as_deref(),
+    );
+    // Direct EPP relays share the writer with offers too. Automatic
+    // coalescing and LTP-specific timing remain exclusive to LTP.
+    #[cfg(any(feature = "ltp", feature = "epp"))]
+    let coordinated = coordinate_packet_handoff(
+        ltp_relay,
+        packet_relay_enabled(
+            cfg!(feature = "epp"),
+            std::env::var("RUST_BPNODE_EPP_ROLE").ok().as_deref(),
+        ),
     );
     let automatic = ltp_relay && std::env::var_os("BPNODE_WORKER_SLEEP_MS").is_none();
     #[cfg(feature = "ltp")]
@@ -420,7 +437,7 @@ fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u6
                     if let Some(input) = &inbox {
                         let started = Instant::now();
                         #[cfg(any(feature = "ltp", feature = "epp"))]
-                        let (moved, limited) = if ltp_relay {
+                        let (moved, limited) = if coordinated {
                             secure_epp::relay_handoff(input, &output, !interval.is_zero())?
                         } else {
                             (flush_native_handoffs(input, &output)?, false)
@@ -1279,6 +1296,18 @@ mod resilience_checks {
             },
         );
     }
+    /// [T648] Check both protected relay routes and the ordinary handoff path.
+    #[test]
+    fn packet_handoff_writer_selection() {
+        for (ltp, direct, expected) in [
+            (false, false, false),
+            (false, true, true),
+            (true, false, true),
+        ] {
+            assert_eq!(coordinate_packet_handoff(ltp, direct), expected);
+        }
+    }
+
     // [T594] Join a paced LTP handoff owner and reopen the empty queue.
     #[test]
     fn explicitly_paced_ltp_relay_stops_cleanly() {

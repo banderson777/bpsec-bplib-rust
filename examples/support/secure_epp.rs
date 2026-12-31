@@ -685,12 +685,34 @@ impl RelayRelease {
 /// bytes with its own custody ID and applies BP forwarding updates once.
 fn offer(
     store: &Store,
-    mut transmit: impl FnMut(&[u8]) -> io::Result<()>,
+    transmit: impl FnMut(&[u8]) -> io::Result<()>,
     p: &Plan,
     secret: Option<&bpsec_crypto::KeyHandle>,
     now: u64,
     retry: u64,
     release: Option<&RelayRelease>,
+) -> io::Result<bool> {
+    offer_with_clock(
+        store,
+        transmit,
+        p,
+        secret,
+        (now, retry),
+        release,
+        dtn_now_ms,
+    )
+}
+
+/// Select at the caller's time. After any wait, read the clock and the durable
+/// age baseline under the same writer turn used by the handoff owner.
+fn offer_with_clock(
+    store: &Store,
+    mut transmit: impl FnMut(&[u8]) -> io::Result<()>,
+    p: &Plan,
+    secret: Option<&bpsec_crypto::KeyHandle>,
+    (now, retry): (u64, u64),
+    release: Option<&RelayRelease>,
+    clock: impl FnOnce() -> Option<u64>,
 ) -> io::Result<bool> {
     if !contact_open(PRIMARY_CONTACT) {
         return Ok(false);
@@ -701,53 +723,43 @@ fn offer(
     if discard_expired(store, &frame, now, None, None)? {
         return Ok(false);
     }
-    let prepare_image = || {
-        let wire = &frame[16..];
-        let transfer = bpsec::custody_transfer(wire)
-            .map_err(io::Error::other)?
-            .ok_or_else(invalid)?;
-        if transfer.admin != p.local {
-            return Err(invalid());
+    // Keep expensive source protection outside the queue. A relay only
+    // validates the opaque image here. Its residence time is still mutable.
+    let wire = &frame[16..];
+    let transfer = bpsec::custody_transfer(wire)
+        .map_err(io::Error::other)?
+        .ok_or_else(invalid)?;
+    if transfer.admin != p.local {
+        return Err(invalid());
+    }
+    let source_image = match (p.role, secret) {
+        (Role::Source, Some(k)) => {
+            let b = Bundle::decode_legacy_lab(wire).map_err(io::Error::other)?;
+            p.check(&b)?;
+            Some(protected_source_image(store, &frame, wire, k, true)?)
         }
-        let image = match (p.role, secret) {
-            (Role::Source, Some(k)) => {
-                let b = Bundle::decode_legacy_lab(wire).map_err(io::Error::other)?;
-                p.check(&b)?;
-                protected_source_image(store, &frame, wire, k, true)?
-            }
-            (Role::Relay, None) => {
-                p.check(&bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?)?;
-                transit_wire(store, &frame, now, p.dest.0)?
-            }
-            _ => return Err(invalid()),
-        };
-        if image.len() > MAX_BUNDLE {
-            return Err(invalid());
+        (Role::Relay, None) => {
+            p.check(&bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?)?;
+            None
         }
-        Ok::<_, io::Error>(image)
+        _ => return Err(invalid()),
     };
-    let image = prepare_image()?;
     let budget = Duration::from_millis(100);
     let started = Instant::now();
-    let turn = reliable()
-        .then(|| OUTBOX_WRITES.enter(budget))
-        .transpose()?;
-    // Refresh time after waiting, including for the expiry check and retry deadline.
-    let refresh_time = || -> io::Result<Option<u64>> {
-        let now = if turn.is_some() {
-            let current = dtn_now_ms().ok_or_else(invalid)?;
-            if current != now && discard_expired(store, &frame, current, None, None)? {
-                return Ok(None);
-            }
-            current
-        } else {
-            now
-        };
-        Ok(Some(now))
-    };
-    let Some(now) = refresh_time()? else {
+    let turn = OUTBOX_WRITES.enter(budget)?;
+    // A delayed handoff can lower receipt_times.dtn_ms without advancing
+    // the clock. Re-read age even in the same tick, before arming custody.
+    let now = clock().ok_or_else(invalid)?;
+    if discard_expired(store, &frame, now, None, None)? {
         return Ok(false);
+    }
+    let image = match source_image {
+        Some(image) => image,
+        None => transit_wire(store, &frame, now, p.dest.0)?,
     };
+    if image.len() > MAX_BUNDLE {
+        return Err(invalid());
+    }
     // A command or schedule transition may have closed the contact
     // during BCB processing. Leave the frame eligible if it did.
     if !contact_open(PRIMARY_CONTACT) {
