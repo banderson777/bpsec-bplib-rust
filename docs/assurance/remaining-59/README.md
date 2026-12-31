@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Rust MC/DC review of the 59 remaining conditions
 
+**Follow-up** — The [native cFE assessment](../flight-57/README.md) checks
+the 57 remaining conditions against linked modules and identifies a wrapper
+dependency, an intermittent coverage gap and open startup findings.
+
 31 December 2026 · [Measured source 075aa05](https://github.com/banderson777/bpsec-bplib-rust/tree/075aa05f357be4645f50e7ce8f6199427b30ee84) · [Source and tests](https://github.com/banderson777/bpsec-bplib-rust/commit/075aa05f357be4645f50e7ce8f6199427b30ee84) · [Test traceability](traces.csv)
 
 **Two additional cFS BPNode conditions were demonstrated.** The AlmaLinux CPU workspace now shows **2,267 of 2,324 conditions (97.55%)**, up from [2,265 (97.46%)](../probe-output/README.md). All prior effects were retained. The other **57 conditions are infeasible in this configuration**. They remain in the denominator and have individual engineering dispositions. Independent review and acceptance for a specific flight image remain pending.

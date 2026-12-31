@@ -27,6 +27,12 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[Native cFE review of the 57 MC/DC dispositions](docs/assurance/flight-57/README.md)
+covers 276 linked modules on AlmaLinux. The cFE wrapper determines whether
+ingress can run. Read the [open findings](docs/assurance/flight-57/README.md#release-findings)
+before considering Class A or B acceptance. The two workspace acquisitions
+showed 2,266 and 2,267 of 2,324 conditions.
+
 [Review of the 59 primary MC/DC gaps](docs/assurance/remaining-59/README.md)
 on `075aa05` shows **2,267 of 2,324 conditions (97.55%)**. Two cFS BPNode
 startup checks now have direct primary evidence. The other 57 are

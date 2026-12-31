@@ -1,0 +1,14 @@
+wrapper,disposition,assignments
+default,TCPCL-enabled,96
+default,different-program,4650
+default,no-GPU,5208
+default,no-ingress-call,276
+default,non-Windows,372
+delivery,TCPCL-enabled,96
+delivery,accept-both,48
+delivery,different-program,4650
+delivery,no-GPU,5208
+delivery,non-Windows,372
+delivery,orphan-refusal,90
+delivery,reject-both,42
+delivery,single-stream,96

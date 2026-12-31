@@ -11,7 +11,13 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
-[Current CPU review on 075aa05](remaining-59/README.md) demonstrates two
+[Native module assessment on c0ff28a](flight-57/README.md) checks the 57
+remaining conditions across [186 switch selections](flight-57/register.csv)
+and two cFE wrappers. The [boot records](flight-57/boots.csv) include one
+unexpected exit. Review the [release findings](flight-57/README.md#release-findings)
+before using the evidence. Approval remains pending.
+
+[CPU review on 075aa05](remaining-59/README.md) demonstrates two
 additional shared-limit effects in cFS BPNode. The primary result is
 **2,267 of 2,324 (97.55%)**. For the 59 conditions reviewed, use the
 [updated dispositions](remaining-59/dispositions.csv), [per-selection summary](remaining-59/by-build.csv)

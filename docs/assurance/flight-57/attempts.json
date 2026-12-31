@@ -1,0 +1,201 @@
+[
+ {
+  "case": "first",
+  "detail": [
+   "test secure_epp::tests::protected_chain ... BPNode packet ingress: database is locked",
+   "thread 'secure_epp::tests::protected_chain' (2947738) panicked at examples/support/secure_epp_tests.rs:57:5:",
+   "assertion failed: RustBpNode_StartIngress()",
+   "thread 'secure_epp::tests::protected_chain' (2947734) panicked at examples/support/secure_epp_tests.rs:229:17:"
+  ],
+  "failed": 1,
+  "passed": 657,
+  "sha256": "fe07e4f52435bab21c7e0b638b99812a5b5e20271003eda2f0d916cc27e1d29e"
+ },
+ {
+  "case": "serial",
+  "detail": [],
+  "failed": 0,
+  "passed": 658,
+  "sha256": "d62bf8401be6ac1dbdc881e45a5dbc8f9853b0c3f75fbd9c24771b35df82b465"
+ },
+ {
+  "case": "trial-1",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "5875841fe22976c6393f9c8c687a563993d650bfb34c44254cf0cd25c30e5a72"
+ },
+ {
+  "case": "trial-2",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "65cb11825f25fb8d9c5b72671b7375f4120dcae5f6ddb43f79cf526a27646cc4"
+ },
+ {
+  "case": "trial-3",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "9ef86d80d3aeb4bcfb01277668f72bea98cb60f54b261f31f27a848f953c5d72"
+ },
+ {
+  "case": "trial-4",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "55ee16e79eba24e524ea61b1e55fa086fd61d78a749ec04006a43e84c08be735"
+ },
+ {
+  "case": "trial-5",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "0a14e96abc0dd9da804f96f625bae4ec632b0509c4da25602633fbbf45143e51"
+ },
+ {
+  "case": "trial-6",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "6c342c2e73b871ac36263f1e8e890d23317363a89fd0ddb788e47db0bd0845d5"
+ },
+ {
+  "case": "trial-7",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "637bcf712aec576698a7ce667a3792b133ff31c959051fe6137b095b24a41aba"
+ },
+ {
+  "case": "trial-8",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "51b3449a8e0f624e5d1659a504f2e806dbb5597000db7a868ad35f20bd69d276"
+ },
+ {
+  "case": "trial-9",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "d5b866c0980fc4d8922b36a1253ef24e99b65829965f9b406f16b6bd31f0271a"
+ },
+ {
+  "case": "trial-10",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "518c3fad125103439093a9170ef568bcd6a9a1e6d45ae2699c62f6306f25a886"
+ },
+ {
+  "case": "trial-11",
+  "detail": [
+   "test secure_epp::tests::protected_chain ... BPNode packet ingress: database is locked",
+   "thread 'secure_epp::tests::protected_chain' (2980784) panicked at examples/support/secure_epp_tests.rs:57:5:",
+   "assertion failed: RustBpNode_StartIngress()",
+   "thread 'secure_epp::tests::protected_chain' (2980779) panicked at examples/support/secure_epp_tests.rs:229:17:"
+  ],
+  "failed": 1,
+  "passed": 0,
+  "sha256": "a16e0617f53393d2a68a88b25638cbfc16ef13d92b16bcdca34105b02bc948cd"
+ },
+ {
+  "case": "trial-12",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "c87bcc81da7d440d763da4a3ebdf7e23db568a56d74ddb98f2710c1d1d75c947"
+ },
+ {
+  "case": "trial-13",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "9b80068e45163190ba88c5d761bf529eeedd94656a03e6a0fe52151f6a4bf7b3"
+ },
+ {
+  "case": "trial-14",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "e45dff6428051dd06a622c38b97d179287f547c664672f6b4b9bec01b741818c"
+ },
+ {
+  "case": "trial-15",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "dc8318299c46fd8797e342182dd370e78abffa7fb54eb3f63eda94c0c4ce4026"
+ },
+ {
+  "case": "trial-16",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "8b76761226b13bfbaba3f49f19b8a760d5f9f78c22acd2aedd7209f28e0182ca"
+ },
+ {
+  "case": "trial-17",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "86d3f77c048ad14a5946dc5aae241a7f6bd858605ef070ee3ec21b8aa23c384c"
+ },
+ {
+  "case": "trial-18",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "7b707396ba96fc3d965ff7563f1297e1438a401c0e3d33bc58f3a3521a1cc04c"
+ },
+ {
+  "case": "trial-19",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "d5b866c0980fc4d8922b36a1253ef24e99b65829965f9b406f16b6bd31f0271a"
+ },
+ {
+  "case": "trial-20",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "e1556acd4da834e11031662381e020ef0ef593c93204a5c5c027bb6201125229"
+ },
+ {
+  "case": "trial-21",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "6abc693196851ef44f81dd82e6404b3903c75a8cc5eb798fe5d07d14beb46bb8"
+ },
+ {
+  "case": "trial-22",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "639cbde9c2a2b6d8476df0c136bb2944513830354fed9fb5464f28ae040663de"
+ },
+ {
+  "case": "trial-23",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "d9087aadf58c9e517b62175c16bf3c32464276052c43b2e5f782f17e7bbff7bf"
+ },
+ {
+  "case": "trial-24",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "4077a5443fe8b1a120ce3ea4b41560716a54a99112b2a1fc79d92e5729bb76e8"
+ },
+ {
+  "case": "trial-25",
+  "detail": [],
+  "failed": 0,
+  "passed": 1,
+  "sha256": "1ece4972821902b1d5b0ce2de9c098013b09219a31b802e819ff41232b83dd25"
+ }
+]

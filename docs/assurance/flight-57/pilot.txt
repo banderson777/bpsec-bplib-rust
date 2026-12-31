@@ -1,0 +1,5 @@
+OS_ModuleLoad_Impl():107:loading shared library: ./cf/rust_bpnode_app.so: undefined symbol: EC_GROUP_get_curve_GF2m
+1980-012-14:03:20.04873 CFE_ES_LoadModule: Could not load file:/cf/rust_bpnode_app.so. EC = -1
+f80e58bf73877b7382f4816a6f661394b24f327ba09f9064da1ebeea3bd4a708  cf/rust_bpnode_app.so
+96c33540a7c36e454b1fba49ead028b06a7e0a5a6efa38fee85082fd4ade6438  boot.log
+4db8166a74bc7ba820e65845f94a11cbf8807d083fff23f9446435bd0f5a50ac  rust.a
