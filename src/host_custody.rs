@@ -163,6 +163,30 @@ fn storage_profile_requires_ltp_and_known_role() {
     assert!(!protected_ltp_store(true, Some("unknown")));
 }
 
+/// Concurrent first opens can both take a read lock before switching to WAL.
+/// SQLite can return BUSY immediately on that upgrade, bypassing its busy
+/// handler. Restart only the standalone pragma, releasing its statement
+/// between attempts. One deadline covers the entire switch on this connection.
+fn enable_wal(db: &Connection, budget: Duration) -> rusqlite::Result<()> {
+    db.busy_timeout(Duration::ZERO)?;
+    let started = std::time::Instant::now();
+    let mut delay = Duration::from_millis(1);
+    loop {
+        match db.execute_batch("PRAGMA journal_mode=WAL;") {
+            Ok(()) => return db.busy_timeout(WRITE_TIMEOUT),
+            Err(error) => match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                    let left = budget.saturating_sub(started.elapsed());
+                    std::thread::sleep(delay.min(left));
+                    budget.checked_sub(started.elapsed()).ok_or(error)?;
+                    delay = (delay * 2).min(Duration::from_millis(20));
+                }
+                _ => return Err(error),
+            },
+        }
+    }
+}
+
 impl Store {
     /// Open a queue under the process storage policy. Reject invalid limits.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -198,9 +222,9 @@ impl Store {
             db.pragma_update(None, "page_size", size)?;
         }
         policy.limit_pages(&db)?;
+        enable_wal(&db, WRITE_TIMEOUT)?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL;
-            PRAGMA synchronous=FULL;
+            "PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS records (
                 sequence INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE, digest BLOB NOT NULL, frame BLOB
             );
@@ -2434,8 +2458,47 @@ mod tests {
         ));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("queue.db");
-        let stores = [Store::open(&path).unwrap(), Store::open(&path).unwrap()];
+        // A persistent lock must still fail within the configured budget.
+        // Releasing it must allow a clean restart on the same file.
+        let locked = root.join("locked.db");
+        let owner = Connection::open(&locked).unwrap();
+        let waiting = Connection::open(&locked).unwrap();
+        owner.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let error = enable_wal(&waiting, Duration::from_millis(3)).unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        owner.execute_batch("ROLLBACK").unwrap();
+        enable_wal(&waiting, WRITE_TIMEOUT).unwrap();
+        let timeout: u64 = waiting
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(u128::from(timeout), WRITE_TIMEOUT.as_millis());
+        drop(waiting);
+        drop(owner);
+        std::fs::remove_file(locked).unwrap();
+        // Start the queue owner and a second worker together, as ingress
+        // and handoff do on the first boot. Neither may see a partial schema.
         let gate = Barrier::new(2);
+        let open = || {
+            gate.wait();
+            let store = Store::open(&path).unwrap();
+            let mode: String = store
+                .0
+                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                .unwrap();
+            let sync: i64 = store
+                .0
+                .query_row("PRAGMA synchronous", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!((mode.as_str(), sync), ("wal", 2));
+            store
+        };
+        let stores = std::thread::scope(|s| {
+            let worker = s.spawn(open);
+            [open(), worker.join().unwrap()]
+        });
         let result = std::thread::scope(|s| {
             let jobs: Vec<_> = stores
                 .into_iter()

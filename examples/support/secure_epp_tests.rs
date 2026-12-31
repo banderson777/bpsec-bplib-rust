@@ -2021,6 +2021,7 @@ mod qualification {
         cases(
             "secure_epp::tests::qualification::writer_queue_revalidates_before_arm",
             &[
+                ("timeout", &fields),
                 ("closed", &fields),
                 ("retired", &fields),
                 ("staged", &fields),
@@ -2039,6 +2040,44 @@ mod qualification {
                 store.accept(&a).unwrap();
                 store.accept(&b).unwrap();
                 let turn = OUTBOX_WRITES.enter(Duration::from_secs(1)).unwrap();
+                if case == "timeout" {
+                    // Stall the actual queue through the offer deadline. No
+                    // wire, retry or peer may be published. The waiter must
+                    // leave no hole, and the same frame must remain eligible.
+                    let error = thread::scope(|scope| {
+                        scope
+                            .spawn(move || {
+                                let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+                                offer(&reader, |_| panic!(), &plan, Some(&key), now, 1000, None)
+                                    .unwrap_err()
+                            })
+                            .join()
+                            .unwrap()
+                    });
+                    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                    assert_eq!(OUTBOX_WRITES.depth(), 1);
+                    drop(turn);
+                    assert_eq!(OUTBOX_WRITES.depth(), 0);
+                    let check = Store::open(path).unwrap();
+                    assert!(check.protected_retry(&a).unwrap().is_none());
+                    let sql = rusqlite::Connection::open(path).unwrap();
+                    for table in ["custody_retry", "custody_offer_peers"] {
+                        let count: usize = sql
+                            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                                row.get(0)
+                            })
+                            .unwrap();
+                        assert_eq!(count, 0);
+                    }
+                    assert_eq!(
+                        check.first_eligible(now).unwrap().unwrap().as_ref(),
+                        a.as_slice()
+                    );
+                    let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
+                    assert!(offer(&check, |_| Ok(()), &plan, Some(&key), now, 1000, None).unwrap());
+                    assert!(check.protected_retry(&a).unwrap().is_some());
+                    return;
+                }
                 thread::scope(|scope| {
                     let handle = scope.spawn(move || {
                         let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
@@ -2120,7 +2159,7 @@ mod qualification {
         incoming_frame(&bpsec::protect(&key, &wire).unwrap())
     }
 
-    /// [T647] Queue the offer behind a handoff. No sleeps or wall-clock rounding
+    /// [T647] Interleave a selected offer and a handoff. No sleeps or wall-clock rounding
     /// decide whether an earlier durable baseline makes the frame expire.
     #[test]
     fn recheck_age_at_writer_turn() {
@@ -2155,34 +2194,28 @@ mod qualification {
                 inbox.stage_transit_handoff(&frame).unwrap();
                 let reader = Store::open(Path::new("out.db")).unwrap();
                 let turn = OUTBOX_WRITES.enter(Duration::from_secs(1)).unwrap();
-                let (result, images) = thread::scope(|scope| {
-                    let task = scope.spawn(move || {
-                        let mut images = Vec::new();
-                        let result = offer_with_clock(
-                            &reader,
-                            |wire| {
-                                assert_eq!(OUTBOX_WRITES.depth(), 0);
-                                images.push(wire.to_vec());
-                                Ok(())
-                            },
-                            &plan,
-                            None,
-                            (70000, 1000),
-                            None,
-                            || (case != "no-clock").then_some(at),
-                        );
-                        (result, images)
-                    });
-                    let limit = Instant::now() + Duration::from_secs(2);
-                    while OUTBOX_WRITES.depth() != 2 {
-                        assert!(!task.is_finished() && Instant::now() < limit);
-                        thread::yield_now();
-                    }
-                    // We already own the outbox turn, just as relay_handoff does.
-                    assert!(inbox.try_flush_report_handoff(&out).unwrap());
-                    drop(turn);
-                    task.join().unwrap()
-                });
+                // Freeze the exact selection while the other connection owns
+                // the writer. Complete the real FULL handoff before starting
+                // the timed arm, so disk latency cannot choose the test outcome.
+                let selected = eligible_offer(&reader, 70000).unwrap().unwrap();
+                let image = prepare_offer(&reader, &selected, &plan, None).unwrap();
+                assert!(image.is_none());
+                assert!(inbox.try_flush_report_handoff(&out).unwrap());
+                drop(turn);
+                let mut images = Vec::new();
+                let result = offer_with_clock(
+                    &reader,
+                    |wire| {
+                        assert_eq!(OUTBOX_WRITES.depth(), 0);
+                        images.push(wire.to_vec());
+                        Ok(())
+                    },
+                    &plan,
+                    (selected, image),
+                    1000,
+                    None,
+                    || (case != "no-clock").then_some(at),
+                );
                 assert_eq!(out.receipt_time_ms(&frame).unwrap(), Some(baseline));
                 let age = 13 + at - baseline;
                 let expected = matches!(case, "stable" | "limit" | "direct-limit" | "younger");

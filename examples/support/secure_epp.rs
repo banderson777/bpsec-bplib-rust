@@ -692,12 +692,16 @@ fn offer(
     retry: u64,
     release: Option<&RelayRelease>,
 ) -> io::Result<bool> {
+    let Some(frame) = eligible_offer(store, now)? else {
+        return Ok(false);
+    };
+    let source_image = prepare_offer(store, &frame, p, secret)?;
     offer_with_clock(
         store,
         transmit,
         p,
-        secret,
-        (now, retry),
+        (frame, source_image),
+        retry,
         release,
         dtn_now_ms,
     )
@@ -750,21 +754,19 @@ fn prepare_offer(
     }
 }
 
-/// Select at the caller's time. After any wait, read the clock and the durable
-/// age baseline under the same writer turn used by the handoff owner.
+/// Arm a previously selected offer. The validated source image, if present,
+/// is the exact ciphertext to pin. Selection and protection run outside the
+/// bounded writer turn. Revalidate the durable age and contact inside it.
 fn offer_with_clock(
     store: &Store,
     mut transmit: impl FnMut(&[u8]) -> io::Result<()>,
     p: &Plan,
-    secret: Option<&bpsec_crypto::KeyHandle>,
-    (now, retry): (u64, u64),
+    (frame, source_image): (bpsec_bplib_rust::host_custody::QueuedFrame, Option<Vec<u8>>),
+    retry: u64,
     release: Option<&RelayRelease>,
     clock: impl FnOnce() -> Option<u64>,
 ) -> io::Result<bool> {
-    let Some(frame) = eligible_offer(store, now)? else {
-        return Ok(false);
-    };
-    let source_image = prepare_offer(store, &frame, p, secret)?;
+    let pin = source_image.is_some();
     let budget = Duration::from_millis(100);
     let started = Instant::now();
     let turn = OUTBOX_WRITES.enter(budget)?;
@@ -809,7 +811,7 @@ fn offer_with_clock(
                 now,
                 due,
                 remaining()?,
-                secret.map(|_| image.as_slice()),
+                pin.then_some(image.as_slice()),
             )?,
         };
         Ok::<_, io::Error>(armed)
