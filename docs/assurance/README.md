@@ -11,7 +11,9 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
-For Class A or B, use the [instrumentation assessment](flight-mcdc/README.md), [per-build gap counts](flight-mcdc/by-build.csv) and [66-condition register](flight-mcdc/register.csv) for source 8765181. Review the [initial complete-input witnesses](unique-cause/README.md) and the [47-condition follow-up](priority-pairs/README.md), including the reversed-window test. The [14-condition disposition review](flight-dispositions/README.md) records six unpaired priority conditions and an open same-tick expiry finding. See the [94 unpaired conditions](flight-dispositions/remaining.csv) across the full supplement. Issue a separate review sheet for each release. This later engineering evidence leaves the pinned matrix counts and project approval status unchanged.
+The [same-tick custody repair](custody-expiry/README.md) requalifies the affected Rust CPU decisions on source 1ba5ee5. Use the [crosswalk](custody-expiry/crosswalk.csv) when comparing decision numbers. The fixed executable has its own [gap list](custody-expiry/gaps.csv).
+
+For Class A or B, use the [instrumentation assessment](flight-mcdc/README.md), [per-build gap counts](flight-mcdc/by-build.csv) and [66-condition register](flight-mcdc/register.csv) for source 8765181. Review the [initial complete-input witnesses](unique-cause/README.md) and the [47-condition follow-up](priority-pairs/README.md), including the reversed-window test. The [14-condition disposition review](flight-dispositions/README.md) records six unpaired priority conditions and the original same-tick expiry finding. See the [94 unpaired conditions](flight-dispositions/remaining.csv) across the full supplement. Issue a separate review sheet for each release. This later engineering evidence leaves the pinned matrix counts and project approval status unchanged.
 
 ## Reading the two evidence columns
 

@@ -34,6 +34,8 @@ def cases(traces):
         procedures = ['T366', 'T390', *(f'T{i}' for i in range(625,last+1))]
         if 'T646' in items:
             procedures.extend(['T382', 'T439', *(f'T{i}' for i in range(638,647))])
+        if 'T648' in items:
+            procedures.extend(['T455', 'T647', 'T648'])
         for key in procedures:
             item = items[key]
             prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''
@@ -74,6 +76,9 @@ def summarize(sites, traces, events):
     # still requires the corresponding location and observed paths.
     if any(r['id']=='T646' for r in traces):
         stop_line, response, reply_line, window, window_line = '3197', 936, '1635', 351, '733'
+        # The handoff recheck moves the signed response loop by thirty-three lines.
+        if any(r['id']=='T648' for r in traces):
+            reply_line = '1668'
         lunar, admission, group = 1196, 1525, 1535
     else:
         stop_line, response, reply_line, window, window_line = '3182', 935, '1620', 352, '725'

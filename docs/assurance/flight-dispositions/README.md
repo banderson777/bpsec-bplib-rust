@@ -5,7 +5,9 @@
 
 **Eight additional supplemental unique-cause pairs were observed.** Six use fault injection. The other two exercise a delayed handoff and a controlled transaction on a duplicate queue. Six conditions remain unpaired. Each has an engineering disposition of infeasible within a stated input domain. All remain in the denominator. No approval or waiver has been issued.
 
-**Open correctness finding** — an earlier receipt time restored during a relay handoff made a clockless bundle expire within one clock tick. The offer callback still ran. A passing characterization test means the behavior was reproduced. It does not resolve the finding.
+**Follow-up** — [Source 1ba5ee5 and new evidence](../custody-expiry/README.md) resolve the clockless relay defect on the tested CPU profile. This report preserves the original measurements and decision numbers for 8765181.
+
+**Finding on 8765181** — an earlier receipt time restored during a relay handoff made a clockless bundle expire within one clock tick. The offer callback still ran. A passing characterization test means the behavior was reproduced. It does not resolve the finding.
 
 | Component | Prior supplemental pairs | Additional pairs | Total | Unpaired |
 |---|---:|---:|---:|---:|
@@ -20,7 +22,7 @@ The [94 unpaired entries](remaining.csv) include 88 outside the priority files. 
 
 ## Same-tick expiry finding
 
-At [secure_epp.rs:739](../../../examples/support/secure_epp.rs#L739), the relay rechecks expiry only when its DTN clock reading changed. The first lifetime check precedes image preparation and the writer turn. During the intervening handoff, [the queue keeps the earlier receipt time](../../../src/host_custody.rs#L2211). For bundles with a zero creation timestamp, [age depends on that receipt time](../../../examples/cfs_bpnode_app.rs#L377). The bundle can age even when the DTN clock stays on the same tick.
+At [secure_epp.rs:739](https://github.com/banderson777/bpsec-bplib-rust/blob/876518109e1515336c3ec5d93aba02ac60739667/examples/support/secure_epp.rs#L739), the relay rechecks expiry only when its DTN clock reading changed. The first lifetime check precedes image preparation and the writer turn. During the intervening handoff, [the queue keeps the earlier receipt time](../../../src/host_custody.rs#L2211). For bundles with a zero creation timestamp, [age depends on that receipt time](../../../examples/cfs_bpnode_app.rs#L377). The bundle can age even when the DTN clock stays on the same tick.
 
 The [test](packet.rs) uses a protected bundle with 13 ms of Bundle Age, 1,000 ms lifetime and a receipt at 70,000 ms. It interposes the normal relay handoff after image preparation. The replay supplies a receipt at 68,000 ms for the identical frame. The test writes the two baseline timestamps only to fresh private databases. It uses the implementation's handoff and writer coordination to reconcile them.
 
@@ -32,7 +34,7 @@ The [test](packet.rs) uses a protected bundle with 13 ms of Bundle Age, 1,000 ms
 
 Both [fixture-only](evidence/plain/logs.json) and [instrumented](evidence/probe/logs.json) runs reproduced the three observations. The callback only counted calls. No expired frame went onto a network. The forced ordering shows the effect at the component boundary. Its frequency and reachability in a deployed mission schedule remain unmeasured.
 
-**Disposition for 865.1** — keep this finding open for the clockless relay profile. The earlier assumption of a stable baseline across writer entry is insufficient. Before release, demonstrate that the selected workflow excludes the interleaving or revalidate the effective age after writer acquisition whenever the receipt baseline can change. Require both expired controls to suppress transmission and the current control to retain its offer. Rebaseline any changed decision. This campaign preserves the measured production source.
+**Original disposition for 865.1 on 8765181** — keep this finding open for the clockless relay profile. The earlier assumption of a stable baseline across writer entry is insufficient. Before release, demonstrate that the selected workflow excludes the interleaving or revalidate the effective age after writer acquisition whenever the receipt baseline can change. Require both expired controls to suppress transmission and the current control to retain its offer. Rebaseline any changed decision. This campaign preserves the measured production source.
 
 ## Engineering dispositions
 

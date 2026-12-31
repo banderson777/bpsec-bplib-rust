@@ -27,13 +27,23 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[Same-tick custody expiry and AlmaLinux requalification](docs/assurance/custody-expiry/README.md)
+covers the repair in `1ba5ee5`. A delayed handoff can move a clockless
+bundle's receipt time earlier even when the local clock stays fixed.
+Protected LTP and direct EPP relays now check the effective age again
+under the writer turn, before arming custody or sending. See the
+[boundary cases](docs/assurance/custody-expiry/outcomes.csv) and
+[decision comparison](docs/assurance/custody-expiry/crosswalk.csv).
+All 644 active tests and the five externally driven tests passed.
+
+#### Earlier qualification on `8765181`
+
 The [14-condition review](docs/assurance/flight-dispositions/README.md)
 adds eight supplemental unique-cause pairs. Six rely on injected faults.
 The [disposition register](docs/assurance/flight-dispositions/dispositions.csv)
 records six conditions without pairs and the assumptions that exclude them.
-**Open finding** — a clockless relay offered an expired frame to a test
-callback when a delayed handoff changed its age within one clock tick.
-See the [reproduction and review criteria](docs/assurance/flight-dispositions/README.md#same-tick-expiry-finding).
+The [original reproduction](docs/assurance/flight-dispositions/README.md#same-tick-expiry-finding)
+records the behavior before the fix. Decision numbers below belong to that build.
 
 Together with the [first review](docs/assurance/unique-cause/README.md)
 and [47-condition follow-up](docs/assurance/priority-pairs/README.md),
