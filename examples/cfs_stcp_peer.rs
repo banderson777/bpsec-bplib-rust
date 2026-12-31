@@ -8,7 +8,12 @@ use std::{
 
 /// Announces an ephemeral loopback address, then verifies one STCP exchange.
 fn main() -> io::Result<()> {
-    let mut peer = accept_peer()?;
+    serve(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?, io::stdout())
+}
+
+/// Verify a single peer and send readiness and completion messages to the caller.
+fn serve(listener: TcpListener, mut output: impl Write) -> io::Result<()> {
+    let mut peer = accept_peer(listener, &mut output)?;
     let fixture = include_bytes!("../tests/fixtures/bpv7-block-crc16.cbor");
     let mut length = [0; 4];
     peer.read_exact(&mut length)?;
@@ -29,16 +34,15 @@ fn main() -> io::Result<()> {
     let response = include_bytes!("../tests/fixtures/bpv7-reply-crc16.cbor");
     peer.write_all(&(response.len() as u32).to_be_bytes())?;
     peer.write_all(response)?;
-    println!("STCP peer verified request and sent response");
+    writeln!(output, "STCP peer verified request and sent response")?;
     Ok(())
 }
 
 // Wait for an inbound loopback peer until the fixture deadline.
-fn accept_peer() -> io::Result<std::net::TcpStream> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+fn accept_peer(listener: TcpListener, mut output: impl Write) -> io::Result<std::net::TcpStream> {
     listener.set_nonblocking(true)?;
-    println!("{}", listener.local_addr()?);
-    io::stdout().flush()?;
+    writeln!(output, "{}", listener.local_addr()?)?;
+    output.flush()?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let peer = loop {
         match listener.accept() {
@@ -73,59 +77,56 @@ mod dispatch_checks {
     // [T549] Check complete STCP fixture and advertised length over loopback.
     #[test]
     fn peer_checks_length_and_exact_fixture() {
-        use std::{
-            io::{BufRead, BufReader},
-            net::TcpStream,
-            process::{Command, Stdio},
-        };
-        if let Ok(mode) = std::env::var("PEER_CHECK_CHILD") {
-            let r = main();
-            match mode.as_str() {
-                "ok" => r.unwrap(),
-                "short" => assert_eq!(r.unwrap_err().to_string(), "unexpected frame length"),
-                _ => assert_eq!(r.unwrap_err().to_string(), "unexpected bundle bytes"),
-            };
-            return;
-        }
+        use std::net::TcpStream;
         for mode in ["ok", "short", "changed"] {
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["peer_checks_length_and_exact_fixture", "--nocapture"])
-                .env("PEER_CHECK_CHILD", mode)
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut stdout = BufReader::new(child.stdout.take().unwrap());
-            let addr = stdout
-                .by_ref()
-                .lines()
-                .map(Result::unwrap)
-                .find_map(|s| s.parse::<std::net::SocketAddr>().ok())
-                .unwrap();
-            let mut socket = TcpStream::connect(addr).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let mut fixture = include_bytes!("../tests/fixtures/bpv7-block-crc16.cbor").to_vec();
-            if mode == "short" {
-                fixture.clear()
-            } else if mode == "changed" {
-                fixture[0] ^= 1;
-            }
-            socket
-                .write_all(&(fixture.len() as u32).to_be_bytes())
-                .unwrap();
-            socket.write_all(&fixture).unwrap();
-            let mut reply = Vec::new();
-            socket.read_to_end(&mut reply).unwrap();
-            if mode == "ok" {
-                assert_eq!(
-                    &reply[4..],
-                    include_bytes!("../tests/fixtures/bpv7-reply-crc16.cbor")
-                );
-            } else {
-                assert!(reply.is_empty());
-            }
-            assert!(child.wait().unwrap().success());
+            // Test-harness prefixes and capture settings must never govern readiness.
+            std::thread::scope(|scope| {
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = scope.spawn(move || {
+                    let mut report = Vec::new();
+                    let r = serve(listener, &mut report);
+                    match mode {
+                        "ok" => r.unwrap(),
+                        "short" => {
+                            assert_eq!(r.unwrap_err().to_string(), "unexpected frame length")
+                        }
+                        _ => assert_eq!(r.unwrap_err().to_string(), "unexpected bundle bytes"),
+                    };
+                    let mut expected = format!("{addr}\n");
+                    if mode == "ok" {
+                        expected.push_str("STCP peer verified request and sent response\n");
+                    }
+                    assert_eq!(report, expected.as_bytes());
+                });
+                let mut socket = TcpStream::connect(addr).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut fixture =
+                    include_bytes!("../tests/fixtures/bpv7-block-crc16.cbor").to_vec();
+                if mode == "short" {
+                    fixture.clear()
+                } else if mode == "changed" {
+                    fixture[0] ^= 1;
+                }
+                socket
+                    .write_all(&(fixture.len() as u32).to_be_bytes())
+                    .unwrap();
+                socket.write_all(&fixture).unwrap();
+                let mut reply = Vec::new();
+                socket.read_to_end(&mut reply).unwrap();
+                if mode == "ok" {
+                    assert_eq!(reply[..4], ((reply.len() - 4) as u32).to_be_bytes());
+                    assert_eq!(
+                        &reply[4..],
+                        include_bytes!("../tests/fixtures/bpv7-reply-crc16.cbor")
+                    );
+                } else {
+                    assert!(reply.is_empty());
+                }
+                server.join().unwrap();
+            });
         }
     }
 }
@@ -147,7 +148,11 @@ mod resilience_checks {
     #[test]
     fn stcp_peer_expires_without_a_source() {
         let start = Instant::now();
-        let e = accept_peer().unwrap_err();
+        let e = accept_peer(
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            io::sink(),
+        )
+        .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
         assert!(start.elapsed() >= Duration::from_secs(10));
     }
@@ -176,7 +181,13 @@ mod contact_checks {
         check_listener(
             "contact_checks::closed_stcp_listener_is_terminal",
             false,
-            || accept_peer().unwrap_err(),
+            || {
+                accept_peer(
+                    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+                    io::sink(),
+                )
+                .unwrap_err()
+            },
         );
     }
 }

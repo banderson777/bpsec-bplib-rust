@@ -33,7 +33,12 @@ pub fn run(role: &str) -> Result<(), Box<dyn std::error::Error>> {
     match role {
         "source" => send(&key, encryption.as_ref(), false),
         "source-expect-rejection" => send(&key, encryption.as_ref(), true),
-        "destination" => receive(&key, encryption.as_ref()),
+        "destination" => receive(
+            &key,
+            encryption.as_ref(),
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+            io::stdout(),
+        ),
         _ => Err("unknown native BIB fixture role".into()),
     }
 }
@@ -59,8 +64,10 @@ fn send(
 fn receive(
     key: &KeyHandle,
     encryption: Option<&KeyHandle>,
+    listener: TcpListener,
+    mut output: impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let socket = accept_peer()?;
+    let socket = accept_peer(listener, &mut output)?;
     let mut session = StcpConnection::new(socket, 1024, TIMEOUT)?;
     let wire = session.receive()?;
     let plain = if let Some(encryption) = encryption {
@@ -73,10 +80,7 @@ fn receive(
         return Err("unexpected verified BIB bundle endpoints".into());
     }
     session.send(bundle.payload)?;
-    writeln!(
-        io::stdout(),
-        "BIB destination delivered the verified payload"
-    )?;
+    writeln!(output, "BIB destination delivered the verified payload")?;
     Ok(())
 }
 
@@ -110,14 +114,17 @@ fn sign_fixture(
 }
 
 // Wait for an inbound loopback peer until the fixture deadline.
-fn accept_peer() -> Result<TcpStream, Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+fn accept_peer(
+    listener: TcpListener,
+    mut output: impl Write,
+) -> Result<TcpStream, Box<dyn std::error::Error>> {
     listener.set_nonblocking(true)?;
     writeln!(
-        io::stdout(),
+        output,
         "BIB destination listening on {}",
         listener.local_addr()?
     )?;
+    output.flush()?;
     let deadline = Instant::now() + TIMEOUT;
     let socket = loop {
         match listener.accept() {
@@ -306,68 +313,64 @@ mod dispatch_checks {
     // [T550] Require both signed bundle addresses before responding to the sender.
     #[test]
     fn signed_exchange_checks_both_endpoints() {
-        use std::{
-            io::{BufRead, BufReader},
-            process::{Command, Stdio},
-        };
         let key = SoftwareCryptoProvider::relay_vectors().0;
-        if let Ok(mode) = std::env::var("SIGNED_CHECK_CHILD") {
-            let r = receive(&key, None);
-            if mode == "ok" {
-                r.unwrap();
-            } else {
-                assert_eq!(
-                    r.unwrap_err().to_string(),
-                    "unexpected verified BIB bundle endpoints"
-                );
-            }
-            return;
-        }
         for mode in ["ok", "source", "destination"] {
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["signed_exchange_checks_both_endpoints", "--nocapture"])
-                .env("SIGNED_CHECK_CHILD", mode)
-                .stdout(Stdio::piped())
-                .spawn()
+            // Test-harness prefixes and capture settings must never govern readiness.
+            std::thread::scope(|scope| {
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = scope.spawn(move || {
+                    let mut report = Vec::new();
+                    let r = receive(
+                        &SoftwareCryptoProvider::relay_vectors().0,
+                        None,
+                        listener,
+                        &mut report,
+                    );
+                    if mode == "ok" {
+                        r.unwrap();
+                    } else {
+                        assert_eq!(
+                            r.unwrap_err().to_string(),
+                            "unexpected verified BIB bundle endpoints"
+                        );
+                    }
+                    let mut expected = format!("BIB destination listening on {addr}\n");
+                    if mode == "ok" {
+                        expected.push_str("BIB destination delivered the verified payload\n");
+                    }
+                    assert_eq!(report, expected.as_bytes());
+                });
+                let mut socket =
+                    StcpConnection::new(TcpStream::connect(addr).unwrap(), 1024, TIMEOUT).unwrap();
+                let b = Bundle {
+                    source: if mode == "source" { Ipn(11, 0) } else { SOURCE },
+                    destination: if mode == "destination" {
+                        Ipn(51, 1)
+                    } else {
+                        DESTINATION
+                    },
+                    report_to: Some(SOURCE),
+                    creation_time_ms: 1,
+                    sequence: 0,
+                    lifetime_ms: 60000,
+                    payload: PAYLOAD,
+                };
+                let wire = bpsec_bplib_rust::bib::add_payload_bib_with_scope(
+                    &b.encode_with_crc32c(),
+                    &key,
+                    SOURCE,
+                    IntegrityScope::FULL,
+                )
                 .unwrap();
-            let mut stdout = BufReader::new(child.stdout.take().unwrap());
-            let addr = std::io::Read::by_ref(&mut stdout)
-                .lines()
-                .map(Result::unwrap)
-                .find_map(|s| {
-                    s.strip_prefix("BIB destination listening on ")
-                        .map(str::to_string)
-                })
-                .unwrap();
-            let mut socket =
-                StcpConnection::new(TcpStream::connect(addr).unwrap(), 1024, TIMEOUT).unwrap();
-            let b = Bundle {
-                source: if mode == "source" { Ipn(11, 0) } else { SOURCE },
-                destination: if mode == "destination" {
-                    Ipn(51, 1)
+                socket.send(&wire).unwrap();
+                if mode == "ok" {
+                    assert_eq!(socket.receive().unwrap(), PAYLOAD);
                 } else {
-                    DESTINATION
-                },
-                report_to: Some(SOURCE),
-                creation_time_ms: 1,
-                sequence: 0,
-                lifetime_ms: 60000,
-                payload: PAYLOAD,
-            };
-            let wire = bpsec_bplib_rust::bib::add_payload_bib_with_scope(
-                &b.encode_with_crc32c(),
-                &key,
-                SOURCE,
-                IntegrityScope::FULL,
-            )
-            .unwrap();
-            socket.send(&wire).unwrap();
-            if mode == "ok" {
-                assert_eq!(socket.receive().unwrap(), PAYLOAD);
-            } else {
-                assert!(socket.receive().is_err());
-            }
-            assert!(child.wait().unwrap().success());
+                    assert!(socket.receive().is_err());
+                }
+                server.join().unwrap();
+            });
         }
     }
 }
@@ -389,7 +392,13 @@ mod resilience_checks {
     #[test]
     fn bib_destination_expires_without_a_source() {
         let start = Instant::now();
-        let e = accept_peer().unwrap_err().downcast::<io::Error>().unwrap();
+        let e = accept_peer(
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            io::sink(),
+        )
+        .unwrap_err()
+        .downcast::<io::Error>()
+        .unwrap();
         assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
         assert!(start.elapsed() >= Duration::from_secs(8));
     }
@@ -419,11 +428,14 @@ mod contact_checks {
             "bib_exchange::contact_checks::closed_bib_listener_is_terminal",
             false,
             || {
-                accept_peer()
-                    .unwrap_err()
-                    .downcast::<io::Error>()
-                    .map(|e| *e)
-                    .unwrap()
+                accept_peer(
+                    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+                    io::sink(),
+                )
+                .unwrap_err()
+                .downcast::<io::Error>()
+                .map(|e| *e)
+                .unwrap()
             },
         );
     }

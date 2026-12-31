@@ -38,6 +38,8 @@ def cases(traces):
             procedures.extend(['T455', 'T647', 'T648'])
         if 'T652' in items:
             procedures.extend(['T649', 'T650', 'T651', 'T652'])
+        if 'T654' in items:
+            procedures.extend(['T653', 'T654'])
         for key in procedures:
             item = items[key]
             prefix = 'crypto/' if item['package'] == 'bpsec-crypto' else ''

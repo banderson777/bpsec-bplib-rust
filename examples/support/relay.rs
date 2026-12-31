@@ -10,7 +10,7 @@ use bpsec_bplib_rust::{
 };
 use std::{
     fs, io,
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -18,48 +18,67 @@ const TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Checks native relay forwarding in both directions using data and a deletion report.
 pub fn verify(base: u16) -> Result<(), Box<dyn std::error::Error>> {
+    let (inbound, outbound) = contact_addresses(base)?;
+    verify_contacts(TcpListener::bind(outbound)?, inbound)
+}
+
+/// Map the native relay's fixed port offsets only after validating the base.
+fn contact_addresses(base: u16) -> Result<(SocketAddr, SocketAddr), Box<dyn std::error::Error>> {
     if !(1024..=65530).contains(&base) {
         return Err("expected a port base in 1024..=65530".into());
     }
-    let accept_outbound = || {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, base + 3))?;
-        listener.set_nonblocking(true)?;
-        // The native BPNode process initializes cFE and its storage before
-        // opening this contact, which takes longer than a transfer on loopback.
-        let deadline = Instant::now() + Duration::from_secs(12);
-        let mut receiver = loop {
-            match listener.accept() {
-                Ok((socket, _)) => break socket,
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(error) => return Err(error.into()),
+    Ok((
+        (Ipv4Addr::LOCALHOST, base + 2).into(),
+        (Ipv4Addr::LOCALHOST, base + 3).into(),
+    ))
+}
+
+/// Own the listening socket through accept so no other test can claim its port.
+fn accept_outbound(
+    listener: TcpListener,
+) -> Result<(TcpStream, SessionInit, SessionInit), Box<dyn std::error::Error>> {
+    listener.set_nonblocking(true)?;
+    // The native BPNode process initializes cFE and its storage before
+    // opening this contact, which takes longer than a transfer on loopback.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut receiver = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
             }
-        };
-        receiver.set_nonblocking(false)?;
-        let sink = SessionInit {
-            keepalive_seconds: 0,
-            segment_mru: 32,
-            transfer_mru: 17000,
-            node_id: "ipn:30.0".into(),
-        };
-        let outbound_relay = handshake(
-            &mut DeadlineStream::new(&mut receiver, TIMEOUT)?,
-            false,
-            &sink,
-        )?;
-        if outbound_relay.node_id != "ipn:20.0" {
-            return Err("unexpected outbound relay identity".into());
+            Err(error) => return Err(error.into()),
         }
-        Ok::<_, Box<dyn std::error::Error>>((receiver, sink, outbound_relay))
     };
-    let (mut receiver, sink, outbound_relay) = accept_outbound()?;
+    receiver.set_nonblocking(false)?;
+    let sink = SessionInit {
+        keepalive_seconds: 0,
+        segment_mru: 32,
+        transfer_mru: 17000,
+        node_id: "ipn:30.0".into(),
+    };
+    let outbound_relay = handshake(
+        &mut DeadlineStream::new(&mut receiver, TIMEOUT)?,
+        false,
+        &sink,
+    )?;
+    if outbound_relay.node_id != "ipn:20.0" {
+        return Err("unexpected outbound relay identity".into());
+    }
+    Ok((receiver, sink, outbound_relay))
+}
+
+/// Verify both directions using an already bound outbound listener and the relay's inbound address.
+fn verify_contacts(
+    listener: TcpListener,
+    inbound: SocketAddr,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut receiver, sink, outbound_relay) = accept_outbound(listener)?;
 
     let open_source = || {
-        let mut sender =
-            TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, base + 2).into(), TIMEOUT)?;
+        let mut sender = TcpStream::connect_timeout(&inbound, TIMEOUT)?;
         let source = SessionInit {
             node_id: "ipn:10.0".into(),
             keepalive_seconds: sink.keepalive_seconds,
@@ -285,31 +304,51 @@ mod dispatch_checks {
             keepalive_seconds: 0,
         }
     }
-    // Exercise one relay configuration in isolation.
+    /// Let the OS choose each contact and keep both sockets open until their owners accept.
+    fn bind_contacts() -> io::Result<(TcpListener, TcpListener)> {
+        Ok((
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+        ))
+    }
+
+    /// [T653, T654] Check port arithmetic separately from the live test's two exclusive sockets.
+    #[test]
+    fn reserved_contacts_cannot_be_rebound() {
+        for base in [1024, 65530] {
+            assert_eq!(
+                contact_addresses(base).unwrap(),
+                (
+                    (Ipv4Addr::LOCALHOST, base + 2).into(),
+                    (Ipv4Addr::LOCALHOST, base + 3).into()
+                )
+            );
+        }
+        for base in [1023, 65531] {
+            assert!(contact_addresses(base).is_err());
+        }
+        let (first, second) = bind_contacts().unwrap();
+        let inbound = first.local_addr().unwrap();
+        let outbound = second.local_addr().unwrap();
+        assert_ne!(inbound, outbound);
+        for addr in [inbound, outbound] {
+            assert_eq!(
+                TcpListener::bind(addr).unwrap_err().kind(),
+                io::ErrorKind::AddrInUse
+            );
+        }
+    }
+
+    /// Exercise one relay configuration with no port probe or startup sleep.
     fn trial(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
-        // Reserve consecutive loopback endpoints for the existing two-contact probe.
-        let (listener, base) = (0..64)
-            .find_map(|_| {
-                let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
-                let p = l.local_addr().ok()?.port();
-                if !(1026..=65532).contains(&p) {
-                    return None;
-                }
-                TcpListener::bind((Ipv4Addr::LOCALHOST, p + 1)).ok()?;
-                Some((l, p - 2))
-            })
-            .expect("available local pair");
+        let (listener, outbound) = bind_contacts()?;
+        let inbound = listener.local_addr()?;
+        let peer = outbound.local_addr()?;
         listener.set_nonblocking(true)?;
         std::thread::scope(|scope| {
             let relay = scope.spawn(move || {
                 let deadline = Instant::now() + TIMEOUT;
-                let mut tx = loop {
-                    std::thread::sleep(Duration::from_millis(25));
-                    if let Ok(sock) = TcpStream::connect((Ipv4Addr::LOCALHOST, base + 3)) {
-                        break sock;
-                    }
-                    assert!(Instant::now() < deadline);
-                };
+                let mut tx = TcpStream::connect_timeout(&peer, TIMEOUT).unwrap();
                 let mut out = DeadlineStream::new(&mut tx, TIMEOUT).unwrap();
                 let sink = handshake(
                     &mut out,
@@ -408,7 +447,7 @@ mod dispatch_checks {
                 }
                 send_bundle(&mut input, &src, 1, 32, &report).unwrap();
             });
-            let result = verify(base);
+            let result = verify_contacts(outbound, inbound);
             relay.join().unwrap();
             result
         })
@@ -494,12 +533,8 @@ mod resilience_checks {
     fn relay_requires_an_outbound_contact() {
         let start = Instant::now();
         let e = {
-            let port = TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            verify(port - 3)
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            accept_outbound(listener)
                 .unwrap_err()
                 .downcast::<io::Error>()
                 .unwrap()
@@ -533,12 +568,8 @@ mod contact_checks {
             "relay::contact_checks::closed_relay_listener_is_terminal",
             false,
             || {
-                let port = TcpListener::bind("127.0.0.1:0")
-                    .unwrap()
-                    .local_addr()
-                    .unwrap()
-                    .port();
-                *verify(port - 3)
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                *accept_outbound(listener)
                     .unwrap_err()
                     .downcast::<io::Error>()
                     .unwrap()
