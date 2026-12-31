@@ -703,6 +703,53 @@ fn offer(
     )
 }
 
+/// Skip closed contacts and already expired work before doing expensive protection.
+/// The receipt time is only provisional until the outbox writer turn.
+fn eligible_offer(
+    store: &Store,
+    now: u64,
+) -> io::Result<Option<bpsec_bplib_rust::host_custody::QueuedFrame>> {
+    if !contact_open(PRIMARY_CONTACT) {
+        return Ok(None);
+    }
+    let Some(frame) = store.first_eligible(now).map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    if discard_expired(store, &frame, now, None, None)? {
+        return Ok(None);
+    }
+    Ok(Some(frame))
+}
+
+/// Check local custody and policy before joining the writer queue. Protect source
+/// data here, but defer the opaque relay image until its residence time is final.
+fn prepare_offer(
+    store: &Store,
+    frame: &[u8],
+    p: &Plan,
+    secret: Option<&bpsec_crypto::KeyHandle>,
+) -> io::Result<Option<Vec<u8>>> {
+    let wire = &frame[16..];
+    let transfer = bpsec::custody_transfer(wire)
+        .map_err(io::Error::other)?
+        .ok_or_else(invalid)?;
+    if transfer.admin != p.local {
+        return Err(invalid());
+    }
+    match (p.role, secret) {
+        (Role::Source, Some(k)) => {
+            let b = Bundle::decode_legacy_lab(wire).map_err(io::Error::other)?;
+            p.check(&b)?;
+            protected_source_image(store, frame, wire, k, true).map(Some)
+        }
+        (Role::Relay, None) => {
+            p.check(&bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?)?;
+            Ok(None)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 /// Select at the caller's time. After any wait, read the clock and the durable
 /// age baseline under the same writer turn used by the handoff owner.
 fn offer_with_clock(
@@ -714,36 +761,10 @@ fn offer_with_clock(
     release: Option<&RelayRelease>,
     clock: impl FnOnce() -> Option<u64>,
 ) -> io::Result<bool> {
-    if !contact_open(PRIMARY_CONTACT) {
-        return Ok(false);
-    }
-    let Some(frame) = store.first_eligible(now).map_err(io::Error::other)? else {
+    let Some(frame) = eligible_offer(store, now)? else {
         return Ok(false);
     };
-    if discard_expired(store, &frame, now, None, None)? {
-        return Ok(false);
-    }
-    // Keep expensive source protection outside the queue. A relay only
-    // validates the opaque image here. Its residence time is still mutable.
-    let wire = &frame[16..];
-    let transfer = bpsec::custody_transfer(wire)
-        .map_err(io::Error::other)?
-        .ok_or_else(invalid)?;
-    if transfer.admin != p.local {
-        return Err(invalid());
-    }
-    let source_image = match (p.role, secret) {
-        (Role::Source, Some(k)) => {
-            let b = Bundle::decode_legacy_lab(wire).map_err(io::Error::other)?;
-            p.check(&b)?;
-            Some(protected_source_image(store, &frame, wire, k, true)?)
-        }
-        (Role::Relay, None) => {
-            p.check(&bpsec::protected_custody_metadata(wire).map_err(io::Error::other)?)?;
-            None
-        }
-        _ => return Err(invalid()),
-    };
+    let source_image = prepare_offer(store, &frame, p, secret)?;
     let budget = Duration::from_millis(100);
     let started = Instant::now();
     let turn = OUTBOX_WRITES.enter(budget)?;
