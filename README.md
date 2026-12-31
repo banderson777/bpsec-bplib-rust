@@ -27,15 +27,20 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
-The [latest AlmaLinux review](docs/assurance/priority-pairs/README.md)
-demonstrated **33 of the 47** pending priority conditions with complete
-unique-cause pairs. One pair uses a reversed contact window for robustness.
-The [47-condition ledger](docs/assurance/priority-pairs/pairs.csv) explains
-the 14 remaining gaps. Combined with the [first review](docs/assurance/unique-cause/README.md),
-the supplemental tests now cover **559 of 661** short-circuited conditions,
-including 254 of 268 in the four priority files.
-See the [102 open cases](docs/assurance/priority-pairs/remaining.csv).
-The primary score and its original 66 gaps are unchanged.
+The [14-condition review](docs/assurance/flight-dispositions/README.md)
+adds eight supplemental unique-cause pairs. Six rely on injected faults.
+The [disposition register](docs/assurance/flight-dispositions/dispositions.csv)
+records six conditions without pairs and the assumptions that exclude them.
+**Open finding** — a clockless relay offered an expired frame to a test
+callback when a delayed handoff changed its age within one clock tick.
+See the [reproduction and review criteria](docs/assurance/flight-dispositions/README.md#same-tick-expiry-finding).
+
+Together with the [first review](docs/assurance/unique-cause/README.md)
+and [47-condition follow-up](docs/assurance/priority-pairs/README.md),
+the host tests demonstrate supplemental pairs for **567 of 661** previously
+short-circuited conditions, including 262 of 268 in the four priority files.
+The [94 unpaired conditions](docs/assurance/flight-dispositions/remaining.csv)
+stay in the denominator. The primary score and its 66 gaps are unchanged.
 
 The [flight build assessment](docs/assurance/flight-mcdc/README.md) maps the
 66 open conditions to all 186 native Linux cFE build selections. The AlmaLinux

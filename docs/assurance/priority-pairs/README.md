@@ -3,7 +3,9 @@
 
 30 December 2026 · [Measured source 8765181](https://github.com/banderson777/bpsec-bplib-rust/tree/876518109e1515336c3ec5d93aba02ac60739667) · [First review](../unique-cause/README.md) · [Class A and B evidence](../README.md)
 
-**33 of the 47 conditions now have complete-input pairs in supplemental AlmaLinux tests.** One requires a reversed schedule passed directly to the Rust setter. Excluding that robustness case leaves 32 pairs. Fourteen have no demonstrated pair. The [47-row ledger](pairs.csv) records both outcomes, observed execution paths, full input vectors, fixture names, executable digests and reasons for deferral. No production Rust source, timer, security policy or flight configuration changed.
+For subsequent results see the [14-condition disposition review](../flight-dispositions/README.md). The measurements below describe the preceding campaign.
+
+**33 of the 47 conditions have complete-input pairs in supplemental AlmaLinux tests.** One requires a reversed schedule passed directly to the Rust setter. Excluding that robustness case leaves 32 pairs. Fourteen have no demonstrated pair. The [47-row ledger](pairs.csv) records both outcomes, observed execution paths, full input vectors, fixture names, executable digests and reasons for deferral. No production Rust source, timer, security policy or flight configuration changed.
 
 | Component | Prior pairs | New pairs | Cumulative | Open |
 |---|---:|---:|---:|---:|

@@ -1,0 +1,15 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+clippy 0.1.100 (20ddd01716 2026-11-25)
+6.12.0-264.25.1.el10_3.x86_64 x86_64
+AlmaLinux release 10.3 (Mauve Lion)
+Enforcing
+1
+OpenSSL 3.5.10 1 Dec 2026 (Library: OpenSSL 3.5.10 1 Dec 2026)
+0dedd4a758a16cdaa16d32290184da3427ceb97100871c69ee251ef2b78f20dc  Cargo.lock

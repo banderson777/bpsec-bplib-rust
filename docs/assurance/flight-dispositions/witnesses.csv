@@ -1,0 +1,9 @@
+condition,class,event_a,inputs_a,path_a,outcome_a,event_b,inputs_b,path_b,outcome_b,test,case_a,case_b,binary,sha256
+304.1,receipt fault,1,00,00,0,2,10,1-,1,restart,matching,index,full_endpoint-ef00ad206ed7ec0b,8ceaa899031e767e47182466d81a5ede0a931a8080dd11c66e9cd2529da2c47c
+373.1,early token,3,000,000,0,4,100,1--,1,stager,queued,gone,full_endpoint-ef00ad206ed7ec0b,8ceaa899031e767e47182466d81a5ede0a931a8080dd11c66e9cd2529da2c47c
+373.2,early token,3,000,000,0,5,010,01-,1,stager,queued,error,full_endpoint-ef00ad206ed7ec0b,8ceaa899031e767e47182466d81a5ede0a931a8080dd11c66e9cd2529da2c47c
+392.1,conflicting handoff,6,00,00,1,7,10,1-,0,publication,serial,pipeline,full_endpoint-ef00ad206ed7ec0b,8ceaa899031e767e47182466d81a5ede0a931a8080dd11c66e9cd2529da2c47c
+865.1,age change,16,01,0-,0,17,11,11,1,expiry,same,later,cfs_bpnode_app-c942d956cb912fa1,c89f19eeab388fb5c18d9c93b213f9166f51552db35e57f7c1e8c206ab376e7c
+881.1,staging twin,19,01,0-,1,20,11,11,0,staging,closed,open,cfs_bpnode_app-c942d956cb912fa1,c89f19eeab388fb5c18d9c93b213f9166f51552db35e57f7c1e8c206ab376e7c
+1743.1,stale bit,23,01,0-,0,21,11,11,1,claim,stale,stale,bpsec_bplib_rust-a01eabbcae024701,b732d10311f97b3d896ad3d4c408eaba279ed343602dd1b033095d18e3df2c6c
+1826.1,reset slot,25,01,0-,0,24,11,11,1,reset_slot,reset,complete,bpsec_bplib_rust-a01eabbcae024701,b732d10311f97b3d896ad3d4c408eaba279ed343602dd1b033095d18e3df2c6c
