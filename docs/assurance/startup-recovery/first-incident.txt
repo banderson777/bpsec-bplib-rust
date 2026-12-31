@@ -1,0 +1,12 @@
+---- qualification::bounded_duplex_and_return_path stdout ----
+
+thread 'qualification::bounded_duplex_and_return_path' (3166220) panicked at examples/cfs_bpnode_app.rs:7209:13:
+qualification::bounded_duplex_and_return_path downstream ACCEPT_TRANSIT_CUSTODY=1 ROUTING_TABLE=routes:
+thread 'qualification::bounded_duplex_and_return_path' (3166261) panicked at examples/cfs_bpnode_app.rs:8407:34:
+called `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:

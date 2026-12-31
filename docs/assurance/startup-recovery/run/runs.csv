@@ -1,0 +1,5 @@
+log,sha256,passed_events,ignored_events
+test1.log,0f9bbd76dc4505edc56f20dc4f9f4483f1fead1fb0b77e7a05aa179d4c41163a,658,5
+test2.log,66ec73572e30ca546f95ff3b2da34823182c11a429d728d5af304d9b6c823afe,658,5
+doc.log,a2ac2e8de7df6fd023cbb8fe4368b98735978cce67626b82113a6de7d70ce3ca,3,0
+minimal.log,1335724bbcd4c64642cd5b682b3699576725acba8933d58aaccd6a6c0be1cb5c,44,0

@@ -11,6 +11,13 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[AlmaLinux requalification on e9a0a4e](startup-recovery/README.md) covers
+the WAL startup race, direct EPP writer coordination and custody expiry
+tests. All [996 native startup cases](startup-recovery/boots.csv) matched
+expectations. Both [independent MC/DC acquisitions](startup-recovery/audit.csv)
+demonstrated 2,267 of 2,324 conditions. The [TCPCL early close](startup-recovery/README.md#tcpcl-timing)
+remains open. Engineering evidence does not confer Class A/B approval.
+
 [Native module assessment on c0ff28a](flight-57/README.md) checks the 57
 remaining conditions across [186 switch selections](flight-57/register.csv)
 and two cFE wrappers. The [boot records](flight-57/boots.csv) include one

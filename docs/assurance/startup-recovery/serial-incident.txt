@@ -1,0 +1,12 @@
+---- secure_epp::tests::qualification::writer_queue_revalidates_before_arm stdout ----
+
+thread 'secure_epp::tests::qualification::writer_queue_revalidates_before_arm' (3125605) panicked at examples/cfs_bpnode_app.rs:7209:13:
+secure_epp::tests::qualification::writer_queue_revalidates_before_arm retired LTP_ROLE=source LTP_ENGINE_ID=100 LTP_PEER_ID=101 LTP_PEER_IP=127.0.0.1 PEER=127.0.0.1:44356 LISTEN=127.0.0.1:51445:
+thread '<unnamed>' (3125892) panicked at examples/support/secure_epp_tests.rs:2104:30:
+called `Result::unwrap()` on an `Err` value: Kind(WouldBlock)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'secure_epp::tests::qualification::writer_queue_revalidates_before_arm' (3125676) panicked at examples/support/secure_epp_tests.rs:2118:35:
+called `Result::unwrap()` on an `Err` value: Any { .. }
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

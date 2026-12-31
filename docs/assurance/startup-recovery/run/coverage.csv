@@ -1,0 +1,80 @@
+scope,file,status,covered,lines,test_lines,raw_functions_hit,raw_functions,raw_regions_hit,raw_regions,missed_lines
+libraries,bpsec-kem/src/lib.rs,mapped,36,36,77,9,9,170,178,
+libraries,crypto/src/bpk1.rs,mapped,168,168,108,21,21,367,426,
+libraries,crypto/src/lib.rs,mapped,113,113,0,15,15,141,148,
+libraries,crypto/src/pkcs11.rs,mapped,63,63,45,16,16,155,162,
+libraries,crypto/src/software.rs,mapped,125,128,12,20,20,154,166,385 407 477
+gpu,cuda-gcm/build.rs,unmeasured,0,0,0,0,0,0,0,
+gpu,cuda-gcm/src/lib.rs,unmeasured,0,0,0,0,0,0,0,
+applications,examples/batch_x25.rs,unmeasured,0,0,0,0,0,0,0,
+applications,examples/cfs_bpnode_app.rs,mapped,2054,2197,4209,473,521,7829,8291,34-35 52-55 61-62 64-65 68-69 71-72 80-82 84 86-87 90 135-140 142-144 147-152 156-161 165-168 250 254 262 348 459 480-481 548 551 577 603 665 723-726 728 793-795 944 1072 1085 1100-1101 1152 1162 1247-1248 1539 1648 1667 1762-1764 1881 1889 2040 2086 2092 2127-2129 2168-2170 2174-2176 2208 2210-2213 2275 2490 2628 2677 2727 2950 3070-3071 3130 3171 3176 3178 3225 3242-3243 3265-3266 3281-3285 3292 3313 3324 3333-3334 3344-3345 3363 3369 3385 3417 3421 3440 3456 3465-3466 3468-3469 3474 3476 3478
+applications,examples/cfs_stcp_app.rs,mapped,149,254,176,23,35,399,586,33-35 37-38 40 42 45 61-63 65-68 70-77 96 98 121 149 256-271 273-285 335-347 349-358 361-369 371 373-377 379-383 385-390
+applications,examples/cfs_stcp_peer.rs,mapped,40,43,65,8,9,122,143,10-12
+applications,examples/cfs_stcp_smoke.rs,mapped,23,23,46,8,8,83,86,
+applications,examples/codec_cost.rs,mapped,0,29,0,0,5,0,42,6-13 15 17-20 23-37 39
+applications,examples/full_endpoint.rs,mapped,843,866,827,118,121,2188,2327,177 186 230 320 342 484 490 646 653-654 689 694 701-702 740 904 921 1293 1306 1319 1335 1422 1439
+applications,examples/gcm_cost.rs,unmeasured,0,0,0,0,0,0,0,
+applications,examples/host_bib.rs,mapped,0,3,0,0,1,0,5,6-8
+applications,examples/lab_bpsec.rs,mapped,0,61,0,0,3,0,82,7-15 17-19 21-27 29-31 34-44 46-49 51 53-58 61-73 75 77-79
+applications,examples/legacy_sink_bundle.rs,mapped,0,42,0,0,3,0,61,10-14 16-17 19-23 25-37 39-40 42-46 48-54 58-60
+applications,examples/lunar_ltp_peer.rs,mapped,0,56,0,0,6,0,93,13-15 19-22 24-44 46 48-51 53 55-68 70-75 77-78
+applications,examples/mixed_cla_peer.rs,mapped,0,415,0,0,44,0,629,22-24 26-31 34-36 38-44 48-62 64-65 81-83 86-91 93-94 96 98 100-103 105-109 113-124 126 128 130 134-137 140-144 146 149-150 153-154 156-159 161-163 165 167 169-170 172 174 178-183 188-196 198-201 203-211 213-215 217-219 221-224 226-242 244-252 254-256 258-264 266-267 269 271-278 280 282-292 295-298 300-308 310-314 317-321 323-326 329 331-332 334-346 348-356 358-362 364-405 407-411 414-420 422 424-426 428-430 432-439 441-456 458 460-462 464 466-470 472-474 476 478-487 489-491 493-498 500 502-504 506-512 514 516-526 528-530 532 535-543 546-549 552-554
+applications,examples/native_expiration_report.rs,mapped,0,251,0,0,17,0,380,35-38 40-47 49 51-52 55 58-59 61-69 72-83 86-93 96-99 101-102 104 106 108 111-113 116-118 120-121 123-124 126 128 131 134-154 157-184 186-188 190-194 196-197 200-209 212-223 225-231 233-236 239-256 258-262 264-270 272 274-284 286-288 290-295 298-317 320-333 336-339 341
+applications,examples/report_collector.rs,mapped,0,22,0,0,3,0,35,14-26 28 30 32-33 35-36 38-40
+applications,examples/spp_peer.rs,mapped,0,53,0,0,8,0,98,7-9 12-17 20-30 32-53 55-56 58-61 63-64 67-69
+applications,examples/stcp_chain.rs,mapped,81,91,0,8,8,119,146,54 69 73 86 95 103 116-119
+applications,examples/support/bib_exchange.rs,mapped,101,113,172,18,18,319,363,27 35-40 42 74 97 126 157
+test-only,examples/support/concurrent_contacts.rs,unmeasured,0,0,500,38,38,755,787,
+test-only,examples/support/constellation_host.rs,unmeasured,0,0,102,0,7,0,119,
+applications,examples/support/contact_graph.rs,mapped,113,114,30,21,21,191,200,147
+applications,examples/support/contact_radio.rs,unmeasured,0,0,0,0,0,0,0,
+applications,examples/support/egress.rs,mapped,465,497,729,68,70,1435,1501,34-35 55 60 105 211 214 224 249 251 284-287 293 362-363 414 489 493-494 539-540 542 546 603 660 672 675 738 742 752
+applications,examples/support/five_node.rs,mapped,284,289,322,41,41,777,827,44 83 156 205 244
+applications,examples/support/legacy_profiles.rs,mapped,35,39,0,5,5,35,41,24 47-49
+applications,examples/support/live_relay.rs,mapped,561,666,1019,100,107,1826,2026,111 126 128 131 133 136 138 154 172-187 261 263 299 317-327 329-338 340-341 343-346 373 385 432 454 466-468 470 474-475 517 562-568 570-574 591 683 705-706 710-719 762 773-774 827 845-847 854 861-864 866 1295
+applications,examples/support/native_packet.rs,mapped,197,203,299,44,45,605,644,49 77 79 190 236 308
+applications,examples/support/native_routes.rs,mapped,292,296,186,76,82,648,669,139 337 378 384
+applications,examples/support/relay.rs,mapped,215,228,207,27,27,518,577,22 66 92 127 138 144 169 176 182 205 210 245 250
+applications,examples/support/secure_epp.rs,mapped,1268,1305,403,175,192,2156,2375,158 400 422 471 482 487 582 641 645 753 798 817 880 984 987 1033 1136 1210-1212 1249 1256 1273-1276 1349 1372 1395 1450 1652 1664 1735 1744 1755 1764 1768
+test-only,examples/support/secure_epp_tests.rs,unmeasured,0,0,1936,125,146,2472,2678,
+applications,examples/support/spp_contacts.rs,mapped,106,108,77,21,26,225,241,38 83
+applications,examples/support/transmission.rs,mapped,532,549,515,79,85,1308,1384,70 82 101 188-192 237 250 301 353 398 451 472 597 710
+applications,examples/support/video_sink.rs,mapped,169,169,135,29,29,496,515,
+applications,examples/support/worker_events.rs,mapped,74,77,200,32,36,384,392,60 77 81
+applications,examples/support/writer_queue.rs,mapped,29,31,3,6,9,31,38,37 45
+applications,examples/tcpcl_legacy_source.rs,mapped,0,151,0,0,10,0,205,15-36 38-39 41 43 45 48-77 79 81-84 86-97 100-106 110-127 129-131 133-153 155-160 162-165 167-181 183-185
+applications,examples/tcpcl_probe.rs,mapped,0,58,0,0,3,0,65,11-51 53 55 57-71
+applications,examples/tcpcl_relay.rs,mapped,0,8,0,0,1,0,10,7-14
+applications,examples/verify_archived_report.rs,mapped,0,16,0,0,1,0,20,12-27
+applications,examples/verify_package.rs,mapped,0,19,0,0,1,0,26,7-8 10-15 18-22 24 26-27 29-31
+applications,examples/x25_node.rs,mapped,0,154,0,0,12,0,244,10-12 34-38 40-42 45-46 48-55 58-68 71-88 91-101 103-106 108 110-111 113 115-117 123-125 128-129 131 133-153 164-173 175-177 179-182 195-203 205-206 208-225 227-229 233-236 238-239
+libraries,src/bib.rs,mapped,336,337,507,51,51,1210,1233,199
+binaries,src/bin/custody_node.rs,mapped,110,115,15,14,14,157,172,117 186-187 231 252
+binaries,src/bin/lunar_node.rs,mapped,146,148,26,14,14,223,251,24 137
+libraries,src/bpsec.rs,mapped,971,979,1105,132,133,3098,3195,118 129 516 527-529 695 1006
+libraries,src/bpsec/legacy_profiles.rs,mapped,16,16,0,3,3,25,25,
+libraries,src/bundle.rs,mapped,543,556,235,81,82,1204,1242,519 562 596 609-613 615-616 735-736 789
+libraries,src/bundle/batch.rs,unmeasured,0,0,0,0,0,0,0,
+libraries,src/combined.rs,mapped,286,287,191,26,26,702,741,428
+libraries,src/connection.rs,mapped,115,118,22,22,24,165,179,128-129 151
+libraries,src/contact.rs,mapped,21,21,48,8,8,101,101,
+libraries,src/custody.rs,mapped,439,441,200,50,50,911,929,409 412
+libraries,src/epp.rs,mapped,199,200,243,37,46,653,677,191
+libraries,src/flight_ingress.rs,mapped,27,27,46,4,4,84,86,
+libraries,src/host_custody.rs,mapped,1763,1779,922,276,289,3181,3513,439 457 578-579 587 983 987 999 1034 1437 1478 1597 1646 1831 1926 2385
+libraries,src/host_custody/delivery.rs,mapped,56,56,94,13,13,238,253,
+libraries,src/host_custody/retention.rs,mapped,111,118,0,9,12,68,91,22-26 59 150
+libraries,src/lib.rs,unmeasured,0,0,0,0,0,0,0,
+libraries,src/ltp.rs,mapped,1418,1466,1396,237,259,4321,4549,202 292-293 295-296 407-409 606-615 763 1023 1072 1153 1269 1315 1344 1466 1637 1805 1896 1899 1938-1939 2075 2107-2108 2146 2155-2156 2158 2162 2180-2187
+libraries,src/ltp_priority.rs,mapped,9,9,15,3,3,62,62,
+libraries,src/memory.rs,mapped,145,146,0,24,29,179,185,77
+libraries,src/pause.rs,mapped,204,216,170,27,33,415,450,113 133 140-141 144-149 156-157
+libraries,src/relay_store.rs,mapped,406,414,152,61,66,682,760,94-100 380
+libraries,src/report_archive.rs,mapped,194,214,254,35,39,521,590,44 62 79 85-88 217-219 230 240-246 267 299
+libraries,src/report_body.rs,mapped,120,122,54,13,13,317,341,134 142
+libraries,src/security_profile.rs,mapped,36,36,15,5,5,64,68,
+libraries,src/spp.rs,mapped,20,20,21,6,6,98,98,
+libraries,src/status.rs,mapped,82,82,97,7,7,224,224,
+libraries,src/stcp.rs,mapped,72,73,76,15,17,191,201,86
+libraries,src/tcpcl.rs,mapped,575,584,173,55,59,835,932,117 199-204 331 499
+libraries,src/tcpcl_tls.rs,mapped,90,98,41,9,10,131,155,38 41 44 48 54 63 143-144
