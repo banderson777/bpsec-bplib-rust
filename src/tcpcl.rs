@@ -215,7 +215,20 @@ fn transfer_prefix(stream: &mut (impl Read + Write)) -> io::Result<[u8; 2]> {
     }
 }
 
-/// Signal an identified transfer refusal before the caller closes this contact.
+/// A commit callback may return this typed cause only after a temporary
+/// storage conflict with no admitted data. Other errors end the exchange.
+#[derive(Debug)]
+pub struct StorageBusy;
+
+impl std::fmt::Display for StorageBusy {
+    /// Describe the recoverable local admission failure.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TCPCL admission storage busy")
+    }
+}
+impl std::error::Error for StorageBusy {}
+
+/// Refuse the identified transfer. Framing errors still end the contact.
 fn refuse(stream: &mut impl Write, id: u64, reason: u8) -> io::Result<()> {
     stream.write_all(&[3, reason])?;
     stream.write_all(&id.to_be_bytes())?;
@@ -724,7 +737,25 @@ impl InboundTransfer {
         stream.read_exact(&mut self.bundle[offset..])?;
 
         if flags & 1 != 0 {
-            commit(&self.bundle)?;
+            match commit(&self.bundle) {
+                Ok(()) => (),
+                Err(error) => match error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<StorageBusy>())
+                {
+                    None => return Err(error),
+                    Some(_) => {
+                        // RFC 9174 table 6. The entire transfer was consumed.
+                        // Keep the negotiated limits and original deadline.
+                        self.bundle = Vec::new();
+                        self.lease = None;
+                        self.declared_length = None;
+                        self.transfer_id = None;
+                        refuse(stream, id, 2)?;
+                        return Ok(None);
+                    }
+                },
+            }
         }
 
         let mut ack = [0; 18];

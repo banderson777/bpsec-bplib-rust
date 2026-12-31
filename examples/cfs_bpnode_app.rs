@@ -2530,6 +2530,38 @@ fn ingress_roles(
     }
     Ok((upstream, downstream))
 }
+/// Validate the entire signal even with no local offers. Only SQLite BUSY
+/// after rollback can request a transfer refusal on this negotiated session.
+#[cfg(feature = "tcpcl")]
+fn release_tcpcl_signal(
+    wire: &[u8],
+    local: Ipn,
+    downstream: Ipn,
+    scope: CustodyScope,
+) -> std::io::Result<()> {
+    use std::io;
+    let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
+    let matches = transit_ccs_match(wire, local, downstream, scope, now)?;
+    Store::release_tcpcl_offers(
+        std::path::Path::new("rust-bpnode.db"),
+        &format!("ipn:{}.0", downstream.0),
+        matches,
+    )
+    .map_err(|error| {
+        match error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<rusqlite::Error>())
+            .and_then(rusqlite::Error::sqlite_error_code)
+        {
+            Some(rusqlite::ErrorCode::DatabaseBusy) => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                bpsec_bplib_rust::tcpcl::StorageBusy,
+            ),
+            _ => error,
+        }
+    })
+}
+
 /// Admit successive transfers with one negotiated MRU snapshot and a single session deadline.
 #[cfg(feature = "tcpcl")]
 #[allow(clippy::too_many_arguments)] // Keep the existing transport call signature.
@@ -2598,16 +2630,11 @@ fn receive_tcpcl_with_limit(
                     .is_ok_and(|b| b.payload.starts_with(&[0x82, 13]))
         });
         let result = if let Some(scope) = ccs_route {
-            let outbox =
-                Store::open(std::path::Path::new("rust-bpnode.db")).map_err(io::Error::other)?;
-            let now = dtn_now_ms().ok_or_else(|| io::Error::other("DTN wall clock unavailable"))?;
-            apply_transit_ccs(
-                &outbox,
+            release_tcpcl_signal(
                 wire,
                 tcpcl_admin_eid(local_node)?,
                 tcpcl_admin_eid(&peer.node_id)?,
                 scope,
-                now,
             )
         } else {
             admit_tcpcl_wire(
@@ -8288,23 +8315,42 @@ mod qualification {
                 ("data", ROUTES),
                 ("signal", ROUTES),
                 ("downstream", ROUTES),
+                ("busy", ROUTES),
                 ("late", ROUTES),
                 ("full", "ACCEPT_LOCAL_CUSTODY=1 TRANSIT_DUPLEX_CCS=1"),
             ],
             |case| {
                 let full = case == "full";
-                let signal = matches!(case, "signal" | "downstream");
-                let expected = if case == "downstream" {
-                    "ipn:11.0"
-                } else {
-                    "ipn:10.0"
-                };
+                let busy = case == "busy";
+                let downstream = busy || case == "downstream";
+                let signal = downstream || case == "signal";
+                let expected = if downstream { "ipn:11.0" } else { "ipn:10.0" };
                 if !full {
                     fs::write("routes", "ipn:10.0 127.0.0.1:39010 send 10").unwrap();
                     assert_eq!(RustBpNode_LoadRoutes(), 1);
                     let (up, down) = ingress_roles("ipn:50.0", expected, "ipn:10.0").unwrap();
-                    assert!(down.is_some() && up == (case != "downstream"));
+                    assert!(down.is_some() && up != downstream);
                 }
+                let path = Path::new("rust-bpnode.db");
+                let existed = path.exists();
+                // Hold a real writer until we see refusal. The recorded offer must
+                // survive and be released only after retry on the same session.
+                let held = busy.then(|| {
+                    let outbox = Store::open(path).unwrap();
+                    let now = dtn_now_ms().unwrap();
+                    let frame =
+                        incoming_frame(&sample().encode_with_custody_crc32c(CustodyTransfer {
+                            admin: Ipn(50, 0),
+                            ..transfer()
+                        }));
+                    outbox.accept(&frame).unwrap();
+                    assert!(outbox
+                        .arm_peer_offer(&frame, "ipn:10.0", now, now + 1000)
+                        .unwrap());
+                    let lock = rusqlite::Connection::open(path).unwrap();
+                    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+                    (outbox, frame, lock)
+                });
                 let listener = TcpListener::bind("127.0.0.1:0").unwrap();
                 let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
                 let stream = listener.accept().unwrap().0;
@@ -8323,6 +8369,7 @@ mod qualification {
                         )
                         .unwrap();
                         let mut admitted = 0;
+                        let mut refused = 0;
                         let result = receive_tcpcl_with_limit(
                             &store,
                             stream,
@@ -8333,13 +8380,18 @@ mod qualification {
                             4096,
                             limits,
                             |_, ok| {
-                                assert!(ok);
+                                if !ok {
+                                    assert!(busy);
+                                    refused += 1;
+                                    return;
+                                }
                                 admitted += 1;
                                 if case == "late" {
                                     thread::sleep(Duration::from_millis(800));
                                 }
                             },
                         );
+                        assert_eq!(refused, usize::from(busy));
                         (
                             result,
                             admitted,
@@ -8397,7 +8449,32 @@ mod qualification {
                         } else {
                             sample().encode_with_crc32c()
                         };
-                        let sent = send_bundle(&mut peer, &remote, 1, 4096, &wire);
+                        if signal {
+                            // Wrong sender must fail even when no outbox exists.
+                            assert!(release_tcpcl_signal(
+                                &wire,
+                                Ipn(50, 0),
+                                Ipn(11, 0),
+                                CustodyScope::RecordedOffers
+                            )
+                            .is_err());
+                        }
+                        if let Some((outbox, frame, lock)) = &held {
+                            use std::io::Read;
+                            let mut packet = vec![1, 3];
+                            packet.extend(1u64.to_be_bytes());
+                            packet.extend([0u8; 4]);
+                            packet.extend((wire.len() as u64).to_be_bytes());
+                            packet.extend(&wire);
+                            peer.write_all(&packet).unwrap();
+                            let mut refusal = [0; 10];
+                            peer.read_exact(&mut refusal).unwrap();
+                            assert_eq!(refusal, [3, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
+                            assert!(outbox.is_pending(frame).unwrap());
+                            lock.execute_batch("ROLLBACK").unwrap();
+                        }
+                        let sent =
+                            send_bundle(&mut peer, &remote, 1 + u64::from(busy), 4096, &wire);
                         let (result, accepted, pending) = worker.join().unwrap();
                         assert_eq!((accepted, pending), (1, usize::from(!signal)));
                         if case == "late" {
@@ -8405,6 +8482,11 @@ mod qualification {
                             assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
                         } else {
                             sent.unwrap();
+                            if let Some((_, frame, _)) = held {
+                                assert!(!Store::open(path).unwrap().is_pending(&frame).unwrap());
+                            } else if signal {
+                                assert_eq!(path.exists(), existed);
+                            }
                             assert_eq!(result.unwrap(), wire.len());
                         }
                     }

@@ -89,6 +89,11 @@ def summarize(sites, traces, events):
             stop_line = '3233'
         if any(r['id']=='T657' for r in traces):
             stop_line = '3258'
+            # The TCPCL release helper moves the unchanged stop check.
+            stop = sites[250]
+            if (stop.get('start'), stop.get('end'), stop.get('expression_sha256')) == (
+                    '114808', '114847', '6fbe87b2fe21077bcced1886857a51f360a5c0ac7350ccf3671aaf5327d44d39'):
+                stop_line = '3285'
             # Splitting selection from timed custody arming moved the same
             # signed-response loop. Accept only the reviewed expression/span.
             row = sites[response]

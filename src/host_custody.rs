@@ -190,6 +190,12 @@ fn enable_wal(db: &Connection, budget: Duration) -> rusqlite::Result<()> {
 impl Store {
     /// Open a queue under the process storage policy. Reject invalid limits.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        let (policy, page_bytes) = Self::queue_settings()?;
+        Self::open_queue(path, policy, page_bytes)
+    }
+
+    /// Check the same policy and creation hints even for an existing outbox.
+    fn queue_settings() -> rusqlite::Result<(StoragePolicy, Option<u32>)> {
         let policy = StoragePolicy::from_environment()?;
         let ltp = protected_ltp_store(
             cfg!(feature = "ltp"),
@@ -200,7 +206,7 @@ impl Store {
             ltp,
             policy.max_pages.is_some(),
         )?;
-        Self::open_queue(path, policy, page_bytes)
+        Ok((policy, page_bytes))
     }
 
     /// Explicit policy for embedded consumers and independent mission queues.
@@ -600,6 +606,51 @@ impl Store {
         let mut out = [([0; 16], [0; 32]); 1];
         let count = self.collect_matches(peer, &mut matches, &mut out)?;
         Ok((count != 0).then_some(out[0]))
+    }
+
+    /// Apply a validated TCPCL signal without creating a queue or waiting for a
+    /// writer. Missing or pre-association queues cannot contain a recorded offer.
+    /// A single deferred transaction keeps the peer lookup and every release in
+    /// one snapshot. On contention, roll back even previously processed groups.
+    #[cfg(feature = "tcpcl")]
+    pub fn release_tcpcl_offers(
+        path: &Path,
+        peer: &str,
+        matches: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<()> {
+        let (policy, _) = Self::queue_settings().map_err(io::Error::other)?;
+        let db = match path.try_exists()? {
+            false => return Ok(()),
+            true => Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(io::Error::other)?,
+        };
+        db.busy_timeout(Duration::ZERO).map_err(io::Error::other)?;
+        // Only an empty database or a legacy queue can safely lack the
+        // association table. Propagate errors for foreign or damaged stores.
+        let schema: (bool, bool, bool) = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='custody_offer_peers'),
+                    EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='records'),
+                    EXISTS(SELECT 1 FROM sqlite_schema)",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).map_err(io::Error::other)?;
+        match schema {
+            (false, _, false) | (false, true, _) => return Ok(()),
+            (true, true, _) => (),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid outbox schema",
+                ))
+            }
+        }
+        policy.limit_pages(&db).map_err(io::Error::other)?;
+        db.pragma_update(None, "synchronous", "FULL")
+            .map_err(io::Error::other)?;
+        policy.install(&db).map_err(io::Error::other)?;
+        let store = Self(db, policy, Default::default());
+        let tx = store.0.unchecked_transaction().map_err(io::Error::other)?;
+        store.release_matching_offers(peer, matches)?;
+        tx.commit().map_err(io::Error::other)
     }
 
     /// Retire validated members of one peer's CCS in bounded groups.
