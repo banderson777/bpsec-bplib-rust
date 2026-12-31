@@ -678,6 +678,31 @@ impl InboundTransfer {
         self.bundle.resize(offset + length, 0);
         Ok(offset)
     }
+    /// Only a completely consumed transfer with a typed storage conflict
+    /// can be refused without dropping the session. Preserve budget and timeout.
+    fn commit_error(
+        &mut self,
+        stream: &mut impl Write,
+        id: u64,
+        error: io::Error,
+    ) -> io::Result<Option<Received>> {
+        match error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<StorageBusy>())
+        {
+            None => Err(error),
+            Some(_) => {
+                // RFC 9174 table 6. A failed refusal write is still fatal.
+                self.bundle = Vec::new();
+                self.lease = None;
+                self.declared_length = None;
+                self.transfer_id = None;
+                refuse(stream, id, 2)?;
+                Ok(None)
+            }
+        }
+    }
+
     /// Consume the rest of one segment and acknowledge its cumulative size.
     fn read_segment(
         &mut self,
@@ -739,22 +764,7 @@ impl InboundTransfer {
         if flags & 1 != 0 {
             match commit(&self.bundle) {
                 Ok(()) => (),
-                Err(error) => match error
-                    .get_ref()
-                    .and_then(|cause| cause.downcast_ref::<StorageBusy>())
-                {
-                    None => return Err(error),
-                    Some(_) => {
-                        // RFC 9174 table 6. The entire transfer was consumed.
-                        // Keep the negotiated limits and original deadline.
-                        self.bundle = Vec::new();
-                        self.lease = None;
-                        self.declared_length = None;
-                        self.transfer_id = None;
-                        refuse(stream, id, 2)?;
-                        return Ok(None);
-                    }
-                },
+                Err(error) => return self.commit_error(stream, id, error),
             }
         }
 
