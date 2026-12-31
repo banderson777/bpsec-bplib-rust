@@ -2260,4 +2260,96 @@ mod qualification {
             std::io::ErrorKind::InvalidInput
         );
     }
+
+    /// [T651] A stale batch setting must fail before a CPU-only source admits any frames.
+    /// Exercise the private fallback only after checking normal option validation.
+    #[cfg(not(feature = "gpu-gcm"))]
+    #[test]
+    fn unsupported_batch_before_custody() {
+        if std::env::var_os("DTN_CPU_BATCH_TEST").is_none() {
+            let root = directory("cpu-batch");
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "qualification::unsupported_batch_before_custody"])
+                .env("DTN_CPU_BATCH_TEST", "1")
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"));
+            return;
+        }
+        assert!(cuda_requested(Some("1".as_ref()), false, false).is_err());
+        fs::create_dir("input").unwrap();
+        let mut first = [0u8; 44];
+        first[..4].copy_from_slice(b"BPD1");
+        first[31] = 1;
+        first[35] = 1;
+        first[39] = 4;
+        let mut last = [0u8; 40];
+        last[..4].copy_from_slice(b"BPE1");
+        last[23] = 1;
+        last[35] = 1;
+        fs::write("input/00000000.adu", first).unwrap();
+        fs::write("input/00000001.adu", last).unwrap();
+        let (bib, key) = bpsec_crypto::SoftwareCryptoProvider::relay_vectors();
+        let keys = (key, bib);
+        let forwarder = thread::spawn(|| {});
+        let mut ep = endpoint(Store::open(Path::new(":memory:")).unwrap());
+        ep.batched = true;
+        let error = ep.dispatch(0, &keys, &forwarder).unwrap_err();
+        assert_eq!(error.to_string(), "GPU batching requires gpu-gcm");
+        assert!(ep.db.oldest().unwrap().is_none());
+        ep.batched = false;
+        ep.dispatch(0, &keys, &forwarder).unwrap();
+        assert_eq!(ep.db.pending_identities(0, 3).unwrap().len(), 2);
+        forwarder.join().unwrap();
+    }
+
+    /// [T652] Test host replay bookkeeping with a supplied diagnostic flag.
+    /// This calls no device API. Each pre-admitted record still needs its own exact ACK.
+    #[test]
+    fn publication_replay_observation() {
+        let mut ep = endpoint(Store::open(Path::new(":memory:")).unwrap());
+        ep.count = 3;
+        ep.pipeline = true;
+        for (enabled, index, prior, expected) in [
+            (false, 0, true, true),
+            (true, 1, true, true),
+            (true, 0, false, true),
+            (true, 0, true, true),
+            (true, 1, false, false),
+            (false, 0, false, false),
+        ] {
+            ep.cuda = enabled;
+            let mut state = Publication {
+                first_seen: prior,
+                wait_for_reset: false,
+            };
+            let frame = vec![index as u8 + 1; 32];
+            ep.db.accept(&frame).unwrap();
+            let (link, peer) = pair();
+            let mut client = StcpConnection::new(peer, 4096, Duration::from_secs(1)).unwrap();
+            ep.publish_records(
+                vec![link],
+                vec![frame.clone()],
+                vec![(index, &[0u8; 44])],
+                &mut state,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(state.first_seen, expected);
+            assert!(!state.wait_for_reset);
+            assert!(ep.db.is_pending(&frame).unwrap());
+            assert_eq!(
+                client.receive().unwrap(),
+                [&b"ACK1"[..], &frame[..16]].concat()
+            );
+        }
+    }
 }

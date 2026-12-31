@@ -561,6 +561,15 @@ fn expire_unrouted(
             && !matches!(lifetime(store, &frame, &bundle, now)?, Lifetime::Current)
         {
             let retire_if_pending = || {
+                #[cfg(all(
+                    test,
+                    feature = "ltp",
+                    feature = "epp",
+                    feature = "tcpcl",
+                    feature = "stcp",
+                    feature = "spp"
+                ))]
+                primary_checks::before_claim(&frame);
                 if let Some(_claim) = DispatchClaim::take(&frame) {
                     if store.is_pending(&frame)? {
                         discard_expired(store, &frame, now, reporter, None)?;
@@ -836,6 +845,15 @@ impl Workers {
             feature = "spp"
         ))]
         egress::graph_boundary::spawning(&name)?;
+        #[cfg(all(
+            test,
+            feature = "ltp",
+            feature = "epp",
+            feature = "tcpcl",
+            feature = "stcp",
+            feature = "spp"
+        ))]
+        primary_checks::before_spawn(&name, self.threads.len())?;
         let (stop, receiver) = mpsc::channel();
         let handle = thread::Builder::new()
             .name(name)
@@ -3134,9 +3152,27 @@ fn bind_ingress(
         Ok(Some(n @ 1..=32)) => n,
         _ => return None,
     };
+    #[cfg(all(
+        test,
+        feature = "ltp",
+        feature = "epp",
+        feature = "tcpcl",
+        feature = "stcp",
+        feature = "spp"
+    ))]
+    let listener = primary_checks::Listener(listener);
     if listener.set_nonblocking(true).is_err() {
         return None;
     }
+    #[cfg(all(
+        test,
+        feature = "ltp",
+        feature = "epp",
+        feature = "tcpcl",
+        feature = "stcp",
+        feature = "spp"
+    ))]
+    let listener = listener.0;
     let listener = std::sync::Arc::new(listener);
     Some((listener, count))
 }
@@ -8534,6 +8570,148 @@ mod configured_pairs {
                 } else {
                     assert!(endpoint_pair().is_err());
                 }
+            },
+        );
+    }
+}
+
+/// Single-use test controls. No hook, wrapper or fault setting exists in a flight build.
+#[cfg(all(
+    test,
+    feature = "ltp",
+    feature = "epp",
+    feature = "tcpcl",
+    feature = "stcp",
+    feature = "spp"
+))]
+mod primary_checks {
+    use super::*;
+    use std::{cell::Cell, io, net::TcpListener, path::Path};
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Event {
+        Release,
+        Nonblocking,
+        SecondWorker,
+    }
+
+    thread_local! {
+        static NEXT: Cell<Option<Event>> = const { Cell::new(None) };
+        static BOUND: Cell<Option<std::net::SocketAddr>> = const { Cell::new(None) };
+    }
+
+    /// Consume only the requested event on this test thread.
+    fn take(event: Event) -> bool {
+        NEXT.get() == Some(event) && NEXT.take().is_some()
+    }
+
+    /// Commit on a second connection during the real scan-to-claim interval.
+    pub(super) fn before_claim(frame: &[u8]) {
+        if take(Event::Release) {
+            let other = Store::open(Path::new("expiry.db")).unwrap();
+            assert!(other.is_pending(frame).unwrap());
+            other.release_local_group(&[frame]).unwrap();
+            assert!(!other.is_pending(frame).unwrap());
+        }
+    }
+
+    /// Keep the actual bound socket and fail only the requested configuration call.
+    pub(super) struct Listener(pub(super) TcpListener);
+    impl Listener {
+        /// Remember the kernel-assigned address to verify rollback without probing a free port.
+        pub(super) fn set_nonblocking(&self, enabled: bool) -> io::Result<()> {
+            BOUND.set(Some(self.0.local_addr()?));
+            if take(Event::Nonblocking) {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            self.0.set_nonblocking(enabled)
+        }
+    }
+
+    /// Refuse the second ingress worker only after its predecessor was registered.
+    pub(super) fn before_spawn(name: &str, registered: usize) -> io::Result<()> {
+        if name == "bpnode-ingress-1" && take(Event::SecondWorker) {
+            assert_eq!(registered, 1);
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
+    /// [T649] An existing retirement must not be counted again by expiry maintenance.
+    #[test]
+    fn retirement_between_scan_and_claim() {
+        crate::assurance::cases(
+            "primary_checks::retirement_between_scan_and_claim",
+            &[("current", ""), ("retired", "")],
+            |case| {
+                let retired = case == "retired";
+                let path = Path::new("expiry.db");
+                let store = Store::open(path).unwrap();
+                let plan =
+                    native_routes::Routes::parse("ipn:50.0 127.0.0.1:4556 transit 43 990 1009")
+                        .unwrap();
+                let bundle = Bundle {
+                    destination: Ipn(43, 1),
+                    source: Ipn(42, 1),
+                    report_to: Some(Ipn(0, 0)),
+                    creation_time_ms: 1000,
+                    sequence: 1,
+                    lifetime_ms: 10,
+                    payload: b"expiry",
+                };
+                bpsec_bplib_rust::flight_ingress::admit(&store, &bundle).unwrap();
+                let frame = store.oldest().unwrap().unwrap();
+                NEXT.set(retired.then_some(Event::Release));
+                let mut scan = ExpiryScan::default();
+                for _ in 0..2 {
+                    assert!(!expire_unrouted(&store, &plan, 1011, None, &mut scan).unwrap());
+                    assert_eq!(NEXT.get(), None);
+                    assert_eq!(
+                        RustBpNode_Deletions(),
+                        if retired { 0 } else { (1 << 32) | 1 }
+                    );
+                    assert!(!DispatchClaim::held(&frame));
+                }
+                drop(store);
+                let reopened = Store::open(path).unwrap();
+                assert!(!reopened.is_pending(&frame).unwrap());
+                assert!(reopened.oldest().unwrap().is_none());
+            },
+        );
+    }
+
+    /// [T650] Neither failed nonblocking setup nor partial startup may strand a listener.
+    #[test]
+    fn ingress_rollback_and_rebind() {
+        crate::assurance::cases(
+            "primary_checks::ingress_rollback_and_rebind",
+            &[
+                ("setup", "INGRESS_WORKERS=2"),
+                ("second", "INGRESS_WORKERS=2"),
+            ],
+            |case| {
+                let mut active = None;
+                let plan = || ingress_plan(false, None, Duration::ZERO).unwrap();
+                NEXT.set(Some(if case == "setup" {
+                    Event::Nonblocking
+                } else {
+                    Event::SecondWorker
+                }));
+                assert!(!stream_ingress(
+                    plan(),
+                    "127.0.0.1:0".parse().unwrap(),
+                    &mut active
+                ));
+                assert_eq!(NEXT.get(), None);
+                assert!(active.is_none());
+                let bound = BOUND.take().unwrap();
+                assert_ne!(bound.port(), 0);
+                assert!(stream_ingress(plan(), bound, &mut active));
+                assert_eq!(BOUND.take(), Some(bound));
+                let running = active.take().unwrap();
+                assert_eq!(running._workers.threads.len(), 2);
+                drop(running);
+                TcpListener::bind(bound).unwrap();
             },
         );
     }
