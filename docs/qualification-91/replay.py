@@ -89,6 +89,12 @@ def summarize(sites, traces, events):
             stop_line = '3233'
         if any(r['id']=='T657' for r in traces):
             stop_line = '3258'
+            # Splitting selection from timed custody arming moved the same
+            # signed-response loop. Accept only the reviewed expression/span.
+            row = sites[response]
+            if (row.get('start'), row.get('end'), row.get('expression_sha256')) == (
+                    '60225', '60282', '9f0b008ea70bd0292972dbdc8b5c2373238775b377173b1007955f9e30ef83ff'):
+                reply_line = '1675'
         lunar, admission, group = 1196, 1525, 1535
     else:
         stop_line, response, reply_line, window, window_line = '3182', 935, '1620', 352, '725'

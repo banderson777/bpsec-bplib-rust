@@ -434,9 +434,9 @@ fn with_admission(
     if slot.is_none() {
         *slot = Some(Store::open(path).map_err(io::Error::other)?);
     }
-    let _turn = reliable()
-        .then(|| OUTBOX_WRITES.enter(Duration::from_secs(10)))
-        .transpose()?;
+    // Direct EPP and LTP both arm on the same outbox as admission.
+    // Queue before inserting so a bounded offer never races our fsync.
+    let _turn = OUTBOX_WRITES.enter(Duration::from_secs(10))?;
     let result = insert(slot.as_ref().ok_or_else(invalid)?);
     if result.is_err() {
         *slot = None;
@@ -767,6 +767,8 @@ fn offer_with_clock(
     clock: impl FnOnce() -> Option<u64>,
 ) -> io::Result<bool> {
     let pin = source_image.is_some();
+    #[cfg(all(test, feature = "epp"))]
+    tests::before_arm();
     let budget = Duration::from_millis(100);
     let started = Instant::now();
     let turn = OUTBOX_WRITES.enter(budget)?;
@@ -1012,6 +1014,8 @@ impl SourceBurst<'_> {
         // Never carry a stale notification into another burst.
         self.dispatched.0.lock().map_err(|_| invalid())?.clear();
         let stage_window = || -> io::Result<Option<u64>> {
+            #[cfg(all(test, feature = "epp"))]
+            tests::before_arm();
             let start = Instant::now();
             let budget = Duration::from_millis(100);
             let turn = OUTBOX_WRITES.enter(budget)?;
@@ -1379,6 +1383,7 @@ fn signal(
     wire: &[u8],
     now: u64,
 ) -> io::Result<()> {
+    let received = Instant::now();
     let peer = p.downstream.ok_or_else(invalid)?;
     let ccs = verify_payload_bib_with_scope(wire, mac, peer, IntegrityScope::FULL)
         .map_err(io::Error::other)?;
@@ -1402,13 +1407,13 @@ fn signal(
     } else {
         ccs
     };
-    let turn = reliable()
-        .then(|| OUTBOX_WRITES.enter(Duration::from_secs(10)))
-        .transpose()?;
-    let now = if turn.is_some() {
+    // Authenticate outside the turn. Direct EPP uses the caller's time
+    // domain, including verification and queue residence in the age check.
+    let turn = OUTBOX_WRITES.enter(Duration::from_secs(10))?;
+    let now = if reliable() {
         dtn_now_ms().ok_or_else(invalid)?
     } else {
-        now
+        now.saturating_add(u64::try_from(received.elapsed().as_millis()).unwrap_or(u64::MAX))
     };
     if let Some(d) = window.filter(|_| p.role == Role::Source) {
         let publish_releases = || {

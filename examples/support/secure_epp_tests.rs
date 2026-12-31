@@ -9,6 +9,25 @@ use std::{
     process::{Child, Command},
 };
 
+// Only the current test thread can install or consume this one-shot gate.
+// It runs after selection, before the production writer budget starts.
+type ArmBarrier = (
+    std::sync::mpsc::SyncSender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+thread_local! {
+    static ARM_BARRIER: std::cell::Cell<Option<ArmBarrier>> = const { std::cell::Cell::new(None) };
+}
+
+/// Let the competing owner finish committing its change between selection
+/// and arming. A missing peer fails the test instead of hanging the suite.
+pub(super) fn before_arm() {
+    if let Some((selected, resume)) = ARM_BARRIER.take() {
+        selected.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}
+
 /// Publish exactly once. The marker survives the receiver restart.
 extern "C" fn publish(data: *const u8, n: usize) -> i32 {
     // The delivery callback grants read access until this function returns.
@@ -711,7 +730,12 @@ fn source_writes_stay_ordered_after_timeout() {
 fn source_connection_is_reused_only_after_success() {
     let slot = Mutex::new(None);
     let path = Path::new(":memory:");
-    let reserve = |store: &Store| store.reserve_bundle_sequence().map_err(io::Error::other);
+    let reserve = |store: &Store| {
+        assert!(OUTBOX_WRITES
+            .enter(Duration::ZERO)
+            .is_err_and(|e| e.to_string() == "recursive queue write"));
+        store.reserve_bundle_sequence().map_err(io::Error::other)
+    };
     assert_eq!(with_admission(&slot, path, reserve).unwrap(), 1);
     assert_eq!(with_admission(&slot, path, reserve).unwrap(), 2);
     assert!(with_admission(&slot, path, |_| Err(invalid())).is_err());
@@ -2078,8 +2102,11 @@ mod qualification {
                     assert!(check.protected_retry(&a).unwrap().is_some());
                     return;
                 }
+                let (selected, ready) = std::sync::mpsc::sync_channel(0);
+                let (resume, next) = std::sync::mpsc::sync_channel(0);
                 thread::scope(|scope| {
                     let handle = scope.spawn(move || {
+                        ARM_BARRIER.set(Some((selected, next)));
                         let key = bpsec_crypto::SoftwareCryptoProvider::lab_vector();
                         if case.starts_with("staged") {
                             let dispatch = Dispatches::default();
@@ -2104,17 +2131,14 @@ mod qualification {
                             .unwrap());
                         }
                     });
-                    let end = Instant::now() + Duration::from_secs(2);
-                    while OUTBOX_WRITES.depth() != 2 {
-                        assert!(Instant::now() < end && !handle.is_finished());
-                        thread::yield_now();
-                    }
+                    ready.recv_timeout(Duration::from_secs(10)).unwrap();
                     if case.ends_with("closed") {
                         RustBpNode_SetContacts(0);
                     } else {
                         store.release_local(&a).unwrap();
                     }
                     drop(turn);
+                    resume.send(()).unwrap();
                     handle.join().unwrap();
                 });
                 assert_eq!(store.is_pending(&a).unwrap(), case.ends_with("closed"));
