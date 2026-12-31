@@ -1,0 +1,4 @@
+cfs_stcp_peer default <socket> True
+cfs_stcp_peer 1 test dispatch_checks::peer_checks_length_and_exact_fixture ... <socket> False
+host_bib default BIB destination listening on <socket> True
+host_bib 1 test bib_exchange::dispatch_checks::signed_exchange_checks_both_endpoints ... BIB destination listening on <socket> False

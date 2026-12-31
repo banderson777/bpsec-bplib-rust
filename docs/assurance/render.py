@@ -91,7 +91,7 @@ def render():
                 page = 'by-build.csv' if r['id']=='SWE-219' else 'README.md'
                 evidence += f' · [8765181 review](flight-mcdc/{page})'
                 if r['id'] in {'SWE-219','SWE-189'}:
-                    evidence += ' · [Unique-cause evidence](unique-cause/README.md) · [47 priority conditions](priority-pairs/README.md) · [14 dispositions](flight-dispositions/README.md) · [Custody requalification](custody-expiry/README.md)'
+                    evidence += ' · [Unique-cause evidence](unique-cause/README.md) · [47 priority conditions](priority-pairs/README.md) · [14 dispositions](flight-dispositions/README.md) · [Custody requalification](custody-expiry/README.md) · [66-condition assessment](primary-gaps/README.md)'
             todo=CHECKS[group] if r[cls]=='X' else 'Confirm classification and applicability with the project authority.'
             c_record = ('[Partial]('+shared+c_links[r['id']]+')' if r['id'] in c_links else 'Open')
             if r['id']=='SWE-219':
@@ -107,6 +107,8 @@ Choose the assigned class to inspect the project requirements. Each view retains
 """+'\n'.join(summary)+"""
 
 ## Rust flight build review
+
+[Primary gap assessment for 1637ce8](primary-gaps/README.md) records seven new primary effects and [59 remaining conditions](primary-gaps/dispositions.csv). The [per-selection register](primary-gaps/flight.csv) covers all 186 native cFE selections. The engineering dispositions leave target acceptance pending.
 
 The [same-tick custody repair](custody-expiry/README.md) requalifies the affected Rust CPU decisions on source 1ba5ee5. Use the [crosswalk](custody-expiry/crosswalk.csv) when comparing decision numbers. The fixed executable has its own [gap list](custody-expiry/gaps.csv).
 

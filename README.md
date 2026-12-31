@@ -27,6 +27,18 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[Primary MC/DC review on 1637ce8](docs/assurance/primary-gaps/README.md)
+demonstrates seven additional independent effects in the AlmaLinux CPU test
+build, bringing the primary result to **2,265 of 2,324 (97.46%)**.
+The [66-condition register](docs/assurance/primary-gaps/dispositions.csv)
+keeps 59 conditions open. It distinguishes controlled errors and internal
+endpoint states from operational coverage. Each condition also has evidence
+from a separately measured configuration. For cFE deployment, select a
+[build profile](docs/assurance/primary-gaps/by-build.csv) and review the
+[required target checks](docs/assurance/primary-gaps/actions.csv).
+
+#### Previous same-tick custody repair
+
 [Same-tick custody expiry and AlmaLinux requalification](docs/assurance/custody-expiry/README.md)
 covers the repair in `1ba5ee5`. A delayed handoff can move a clockless
 bundle's receipt time earlier even when the local clock stays fixed.

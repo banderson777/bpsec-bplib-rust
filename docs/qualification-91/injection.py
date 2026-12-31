@@ -25,6 +25,31 @@ def insert(text, anchor, hook):
 
 def inject(text):
     """Install controlled listener and worker failures only in the temporary tree."""
+    # The newer primary tests have their own test-only socket wrapper. Install
+    # the independent adapter directly on the real listener in this private copy.
+    if 'let listener = primary_checks::Listener(listener);' in text:
+        gate = '''    #[cfg(all(
+        test,
+        feature = "ltp",
+        feature = "epp",
+        feature = "tcpcl",
+        feature = "stcp",
+        feature = "spp"
+    ))]
+'''
+        for value in ('primary_checks::Listener(listener)', 'listener.0'):
+            hook = gate + f'    let listener = {value};\n'
+            check(text.count(hook) == 1, 'review test-only listener adapter')
+            text = text.replace(hook, '')
+        # This copy runs only the independent boundary cases. Remove the
+        # unused primary test wrapper as well, without suppressing lint checks.
+        start = '    /// Keep the actual bound socket'
+        end = '    /// Refuse the second ingress worker'
+        check(text.count(start) == text.count(end) == 1, 'test adapter extent')
+        i, j = text.index(start), text.index(end)
+        check(0 < i < j and 'pub(super) struct Listener' in text[i:j]
+              and '__decision_log' not in text[i:j], 'test adapter contains a decision')
+        text = text[:i] + text[j:]
     # Leave all instrumented decisions intact. Inject only at the boundaries.
     text = insert(text, '                if let Some(_claim) = DispatchClaim::take(&frame) {',
                   '                boundary::between_read_and_claim(&frame);')

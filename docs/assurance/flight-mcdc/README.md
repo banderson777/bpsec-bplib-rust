@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Rust flight build MC/DC dispositions and instrumentation assessment
 
+The [subsequent 66-condition assessment](../primary-gaps/README.md) reports the measurements and build-specific dispositions for 1637ce8. This page retains its original baseline.
+
 30 December 2026 · [Source 8765181](https://github.com/banderson777/bpsec-bplib-rust/tree/876518109e1515336c3ec5d93aba02ac60739667) · [Qualification history](../../qualification-3/README.md) · [Class A–D register](../README.md)
 
 **Engineering decision** — retain the source probe for regression analysis. Withhold acceptance as the sole basis for flight qualification. All 66 gaps have proposed dispositions for each of the 186 native Linux cFE BPNode selections. No exceptions have been approved. No flight source changed.

@@ -1,0 +1,6 @@
+mode,records,bytes_each,receipts,eof,tx_targets,rx_targets,tx_launches,rx_launches,tx_splits,rx_splits,replay
+software,18,4096,18,1,0,0,0,0,0,0,0
+single,18,4096,18,1,38,38,38,38,0,0,0
+batch,18,4096,18,1,38,38,3,3,0,0,0
+split,18,1048576,18,1,38,38,6,6,3,3,0
+retry,18,4096,18,1,38,40,2,20,0,0,1

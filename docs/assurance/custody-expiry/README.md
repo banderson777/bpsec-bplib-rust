@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Clockless custody expiry after a handoff
 
+The [subsequent 66-condition assessment](../primary-gaps/README.md) reports the measurements and build-specific dispositions for 1637ce8. This page retains its original baseline.
+
 31 December 2026 · [Qualified Rust source 1ba5ee5](https://github.com/banderson777/bpsec-bplib-rust/tree/1ba5ee54496b2f49f4a7848ac95b8f9b0517b668) · [Original finding](../flight-dispositions/README.md#same-tick-expiry-finding) · [Test register](traces.csv)
 
 **Resolved for the tested protected LTP and direct EPP relay paths.** A handoff made a 13 ms old bundle effectively 2,013 ms old without advancing the clock. The original relay called the transmit callback despite a 1,000 ms lifetime. The corrected relay discarded the bundle before arming a retry or calling the transport. A still-current relay bundle went out with the corrected Bundle Age. The one-second retry interval is unchanged.
