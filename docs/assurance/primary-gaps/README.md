@@ -61,6 +61,9 @@ The WSL Makefile expansion and Cargo checks covered 186 selections across dev, r
 * Setting `RUST_TEST_THREADS=1` across the workspace made child listener announcements unparsable in T549, T550 and T551. A [WSL diagnostic](platforms/listener-format.txt) captured how the test prefix displaced the expected address or label. The diagnostic stopped after reading the announcement.
 * The complete probe was reacquired from the same source with normal test scheduling, fresh output and unchanged assertions and timers. T603 and T604 also ran individually in the isolated suite. The relay fixture's potential port race remains a test-harness limitation.
 
+**Follow-up on b512ee6** — The [contact test repair and rerun](../contact-tests/README.md)
+resolved both fixture issues. The exclusions above remain part of the historical record for `1637ce8`.
+
 ## Reproduction
 
 From the Rust repository root, use Python 3.11 or newer with a full Git clone or the offline archive. The verifier checks the source and site digests, replays the primary events twice, validates the individual paths and separate builds, and reconstructs all review tables.

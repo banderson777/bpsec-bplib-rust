@@ -27,6 +27,12 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[AlmaLinux listener qualification on b512ee6](docs/assurance/contact-tests/README.md)
+covers TCPCL port ownership and single-threaded STCP and signed-bundle
+tests. Two default runs and one serial run each passed 655 executions.
+All five external cases and 52 focused listener checks passed. Primary
+MC/DC remained at 2,265 of 2,324 conditions (97.46%).
+
 [Primary MC/DC review on 1637ce8](docs/assurance/primary-gaps/README.md)
 demonstrates seven additional independent effects in the AlmaLinux CPU test
 build, bringing the primary result to **2,265 of 2,324 (97.46%)**.

@@ -11,6 +11,10 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[Listener regression evidence on b512ee6](contact-tests/README.md) reconciles
+two default runs and one single-threaded run. See [per-test paths](contact-tests/contacts.csv)
+and the [decision audit](contact-tests/audit.csv). All previously paired operands were retained.
+
 [Primary gap assessment for 1637ce8](primary-gaps/README.md) records seven new primary effects and [59 remaining conditions](primary-gaps/dispositions.csv). The [per-selection register](primary-gaps/flight.csv) covers all 186 native cFE selections. The engineering dispositions leave target acceptance pending.
 
 The [same-tick custody repair](custody-expiry/README.md) requalifies the affected Rust CPU decisions on source 1ba5ee5. Use the [crosswalk](custody-expiry/crosswalk.csv) when comparing decision numbers. The fixed executable has its own [gap list](custody-expiry/gaps.csv).
