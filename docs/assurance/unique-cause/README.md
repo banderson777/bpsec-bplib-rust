@@ -3,7 +3,9 @@
 
 30 December 2026 · [Tested Rust source 8765181](https://github.com/banderson777/bpsec-bplib-rust/tree/876518109e1515336c3ec5d93aba02ac60739667) · [Prior assessment](../flight-mcdc/README.md) · [Class A and B review](../README.md)
 
-**526 of 661 conditions (79.58%) now have a complete-input unique-cause pair in supplemental host testing.** This includes 221 of the 268 conditions in the four priority files. The remaining 135 have [individual review records](review.csv). No production implementation or timer changed. No gap was waived.
+The [follow-up on 47 priority conditions](../priority-pairs/README.md) adds 33 supplemental pairs, including one reversed schedule. The figures below describe the first review.
+
+**526 of 661 conditions (79.58%) have a complete-input unique-cause pair in supplemental host testing.** This includes 221 of the 268 conditions in the four priority files. The remaining 135 have [individual review records](review.csv). No production implementation or timer changed. No gap was waived.
 
 | Component | Previously dependent on skipped inputs | Complete-input pairs | Still open |
 |---|---:|---:|---:|

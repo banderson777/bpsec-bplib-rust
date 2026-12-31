@@ -27,11 +27,14 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
-The [unique-cause review](docs/assurance/unique-cause/README.md) demonstrated
-**526 of the 661** previously short-circuited conditions in supplemental tests,
-including 221 of the 268 in the four priority files. Inspect the
-[complete pairs](docs/assurance/unique-cause/pairs.csv) and
-[135 open cases](docs/assurance/unique-cause/review.csv).
+The [latest AlmaLinux review](docs/assurance/priority-pairs/README.md)
+demonstrated **33 of the 47** pending priority conditions with complete
+unique-cause pairs. One pair uses a reversed contact window for robustness.
+The [47-condition ledger](docs/assurance/priority-pairs/pairs.csv) explains
+the 14 remaining gaps. Combined with the [first review](docs/assurance/unique-cause/README.md),
+the supplemental tests now cover **559 of 661** short-circuited conditions,
+including 254 of 268 in the four priority files.
+See the [102 open cases](docs/assurance/priority-pairs/remaining.csv).
 The primary score and its original 66 gaps are unchanged.
 
 The [flight build assessment](docs/assurance/flight-mcdc/README.md) maps the

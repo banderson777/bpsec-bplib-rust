@@ -11,7 +11,7 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
-For Class A or B, use the [instrumentation assessment](flight-mcdc/README.md), [per-build gap counts](flight-mcdc/by-build.csv) and [66-condition register](flight-mcdc/register.csv) for source 8765181. Also review the [complete-input witnesses and residual gaps](unique-cause/README.md). Issue a separate review sheet for each release. This later engineering evidence leaves the pinned matrix counts and project approval status unchanged.
+For Class A or B, use the [instrumentation assessment](flight-mcdc/README.md), [per-build gap counts](flight-mcdc/by-build.csv) and [66-condition register](flight-mcdc/register.csv) for source 8765181. Review the [initial complete-input witnesses](unique-cause/README.md) and the [47-condition follow-up](priority-pairs/README.md), including the reversed-window test and [102 remaining conditions](priority-pairs/remaining.csv). Issue a separate review sheet for each release. This later engineering evidence leaves the pinned matrix counts and project approval status unchanged.
 
 ## Reading the two evidence columns
 
