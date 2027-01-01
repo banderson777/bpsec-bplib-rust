@@ -1,0 +1,5 @@
+test lunar_cli_delivers_over_contact_and_checks_crc ... FAILED
+test mission_checks::invalid_dispatch_options_fail_before_listening ... FAILED
+test recovery_checks::lunar_ingress_window_rolls_over_before_a_new_contact ... Error: "pause.conf requires the Cargo feature `pause`"
+standalone node timeout
+test result: FAILED. 3 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.76s

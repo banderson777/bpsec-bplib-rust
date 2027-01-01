@@ -11,6 +11,13 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[Concurrent cFE startup on 0f792f7](concurrent-startup/README.md) reduced
+fresh default startup from 30 filesystem syncs to 10. All [996 first starts](concurrent-startup/concurrent.csv)
+and [80 synchronized pairs](concurrent-startup/paired.csv) returned the expected decisions
+without startup-sync warnings. The [storage-delay tests](concurrent-startup/delay-trials.csv)
+also document the internal synchronization limit under severe storage delays.
+Both [MC/DC acquisitions](concurrent-startup/audit.csv) demonstrated 2,267 of 2,324 conditions.
+
 [TCPCL custody retry on d85a3a5](tcpcl-retry/README.md) documents
 the trial 82 reproduction, bounded writes and [matched sync delays](tcpcl-retry/timing-summary.csv).
 All 300 ordinary busy-writer retries passed with the original 750 ms exchange deadline.

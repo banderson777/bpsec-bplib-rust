@@ -1,0 +1,7 @@
+test custody_cli_replays_and_drains_to_durable_sink ... forward to 127.0.0.1:38145: Connection refused (os error 111)
+test invalid_node_configuration_fails_before_service ... ok
+test lunar_cli_delivers_over_contact_and_checks_crc ... ready
+test mission_checks::invalid_dispatch_options_fail_before_listening ... ok
+test mission_checks::key_package_replay_and_pinning ... ok
+test recovery_checks::lunar_ingress_window_rolls_over_before_a_new_contact ... ready
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.07s

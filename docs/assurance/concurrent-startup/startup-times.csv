@@ -1,0 +1,10 @@
+series,build,delay_ms,trials,decisions,min_us,mean_us,max_us
+ready,after,,588,588,65373,102083.72,492210
+refused,after,,408,408,52627,70354.38,175266
+all,after,,996,996,52627,89086.16,492210
+traced,before,0,10,10,141250,159126.9,178626
+traced,after,0,10,10,95879,109816.8,127735
+traced,before,40,4,4,1577898,1650310.75,1746243
+traced,after,40,4,4,501419,515069,526251
+traced,before,450,2,0,,,
+traced,after,450,2,2,4625141,4629438.5,4633736
