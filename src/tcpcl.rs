@@ -69,16 +69,18 @@ pub(crate) fn exchange_session(
     if local.segment_mru == 0 || local.transfer_mru == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut init = [0; 21];
+    // Send SESS_INIT as a single record. A second small socket write can
+    // wait for a delayed ACK while the peer is still waiting for the EID.
+    // The validated u16 length bounds this local advertisement to 65,560 bytes.
+    let mut init = vec![0; 25 + id.len()];
     init[0] = 7;
     init[1..3].copy_from_slice(&local.keepalive_seconds.to_be_bytes());
     init[3..11].copy_from_slice(&local.segment_mru.to_be_bytes());
     init[11..19].copy_from_slice(&local.transfer_mru.to_be_bytes());
-    init[19..].copy_from_slice(&length.to_be_bytes());
+    init[19..21].copy_from_slice(&length.to_be_bytes());
+    init[21..21 + id.len()].copy_from_slice(id); // Final four extension bytes stay zero.
     let send_init = |stream: &mut dyn Write| -> io::Result<()> {
         stream.write_all(&init)?;
-        stream.write_all(id)?;
-        stream.write_all(&[0; 4])?;
         stream.flush()
     };
     if active {
@@ -230,8 +232,10 @@ impl std::error::Error for StorageBusy {}
 
 /// Refuse the identified transfer. Framing errors still end the contact.
 fn refuse(stream: &mut impl Write, id: u64, reason: u8) -> io::Result<()> {
-    stream.write_all(&[3, reason])?;
-    stream.write_all(&id.to_be_bytes())?;
+    let mut refusal = [0; 10];
+    refusal[..2].copy_from_slice(&[3, reason]);
+    refusal[2..].copy_from_slice(&id.to_be_bytes());
+    stream.write_all(&refusal)?;
     stream.flush()
 }
 
@@ -493,14 +497,21 @@ fn send_segments(
         let first = sent == 0;
         sent += segment.len();
         let flags = (u8::from(first) << 1) | u8::from(sent == bundle.len());
-        let mut header = [0; 22];
+        // Keep a short custody signal together with its header on buffered
+        // and unbuffered transports. Copy at most one bounded prefix, even
+        // when the negotiated segment is much larger than a network packet.
+        let mut header = [0; 256];
         header[..2].copy_from_slice(&[1, flags]);
         header[2..10].copy_from_slice(&id);
         let length_offset = if first { 14 } else { 10 };
         header[length_offset..length_offset + 8]
             .copy_from_slice(&(segment.len() as u64).to_be_bytes());
-        stream.write_all(&header[..length_offset + 8])?;
-        stream.write_all(segment)?;
+        let start = length_offset + 8;
+        let (prefix, rest) = segment.split_at(segment.len().min(header.len() - start));
+        let end = start + prefix.len();
+        header[start..end].copy_from_slice(prefix);
+        stream.write_all(&header[..end])?;
+        stream.write_all(rest)?;
         stream.flush()?;
 
         let prefix = loop {
@@ -846,8 +857,9 @@ fn negotiation_and_segmentation_boundaries() {
 ))]
 mod flight_checks {
     use super::*;
-    // Simulate both directions of a session for framing tests.
-    struct Duplex(io::Cursor<Vec<u8>>, Vec<u8>);
+    // Record physical writes as well as bytes. Limit each write to test
+    // short-write recovery without relying on TCP packet boundaries.
+    struct Duplex(io::Cursor<Vec<u8>>, Vec<u8>, Vec<usize>, usize);
     impl Read for Duplex {
         // Read available bytes into the caller's buffer and report progress.
         fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
@@ -857,16 +869,18 @@ mod flight_checks {
     impl Write for Duplex {
         // Write the supplied bytes to the active stream and report the number consumed.
         fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            self.1.write(b)
+            let n = self.1.write(&b[..b.len().min(self.3)])?;
+            self.2.push(n);
+            Ok(n)
         }
         // Flush pending output and propagate the underlying I/O result.
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
-    // Publish a staged file at its final name.
+    // Provide a full-write transport unless a test limits its progress.
     fn link(data: Vec<u8>) -> Duplex {
-        Duplex(io::Cursor::new(data), Vec::new())
+        Duplex(io::Cursor::new(data), Vec::new(), Vec::new(), usize::MAX)
     }
     // Provide transfer limits for the simulated session.
     fn limits() -> SessionInit {
@@ -893,9 +907,57 @@ mod flight_checks {
         data.extend(bytes);
         data
     }
+    /// T501 checks byte identity independently of the number of writes.
+    /// Exercise the 58-byte retry from T462 and both sides of the prefix cap.
+    fn retry_write_boundaries() {
+        let mut init = vec![7, 0, 0];
+        init.extend(8_u64.to_be_bytes());
+        init.extend(16_u64.to_be_bytes());
+        init.extend(b"\0\x08ipn:10.0\0\0\0\0");
+        for active in [true, false] {
+            let mut io = link(init.clone());
+            assert_eq!(
+                exchange_session(&mut io, active, &limits()).unwrap(),
+                limits()
+            );
+            assert_eq!(io.1, init);
+            assert_eq!(io.2, [33]);
+        }
+        let mut io = link(vec![]);
+        refuse(&mut io, 1, 2).unwrap();
+        assert_eq!(io.1, [3, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(io.2, [10]);
+
+        let peer = SessionInit {
+            segment_mru: 4096,
+            transfer_mru: 4096,
+            ..limits()
+        };
+        for len in [1_usize, 58, 233, 234, 235, 4096] {
+            let frame = vec![0x5a; len];
+            let mut ack = vec![2, 3];
+            ack.extend(2_u64.to_be_bytes());
+            ack.extend((len as u64).to_be_bytes());
+            for progress in [usize::MAX, 7] {
+                let mut io = link(ack.clone());
+                io.3 = progress;
+                send_single_segment(&mut io, &peer, 2, &frame).unwrap();
+                assert_eq!(io.1, segment(3, 2, None, &frame));
+                if progress == usize::MAX {
+                    assert_eq!(io.2.len(), if len <= 234 { 1 } else { 2 });
+                    assert_eq!(io.2[0], (22 + len).min(256));
+                }
+            }
+            // A valid prefix never excuses a wrong cumulative ACK.
+            ack[17] ^= 1;
+            assert!(send_single_segment(&mut link(ack), &peer, 2, &frame).is_err());
+        }
+    }
+
     // [T501] Check negotiated limits and TCPCL control replies.
     #[test]
     fn negotiation_and_control_replies() {
+        retry_write_boundaries();
         let mut invalid = CONTACT;
         invalid[4] = 3;
         assert!(exchange_contact(&mut link(invalid.to_vec()), false, false).is_err());

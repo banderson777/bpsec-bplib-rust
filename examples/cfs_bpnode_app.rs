@@ -8394,6 +8394,11 @@ mod qualification {
                         .unwrap();
                         let mut admitted = 0;
                         let mut refused = 0;
+                        // T462 records both ends even when the retry ACK never arrives.
+                        // Sample the worker clock without logging inside admission.
+                        let start = Instant::now();
+                        let mut refusal_us = None;
+                        let mut admission_us = None;
                         let result = receive_tcpcl_with_limit(
                             &store,
                             stream,
@@ -8407,14 +8412,22 @@ mod qualification {
                                 if !ok {
                                     assert!(busy);
                                     refused += 1;
+                                    refusal_us = Some(start.elapsed().as_micros());
                                     return;
                                 }
                                 admitted += 1;
+                                admission_us = Some(start.elapsed().as_micros());
                                 if case == "late" {
                                     thread::sleep(Duration::from_millis(800));
                                 }
                             },
                         );
+                        if busy {
+                            let end_us = start.elapsed().as_micros();
+                            eprintln!(
+                                "retry refusal_us={refusal_us:?} admission_us={admission_us:?} end_us={end_us} receiver={result:?}"
+                            );
+                        }
                         assert_eq!(refused, usize::from(busy));
                         (
                             result,
@@ -8505,12 +8518,16 @@ mod qualification {
                             assert!(sent.is_err());
                             assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
                         } else {
-                            sent.unwrap();
                             if let Some((_, frame, _)) = held {
-                                assert!(!Store::open(path).unwrap().is_pending(&frame).unwrap());
+                                // Keep the durable outcome observable on a lost ACK.
+                                let pending =
+                                    Store::open(path).unwrap().is_pending(&frame).unwrap();
+                                eprintln!("retry pending={pending} sender={sent:?}");
+                                assert!(!pending);
                             } else if signal {
                                 assert_eq!(path.exists(), existed);
                             }
+                            sent.unwrap();
                             assert_eq!(result.unwrap(), wire.len());
                         }
                     }
