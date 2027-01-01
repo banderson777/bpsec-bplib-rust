@@ -321,15 +321,15 @@ fn resume_lane(
     true
 }
 
-// The first pass is immediate. Limit the cadence of subsequent passes
-// without waiting for a minimum batch size.
+/// Limit subsequent passes without waiting for a minimum batch size.
+/// Sample elapsed work only for automatic pacing after a nonempty pass.
 fn handoff_delay(
     automatic: bool,
     moved: bool,
     limited: bool,
     pacing: Duration,
     interval: Duration,
-    started: Instant,
+    elapsed: impl FnOnce() -> Duration,
 ) -> Duration {
     if !automatic {
         return pacing;
@@ -342,7 +342,7 @@ fn handoff_delay(
     } else {
         pacing.max(interval)
     };
-    target.saturating_sub(started.elapsed())
+    target.saturating_sub(elapsed())
 }
 
 // Compute the next wake-up from queue eligibility, redial and idle bounds.
@@ -444,7 +444,9 @@ fn start_handoff(workers: &mut Workers, pacing: Duration, report_node: Option<u6
                         };
                         #[cfg(not(any(feature = "ltp", feature = "epp")))]
                         let (moved, limited) = (flush_native_handoffs(input, &output)?, false);
-                        delay = handoff_delay(automatic, moved, limited, pacing, interval, started);
+                        delay = handoff_delay(automatic, moved, limited, pacing, interval, || {
+                            started.elapsed()
+                        });
                         if moved {
                             events::SEND.notify();
                             idle = Duration::ZERO;
@@ -1296,16 +1298,64 @@ mod resilience_checks {
             },
         );
     }
-    /// [T648] Check both protected relay routes and the ordinary handoff path.
+    /// Stage the entire pass before invoking the real coordinated writer. No
+    /// worker can drain this private queue while the fixture is being built.
+    fn staged_handoff(count: u8) -> (bool, bool) {
+        let input = Store::open(":memory:".as_ref()).unwrap();
+        let output = Store::open(":memory:".as_ref()).unwrap();
+        for id in 1..=count {
+            let frame = [id; 40];
+            input.accept(&frame).unwrap();
+            input.stage_transit_handoff(&frame).unwrap();
+        }
+        let result = secure_epp::relay_handoff(&input, &output, true).unwrap();
+        assert_eq!(
+            output.pending_sequences(0, 9).unwrap().len(),
+            usize::from(count)
+        );
+        for id in 1..=count {
+            assert!(output.is_pending(&[id; 40]).unwrap());
+        }
+        assert_eq!(
+            secure_epp::relay_handoff(&input, &output, true).unwrap(),
+            (false, false)
+        );
+        result
+    }
+
+    /// [T648] Check writer selection and both sides of the eight-record
+    /// pacing boundary. T467 exercises the concurrent chain, where the
+    /// scheduler is free to split eight arrivals across several passes.
     #[test]
     fn packet_handoff_writer_selection() {
-        for (ltp, direct, expected) in [
-            (false, false, false),
-            (false, true, true),
-            (true, false, true),
-        ] {
-            assert_eq!(coordinate_packet_handoff(ltp, direct), expected);
-        }
+        // Isolate the global writer turns and memory budget from other tests.
+        crate::assurance::cases(
+            "egress::resilience_checks::packet_handoff_writer_selection",
+            &[("pacing", "")],
+            |_| {
+                for (ltp, direct, expected) in [
+                    (false, false, false),
+                    (false, true, true),
+                    (true, false, true),
+                ] {
+                    assert_eq!(coordinate_packet_handoff(ltp, direct), expected);
+                }
+
+                // Hold every other pacing input fixed. A full pass uses the short
+                // cadence. A partial pass allows more time to coalesce new arrivals.
+                let pacing = Duration::from_millis(4);
+                let interval = Duration::from_millis(12);
+                let elapsed = || Duration::from_millis(1);
+                for (count, expected_limit, remaining_ms) in [(7, false, 11), (8, true, 3)] {
+                    let (moved, limited) = staged_handoff(count);
+                    assert_eq!((moved, limited), (true, expected_limit));
+                    assert_eq!(
+                        handoff_delay(true, moved, limited, pacing, interval, elapsed),
+                        Duration::from_millis(remaining_ms)
+                    );
+                }
+            },
+        );
     }
 
     // [T594] Join a paced LTP handoff owner and reopen the empty queue.
