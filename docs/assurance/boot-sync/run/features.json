@@ -1,0 +1,18 @@
+{
+  "bpsec-bplib-rust": [
+    "default",
+    "epp",
+    "ltp",
+    "native-node",
+    "pause",
+    "pq",
+    "software",
+    "spp",
+    "stcp",
+    "tcpcl"
+  ],
+  "bpsec-crypto": [
+    "pq",
+    "software"
+  ]
+}

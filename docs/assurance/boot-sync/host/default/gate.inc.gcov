@@ -1,0 +1,61 @@
+        -:    0:Source:gate.inc
+        -:    0:Graph:control.gcno
+        -:    0:Data:control.gcda
+        -:    0:Runs:1
+        -:    1:    /* All tables and subscriptions are installed. Service ES while storage
+        -:    2:     * synchronizes. The 16-slot pipe buffers early traffic, with no dispatch
+        -:    3:     * or application readiness until the worker returns a committed era. */
+        8:    4:    RustBpNode_Startup startup = {.Lock = PTHREAD_MUTEX_INITIALIZER};
+        -:    5:    pthread_t worker;
+        8:    6:    if (pthread_create(&worker, NULL, InitializeBackend, &startup) != 0)
+condition outcomes covered 2/2
+        -:    7:    {
+        1:    8:        pthread_mutex_destroy(&startup.Lock);
+        1:    9:        CFE_ES_WriteToSysLog("RUST_BPNODE: cannot create startup worker\n");
+        1:   10:        CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
+        7:   11:        return;
+        -:   12:    }
+        7:   13:    bool completed = false;
+      136:   14:    while (CFE_ES_RunLoop(&status))
+condition outcomes covered 2/2
+        -:   15:    {
+      135:   16:        pthread_mutex_lock(&startup.Lock);
+      135:   17:        completed = startup.Done;
+      135:   18:        pthread_mutex_unlock(&startup.Lock);
+      135:   19:        if (completed)
+condition outcomes covered 2/2
+        -:   20:        {
+        5:   21:            break;
+        -:   22:        }
+        -:   23:        /* Yield between control checks. Never cancel a durable write. */
+      130:   24:        if (OS_TaskDelay(10) != OS_SUCCESS)
+condition outcomes covered 2/2
+        -:   25:        {
+        1:   26:            status = CFE_ES_RunStatus_APP_ERROR;
+        1:   27:            break;
+        -:   28:        }
+        -:   29:    }
+        -:   30:    /* Also join on ES stop/restart, before releasing state or unloading. */
+        7:   31:    const int joined = pthread_join(worker, NULL);
+        7:   32:    pthread_mutex_destroy(&startup.Lock);
+        7:   33:    const uint32 bootEra = startup.Era;
+        7:   34:    if (joined != 0 || bootEra == 0 || !completed || !CFE_ES_RunLoop(&status))
+condition outcomes covered 8/8
+        -:   35:    {
+        6:   36:        if (status == CFE_ES_RunStatus_APP_RUN)
+condition outcomes covered 2/2
+        -:   37:        {
+        3:   38:            status = CFE_ES_RunStatus_APP_ERROR;
+        -:   39:        }
+        6:   40:        if (!startup.Egress)
+condition outcomes covered 2/2
+        -:   41:        {
+        1:   42:            CFE_ES_WriteToSysLog("RUST_BPNODE: egress initialization failed\n");
+        -:   43:        }
+        -:   44:#ifdef RUST_BPNODE_DELIVERY_MID
+        -:   45:        RustBpNode_StopIngress();
+        -:   46:#endif
+        6:   47:        RustBpNode_StopEgress();
+        6:   48:        CFE_ES_ExitApp(status);
+        6:   49:        return;
+        -:   50:    }

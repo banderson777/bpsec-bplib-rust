@@ -1,0 +1,4 @@
+test assurance::mission_limits_and_admission ...
+running 1 test
+ok
+ValueError: examples/cfs_bpnode_app.rs

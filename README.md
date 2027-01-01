@@ -27,6 +27,12 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[cFE startup and durable readiness on d92a1d2](docs/assurance/boot-sync/README.md)
+passed [all 996 starts](docs/assurance/boot-sync/concurrent.csv). At 450 ms per filesystem
+sync, [the reference emitted 20 warnings and the revised build emitted none](docs/assurance/boot-sync/delay-trials.csv).
+Wait for `RUST_BPNODE: command pipe ready` before sending traffic. ES can reach
+`OPERATIONAL` while the database is still committing. See the [MC/DC scope and remaining work](docs/assurance/boot-sync/README.md#can-both-implementations-reach-100-mcdc).
+
 [Concurrent cFE startup on 0f792f7](docs/assurance/concurrent-startup/README.md) reduced
 fresh default startup from 30 filesystem syncs to 10. All [996 first starts](docs/assurance/concurrent-startup/concurrent.csv)
 and [80 synchronized pairs](docs/assurance/concurrent-startup/paired.csv) returned the expected decisions
@@ -1066,6 +1072,12 @@ Run the Software Bus smoke test against the native Linux cFS build for the C BPN
 ```sh
 bash examples/check_cfs_bpnode.sh /path/to/core-cpu1 /path/to/bpnode.dir/flags.make
 ```
+
+Wait for `RUST_BPNODE: command pipe ready` before sending commands or ADUs.
+A temporary POSIX worker initializes storage and reserves the durable startup
+counter while the main task services cFE. The core can enter `OPERATIONAL`
+first. The subscribed pipe holds only 16 messages and dispatch begins after
+a successful commit and worker join. See [startup failures and restart checks](docs/assurance/boot-sync/README.md#failure-and-restart).
 
 The prototype uses the mission headers for the BPNode command and Node MIB housekeeping packet layouts. The shim owns the cFE lifecycle and Software Bus calls. Rust dispatches no-op, reset-all-counters, reset-bundle-counters, and Node MIB counters housekeeping requests. Node MIB housekeeping reports live accepted and rejected directive counts and platform monotonic time. Housekeeping computes the DTN time correlation from cFE TAI and the mission epoch when cFE marks its clock valid. It reports zero for an invalid clock. Reset-bundle-counters clears the implemented ADU, forwarded, and expiration totals and counts as an accepted directive. Individual node-counter resets support directive totals, forwarded bundles, total and expired deletions, and received and delivered ADUs. Source MIB indices and other individual counters are rejected. Persistent time recovery still requires integration. The cFE table `RUST_BPNODE.Config` holds one native-endian `uint32` Software Bus receive timeout in milliseconds. It defaults to 250 ms and validates updates against the 10–1000 ms range. Mission BPNode tables and bundle ingress and egress still need implementation.
 
