@@ -1,0 +1,9 @@
+host,series,batch,configuration,wrapper,mode,role,observed,log_sha256
+alma,preliminary,1,compact-ltp-pause-software,,ltp,source,startup,ef7e4dc9b4486a6eaac0ee2934354054e42195126c6fd764ed68c73145e67e50
+alma,preliminary,2,compact-software-stcp,,stcp,guard,test applied packet-only address constraint,e7f538e1f0fe9560fa2bb9341f72c41f5955594893c525698bdc6cdd57d07bec
+wsl,preliminary,1,compact-epp-ltp-software-spp,,ltp,relay,startup,45c9166841f0aecf9a47f29bf1a39bdd61ba204338432f8823e1de499a3072b0
+wsl,preliminary,2,compact-epp-ltp-software-spp-tcpcl,,epp,source,startup,03285b6c766627ab2d4dda7e23065dc6fc38159f74e2ecc51ee8c7252f1e4a30
+wsl,routed,1,release-epp-ltp-pause-software,default,epp,source,startup,db13e6d6615d4b180629b3ec1d9c28e82f0d9b8f08560de84c35486e81970b4f
+alma,burst,1,compact-ltp-pause-software,delivery,ltp,group,incomplete before final state sample,5500673f0a418099e9af7320a042620b960885a317a91c6b1ea19ab7e36ebe47
+alma,burst,1,release-ltp-pause-software,default,ltp,group,incomplete before final state sample,951b80a1de8518385d2dbec5e2f6d381658df2f6370f8d9fef2a50b89f9fd42f
+alma,burst,2,compact-ltp-software-tcpcl,default,ltp,group,incomplete before final state sample,df7bdfeb0548bbf24e2f04f36852461d66d12dbd6598ddac057bc49d70ea46f5

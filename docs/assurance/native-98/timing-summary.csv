@@ -1,0 +1,17 @@
+build,delay_ms,trials,acknowledged,metric,samples,minimum,mean,maximum
+before,0,6,6,connect_to_initial_us,6,44626,47731.5,56805
+before,0,6,6,retry_to_sync_us,6,42310,45132.17,47660
+before,0,6,6,connect_to_ack_us,6,99030,104939.33,112920
+after,0,6,6,connect_to_initial_us,6,3398,6707.0,9621
+after,0,6,6,retry_to_sync_us,6,1422,3211.5,7437
+after,0,6,6,connect_to_ack_us,6,13297,19767.83,35632
+after,0,6,6,admission_us,6,9538,14574.5,28864
+before,685,10,0,connect_to_initial_us,10,46070,48477.7,51379
+before,685,10,0,retry_to_sync_us,10,42059,44814.9,47172
+after,685,10,10,connect_to_initial_us,10,4476,6668.2,10678
+after,685,10,10,retry_to_sync_us,10,1299,5014.4,9083
+after,685,10,10,connect_to_ack_us,10,700086,706819.7,719307
+after,685,10,10,admission_us,10,695131,701827.4,714789
+after,800,3,0,connect_to_initial_us,3,2160,5713.33,8991
+after,800,3,0,retry_to_sync_us,3,2814,4438.67,5838
+after,800,3,0,admission_us,3,807654,818442.33,826321

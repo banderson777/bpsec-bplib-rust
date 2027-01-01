@@ -1,0 +1,2 @@
+receive 1test recovery_checks::lunar_ingress_window_rolls_over_before_a_new_contact ... ok
+test codec_fault::reject_bad_codec_outputs ... okRUST_STCP: cFE library entry point passed framing self-check
