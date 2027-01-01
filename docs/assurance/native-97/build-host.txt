@@ -1,0 +1,14 @@
+rustc 1.96.0 (ac68faa20 2026-05-25)
+binary: rustc
+commit-hash: ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96
+commit-date: 2026-05-25
+host: x86_64-unknown-linux-gnu
+release: 1.96.0
+LLVM version: 22.1.2
+cargo 1.96.0 (30a34c682 2026-05-25)
+6.18.58.1-microsoft-standard-WSL2 x86_64
+0dedd4a758a16cdaa16d32290184da3427ceb97100871c69ee251ef2b78f20dc  Cargo.lock
+0e6476524b3cd8fea7266e0d96dcb62c2ec5035d677ab6129fa672768fcacd61  examples/Makefile.cfs
+24cd4ef5fdf7d7ddd5f2559704094a246a07f48b03b6812139d702139f042795  include/openssl/configuration-x86_64.h
+945537ec6b23dc3133b3497b26bb146cd9f03067751f5a1a039af1868c6c214a  lib64/libcrypto.so.3.5.10
+8a5d527acdda80e755ab0f605390d6681afc1f6579caf16bb5308eae6d2c1808  lib64/libssl.so.3.5.10

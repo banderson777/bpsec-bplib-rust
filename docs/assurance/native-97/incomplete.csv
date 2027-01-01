@@ -1,0 +1,5 @@
+host,series,batch,configuration,wrapper,mode,role,observed,log_sha256
+alma,restart,1,compact-epp-software-tcpcl,,tcpcl,sink,startup,533ade53b0b7628b307c17fdc1e67bdf8880aebd36571f9b8d695163eb4175e4
+alma,traffic,2,compact-epp-ltp-software-stcp-tcpcl,delivery,epp,listener,alive at 5.290438 s,7cde80978abcd6c15706b392cbaa23117001f163eda7c19c91a3e5350051e8e6
+alma,traffic,2,compact-epp-software-stcp-tcpcl,default,epp,listener,alive at 5.086530 s,5e4ded6992324c7a539e5396c116c1415eebda8a99dcf378bfd617645cb80b17
+wsl,routed,2,compact-epp-pause-software-tcpcl,delivery,tcpcl,source,startup,97317613a73d6158350a65b9b99f6602f22f4822ed7d65147b0c54eda22989cf
