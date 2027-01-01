@@ -22,6 +22,7 @@ third-party components retain their own authorship, licenses and notices.
 | Choose an application, install prerequisites, build and run | [Node setup](docs/node-roles.md) |
 | Configure source, space relay, ground relay, cloud or destination | [Rust roles](docs/node-roles.md) · [C roles](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/node-roles.md) |
 | Check a protocol requirement or look up a test | [RFC and CCSDS matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/matrix.md) · [Cases and results](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) |
+| Inspect flight coverage by build | [Native Rust and cFE MC/DC](docs/assurance/flight-mcdc-94/README.md) · [C BPNode, BPLib and BSL](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-c) |
 | Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/qualification-3/README.md) |
 | Review code and test documentation | [Comment audit](docs/assurance/comments.md) |
 

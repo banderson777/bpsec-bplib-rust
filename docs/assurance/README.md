@@ -11,6 +11,8 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[Native build coverage and the latest AlmaLinux qualification](flight-mcdc-94/README.md) cover 276 Rust modules, the variable reduced-build decisions and the remaining gaps. The [per-configuration table](flight-mcdc-94/flight.csv) keeps direct interface checks separate from cFE startup.
+
 [cFE startup and durable readiness on d92a1d2](boot-sync/README.md)
 passed [all 996 starts](boot-sync/concurrent.csv). At 450 ms per filesystem
 sync, [the reference emitted 20 warnings and the revised build emitted none](boot-sync/delay-trials.csv).

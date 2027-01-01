@@ -1,0 +1,87 @@
+[
+  {
+    "case": "control",
+    "file": "examples/support/egress.rs",
+    "source_sha256": "9fa822f1e01f3a3597a22fc669665588ef38fa3c4adbb0532558f96980fa8dc1",
+    "test": "egress::resilience_checks::packet_handoff_writer_selection",
+    "exit": 0,
+    "result": "ok",
+    "assertion": null,
+    "log_sha256": "1a02e0e7c902ceeb59152e6f4616637bd98b23d3cb0cc2741c116cd9be9a3fce"
+  },
+  {
+    "case": "always_short",
+    "file": "examples/support/egress.rs",
+    "source_sha256": "635b3268adedce0c93c34ce659df856556030afd4d7522a8655a20a1e5ab84a7",
+    "test": "egress::resilience_checks::packet_handoff_writer_selection",
+    "exit": 101,
+    "result": "FAILED",
+    "assertion": [
+      "3ms",
+      "11ms"
+    ],
+    "log_sha256": "df23efbcd0cabb8ac48e1e77ea5caeb528b77cd7fcc0e6b585b303a201e50660"
+  },
+  {
+    "case": "always_long",
+    "file": "examples/support/egress.rs",
+    "source_sha256": "c84ae81c56b5a52f909e1706af43b1aa9c1b2fe7813d0801dd3424e21bc7a1b7",
+    "test": "egress::resilience_checks::packet_handoff_writer_selection",
+    "exit": 101,
+    "result": "FAILED",
+    "assertion": [
+      "11ms",
+      "3ms"
+    ],
+    "log_sha256": "195b319d8ace130bccc2e001257f5d056f5a2029597c997706a342b6a07f9207"
+  },
+  {
+    "case": "no_elapsed",
+    "file": "examples/support/egress.rs",
+    "source_sha256": "365e5495a481032948c18879ac7ec35bd33a1cef2f405e38183980c5ac89baac",
+    "test": "egress::resilience_checks::packet_handoff_writer_selection",
+    "exit": 101,
+    "result": "FAILED",
+    "assertion": [
+      "12ms",
+      "11ms"
+    ],
+    "log_sha256": "cc6368db6e234f57538d9daab78e7bc2406f036f83f49cefd0360630b4346cda"
+  },
+  {
+    "case": "limit_seven",
+    "file": "src/host_custody.rs",
+    "source_sha256": "7903568e68624c299c34e52d742b262aa820da17797158ed48e18e8ca6df0842",
+    "test": "egress::resilience_checks::packet_handoff_writer_selection",
+    "exit": 101,
+    "result": "FAILED",
+    "assertion": [
+      "(true, true)",
+      "(true, false)"
+    ],
+    "log_sha256": "c4c6617adb32a6457940e8202e16bc9e23ee374ef06f785f11e24764d802b7b7"
+  },
+  {
+    "case": "limit_nine",
+    "file": "src/host_custody.rs",
+    "source_sha256": "cff39e6c3795ea90790e5184d15438fb436e7a7eef45f09860a88c63fff050e2",
+    "test": "egress::resilience_checks::packet_handoff_writer_selection",
+    "exit": 101,
+    "result": "FAILED",
+    "assertion": [
+      "(true, false)",
+      "(true, true)"
+    ],
+    "log_sha256": "dc4b5aba80b8cf681f59ad413952a5cf054e54b7b45412b113fd3d2770d4508a"
+  },
+  {
+    "case": "restored",
+    "file": "examples/support/egress.rs",
+    "source_sha256": "9fa822f1e01f3a3597a22fc669665588ef38fa3c4adbb0532558f96980fa8dc1",
+    "test": "egress::resilience_checks::packet_handoff_writer_selection",
+    "exit": 0,
+    "result": "ok",
+    "assertion": null,
+    "log_sha256": "258ff5c7c56b2fb524640aff66e715791cac31fc221729cfff72e0f96a4c5d29"
+  }
+]
