@@ -4972,6 +4972,21 @@ mod tests {
         }
     }
 
+    std::thread_local! {
+        // TCP13 runs the relay on the test thread. Other contacts cannot
+        // satisfy this one-shot observation or be delayed by it.
+        static BUSY_WRITER: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const {
+            std::cell::Cell::new(None)
+        };
+    }
+
+    /// Rendezvous only after the real durable offer has returned WouldBlock.
+    pub(super) fn observe_busy_writer() {
+        if let Some(observe) = BUSY_WRITER.take() {
+            observe();
+        }
+    }
+
     /// Pin the writer across the first transfer ACK. A rolling relay must retry
     /// the second durable admission before the peer accepts the first offer.
     #[cfg(feature = "tcpcl")]
@@ -5032,6 +5047,14 @@ mod tests {
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        // A fixed hold can finish before the sender is scheduled. Keep the
+        // lock through the first failed arm and finish rollback before retry.
+        let (blocked, saw_block) = std::sync::mpsc::channel();
+        let (released, saw_release) = std::sync::mpsc::channel();
+        BUSY_WRITER.set(Some(Box::new(move || {
+            blocked.send(()).unwrap();
+            saw_release.recv_timeout(Duration::from_secs(2)).unwrap();
+        })));
         let peer = thread::spawn(move || {
             let lock = rusqlite::Connection::open(db).unwrap();
             let (mut socket, _) = listener.accept().unwrap();
@@ -5051,7 +5074,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(id, 1);
-            thread::sleep(Duration::from_millis(40));
+            saw_block.recv_timeout(Duration::from_secs(2)).unwrap();
             assert_eq!(
                 lock.query_row("SELECT count(*) FROM custody_retry", [], |r| r
                     .get::<_, i64>(0))
@@ -5059,6 +5082,7 @@ mod tests {
                 1
             );
             lock.execute_batch("ROLLBACK").unwrap();
+            released.send(()).unwrap();
             let (id, wire) = receive_bundle(&mut socket, &local, 65536).unwrap();
             assert_eq!(id, 2);
             assert_eq!(

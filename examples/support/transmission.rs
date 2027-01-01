@@ -246,6 +246,8 @@ impl Contact<'_> {
     // A failed BEGIN IMMEDIATE did not arm the offer. Service inbound traffic
     // before rebuilding the image, without moving any live offer's deadline.
     fn busy(&mut self, frame: &[u8], transit: bool) -> io::Result<Step> {
+        #[cfg(test)]
+        super::tests::observe_busy_writer();
         let Some(probe) = self.probe else {
             return Ok(Step::Drain);
         };
