@@ -11,6 +11,13 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[TCPCL custody retry on d85a3a5](tcpcl-retry/README.md) documents
+the trial 82 reproduction, bounded writes and [matched sync delays](tcpcl-retry/timing-summary.csv).
+All 300 ordinary busy-writer retries passed with the original 750 ms exchange deadline.
+Both [MC/DC measurements](tcpcl-retry/audit.csv) demonstrated 2,267 of
+2,324 conditions. See the [native startup results](tcpcl-retry/README.md#native-cfe-starts)
+for the interrupted attempts and the full sequential rerun.
+
 [Egress pacing on 29974c0](egress-pacing/README.md) closes the intermittent
 602.1 gap. Both [full acquisitions](egress-pacing/audit.csv) demonstrated
 2,267 of 2,324 conditions. [T648](egress-pacing/run/isolated.csv) now
@@ -19,7 +26,8 @@ Review the [100 isolated trials](egress-pacing/pacing.csv), the [TCP13
 test race](egress-pacing/README.md#separate-tcp13-test-race) and the
 [remaining 57 dispositions](remaining-59/dispositions.csv).
 One supplemental [TCPCL retry](egress-pacing/README.md#open-tcpcl-finding-from-the-extended-run)
-ended early. The full repeat passed, and the cause remains open.
+ended early in that campaign. The [follow-up](tcpcl-retry/README.md)
+reproduces that symptom under a measured storage delay.
 
 [TCPCL admission on f573d0a](tcpcl-admission/README.md) covers the
 [matched storage challenge](tcpcl-admission/deadline.csv), same-session

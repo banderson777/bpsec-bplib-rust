@@ -27,13 +27,21 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[TCPCL custody retry on d85a3a5](docs/assurance/tcpcl-retry/README.md) documents
+the trial 82 reproduction, bounded writes and [matched sync delays](docs/assurance/tcpcl-retry/timing-summary.csv).
+All 300 ordinary busy-writer retries passed with the original 750 ms exchange deadline.
+Both [MC/DC measurements](docs/assurance/tcpcl-retry/audit.csv) demonstrated 2,267 of
+2,324 conditions. See the [native startup results](docs/assurance/tcpcl-retry/README.md#native-cfe-starts)
+for the interrupted attempts and the full sequential rerun.
+
 [Deterministic relay pacing and AlmaLinux qualification](docs/assurance/egress-pacing/README.md)
 on `29974c0` demonstrates **2,267 of 2,324 MC/DC conditions (97.55%)** in
 each of two independent runs. T648 checks seven and eight records in a
 single handoff and recorded both pacing outcomes in [100 of 100 trials](docs/assurance/egress-pacing/pacing.csv).
 All five external cases passed and all 996 native startup checks matched
 their expected outcomes. One supplemental [TCPCL retry](docs/assurance/egress-pacing/README.md#open-tcpcl-finding-from-the-extended-run)
-ended early. The full repeat passed, and the cause remains open.
+ended early in that campaign. The [follow-up](docs/assurance/tcpcl-retry/README.md)
+reproduces that symptom under a measured storage delay.
 See the [57 remaining conditions](docs/assurance/remaining-59/dispositions.csv)
 and [native build review](docs/assurance/flight-57/README.md) for the limits of this evidence.
 

@@ -1,0 +1,2 @@
+T653 rejected missing DECISION_FILE at runtime
+150ca770b5c4a8936b3adc8dc344d376a29a99038bf7059d67fd62ca05a9e180  missing.log
