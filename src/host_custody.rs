@@ -229,9 +229,19 @@ impl Store {
         }
         policy.limit_pages(&db)?;
         enable_wal(&db, WRITE_TIMEOUT)?;
-        db.execute_batch(
-            "PRAGMA synchronous=FULL;
-            CREATE TABLE IF NOT EXISTS records (
+        db.pragma_update(None, "synchronous", "FULL")?;
+        Self::install_schema(&db)?;
+        policy.install(&db)?;
+        Ok(Self(db, policy, Default::default()))
+    }
+
+    /// Install the entire base schema in one durable commit. A deferred
+    /// transaction lets an up-to-date queue open under an unrelated writer.
+    /// If a concurrent migration invalidates that snapshot, drop it before
+    /// taking a writer turn, using only the original busy budget.
+    fn install_schema(db: &Connection) -> rusqlite::Result<()> {
+        use rusqlite::{Transaction, TransactionBehavior};
+        const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS records (
                 sequence INTEGER PRIMARY KEY, id BLOB NOT NULL UNIQUE, digest BLOB NOT NULL, frame BLOB
             );
             CREATE INDEX IF NOT EXISTS pending ON records(sequence)
@@ -283,26 +293,49 @@ impl Store {
                 INSERT INTO receipt_times(id, dtn_ms)
                 VALUES (NEW.id, CAST(strftime('%s', 'now') AS INTEGER) * 1000
                     + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER) - 946684800000);
-            END;",
-        )?;
-        policy.install(&db)?;
-        Ok(Self(db, policy, Default::default()))
+            END;";
+        let install = |behavior| {
+            let tx = Transaction::new_unchecked(db, behavior)?;
+            tx.execute_batch(SCHEMA)?;
+            tx.commit()
+        };
+        let start = std::time::Instant::now();
+        match install(TransactionBehavior::Deferred) {
+            Err(error) => match error.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                    let remaining = WRITE_TIMEOUT.checked_sub(start.elapsed()).ok_or(error)?;
+                    db.busy_timeout(remaining)?;
+                    install(TransactionBehavior::Immediate)?;
+                    db.busy_timeout(WRITE_TIMEOUT)
+                }
+                _ => Err(error),
+            },
+            Ok(()) => Ok(()),
+        }
     }
 
     /// Reserve the next durable BPNode startup counter. Older queues begin at one.
     pub fn advance_boot_era(&self) -> rusqlite::Result<u32> {
-        self.0.execute_batch(
+        // Commit the first counter and its table together. A failed commit
+        // must never publish a boot era to the cFE command loop.
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.0,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS node_boot_era (
                 id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL
             );",
         )?;
-        self.0.query_row(
+        let era = tx.query_row(
             "INSERT INTO node_boot_era VALUES (1, 1)
              ON CONFLICT(id) DO UPDATE SET value = MIN(value + 1, 4294967295)
              RETURNING value",
             [],
             |row| row.get(0),
-        )
+        )?;
+        tx.commit()?;
+        Ok(era)
     }
 
     /// Compact an existing queue database without changing logical records.
@@ -2494,6 +2527,51 @@ fn valid_offer_group(identified: bool, future: bool, bounded: bool) -> bool {
 mod tests {
     use super::*;
 
+    /// T167 exercises late schema failure, an existing writer and a durable
+    /// restart before running the simultaneous first-open admission race.
+    fn startup_transactions(root: &Path) {
+        let path = root.join("startup.db");
+        let owner = Connection::open(&path).unwrap();
+        // An existing index collides with a late CREATE TABLE. All earlier
+        // objects must roll back without affecting the existing database.
+        owner
+            .execute_batch(
+                "CREATE TABLE unrelated(value INTEGER);
+             CREATE INDEX transit_custody_fingerprints ON unrelated(value);",
+            )
+            .unwrap();
+        assert!(Store::open(&path).is_err());
+        let count = || -> u32 {
+            owner
+                .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(), 2);
+        owner.execute_batch("DROP TABLE unrelated").unwrap();
+        let db = Store::open(&path).unwrap();
+        assert_eq!(db.advance_boot_era().unwrap(), 1);
+        drop(db);
+        owner.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reader = Store::open(&path).unwrap();
+        assert!(reader.0.is_autocommit());
+        owner.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(reader.advance_boot_era().unwrap(), 2);
+        // A rejected update cannot consume an era or leave the writer held.
+        owner
+            .execute_batch(
+                "CREATE TRIGGER reject_era BEFORE UPDATE ON node_boot_era
+                 BEGIN SELECT RAISE(ABORT,'boot rejected'); END;",
+            )
+            .unwrap();
+        assert!(reader.advance_boot_era().is_err());
+        assert!(reader.0.is_autocommit());
+        owner.execute_batch("DROP TRIGGER reject_era").unwrap();
+        assert_eq!(reader.advance_boot_era().unwrap(), 3);
+        drop(reader);
+        drop(owner);
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// Independent producers racing on a shared ID must each see all or
     /// none of their group. Only the winning peer can release after reopen.
     #[test]
@@ -2509,6 +2587,7 @@ mod tests {
         ));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("queue.db");
+        startup_transactions(&root);
         // A persistent lock must still fail within the configured budget.
         // Releasing it must allow a clean restart on the same file.
         let locked = root.join("locked.db");
