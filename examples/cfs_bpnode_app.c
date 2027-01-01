@@ -4,6 +4,7 @@
 #include "cfe.h"
 #include "cfs_bpnode_route.h"
 #include "cfs_bpnode_indication.h"
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include "bpnode_msg.h"
@@ -716,6 +717,35 @@ static CFE_Status_t ApplySchedule(CFE_TBL_Handle_t table)
     return status;
 }
 
+/* The main task owns the bus and ES lifecycle. Only Done is inspected
+ * before join, under Lock. The worker never calls cFE or uses the pipe. */
+typedef struct
+{
+    pthread_mutex_t Lock;
+    bool Done;
+    bool Egress;
+    uint32 Era;
+} RustBpNode_Startup;
+
+/** Preserve transport validation order and reserve an era only for a valid node. */
+static void *InitializeBackend(void *arg)
+{
+    RustBpNode_Startup *startup = arg;
+    startup->Egress = RustBpNode_StartEgress();
+    if (startup->Egress
+#ifdef RUST_BPNODE_DELIVERY_MID
+        && RustBpNode_StartIngress()
+#endif
+    )
+    {
+        startup->Era = RustBpNode_AdvanceBootEra();
+    }
+    pthread_mutex_lock(&startup->Lock);
+    startup->Done = true;
+    pthread_mutex_unlock(&startup->Lock);
+    return NULL;
+}
+
 /** Subscribe to BPNode commands and publish its node MIB counters packet on request. */
 void RustBpNode_AppMain(void)
 {
@@ -806,28 +836,54 @@ void RustBpNode_AppMain(void)
         return;
     }
 #endif
-    if (!RustBpNode_StartEgress())
+    /* All tables and subscriptions are installed. Service ES while storage
+     * synchronizes. The 16-slot pipe buffers early traffic, with no dispatch
+     * or application readiness until the worker returns a committed era. */
+    RustBpNode_Startup startup = {.Lock = PTHREAD_MUTEX_INITIALIZER};
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, InitializeBackend, &startup) != 0)
     {
-        CFE_ES_WriteToSysLog("RUST_BPNODE: egress initialization failed\n");
+        pthread_mutex_destroy(&startup.Lock);
+        CFE_ES_WriteToSysLog("RUST_BPNODE: cannot create startup worker\n");
         CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
         return;
     }
-#ifdef RUST_BPNODE_DELIVERY_MID
-    if (!RustBpNode_StartIngress())
+    bool completed = false;
+    while (CFE_ES_RunLoop(&status))
     {
-        RustBpNode_StopEgress();
-        CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
-        return;
+        pthread_mutex_lock(&startup.Lock);
+        completed = startup.Done;
+        pthread_mutex_unlock(&startup.Lock);
+        if (completed)
+        {
+            break;
+        }
+        /* Yield between control checks. Never cancel a durable write. */
+        if (OS_TaskDelay(10) != OS_SUCCESS)
+        {
+            status = CFE_ES_RunStatus_APP_ERROR;
+            break;
+        }
     }
-#endif
-    const uint32 bootEra = RustBpNode_AdvanceBootEra();
-    if (bootEra == 0)
+    /* Also join on ES stop/restart, before releasing state or unloading. */
+    const int joined = pthread_join(worker, NULL);
+    pthread_mutex_destroy(&startup.Lock);
+    const uint32 bootEra = startup.Era;
+    if (joined != 0 || bootEra == 0 || !completed || !CFE_ES_RunLoop(&status))
     {
+        if (status == CFE_ES_RunStatus_APP_RUN)
+        {
+            status = CFE_ES_RunStatus_APP_ERROR;
+        }
+        if (!startup.Egress)
+        {
+            CFE_ES_WriteToSysLog("RUST_BPNODE: egress initialization failed\n");
+        }
 #ifdef RUST_BPNODE_DELIVERY_MID
         RustBpNode_StopIngress();
 #endif
         RustBpNode_StopEgress();
-        CFE_ES_ExitApp(CFE_ES_RunStatus_APP_ERROR);
+        CFE_ES_ExitApp(status);
         return;
     }
     OS_time_t initialized;
