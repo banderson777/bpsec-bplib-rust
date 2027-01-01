@@ -22,11 +22,19 @@ third-party components retain their own authorship, licenses and notices.
 | Choose an application, install prerequisites, build and run | [Node setup](docs/node-roles.md) |
 | Configure source, space relay, ground relay, cloud or destination | [Rust roles](docs/node-roles.md) · [C roles](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/node-roles.md) |
 | Check a protocol requirement or look up a test | [RFC and CCSDS matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/matrix.md) · [Cases and results](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) |
+| Review native interface coverage | [Rust module evidence and timing exceptions](docs/assurance/native-95/README.md) · [C BSL, storage and custody](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-95) |
 | Inspect flight coverage by build | [Native Rust and cFE MC/DC](docs/assurance/flight-mcdc-94/README.md) · [C BPNode, BPLib and BSL](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-c) |
 | Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/qualification-3/README.md) |
 | Review code and test documentation | [Comment audit](docs/assurance/comments.md) |
 
 ### Rust qualification
+
+[Native interface measurements](docs/assurance/native-95/README.md) added 40–46
+demonstrated conditions to each of 276 flight modules. WSL and AlmaLinux produced
+matching interface event hashes. The [per-module scores](docs/assurance/native-95/gains.csv)
+range from 7.45% to 11.20%. The broader workspace reached 97.55%.
+[Three loaded TCPCL retries missed their deadline](docs/assurance/native-95/README.md#timing-and-incomplete-runs)
+before the isolated repeat passed.
 
 [cFE startup and durable readiness on d92a1d2](docs/assurance/boot-sync/README.md)
 passed [all 996 starts](docs/assurance/boot-sync/concurrent.csv). At 450 ms per filesystem

@@ -1,0 +1,13 @@
+test_concurrent_destinations (__main__.ProbeOutput.test_concurrent_destinations)
+Eight uses of the same executable must not mix event streams. ... ok
+test_invalid_destination (__main__.ProbeOutput.test_invalid_destination)
+A missing, empty, relative or unopenable path must fail with no fallback. ... ok
+test_reuse_and_thread_deduplication (__main__.ProbeOutput.test_reuse_and_thread_deduplication)
+Two invocations use different files, with one event per thread in each. ... ok
+test_shared_destination (__main__.ProbeOutput.test_shared_destination)
+Concurrent processes in one acquisition may still append to one file. ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.140s
+
+OK

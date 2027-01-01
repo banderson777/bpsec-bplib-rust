@@ -1,0 +1,5 @@
+file,line,current,source
+examples/support/secure_epp.rs,798,hit,.ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
+examples/support/secure_epp.rs,1560,missed,batch.push(reply);
+src/host_custody.rs,2469,missed,link.send(&signal)?;
+src/ltp.rs,202,missed,"Err(v) => current = v,"

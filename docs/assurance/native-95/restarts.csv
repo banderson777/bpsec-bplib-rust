@@ -1,0 +1,7 @@
+configuration,step,result,journal,integrity,reopened_era,decision_us
+dev-epp-ltp-software-tcpcl,0,refused,wal,ok,,161447
+dev-epp-ltp-software-tcpcl,1,ready,wal,ok,1,204647
+dev-epp-ltp-software-tcpcl,2,ready,wal,ok,2,152903
+compact-epp-ltp-pause-software-spp-stcp,0,refused,wal,ok,,114594
+compact-epp-ltp-pause-software-spp-stcp,1,ready,wal,ok,1,131291
+compact-epp-ltp-pause-software-spp-stcp,2,ready,wal,ok,2,302092

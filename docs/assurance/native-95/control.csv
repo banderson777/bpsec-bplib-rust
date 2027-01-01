@@ -1,0 +1,5 @@
+wrapper,section,scenarios,decisions,measured_outcomes,outcomes
+default,worker,8,1,2,2
+default,gate,8,7,20,20
+delivery,worker,9,1,4,4
+delivery,gate,9,7,20,20
