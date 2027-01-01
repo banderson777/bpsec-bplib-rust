@@ -1,0 +1,4 @@
+mode,trials,paired,observed_false,observed_true
+serial,50,50,50,50
+parallel,50,50,50,50
+chain,12,12,12,12

@@ -22,12 +22,22 @@ third-party components retain their own authorship, licenses and notices.
 | Choose an application, install prerequisites, build and run | [Node setup](docs/node-roles.md) |
 | Configure source, space relay, ground relay, cloud or destination | [Rust roles](docs/node-roles.md) · [C roles](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/node-roles.md) |
 | Check a protocol requirement or look up a test | [RFC and CCSDS matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/matrix.md) · [Cases and results](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) |
+| Check native receive, custody and forwarding | [Rust coverage by module](docs/assurance/native-96/README.md) · [C BSL policy and cryptography](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-96) |
 | Review native interface coverage | [Rust module evidence and timing exceptions](docs/assurance/native-95/README.md) · [C BSL, storage and custody](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-95) |
 | Inspect flight coverage by build | [Native Rust and cFE MC/DC](docs/assurance/flight-mcdc-94/README.md) · [C BPNode, BPLib and BSL](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-c) |
 | Review qualification and remaining work | [Class A–D verification and validation](docs/assurance/README.md) · [Rust MC/DC](docs/qualification-3/README.md) |
 | Review code and test documentation | [Comment audit](docs/assurance/comments.md) |
 
 ### Rust qualification
+
+[Receive, custody and forwarding tests](docs/assurance/native-96/README.md)
+added 1–55 conditions per module across 276 linked builds. The
+[per-module scores](docs/assurance/native-96/forwarding.csv) now range from
+7.45% to 14.78%. All 720 new transfers passed on AlmaLinux and WSL.
+[Workspace measurements](docs/assurance/native-96/audit.csv) ranged from
+2,265 to 2,267 of 2,324 conditions across four runs.
+
+#### Previous campaigns
 
 [Native interface measurements](docs/assurance/native-95/README.md) added 40–46
 demonstrated conditions to each of 276 flight modules. WSL and AlmaLinux produced
