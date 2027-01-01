@@ -27,14 +27,20 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
-[TCPCL storage contention and AlmaLinux qualification](docs/assurance/tcpcl-admission/README.md)
-on `f573d0a` resolves the [earlier TCPCL timing finding](docs/assurance/startup-recovery/README.md#tcpcl-timing).
-A busy custody release preserves the offer and refuses the transfer without
-renewing the exchange timer. All 996 native startup checks matched their
-expected outcomes. The two [MC/DC runs](docs/assurance/tcpcl-admission/audit.csv)
-demonstrated 2,266 and 2,267 of 2,324 conditions. See the [native build
-dispositions](docs/assurance/flight-57/README.md) before considering
-Class A or B acceptance.
+[Deterministic relay pacing and AlmaLinux qualification](docs/assurance/egress-pacing/README.md)
+on `29974c0` demonstrates **2,267 of 2,324 MC/DC conditions (97.55%)** in
+each of two independent runs. T648 checks seven and eight records in a
+single handoff and recorded both pacing outcomes in [100 of 100 trials](docs/assurance/egress-pacing/pacing.csv).
+All five external cases passed and all 996 native startup checks matched
+their expected outcomes. One supplemental [TCPCL retry](docs/assurance/egress-pacing/README.md#open-tcpcl-finding-from-the-extended-run)
+ended early. The full repeat passed, and the cause remains open.
+See the [57 remaining conditions](docs/assurance/remaining-59/dispositions.csv)
+and [native build review](docs/assurance/flight-57/README.md) for the limits of this evidence.
+
+[Earlier TCPCL storage contention results](docs/assurance/tcpcl-admission/README.md)
+on `f573d0a` explain how a busy custody release preserves the offer and
+refuses the transfer without renewing the exchange timer. The [two earlier
+measurements](docs/assurance/tcpcl-admission/audit.csv) differed at 602.1.
 
 [Review of the 59 primary MC/DC gaps](docs/assurance/remaining-59/README.md)
 on `075aa05` shows **2,267 of 2,324 conditions (97.55%)**. Two cFS BPNode

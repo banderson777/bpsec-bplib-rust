@@ -11,6 +11,16 @@ Choose the assigned class to inspect the project requirements. Each view retains
 
 ## Rust flight build review
 
+[Egress pacing on 29974c0](egress-pacing/README.md) closes the intermittent
+602.1 gap. Both [full acquisitions](egress-pacing/audit.csv) demonstrated
+2,267 of 2,324 conditions. [T648](egress-pacing/run/isolated.csv) now
+exercises both pacing outcomes independently of the concurrent signed chain.
+Review the [100 isolated trials](egress-pacing/pacing.csv), the [TCP13
+test race](egress-pacing/README.md#separate-tcp13-test-race) and the
+[remaining 57 dispositions](remaining-59/dispositions.csv).
+One supplemental [TCPCL retry](egress-pacing/README.md#open-tcpcl-finding-from-the-extended-run)
+ended early. The full repeat passed, and the cause remains open.
+
 [TCPCL admission on f573d0a](tcpcl-admission/README.md) covers the
 [matched storage challenge](tcpcl-admission/deadline.csv), same-session
 retry and [996 native starts](tcpcl-admission/boots.csv). The first
