@@ -1,0 +1,13 @@
+file,line,current,source
+examples/cfs_bpnode_app.rs,3319,hit,}
+examples/support/egress.rs,639,hit,}
+examples/support/egress.rs,712,missed,}
+examples/support/egress.rs,719,missed,}
+src/bin/custody_node.rs,242,missed,"eprintln!(""forward to {addr}: {err}"");"
+src/bin/custody_node.rs,243,missed,"*ready = (Instant::now(), Duration::from_secs(1));"
+src/bin/custody_node.rs,246,missed,} else if let Some(deadline) = routes
+src/bin/custody_node.rs,247,missed,.iter()
+src/bin/custody_node.rs,248,missed,".map(|(_, _, (since, delay))| delay.saturating_sub(since.elapsed()))"
+src/bin/custody_node.rs,251,missed,thread::sleep(deadline.min(Duration::from_secs(3600)));
+src/host_custody.rs,2469,missed,link.send(&signal)?;
+src/ltp.rs,202,missed,"Err(v) => current = v,"

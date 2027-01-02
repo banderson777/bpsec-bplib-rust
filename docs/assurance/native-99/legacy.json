@@ -1,0 +1,935 @@
+{
+ "module": "e0aa4f810262250057ab857101234e88c4c7afc7d7371e8982a2b1a1398d75b8",
+ "old": [
+  {
+   "elapsed": 0.9931,
+   "load": 7.49609375,
+   "status": "pass",
+   "trial": 1,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0924,
+   "load": 7.2958984375,
+   "status": "pass",
+   "trial": 2,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0162,
+   "load": 7.2958984375,
+   "status": "pass",
+   "trial": 3,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.3023,
+   "load": 7.2958984375,
+   "status": "pass",
+   "trial": 4,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0394,
+   "load": 7.2958984375,
+   "status": "pass",
+   "trial": 5,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1602,
+   "load": 7.5927734375,
+   "status": "pass",
+   "trial": 6,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0504,
+   "load": 7.5927734375,
+   "status": "pass",
+   "trial": 7,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.983,
+   "load": 7.5927734375,
+   "status": "pass",
+   "trial": 8,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0106,
+   "load": 7.5927734375,
+   "status": "pass",
+   "trial": 9,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9944,
+   "load": 7.5927734375,
+   "status": "pass",
+   "trial": 10,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0458,
+   "load": 7.62548828125,
+   "status": "pass",
+   "trial": 11,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0257,
+   "load": 7.62548828125,
+   "status": "pass",
+   "trial": 12,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1178,
+   "load": 7.62548828125,
+   "status": "pass",
+   "trial": 13,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.4928,
+   "load": 7.62548828125,
+   "status": "pass",
+   "trial": 14,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.375,
+   "load": 7.3349609375,
+   "status": "pass",
+   "trial": 15,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0851,
+   "load": 7.3349609375,
+   "status": "pass",
+   "trial": 16,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0606,
+   "load": 7.3349609375,
+   "status": "pass",
+   "trial": 17,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1891,
+   "load": 7.3349609375,
+   "status": "pass",
+   "trial": 18,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9739,
+   "load": 7.3349609375,
+   "status": "pass",
+   "trial": 19,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0567,
+   "load": 7.06787109375,
+   "status": "pass",
+   "trial": 20,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0736,
+   "load": 7.06787109375,
+   "status": "pass",
+   "trial": 21,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1017,
+   "load": 7.06787109375,
+   "status": "pass",
+   "trial": 22,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0611,
+   "load": 7.06787109375,
+   "status": "pass",
+   "trial": 23,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0244,
+   "load": 7.06787109375,
+   "status": "pass",
+   "trial": 24,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9116,
+   "load": 6.82177734375,
+   "status": "pass",
+   "trial": 25,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0272,
+   "load": 6.82177734375,
+   "status": "pass",
+   "trial": 26,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0139,
+   "load": 6.82177734375,
+   "status": "pass",
+   "trial": 27,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.925,
+   "load": 6.82177734375,
+   "status": "pass",
+   "trial": 28,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.8426,
+   "load": 6.82177734375,
+   "status": "pass",
+   "trial": 29,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9436,
+   "load": 6.435546875,
+   "status": "pass",
+   "trial": 30,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9948,
+   "load": 6.435546875,
+   "status": "pass",
+   "trial": 31,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0814,
+   "load": 6.435546875,
+   "status": "pass",
+   "trial": 32,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0836,
+   "load": 6.435546875,
+   "status": "pass",
+   "trial": 33,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.8842,
+   "load": 6.435546875,
+   "status": "pass",
+   "trial": 34,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.35,
+   "load": 6.080078125,
+   "status": "pass",
+   "trial": 35,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0164,
+   "load": 6.080078125,
+   "status": "pass",
+   "trial": 36,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0702,
+   "load": 6.080078125,
+   "status": "pass",
+   "trial": 37,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0739,
+   "load": 6.080078125,
+   "status": "pass",
+   "trial": 38,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.6143,
+   "load": 5.9931640625,
+   "status": "('ltp', 'retirement', {})",
+   "trial": 39,
+   "workers": {
+    "relay": {
+     "complete": true,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.6
+    },
+    "sink": {
+     "complete": false,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.5974
+    },
+    "source": {
+     "complete": false,
+     "exit": -7,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.605
+    }
+   }
+  },
+  {
+   "elapsed": 1.1538,
+   "load": 5.9931640625,
+   "status": "pass",
+   "trial": 40,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0557,
+   "load": 5.9931640625,
+   "status": "pass",
+   "trial": 41,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0984,
+   "load": 5.9931640625,
+   "status": "pass",
+   "trial": 42,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0605,
+   "load": 5.9931640625,
+   "status": "pass",
+   "trial": 43,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9657,
+   "load": 5.75341796875,
+   "status": "pass",
+   "trial": 44,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1951,
+   "load": 5.75341796875,
+   "status": "pass",
+   "trial": 45,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.8492,
+   "load": 5.75341796875,
+   "status": "pass",
+   "trial": 46,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.967,
+   "load": 5.75341796875,
+   "status": "pass",
+   "trial": 47,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9916,
+   "load": 5.75341796875,
+   "status": "pass",
+   "trial": 48,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.2591,
+   "load": 5.45263671875,
+   "status": "pass",
+   "trial": 49,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.5328,
+   "load": 5.45263671875,
+   "status": "pass",
+   "trial": 50,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.158,
+   "load": 5.45263671875,
+   "status": "pass",
+   "trial": 51,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0197,
+   "load": 5.45263671875,
+   "status": "pass",
+   "trial": 52,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9917,
+   "load": 5.49658203125,
+   "status": "pass",
+   "trial": 53,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0237,
+   "load": 5.49658203125,
+   "status": "pass",
+   "trial": 54,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.3142,
+   "load": 5.49658203125,
+   "status": "pass",
+   "trial": 55,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.8815,
+   "load": 5.49658203125,
+   "status": "pass",
+   "trial": 56,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9708,
+   "load": 5.6171875,
+   "status": "pass",
+   "trial": 57,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.2253,
+   "load": 5.6171875,
+   "status": "pass",
+   "trial": 58,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.189,
+   "load": 5.6171875,
+   "status": "pass",
+   "trial": 59,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.273,
+   "load": 5.6171875,
+   "status": "pass",
+   "trial": 60,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.2692,
+   "load": 5.64794921875,
+   "status": "pass",
+   "trial": 61,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.5253,
+   "load": 5.64794921875,
+   "status": "pass",
+   "trial": 62,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.4327,
+   "load": 5.64794921875,
+   "status": "pass",
+   "trial": 63,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.7263,
+   "load": 5.64794921875,
+   "status": "pass",
+   "trial": 64,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.2539,
+   "load": 5.515625,
+   "status": "pass",
+   "trial": 65,
+   "workers": {}
+  },
+  {
+   "elapsed": 0.9661,
+   "load": 5.515625,
+   "status": "pass",
+   "trial": 66,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1413,
+   "load": 5.515625,
+   "status": "pass",
+   "trial": 67,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.2691,
+   "load": 5.515625,
+   "status": "pass",
+   "trial": 68,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1449,
+   "load": 5.794921875,
+   "status": "pass",
+   "trial": 69,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1373,
+   "load": 5.794921875,
+   "status": "pass",
+   "trial": 70,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1293,
+   "load": 5.794921875,
+   "status": "pass",
+   "trial": 71,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0734,
+   "load": 5.794921875,
+   "status": "pass",
+   "trial": 72,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.4912,
+   "load": 5.73095703125,
+   "status": "pass",
+   "trial": 73,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.0051,
+   "load": 5.73095703125,
+   "status": "('ltp', 'retirement', {})",
+   "trial": 74,
+   "workers": {
+    "relay": {
+     "complete": true,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 0.9725
+    },
+    "sink": {
+     "complete": false,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 0.9587
+    },
+    "source": {
+     "complete": false,
+     "exit": -7,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 0.9849
+    }
+   }
+  },
+  {
+   "elapsed": 1.3413,
+   "load": 5.73095703125,
+   "status": "pass",
+   "trial": 75,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.1815,
+   "load": 5.73095703125,
+   "status": "pass",
+   "trial": 76,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.5099,
+   "load": 5.67236328125,
+   "status": "pass",
+   "trial": 77,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.2773,
+   "load": 5.67236328125,
+   "status": "('ltp', 'retirement', {})",
+   "trial": 78,
+   "workers": {
+    "relay": {
+     "complete": true,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.26
+    },
+    "sink": {
+     "complete": false,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.2578
+    },
+    "source": {
+     "complete": false,
+     "exit": -7,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.2664
+    }
+   }
+  },
+  {
+   "elapsed": 1.1412,
+   "load": 5.67236328125,
+   "status": "pass",
+   "trial": 79,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.066,
+   "load": 5.67236328125,
+   "status": "pass",
+   "trial": 80,
+   "workers": {}
+  }
+ ],
+ "old_sha256": "ae3fb3e5c17243cf9ffba8989e62ff62a306f4f87428744ee6747e4d7eed1b17",
+ "trace_sha256": "989f8a3776e87046ccc0dead0b6bb3464389176024f858a98de04cfa819748ad",
+ "traced": [
+  {
+   "elapsed": 1.4265,
+   "load": 5.0,
+   "status": "pass",
+   "trial": 1,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.5477,
+   "load": 5.0,
+   "status": "pass",
+   "trial": 2,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.5957,
+   "load": 5.0,
+   "status": "pass",
+   "trial": 3,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.8199,
+   "load": 4.759765625,
+   "status": "pass",
+   "trial": 4,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.8506,
+   "load": 4.759765625,
+   "status": "pass",
+   "trial": 5,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.3098,
+   "load": 4.759765625,
+   "status": "pass",
+   "trial": 6,
+   "workers": {}
+  },
+  {
+   "elapsed": 1.2558,
+   "load": 4.61865234375,
+   "status": "('ltp', 'retirement', {})",
+   "trial": 7,
+   "workers": {
+    "relay": {
+     "complete": true,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.2384
+    },
+    "sink": {
+     "complete": false,
+     "exit": null,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.2356
+    },
+    "source": {
+     "complete": false,
+     "exit": -7,
+     "ready": true,
+     "rows": [
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       0,
+       0,
+       0,
+       0,
+       0
+      ]
+     ],
+     "seconds": 1.2409
+    }
+   }
+  }
+ ],
+ "traced_sha256": "bae98d95dfdb287f34e2f584b3257642d137df82b8b88768bf84465f9c60c7c2"
+}

@@ -22,6 +22,7 @@ third-party components retain their own authorship, licenses and notices.
 | Choose an application, install prerequisites, build and run | [Node setup](docs/node-roles.md) |
 | Configure source, space relay, ground relay, cloud or destination | [Rust roles](docs/node-roles.md) · [C roles](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/node-roles.md) |
 | Check a protocol requirement or look up a test | [RFC and CCSDS matrix](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/matrix.md) · [Cases and results](https://github.com/banderson777/bpsec-bplib-integration/blob/main/docs/rvtm/README.md) |
+| Reproduce LTP and egress qualification | [Current results and instructions](docs/assurance/native-99/README.md) · [Per-build coverage](docs/assurance/native-99/burst.csv) |
 | Review native secure EPP, custody and forwarding MC/DC | [AlmaLinux results and repeatability](docs/assurance/native-98/README.md) · [C BSL variants and policy](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-98) |
 | Review flight path MC/DC and timing exceptions | [Rust configuration and restart tests](docs/assurance/native-97/README.md) · [C BSL results](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-97) |
 | Check native receive, custody and forwarding | [Rust coverage by module](docs/assurance/native-96/README.md) · [C BSL policy and cryptography](https://github.com/banderson777/bpsec-bplib-integration/tree/main/docs/assurance/flight-mcdc-96) |
@@ -32,14 +33,23 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
+[LTP completion and TCPCL egress qualification](docs/assurance/native-99/README.md)
+reproduced the source crash and isolated SQLite observation. The three
+original LTP images each completed an 80-trial run. All four AlmaLinux
+[workspace runs](docs/assurance/native-99/audit.csv) demonstrated 2,267
+of 2,324 candidate conditions. See the [exceptions](docs/assurance/native-99/README.md#exceptions-and-evidence-limits)
+for interrupted trials and storage overruns. Use the
+[process-isolated driver](docs/assurance/native-99/burst.py) for new
+multi-record runs.
+
+#### Previous campaigns
+
 [Secure EPP, custody and forwarding tests](docs/assurance/native-98/README.md)
 demonstrated 57 new source conditions. [Native module results](docs/assurance/native-98/burst.csv)
 range from 8.41% to 20.38%. All 336 new transfers completed on AlmaLinux
 and WSL. Three LTP cases required another attempt. The
 [repeatability notes](docs/assurance/native-98/README.md#exceptions-and-repeatability)
 cover those cases and the separate workspace variation.
-
-#### Previous campaigns
 
 [Configuration and recovery tests](docs/assurance/native-97/README.md) added
 2–47 conditions in each of 276 native modules. [Per-module coverage](docs/assurance/native-97/recovery.csv)
