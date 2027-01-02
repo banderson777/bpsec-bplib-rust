@@ -1395,6 +1395,20 @@ mod resilience_checks {
     }
 }
 
+// Only this Linux test target can arm the one-shot pressure fixture.
+// Non-test code resolves retry_queue_pressure directly from the application.
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "software",
+    feature = "stcp",
+    feature = "tcpcl",
+    feature = "ltp",
+    feature = "epp",
+    feature = "spp"
+))]
+use contact_checks::observed_retry as retry_queue_pressure;
+
 // Supplemental contact qualification.
 #[cfg(all(
     test,
@@ -1408,6 +1422,44 @@ mod resilience_checks {
 ))]
 mod contact_checks {
     use super::*;
+
+    /// Test-only memory holders live in the isolated static-route child. The first
+    /// failed scan must wait out the real pressure timeout. On the next failed
+    /// scan the worker drops the leases itself, before checking availability.
+    struct PressureTrial {
+        holds: [bpsec_bplib_rust::memory::Lease; 2],
+        listener: std::net::TcpListener,
+        timed_out: bool,
+    }
+
+    static PRESSURE: std::sync::Mutex<Option<PressureTrial>> = std::sync::Mutex::new(None);
+    static RETRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Return the unmodified production result. Record the second result so
+    /// a subsequent successful connection cannot mask a missed retry branch.
+    pub(super) fn observed_retry(error: &std::io::Error) -> bool {
+        let mut slot = PRESSURE.lock().unwrap();
+        let Some(trial) = slot.as_mut() else {
+            drop(slot);
+            return crate::retry_queue_pressure(error);
+        };
+        if !trial.timed_out {
+            let retry = crate::retry_queue_pressure(error);
+            assert!(!retry && Budget::node().unwrap().usage().waits > 0);
+            trial.timed_out = true;
+            return retry;
+        }
+        assert_eq!(
+            trial.listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(slot.take().unwrap().holds);
+        drop(slot);
+        let retry = crate::retry_queue_pressure(error);
+        RETRIED.store(retry, std::sync::atomic::Ordering::Release);
+        retry
+    }
+
     /// Deny new threads in a disposable child. Failure must leave no published worker.
     #[test]
     fn thread_limit_rejects_partial_start() {
@@ -1505,14 +1557,16 @@ mod contact_checks {
                 let saved = store.oldest().unwrap().unwrap();
                 RustBpNode_SetContacts(1);
                 let budget = Budget::node().unwrap();
-                let leases = if case == "static" {
-                    Some((
-                        budget.reserve(14336).unwrap(),
-                        budget.reserve(2048).unwrap(),
-                    ))
-                } else {
-                    None
-                };
+                if case == "static" {
+                    *PRESSURE.lock().unwrap() = Some(PressureTrial {
+                        holds: [
+                            budget.reserve(14336).unwrap(),
+                            budget.reserve(2048).unwrap(),
+                        ],
+                        listener: listener.try_clone().unwrap(),
+                        timed_out: false,
+                    });
+                }
                 if case == "graph" {
                     socket2::SockRef::from(&listener)
                         .shutdown(std::net::Shutdown::Both)
@@ -1530,15 +1584,6 @@ mod contact_checks {
                 events::SEND.notify();
                 let deadline = Instant::now() + Duration::from_secs(4);
                 if case == "static" {
-                    while budget.usage().waits == 0 {
-                        assert!(Instant::now() < deadline);
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                    assert_eq!(
-                        listener.accept().unwrap_err().kind(),
-                        std::io::ErrorKind::WouldBlock
-                    );
-                    drop(leases);
                     let socket = loop {
                         if let Ok((s, _)) = listener.accept() {
                             break s;
@@ -1546,6 +1591,8 @@ mod contact_checks {
                         assert!(Instant::now() < deadline);
                         thread::sleep(Duration::from_millis(2));
                     };
+                    assert!(RETRIED.load(std::sync::atomic::Ordering::Acquire));
+                    assert!(PRESSURE.lock().unwrap().is_none());
                     drop(socket);
                 } else {
                     thread::sleep(Duration::from_millis(300));
