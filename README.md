@@ -33,16 +33,21 @@ third-party components retain their own authorship, licenses and notices.
 
 ### Rust qualification
 
-[LTP completion and TCPCL egress qualification](docs/assurance/native-99/README.md)
-reproduced the source crash and isolated SQLite observation. The three
-original LTP images each completed an 80-trial run. All four AlmaLinux
-[workspace runs](docs/assurance/native-99/audit.csv) demonstrated 2,267
-of 2,324 candidate conditions. See the [exceptions](docs/assurance/native-99/README.md#exceptions-and-evidence-limits)
-for interrupted trials and storage overruns. Use the
-[process-isolated driver](docs/assurance/native-99/burst.py) for new
-multi-record runs.
+[LTP startup and TCPCL storage contention](docs/assurance/native-100/README.md)
+covers 240 LTP repetitions with competing writes and 105 scheduled TCPCL
+exchanges on AlmaLinux. The [report](docs/assurance/native-100/README.md#tcpcl-storage-delays)
+includes the missed deadlines under uncontrolled writes. For new runs,
+use the [coordinated launch and storage procedures](docs/assurance/native-100/README.md#collect-new-data).
+The [verification steps](docs/assurance/native-100/README.md#reproduce-and-audit)
+reconstruct the evidence without a VM.
 
 #### Previous campaigns
+
+[LTP completion and TCPCL egress qualification](docs/assurance/native-99/README.md)
+reproduced the source crash and isolated SQLite observation. All four
+[workspace runs](docs/assurance/native-99/audit.csv) demonstrated 2,267
+of 2,324 candidate conditions. The [exceptions](docs/assurance/native-99/README.md#exceptions-and-evidence-limits)
+describe interrupted launches and storage overruns.
 
 [Secure EPP, custody and forwarding tests](docs/assurance/native-98/README.md)
 demonstrated 57 new source conditions. [Native module results](docs/assurance/native-98/burst.csv)
