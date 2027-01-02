@@ -1438,6 +1438,11 @@ mod contact_checks {
     /// Return the unmodified production result. Record the second result so
     /// a subsequent successful connection cannot mask a missed retry branch.
     pub(super) fn observed_retry(error: &std::io::Error) -> bool {
+        // Report handoff can fail a reservation too (decision 615). It must
+        // never consume either step intended for the primary contact worker.
+        if std::thread::current().name() != Some("bpnode-egress-1") {
+            return crate::retry_queue_pressure(error);
+        }
         let mut slot = PRESSURE.lock().unwrap();
         let Some(trial) = slot.as_mut() else {
             drop(slot);
